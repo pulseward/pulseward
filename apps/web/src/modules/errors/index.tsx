@@ -22,9 +22,9 @@ export const errors: ModuleDef = {
     connection: (key, origin) => [{ label: "DSN", value: `${origin.replace("://", `://${key}@`)}/ingest/errors/1` }],
     upload: {
       label: "source maps",
-      // sentry-cli and the Sentry bundler plugins append /api/0/... to SENTRY_URL.
+      // sentry-cli and the Sentry bundler plugins append /api/0/... to SENTRY_URL (served at the root).
       connection: (key, origin) => [
-        { label: "SENTRY_URL", value: `${origin}/ingest/errors/sentry` },
+        { label: "SENTRY_URL", value: origin },
         { label: "SENTRY_AUTH_TOKEN", value: key },
       ],
     },

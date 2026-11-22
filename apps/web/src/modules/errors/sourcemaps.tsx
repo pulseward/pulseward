@@ -74,9 +74,7 @@ module.exports = {
     value: "cli",
     label: "sentry-cli",
     title: "Shell",
-    code: (origin: string) => `# The standalone sentry-cli binary only accepts a server root as URL:
-# route ${origin}/api/0/ to /ingest/errors/sentry/api/0/ in your reverse proxy.
-export SENTRY_URL=${origin}
+    code: (origin: string) => `export SENTRY_URL=${origin}
 
 npx @sentry/cli sourcemaps inject ./dist
 npx @sentry/cli sourcemaps upload --release "$RELEASE" ./dist`,
@@ -90,7 +88,7 @@ export function SourceMapsPage() {
   const [tab, setTab] = useState(SETUPS[0]!.value);
   const [deleting, setDeleting] = useState<ArtifactBundle | null>(null);
   const origin = window.location.origin;
-  const env = `SENTRY_URL=${origin}/ingest/errors/sentry
+  const env = `SENTRY_URL=${origin}
 SENTRY_AUTH_TOKEN=<an Errors upload key of this project>
 SENTRY_ORG=${e.org.slug}
 SENTRY_PROJECT=${e.project.slug}`;

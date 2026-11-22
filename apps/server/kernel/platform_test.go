@@ -91,6 +91,7 @@ func TestRouter(t *testing.T) {
 		r.Project("GET", "/items", "demo.items.view", ok)
 		r.Ingest("POST", "/events", ok)
 		r.Upload("POST", "/upload", BearerKey, ok)
+		r.UploadAt("POST", "/api/0/demo-upload", BearerKey, ok)
 		r.IngestWith("POST", "/custom", func(r *http.Request) string { return r.URL.Query().Get("key") }, ok)
 	})
 	cases := []struct {
@@ -114,6 +115,8 @@ func TestRouter(t *testing.T) {
 		{"ingest with wrong key", "POST", "/ingest/demo/events", "", "Bearer nope", "", 401, "invalid_key"},
 		{"ingest with another module's key", "POST", "/ingest/demo/events", "", "Bearer k-other", "", 401, "invalid_key"},
 		{"upload with upload key", "POST", "/ingest/demo/upload", "", "Bearer k-up", "", 200, `"project":"web"`},
+		{"upload at root with upload key", "POST", "/api/0/demo-upload", "", "Bearer k-up", "", 200, `"project":"web"`},
+		{"upload at root with ingest key", "POST", "/api/0/demo-upload", "", "Bearer k1", "", 401, "invalid_key"},
 		{"upload with ingest key", "POST", "/ingest/demo/upload", "", "Bearer k1", "", 401, "invalid_key"},
 		{"ingest with upload key", "POST", "/ingest/demo/events", "", "Bearer k-up", "", 401, "invalid_key"},
 		{"ingest preflight needs no key", "OPTIONS", "/ingest/demo/events", "", "", "", 204, ""},
@@ -149,6 +152,8 @@ func TestRouterRejectsMistakes(t *testing.T) {
 		"unregistered permission":      func(r *Router) { r.Project("GET", "/x", "demo.nope.view", ok) },
 		"org permission on project":    func(r *Router) { r.Project("GET", "/x", "demo.settings.manage", ok) },
 		"path without leading slash":   func(r *Router) { r.Public("GET", "x", ok) },
+		"UploadAt under /api/v1":       func(r *Router) { r.UploadAt("POST", "/api/v1/x", BearerKey, ok) },
+		"UploadAt under /ingest":       func(r *Router) { r.UploadAt("POST", "/ingest/x", BearerKey, ok) },
 		"conflicting route (ServeMux)": func(r *Router) { r.Public("GET", "/a", ok); r.Public("GET", "/a", ok) },
 	} {
 		t.Run(name, func(t *testing.T) {

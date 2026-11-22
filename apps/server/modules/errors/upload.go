@@ -61,14 +61,25 @@ var (
 )
 
 func (m *Module) registerUpload(r *kernel.Router) {
-	base := sentryAPI + "/organizations/{org}"
-	r.Upload("GET", base+"/chunk-upload/{$}", kernel.BearerKey, m.chunkOptions)
-	r.Upload("POST", base+"/chunk-upload/{$}", kernel.BearerKey, m.uploadChunks)
-	r.Upload("POST", base+"/artifactbundle/assemble/{$}", kernel.BearerKey, m.assemble)
-	// The bundler plugins create and finalize a release around the upload. Releases here come from
-	// events, so these only answer what the clients expect; nothing is stored.
-	r.Upload("POST", base+"/releases/{$}", kernel.BearerKey, m.releaseStub)
-	r.Upload("PUT", base+"/releases/{version}/{$}", kernel.BearerKey, m.releaseStub)
+	// Bundler plugins accept SENTRY_URL=<origin>/ingest/errors/sentry; standalone sentry-cli only
+	// accepts a server root and calls <origin>/api/0/..., so the routes exist under both.
+	for _, api := range []string{"/ingest/errors" + sentryAPI, "/api/0"} {
+		base := api + "/organizations/{org}"
+		at := func(method, path string, h kernel.HandlerFunc) {
+			if api == "/api/0" {
+				r.UploadAt(method, base+path, kernel.BearerKey, h)
+			} else {
+				r.Upload(method, strings.TrimPrefix(base, "/ingest/errors")+path, kernel.BearerKey, h)
+			}
+		}
+		at("GET", "/chunk-upload/{$}", m.chunkOptions)
+		at("POST", "/chunk-upload/{$}", m.uploadChunks)
+		at("POST", "/artifactbundle/assemble/{$}", m.assemble)
+		// The bundler plugins create and finalize a release around the upload. Releases here come
+		// from events, so these only answer what the clients expect; nothing is stored.
+		at("POST", "/releases/{$}", m.releaseStub)
+		at("PUT", "/releases/{version}/{$}", m.releaseStub)
+	}
 }
 
 func (m *Module) releaseStub(w http.ResponseWriter, r *http.Request) error {

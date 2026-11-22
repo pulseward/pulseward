@@ -191,6 +191,16 @@ func (r *Router) Upload(method, path string, extract func(*http.Request) string,
 	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(r.info.ID, KeyUpload, extract, r.run(h)))
 }
 
+// UploadAt is Upload at an absolute path outside /ingest/<module>, for third-party tools that only
+// accept a server root (sentry-cli calls <root>/api/0/...). The path must not fall under the
+// dashboard API (/api/v1) or another module's ingestion; ServeMux panics on overlapping routes.
+func (r *Router) UploadAt(method, path string, extract func(*http.Request) string, h HandlerFunc) {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/ingest/") {
+		panic(fmt.Sprintf("%s: UploadAt path %q must be absolute and outside /api/v1 and /ingest", r.info.ID, path))
+	}
+	r.handle(method, "", path, r.p.key(r.info.ID, KeyUpload, extract, r.run(h)))
+}
+
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
