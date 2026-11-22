@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, Outlet, useNavigate } from "react-router";
-import { Check, Plus } from "lucide-react";
+import { Check, Plus, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -44,7 +44,7 @@ export function OrgSettingsLayout() {
   ].filter((i) => i.show);
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Organization settings" />
+      <PageHeader icon={<Settings />} title="Organization settings" />
       <SettingsNav base={`/${org.slug}/settings`} items={items} />
       <Outlet />
     </div>

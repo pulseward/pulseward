@@ -6,6 +6,8 @@ import { EmptyState } from "@a31labs/rax/empty-state";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { overviewMarkdown } from "./ai";
 import { FilterLink, fmt, LoadError, TimeRangePicker, useApi, useObserve } from "./lib";
 import { LogRow } from "./logs";
 import { serviceColumns } from "./services";
@@ -28,7 +30,16 @@ export function OverviewPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={<LayoutDashboard />} title="Overview" actions={<TimeRangePicker range={o.range} />} />
+      <PageHeader
+        icon={<LayoutDashboard />}
+        title="Overview"
+        actions={
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <TimeRangePicker range={o.range} />
+            {d && <CopyForAI size="sm" getText={() => overviewMarkdown(d, o.aiContext())} />}
+          </div>
+        }
+      />
       {res.error && <LoadError title="Could not load the overview" error={res.error} retry={res.reload} />}
       {noData ? (
         <Panel>

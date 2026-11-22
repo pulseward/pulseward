@@ -8,6 +8,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
+import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { Field } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
@@ -83,6 +84,19 @@ function logHref(channel: string, status?: string) {
  * Organization settings > Notifications: the org's channels (?edit=<id|new> opens the drawer) and
  * the delivery log (?channel=&status= filter it). Members see the channel list read-only.
  */
+/** "Copy for AI" of the delivery log: what was sent where, and why deliveries failed (no URLs or secrets). */
+function deliveriesText(list: Delivery[], filters: { channel: string; status: string }) {
+  return md.join(
+    md.heading(1, "Pulseward notification deliveries"),
+    "Alert notifications of Pulseward (errors, observe, security, uptime) sent to our notification channels, newest first, last 7 days. Retries: 5 attempts with backoff; 401/403/404/410 are permanent failures.",
+    md.kv([["Filter channel", filters.channel], ["Filter status", filters.status], ["Deliveries shown", list.length]]),
+    list.length
+      ? md.table(["Created", "Status", "Attempts", "Channel", "Type", "Source", "Event", "Severity", "Title", "Last error"], list.map((d) => [d.createdAt, d.status, d.attempts, d.channelName, d.channelType, d.source, d.event, d.severity, d.title, d.lastError]))
+      : "None.",
+    "Please explain failing deliveries (likely cause per channel and how to fix it) and whether the alert volume looks healthy.",
+  );
+}
+
 export function NotificationsPage() {
   const { org, can } = useTenant();
   const [params, setParams] = useSearchParams();
@@ -246,9 +260,12 @@ export function NotificationsPage() {
             title="Delivery log"
             description="The newest 100 notifications of the last 7 days. Failed deliveries are retried up to 5 times (after 30 s, 2, 8 and 32 min)."
             actions={
-              <Button size="sm" onClick={deliveries.reload}>
-                <RefreshCw aria-hidden /> Refresh
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <CopyForAI size="sm" getText={() => deliveriesText(deliveries.data?.deliveries ?? [], { channel: fChannel, status: fStatus })} />
+                <Button size="sm" onClick={deliveries.reload}>
+                  <RefreshCw aria-hidden /> Refresh
+                </Button>
+              </div>
             }
             toolbar={
               <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:max-w-xl">

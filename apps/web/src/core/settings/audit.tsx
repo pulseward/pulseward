@@ -12,6 +12,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { api, orgPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
+import { entityHref } from "@/kernel/module";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { useTenant } from "@/kernel/context";
 import { ErrorAlert, useApi, type AuditEvent, type Member } from "./lib";
@@ -187,7 +188,7 @@ export function AuditPage() {
         return <span className="text-ink-2">{[e.targetType && `${e.targetType} ${e.targetId}`, meta].filter(Boolean).join(" · ")}</span>;
       },
     },
-    { id: "ip", header: "IP", cell: (e) => e.ip || null, hideable: true },
+    { id: "ip", header: "IP", cell: (e) => e.ip && <Copyable value={e.ip} what="IP" mono display={<Link className="text-accent-text hover:underline" to={entityHref(org.slug, "ip", e.ip)}>{e.ip}</Link>} />, hideable: true },
   ];
 
   const actors = [
@@ -285,6 +286,8 @@ function EntryDrawer({
   filterHref: (k: string, v: string) => string;
   onClose: () => void;
 }) {
+  const { org } = useTenant();
+  const orgSlug = org.slug;
   const inList = id ? loaded?.find((e) => e.id === id) : undefined;
   const res = useApi<Page>(id && loaded && !inList ? `${base}/audit?id=${encodeURIComponent(id)}&limit=1` : null);
   const e = inList ?? res.data?.events[0];
@@ -334,7 +337,7 @@ function EntryDrawer({
                   ]
                 : []),
               ...(e.projectId ? [{ key: "Project ID", value: <Copyable value={e.projectId} what="project ID" mono /> }] : []),
-              ...(e.ip ? [{ key: "IP", value: <Copyable value={e.ip} what="IP" mono /> }] : []),
+              ...(e.ip ? [{ key: "IP", value: <Copyable value={e.ip} what="IP" mono display={<Link className="text-accent-text hover:underline" to={entityHref(orgSlug, "ip", e.ip)}>{e.ip}</Link>} /> }] : []),
               ...(e.userAgent ? [{ key: "User agent", value: e.userAgent }] : []),
               { key: "Entry ID", value: <Copyable value={e.id} what="entry ID" mono /> },
             ]}

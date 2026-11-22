@@ -116,9 +116,9 @@ SENTRY_PROJECT=${e.project.slug}`;
       <DataTable
         title="Uploaded bundles"
         description="Stack traces of minified JavaScript are mapped back to your source code when the event arrives. Bundles unused for the retention period are deleted."
-        actions={
+        toolbar={
           res.data && (
-            <Progress className="w-56" label="Storage" value={res.data.used} max={res.data.quota} valueLabel={`${bytes(res.data.used)} of ${bytes(res.data.quota)}`} />
+            <Progress className="w-full sm:w-72" label="Storage" value={res.data.used} max={res.data.quota} valueLabel={`${bytes(res.data.used)} of ${bytes(res.data.quota)}`} />
           )
         }
         label="Uploaded bundles"
