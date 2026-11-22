@@ -55,9 +55,12 @@ func parseConn(typ, raw string) (*url.URL, string, int, error) {
 		}
 	}
 	for k := range u.Query() {
-		if typ != "postgres" || k != "sslmode" {
+		if !(typ == "postgres" && k == "sslmode" || typ == "mysql" && k == "tls") {
 			return nil, "", 0, fmt.Errorf("parameter %q is not supported", k)
 		}
+	}
+	if t := u.Query().Get("tls"); t != "" && !slices.Contains([]string{"true", "skip-verify", "false"}, t) {
+		return nil, "", 0, errors.New("tls must be true, skip-verify or false")
 	}
 	if m := u.Query().Get("sslmode"); m != "" && !slices.Contains([]string{"disable", "prefer", "require", "verify-ca", "verify-full"}, m) {
 		return nil, "", 0, errors.New("sslmode must be disable, prefer, require, verify-ca or verify-full")
@@ -177,10 +180,10 @@ func (c *checker) redis(ctx context.Context, m monitor) result {
 	return result{Status: resUp}
 }
 
-// mysql speaks just enough of the MySQL client protocol: the server greeting, authentication
-// (mysql_native_password, caching_sha2_password incl. RSA full authentication) and COM_PING.
-// Without a user name the greeting alone counts. ponytail: no TLS to MySQL; add it when a server
-// requires it.
+// mysql speaks just enough of the MySQL client protocol: the server greeting, TLS (?tls=true or
+// skip-verify), authentication (mysql_native_password, caching_sha2_password) and COM_PING.
+// caching_sha2 full authentication sends the password only over TLS, or RSA-encrypted when the
+// monitor allows insecure authentication. Without a user name the greeting alone counts.
 func (c *checker) mysql(ctx context.Context, m monitor) result {
 	u, addr, err := c.openConn(m)
 	if err != nil {
@@ -192,7 +195,14 @@ func (c *checker) mysql(ctx context.Context, m monitor) result {
 	}
 	defer conn.Close()
 	withDeadline(ctx, conn)
-	mc := &mysqlConn{rw: bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))}
+	mc := &mysqlConn{rw: bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn)), conn: conn, insecureAuth: m.Config.AllowInsecureAuth}
+	if t := u.Query().Get("tls"); t == "true" || t == "skip-verify" {
+		cfg := m.Config
+		cfg.IgnoreTLS = t == "skip-verify"
+		if mc.tls, err = c.tlsConfig(cfg, u.Hostname()); err != nil {
+			return down("%v", err)
+		}
+	}
 	version, err := mc.login(u.User.Username(), passwordOf(u), strings.TrimPrefix(u.Path, "/"))
 	if err != nil {
 		return c.dbFailed(ctx, m, "MySQL", err)
@@ -206,8 +216,12 @@ func passwordOf(u *url.URL) string {
 }
 
 type mysqlConn struct {
-	rw  *bufio.ReadWriter
-	seq byte
+	rw           *bufio.ReadWriter
+	seq          byte
+	conn         net.Conn
+	tls          *tls.Config // nil = plaintext
+	secure       bool        // the connection is TLS
+	insecureAuth bool
 }
 
 func (c *mysqlConn) read() ([]byte, error) {
@@ -271,19 +285,37 @@ func (c *mysqlConn) login(user, pass, db string) (string, error) {
 	if j := bytes.IndexByte(g[p:], 0); j > 0 {
 		plugin = string(g[p : p+j])
 	}
-	if user == "" {
-		return version, nil // reachable and speaking MySQL
-	}
 	const (
 		longPassword  = 1
 		connectWithDB = 8
 		protocol41    = 0x200
+		clientSSL     = 0x800
 		secureConn    = 0x8000
 		pluginAuth    = 0x80000
 	)
+	serverCaps := uint32(binary.LittleEndian.Uint16(g[1+i+1+4+8+1:]))
 	caps := uint32(longPassword | protocol41 | secureConn | pluginAuth)
 	if db != "" {
 		caps |= connectWithDB
+	}
+	if c.tls != nil {
+		if serverCaps&clientSSL == 0 {
+			return "", errors.New("the server does not support TLS")
+		}
+		req := binary.LittleEndian.AppendUint32(nil, caps|clientSSL)
+		req = binary.LittleEndian.AppendUint32(req, 1<<24)
+		req = append(append(req, 45), make([]byte, 23)...)
+		if err := c.write(req); err != nil {
+			return "", err
+		}
+		t := tls.Client(c.conn, c.tls)
+		if err := t.Handshake(); err != nil {
+			return "", fmt.Errorf("TLS: %w", err)
+		}
+		c.rw, c.secure, caps = bufio.NewReadWriter(bufio.NewReader(t), bufio.NewWriter(t)), true, caps|clientSSL
+	}
+	if user == "" {
+		return version, nil // reachable and speaking MySQL
 	}
 	auth := mysqlScramble(plugin, pass, nonce)
 	resp := binary.LittleEndian.AppendUint32(nil, caps)
@@ -321,7 +353,13 @@ func (c *mysqlConn) login(user, pass, db string) (string, error) {
 				return "", err
 			}
 		case b[0] == 0x01 && len(b) > 1 && b[1] == 3: // caching_sha2 fast auth succeeded; OK follows
-		case b[0] == 0x01 && len(b) > 1 && b[1] == 4: // full authentication: ask for the RSA key
+		case b[0] == 0x01 && len(b) > 1 && b[1] == 4 && c.secure: // full authentication over TLS: the password itself
+			if err := c.write(append([]byte(pass), 0)); err != nil {
+				return "", err
+			}
+		case b[0] == 0x01 && len(b) > 1 && b[1] == 4 && !c.insecureAuth:
+			return "", errors.New("the server wants full authentication (caching_sha2_password): use TLS (?tls=true) or allow insecure authentication")
+		case b[0] == 0x01 && len(b) > 1 && b[1] == 4: // full authentication, opted in: ask for the RSA key
 			if err := c.write([]byte{2}); err != nil {
 				return "", err
 			}

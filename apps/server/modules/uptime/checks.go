@@ -73,6 +73,10 @@ type config struct {
 	UseTLS  bool   `json:"tls,omitempty"`
 	// postgres, mysql, redis
 	ConnectionString string `json:"connectionString,omitempty"` // secret, e.g. postgres://user:pass@host:5432/db
+	// mysql: allow caching_sha2 full authentication over plaintext (the password is encrypted with
+	// an RSA key the server sends unauthenticated, so an active attacker could read it). Off by
+	// default; use ?tls=true instead.
+	AllowInsecureAuth bool `json:"allowInsecureAuth,omitempty"`
 	// smtp
 	Security string `json:"security,omitempty"` // starttls (default), tls (implicit, port 465), none
 	// heartbeat
@@ -98,17 +102,18 @@ type monitor struct {
 	RetryInterval, ResendEvery                             int
 	UpsideDown                                             bool
 	ParentID                                               *string
-	ChannelIDs                                             []string // nil = the project's alert rule
+	ChannelIDs                                             []string // the monitor's own channels (notify mode add/only)
+	NotifyMode                                             string   // default | add | only | none
 }
 
 // monitorCols selects a monitor; queries alias uptime.monitors as m.
 const monitorCols = `m.id::text, m.project_id::text, m.org_id::text, m.org_slug, m.project_slug, m.name, m.type, m.config, m.interval_s, m.timeout_s, m.retries,
-	m.retry_interval_s, m.resend_every, m.upside_down, m.parent_id::text, m.channel_ids`
+	m.retry_interval_s, m.resend_every, m.upside_down, m.parent_id::text, coalesce(m.channel_ids, '{}'), m.notify_mode`
 
 // monitorPtrs are scan targets in monitorCols order.
 func monitorPtrs(mo *monitor) []any {
 	return []any{&mo.ID, &mo.ProjectID, &mo.OrgID, &mo.OrgSlug, &mo.ProjectSlug, &mo.Name, &mo.Type, &mo.Config, &mo.Interval, &mo.Timeout,
-		&mo.Retries, &mo.RetryInterval, &mo.ResendEvery, &mo.UpsideDown, &mo.ParentID, &mo.ChannelIDs}
+		&mo.Retries, &mo.RetryInterval, &mo.ResendEvery, &mo.UpsideDown, &mo.ParentID, &mo.ChannelIDs, &mo.NotifyMode}
 }
 
 // tlsInfo describes the certificate a check saw (monitors.tls_info).

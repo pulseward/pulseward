@@ -1,4 +1,4 @@
-import { BellRing, Globe, HeartPulse, Radar, Radio, Siren, Wrench } from "lucide-react";
+import { BellRing, Globe, Radar, Radio, Siren, Wrench } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Counts } from "./types";
@@ -6,17 +6,16 @@ import type { Counts } from "./types";
 export const uptime: ModuleDef = {
   id: "uptime",
   label: "Uptime",
-  description: "HTTP, TCP, DNS and TLS monitors, heartbeats and public status pages.",
+  description: "HTTP, ping, TCP, DNS, TLS, gRPC, WebSocket, SMTP and database monitors, push monitors, groups and public status pages.",
   icon: Radar,
   viewPermission: "uptime.overview.view",
   orgWide: true,
   nav: [
     { label: "Monitors", path: "", icon: Radio },
-    { label: "Heartbeats", path: "heartbeats", icon: HeartPulse },
     { label: "Incidents", path: "incidents", icon: Siren },
     { label: "Status pages", path: "status-pages", icon: Globe },
     { label: "Maintenance", path: "maintenance", icon: Wrench },
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "uptime.settings.manage", project: true },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "uptime.settings.manage" },
   ],
   summary: async (org, signal) => {
     const r = await api<{ counts: Counts }>(`${orgPath(org)}/uptime/monitors?status=down`, { signal });
@@ -30,7 +29,7 @@ export const uptime: ModuleDef = {
   // Heartbeats can also be pinged with an uptime ingest key (see the monitor's push URL panel).
   ingest: {
     connection: (key, origin) => [
-      { label: "Heartbeat URL (append the monitor ID)", value: `${origin}/ingest/uptime/v1/heartbeat/` },
+      { label: "Push URL (append the monitor ID)", value: `${origin}/ingest/uptime/v1/heartbeat/` },
       { label: "Header", value: `Authorization: Bearer ${key}` },
     ],
   },

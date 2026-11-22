@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
+import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -9,18 +10,38 @@ import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
+import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
-import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { api } from "@/kernel/api";
+import { Switch } from "@a31labs/rax/switch";
+import { Area, ComposedChart, CartesianGrid, Line, XAxis, YAxis } from "recharts";
+import { api, orgPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { monitorMarkdown } from "./ai";
-import { fmtDuration, fmtInterval, fmtMs, fmtPct, linkButton, shownStatus, StatusBadge, TYPE_LABEL, UptimeBars, useApi, usePoll, useUptime, validId } from "./lib";
-import type { ChartPoint, CheckResult, Incident, Monitor, Stats } from "./types";
+import {
+  CertBadge,
+  fmtDuration,
+  fmtInterval,
+  fmtMs,
+  fmtPct,
+  HeartbeatBar,
+  linkButton,
+  shownStatus,
+  StatusBadge,
+  TagPill,
+  textLink,
+  TYPE_LABEL,
+  UptimeBars,
+  useApi,
+  usePoll,
+  useUptime,
+  validId,
+} from "./lib";
+import type { Beat, Chart, CheckResult, Incident, Monitor, Ping, Stats } from "./types";
 
 export function MonitorPage() {
   const u = useUptime();
@@ -28,7 +49,11 @@ export function MonitorPage() {
   const id = validId(useParams().id);
   const res = useApi<{ monitor: Monitor; stats: Stats }>(id && u.api(`/monitors/${id}`));
   const incidents = useApi<{ incidents: Incident[] }>(id && u.api("/incidents", { monitor: id }));
-  usePoll(res.reload);
+  const recent = useApi<{ results: CheckResult[] }>(id && u.api(`/monitors/${id}/results`));
+  usePoll(() => {
+    res.reload();
+    recent.reload();
+  });
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -53,6 +78,7 @@ export function MonitorPage() {
   const m = res.data?.monitor;
   const stats = res.data?.stats;
   const canManage = u.can("uptime.monitors.manage");
+  const checks = m && m.type !== "heartbeat" && m.type !== "group";
 
   const act = async (action: "pause" | "resume" | "check") => {
     setBusy(action);
@@ -61,6 +87,7 @@ export function MonitorPage() {
       await api(`${u.apiBase}/monitors/${id}/${action}`, { method: "POST" });
       if (action === "check") await new Promise((r) => setTimeout(r, 2500)); // the scheduler picks it up within a second
       res.reload();
+      recent.reload();
     } catch (e) {
       setActionError((e as Error).message);
     } finally {
@@ -72,18 +99,20 @@ export function MonitorPage() {
     const r = await api<{ results: CheckResult[] }>(u.api(`/monitors/${id}/results`));
     return monitorMarkdown(m!, stats, r.results, incidents.data?.incidents ?? []);
   };
+  const beats: Beat[] = [...(recent.data?.results ?? [])].reverse().map((r) => ({ t: r.checkedAt, s: r.status, ms: r.responseMs, msg: r.message }));
+  const isURL = m && (m.type === "http" || m.type === "websocket");
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex min-w-0 flex-col gap-6">
       <PageHeader
         icon={<Radio />}
         title={m?.name ?? "Monitor"}
-        breadcrumbs={[{ label: m?.type === "heartbeat" ? "Heartbeats" : "Monitors", href: u.href(m?.type === "heartbeat" ? "/heartbeats" : "") }, { label: m?.name ?? "…" }]}
+        breadcrumbs={[{ label: "Monitors", href: u.href("") }, { label: m?.name ?? "…" }]}
         actions={
           m && (
             <div className="flex flex-wrap gap-2">
               <CopyForAI getText={aiText} />
-              {canManage && m.type !== "heartbeat" && !m.paused && (
+              {canManage && checks && !m.paused && (
                 <Button onClick={() => void act("check")} loading={busy === "check"}>
                   <RefreshCw aria-hidden size={16} /> Check now
                 </Button>
@@ -92,6 +121,11 @@ export function MonitorPage() {
                 <Button onClick={() => void act(m.paused ? "resume" : "pause")} loading={busy === "pause" || busy === "resume"}>
                   {m.paused ? <Play aria-hidden size={16} /> : <Pause aria-hidden size={16} />} {m.paused ? "Resume" : "Pause"}
                 </Button>
+              )}
+              {canManage && (
+                <Link to={u.href("/monitors/new", { clone: m.id })} className={linkButton.secondary}>
+                  <Copy aria-hidden size={16} /> Clone
+                </Link>
               )}
               {canManage && (
                 <Link to={u.href(`/monitors/${m.id}/edit`)} className={linkButton.secondary}>
@@ -110,43 +144,82 @@ export function MonitorPage() {
       {actionError && <Alert tone="danger">{actionError}</Alert>}
       {m && (
         <>
-          <div className="flex flex-col gap-2">
+          <div className="flex min-w-0 flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={shownStatus(m)} />
               {m.inMaintenance && <StatusBadge status="maintenance" />}
+              {m.upsideDown && <Badge tone="neutral">Upside down</Badge>}
+              <CertBadge expires={m.tlsExpiresAt} />
               <span className="text-sm text-ink-2">
-                since <RelativeTime date={m.statusSince} /> · {TYPE_LABEL[m.type]} · {m.config.cron ? `cron ${m.config.cron} (${m.config.timezone})` : `every ${fmtInterval(m.interval)}`}
+                since <RelativeTime date={m.statusSince} /> · {TYPE_LABEL[m.type]}
+                {m.type !== "group" && <> · {m.config.cron ? `cron ${m.config.cron} (${m.config.timezone})` : `every ${fmtInterval(m.interval)}`}</>}
                 {m.retries > 0 && ` · ${m.retries} ${m.retries === 1 ? "retry" : "retries"}`}
               </span>
             </div>
+            {m.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {m.tags.map((t) => (
+                  <Link key={t.name} to={u.href("", { tag: t.name })} title={`Monitors tagged ${t.name}`}>
+                    <TagPill tag={t} />
+                  </Link>
+                ))}
+              </div>
+            )}
+            {m.description && <p className="m-0 whitespace-pre-wrap text-ink-2">{m.description}</p>}
             {m.lastMessage && shownStatus(m) !== "up" && (
               <Alert tone={m.status === "down" ? "danger" : "warn"} title="Last check">
                 {m.lastMessage}
               </Alert>
             )}
-            <div className="flex flex-col gap-1 text-sm">
-              <span>
+            <div className="flex min-w-0 flex-col gap-1 text-sm">
+              <span className="flex min-w-0 flex-wrap items-center gap-1">
                 Target: <Copyable value={m.target} what="target" mono />
+                {isURL && m.config.url?.startsWith("http") && (
+                  <a href={m.config.url} target="_blank" rel="noreferrer noopener" className={textLink} aria-label="Open the target in a new tab">
+                    <ExternalLink aria-hidden size={14} />
+                  </a>
+                )}
               </span>
               <span>
                 Monitor ID: <Copyable value={m.id} what="monitor ID" mono />
               </span>
-              <span className="text-ink-2">Project {m.project}</span>
+              <span className="text-ink-2">
+                Project{" "}
+                <Link to={`/${u.org.slug}/uptime?project=${m.project}`} className={textLink}>
+                  {m.project}
+                </Link>
+              </span>
             </div>
           </div>
-          {m.type === "heartbeat" && m.pushPath && <PushPanel pushPath={m.pushPath} id={m.id} />}
-          <StatGrid>
-            <Stat label="Uptime 24h" value={fmtPct(stats?.uptime["24h"])} hint={`${stats?.checks ?? 0} checks`} />
-            <Stat label="Uptime 7d" value={fmtPct(stats?.uptime["7d"])} />
-            <Stat label="Uptime 30d" value={fmtPct(stats?.uptime["30d"])} />
-            <Stat label="Uptime 90d" value={fmtPct(stats?.uptime["90d"])} />
-            <Stat label={m.type === "heartbeat" ? "Run time p50 / p95" : "Response p50 / p95"} value={stats?.p50Ms == null ? "–" : `${stats.p50Ms.toLocaleString()} / ${fmtMs(stats.p95Ms)}`} hint="24h" />
-            {m.tlsExpiresAt && <Stat label="Certificate expires" value={<RelativeTime date={m.tlsExpiresAt} />} />}
-          </StatGrid>
-          <ResponseChart id={m.id} title={m.type === "heartbeat" ? "Run time" : "Response time"} />
-          <Panel title="Last 90 days" description="Daily uptime (UTC days). Hover a day for its value.">
-            <UptimeBars days={m.days ?? []} label={`${m.name}, last 90 days`} />
-          </Panel>
+          {m.type === "group" ? (
+            <GroupChildren group={m} />
+          ) : (
+            <>
+              <StatGrid>
+                <Stat label="Uptime 24h" value={fmtPct(stats?.uptime["24h"])} hint={`${stats?.checks ?? 0} checks`} />
+                <Stat label="Uptime 7d" value={fmtPct(stats?.uptime["7d"])} />
+                <Stat label="Uptime 30d" value={fmtPct(stats?.uptime["30d"])} />
+                <Stat label="Uptime 1y" value={fmtPct(stats?.uptime["1y"])} />
+              </StatGrid>
+              <StatGrid>
+                <Stat label={m.type === "heartbeat" ? "Run time avg" : "Response avg"} value={fmtMs(stats?.avgMs)} hint="24h" />
+                <Stat label="Min / max" value={stats?.minMs == null ? "–" : `${stats.minMs.toLocaleString()} / ${fmtMs(stats.maxMs)}`} hint="24h" />
+                <Stat label="p95" value={fmtMs(stats?.p95Ms)} hint="24h" />
+                <Stat label="Last" value={fmtMs(m.lastResponseMs)} hint={m.lastCheckAt ? undefined : "no check yet"} />
+              </StatGrid>
+              <Panel title="Recent checks" description="The last 50 checks, oldest left. Hover a bar for its time, response time and message.">
+                <HeartbeatBar beats={beats} label={`${m.name}, recent checks`} height={32} />
+              </Panel>
+              <ResponseChart id={m.id} title={m.type === "heartbeat" ? "Run time" : "Response time"} />
+              {m.type === "heartbeat" && m.pushPath && <PushPanel m={m} />}
+              {m.tlsInfo && <CertPanel m={m} />}
+              <Panel title="Last 90 days" description="Daily uptime (UTC days). Hover a day for its value.">
+                <UptimeBars days={m.days ?? []} label={`${m.name}, last 90 days`} />
+              </Panel>
+            </>
+          )}
+          <NotifyPanel m={m} />
+          {m.type !== "group" && <BadgePanel m={m} canManage={canManage} onChange={res.reload} />}
           <DataTable
             title="Incidents"
             label="Incidents"
@@ -159,7 +232,7 @@ export function MonitorPage() {
             columns={incidentColumns}
             empty={{ title: "No incidents", description: "Down and degraded periods of this monitor show up here." }}
           />
-          <CheckLog id={m.id} />
+          {m.type !== "group" && <CheckLog id={m.id} />}
         </>
       )}
       {m && (
@@ -167,11 +240,15 @@ export function MonitorPage() {
           open={confirmDelete}
           onOpenChange={setConfirmDelete}
           title={`Delete "${m.name}"?`}
-          description="Checks stop, and its incidents, statistics and status page entries are deleted. Alert history stays until it expires."
+          description={
+            m.type === "group"
+              ? "The group is deleted; its monitors stay, without a group."
+              : "Checks stop, and its incidents, statistics and status page entries are deleted. Alert history stays until it expires."
+          }
           confirmLabel="Delete monitor"
           onConfirm={async () => {
             await api(`${u.apiBase}/monitors/${m.id}`, { method: "DELETE" });
-            navigate(u.href(m.type === "heartbeat" ? "/heartbeats" : ""));
+            navigate(u.href(""));
           }}
         />
       )}
@@ -197,66 +274,268 @@ export const incidentColumns: Column<Incident>[] = [
   { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}` },
 ];
 
-function PushPanel({ pushPath, id }: { pushPath: string; id: string }) {
-  const url = `${window.location.origin}${pushPath}`;
+function GroupChildren({ group }: { group: Monitor }) {
+  const u = useUptime();
+  const res = useApi<{ monitors: Monitor[] }>(u.api("/monitors"));
+  const kids = (res.data?.monitors ?? []).filter((m) => m.parentId === group.id);
   return (
-    <Panel title="Push URL" description="Call it when the job succeeds. /start before a run records its run time; /fail reports a failure at once.">
-      <div className="flex flex-col gap-4">
-        <CopyField label="Push URL" value={url} />
-        <CodeBlock
-          title="Shell"
-          language="sh"
-          code={`# at the end of the job\ncurl -fsS -m 10 --retry 3 ${url}\n\n# optional: measure the run time, report failures\ncurl -fsS -m 10 ${url}/start\n./job.sh && curl -fsS -m 10 ${url} || curl -fsS -m 10 ${url}/fail`}
-        />
-        <p className="m-0 text-sm text-ink-2">
-          With an uptime ingest key instead of the token: <span className="font-mono break-all">{`${window.location.origin}/ingest/uptime/v1/heartbeat/${id}`}</span> with{" "}
-          <span className="font-mono">Authorization: Bearer &lt;key&gt;</span> or <span className="font-mono">?key=</span>.
-        </p>
-      </div>
+    <Panel title="Monitors in this group" description="The group shows the worst status of its monitors that are not paused.">
+      {kids.length === 0 ? (
+        <p className="m-0 text-ink-2">No monitors yet. Choose this group in a monitor's settings.</p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col gap-3 p-0">
+          {kids.map((k) => (
+            <li key={k.id} className="flex min-w-0 flex-col gap-1">
+              <span className="flex flex-wrap items-center gap-2">
+                <StatusBadge status={shownStatus(k)} />
+                <Link to={u.href(`/monitors/${k.id}`)} className="font-semibold hover:underline">
+                  {k.name}
+                </Link>
+                <span className="text-sm text-ink-2">{fmtPct(k.uptime24h)} 24h</span>
+              </span>
+              <HeartbeatBar beats={k.beats ?? []} label={`${k.name}, recent checks`} height={18} />
+            </li>
+          ))}
+        </ul>
+      )}
     </Panel>
   );
 }
 
 const RANGES = [
-  { value: "24h", label: "24 hours" },
-  { value: "7d", label: "7 days" },
-  { value: "30d", label: "30 days" },
+  { value: "1h", label: "1h" },
+  { value: "3h", label: "3h" },
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+  { value: "90d", label: "90d" },
+  { value: "1y", label: "1y" },
 ];
 
-function ResponseChart({ id, title }: { id: string; title: string }) {
+const bucketLabel = (s: number) => (s === 0 ? "single checks" : s % 86400 === 0 ? "per day" : s % 3600 === 0 ? `per ${s / 3600 === 1 ? "hour" : `${s / 3600} hours`}` : `per ${s / 60 === 1 ? "minute" : `${s / 60} minutes`}`);
+
+/** Response times of a range: single checks while they fit, else min/avg/max per bucket (server-side downsampling). */
+export function ResponseChart({ id, title }: { id: string; title: string }) {
   const u = useUptime();
-  const [range, setRange] = useState("24h");
-  const res = useApi<{ points: ChartPoint[] }>(u.api(`/monitors/${id}/chart`, { range }));
+  const [params, setParams] = useSearchParams();
+  const range = params.get("range") ?? "24h";
+  const res = useApi<Chart>(u.api(`/monitors/${id}/chart`, { range, max: 600 }));
   const points = res.data?.points ?? [];
+  const bucket = res.data?.bucketSeconds ?? 0;
+  const data = points.map((p) => ({ ...p, band: p.minMs !== null && p.maxMs !== null ? [p.minMs, p.maxMs] : null }));
   const timed = points.filter((p) => p.avgMs !== null);
   const avg = timed.length ? Math.round(timed.reduce((s, p) => s + (p.avgMs ?? 0), 0) / timed.length) : null;
   const failing = points.reduce((s, p) => s + p.down, 0);
-  const tick = (t: string) => new Date(t).toLocaleString(undefined, range === "24h" ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
+  const short = ["1h", "3h", "24h"].includes(range);
+  const tick = (t: string) => new Date(t).toLocaleString(undefined, short ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
+  const beats: Beat[] = points.map((p) => ({ t: p.t, s: p.status, ms: p.avgMs, msg: p.message || (bucket ? `${p.up} up, ${p.degraded} degraded, ${p.down} down` : "") }));
   return (
-    <Panel title={title} actions={<SegmentedControl label="Range" value={range} onValueChange={setRange} items={RANGES} />}>
-      <figure className="m-0 flex flex-col gap-2">
-        <ChartContainer config={{ avgMs: { label: "Average ms", color: 1 }, maxMs: { label: "Max ms", color: "neutral" } }} height={200} label={`${title}, ${range}: average ${fmtMs(avg)}`}>
-          <AreaChart data={points} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
-            <CartesianGrid vertical={false} />
-            <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} />
-            <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
-            <ChartTooltip content={<ChartTooltipContent formatter={(v) => fmtMs(Number(v))} />} labelFormatter={(t) => tick(String(t))} />
-            <Area dataKey="maxMs" stroke={chartVar("maxMs")} fill="transparent" strokeWidth={1} isAnimationActive={false} />
-            <Area dataKey="avgMs" stroke={chartVar("avgMs")} fill={chartVar("avgMs")} fillOpacity={0.15} strokeWidth={2} isAnimationActive={false} />
-          </AreaChart>
-        </ChartContainer>
-        <figcaption className="text-sm text-ink-2">
-          Average {fmtMs(avg)} {failing > 0 ? `· ${failing} failed checks in this range` : "· no failed checks in this range"}
-        </figcaption>
-      </figure>
+    <Panel title={title} description={`${res.data ? `${points.length} points, ${bucketLabel(bucket)}` : "Loading"}${bucket ? " (shaded: min to max)" : ""}`}>
+      <div className="flex min-w-0 flex-col gap-3">
+        <div className="max-w-full overflow-x-auto">
+          <SegmentedControl
+            label="Range"
+            value={range}
+            onValueChange={(v) =>
+              setParams(
+                (p) => {
+                  p.set("range", v);
+                  return p;
+                },
+                { replace: true },
+              )
+            }
+            items={RANGES}
+          />
+        </div>
+        <figure className="m-0 flex min-w-0 flex-col gap-2">
+          <ChartContainer config={{ avgMs: { label: bucket ? "Average ms" : "Response ms", color: 1 }, band: { label: "Min to max ms", color: 1 } }} height={220} label={`${title}, ${range}: average ${fmtMs(avg)}`}>
+            <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} />
+              <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
+              <ChartTooltip content={<ChartTooltipContent formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} labelFormatter={(t) => new Date(String(t)).toLocaleString()} />
+              {bucket > 0 && <Area dataKey="band" stroke="none" fill={chartVar("band")} fillOpacity={0.15} isAnimationActive={false} />}
+              <Line dataKey="avgMs" stroke={chartVar("avgMs")} strokeWidth={2} dot={!bucket && points.length < 120 ? { r: 2 } : false} isAnimationActive={false} connectNulls={false} />
+            </ComposedChart>
+          </ChartContainer>
+          <HeartbeatBar beats={beats} slots={Math.max(beats.length, 1)} label={`${title} status, ${bucketLabel(bucket)}`} height={10} />
+          <figcaption className="text-sm text-ink-2">
+            Average {fmtMs(avg)} · {failing > 0 ? `${failing} failed checks in this range` : "no failed checks in this range"} · status strip {bucketLabel(bucket)}
+            {bucket ? " (worst status per bucket)" : ""}
+          </figcaption>
+        </figure>
+      </div>
     </Panel>
+  );
+}
+
+function CertPanel({ m }: { m: Monitor }) {
+  const c = m.tlsInfo!;
+  return (
+    <Panel title="Certificate" description="As seen by the last check that used TLS.">
+      <div className="flex min-w-0 flex-col gap-3">
+        {c.valid ? <Alert tone="ok">Valid: chain, host name and dates check out.</Alert> : <Alert tone="danger">Invalid: {c.error}</Alert>}
+        <KeyValueList
+          items={[
+            { key: "Subject", value: c.subject || "–" },
+            { key: "Issuer", value: c.issuer || "–" },
+            { key: "Names", value: <span className="break-all">{c.dnsNames.join(", ") || "–"}</span> },
+            { key: "Valid from", value: new Date(c.notBefore).toLocaleString() },
+            { key: "Expires", value: <RelativeTime date={c.notAfter} /> },
+            { key: "SHA-256", value: <Copyable value={c.fingerprint} what="fingerprint" display={`${c.fingerprint.slice(0, 16)}…`} mono /> },
+          ]}
+        />
+      </div>
+    </Panel>
+  );
+}
+
+type Channel = { id: string; name: string; type: string };
+
+function NotifyPanel({ m }: { m: Monitor }) {
+  const u = useUptime();
+  const channels = useApi<{ channels: Channel[] }>(`${orgPath(u.org.slug)}/notify/channels`);
+  const eff = m.effectiveChannels;
+  if (!eff) return null;
+  const name = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name ?? `${id} (deleted or hidden)`;
+  const mode = { default: "Uses the default channels", add: "Default channels plus its own", only: "Only its own channels", none: "Muted: sends no alerts" }[m.notifyMode];
+  const source = { project: "the project's alert rule", org: "the organization's defaults", none: "nothing yet (no defaults set)" }[eff.source];
+  return (
+    <Panel title="Notifications" description={`${mode}. Defaults come from ${source}.`}>
+      <div className="flex flex-col gap-2 text-sm">
+        {eff.channels.length === 0 ? (
+          <p className="m-0 text-ink-2">No channel gets alerts of this monitor.</p>
+        ) : (
+          <ul className="m-0 flex flex-wrap gap-2 p-0">
+            {eff.channels.map((id) => (
+              <li key={id} className="list-none">
+                <Badge tone="neutral">
+                  {name(id)}
+                  {eff.defaults.includes(id) ? " · default" : " · own"}
+                </Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+        <span>
+          <Link to={u.href("/alerts")} className={textLink}>
+            Default channels
+          </Link>{" "}
+          ·{" "}
+          <Link to={`/${u.org.slug}/settings/notifications`} className={textLink}>
+            Organization settings &gt; Notifications
+          </Link>
+        </span>
+      </div>
+    </Panel>
+  );
+}
+
+function BadgePanel({ m, canManage, onChange }: { m: Monitor; canManage: boolean; onChange: () => void }) {
+  const u = useUptime();
+  const [busy, setBusy] = useState(false);
+  const base = `${window.location.origin}/api/v1/uptime/badge/${m.badgeToken}`;
+  const toggle = async (enabled: boolean) => {
+    setBusy(true);
+    try {
+      await api(`${u.apiBase}/monitors/${m.id}/badge`, { method: "POST", body: { enabled } });
+      onChange();
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!m.badgeToken && !canManage) return null;
+  return (
+    <Panel title="Badges" description="Public SVG badges for READMEs and wikis. They show this monitor's name and one figure, nothing else.">
+      <div className="flex flex-col gap-4">
+        {canManage && <Switch label="Public badges" checked={!!m.badgeToken} disabled={busy} onCheckedChange={(v) => void toggle(v)} />}
+        {m.badgeToken && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {[
+              ["Status", "status.svg"],
+              ["Uptime 30 days", "uptime.svg?duration=30d"],
+              ["Response time", "response.svg"],
+              ["Certificate", "cert-exp.svg"],
+            ].map(([label, path]) => (
+              <div key={path} className="flex min-w-0 flex-col gap-2">
+                <img src={`${base}/${path}`} alt={`${label} badge`} className="h-5 self-start" />
+                <CopyField label={`${label} (Markdown)`} value={`![${label}](${base}/${path})`} />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+function PushPanel({ m }: { m: Monitor }) {
+  const u = useUptime();
+  const origin = window.location.origin;
+  const url = `${origin}${m.pushPath}`;
+  const kuma = `${origin}/api/push/${m.pushToken}`;
+  const pings = useApi<{ pings: Ping[] }>(u.api(`/monitors/${m.id}/pings`));
+  const columns: Column<Ping>[] = [
+    { id: "t", header: "Received", cell: (p) => <RelativeTime date={p.receivedAt} /> },
+    {
+      id: "kind",
+      header: "Event",
+      cell: (p) => (
+        <Badge tone={p.kind === "fail" ? "danger" : p.kind === "success" ? "ok" : p.kind === "start" ? "info" : "neutral"}>
+          {p.kind === "fail" && p.exitCode !== null ? `exit ${p.exitCode}` : p.kind}
+        </Badge>
+      ),
+    },
+    { id: "dur", header: "Run time", numeric: true, cell: (p) => fmtMs(p.durationMs) },
+    {
+      id: "msg",
+      header: "Message / body",
+      cell: (p) =>
+        (p.message || p.body) && (
+          <details className="max-w-xl">
+            <summary className="cursor-pointer truncate">{p.message || p.body.slice(0, 80)}</summary>
+            {p.body && <pre className="m-0 mt-1 max-h-48 overflow-auto rounded-ctl bg-surface-2 p-2 text-sm whitespace-pre-wrap">{p.body}</pre>}
+          </details>
+        ),
+    },
+  ];
+  return (
+    <>
+      <Panel title="Push URL" description="Call it when the job succeeds. Uptime Kuma and Healthchecks.io style URLs both work; a POST body is kept (first 10 KB).">
+        <div className="flex min-w-0 flex-col gap-4">
+          <CopyField label="Push URL" value={url} />
+          <CopyField label="Uptime Kuma push URL (?status=up|down&msg=&ping=)" value={`${kuma}?status=up&msg=OK&ping=`} />
+          <CodeBlock
+            title="Shell"
+            language="sh"
+            code={`# at the end of the job\ncurl -fsS -m 10 --retry 3 ${url}\n\n# run time, exit status and output (Healthchecks.io style)\ncurl -fsS -m 10 ${url}/start\n./job.sh > /tmp/job.log 2>&1\ncurl -fsS -m 10 --data-binary @/tmp/job.log ${url}/$?\n\n# a log line without changing the status\ncurl -fsS -m 10 --data-raw "step 1 done" ${url}/log`}
+          />
+          <p className="m-0 text-sm text-ink-2">
+            With an uptime ingest key instead of the token: <span className="font-mono break-all">{`${origin}/ingest/uptime/v1/heartbeat/${m.id}`}</span> with{" "}
+            <span className="font-mono">Authorization: Bearer &lt;key&gt;</span>.
+          </p>
+        </div>
+      </Panel>
+      <DataTable
+        title="Ping log"
+        description="Every received start, success, failure and log ping (kept for the retention period, at most 1000)."
+        label="Ping log"
+        rows={pings.data?.pings ?? []}
+        columns={columns}
+        getRowId={(p) => p.receivedAt + p.kind}
+        state={pings.state}
+        pageSize={20}
+        empty={{ title: "No pings yet", description: "Pings show up here as soon as the job calls the push URL." }}
+      />
+    </>
   );
 }
 
 function CheckLog({ id }: { id: string }) {
   const u = useUptime();
   const [params, setParams] = useSearchParams();
-  const filter = params.get("checks") ?? "problems";
+  const filter = params.get("checks") ?? "all";
   const path = u.api(`/monitors/${id}/results`, { status: filter === "all" ? null : "problems" });
   const res = useApi<{ results: CheckResult[]; nextCursor: string | null }>(path);
   const [more, setMore] = useState<{ for: string; rows: CheckResult[]; next: string | null } | null>(null);
@@ -282,21 +561,21 @@ function CheckLog({ id }: { id: string }) {
     <div className="flex flex-col gap-2">
       <DataTable
         title="Check log"
-        description={`Raw results are kept for the retention period. ${filter === "all" ? "All checks." : "Only failed and degraded checks."}`}
+        description={`Every check, newest first (raw results are kept for the retention period). ${filter === "all" ? "" : "Only failed and degraded checks."}`}
         actions={
           <SegmentedControl
             label="Checks"
             value={filter}
             onValueChange={(v) =>
               setParams((p) => {
-                if (v === "problems") p.delete("checks");
+                if (v === "all") p.delete("checks");
                 else p.set("checks", v);
                 return p;
               })
             }
             items={[
-              { value: "problems", label: "Problems" },
               { value: "all", label: "All" },
+              { value: "problems", label: "Problems" },
             ]}
           />
         }
@@ -318,7 +597,7 @@ function CheckLog({ id }: { id: string }) {
               setMore({ for: path, rows: [...(extra?.rows ?? []), ...page.results], next: page.nextCursor });
             }}
           >
-            Load more
+            Load older checks
           </Button>
         </div>
       )}

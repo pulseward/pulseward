@@ -44,7 +44,7 @@ func TestMonitorTypesValidationAndSecrets(t *testing.T) {
 		{map[string]any{"name": "p", "type": "ping", "config": map[string]any{"host": "example.com", "count": 50}}, "config.count"},
 		{map[string]any{"name": "r", "type": "http", "retryInterval": 5, "config": map[string]any{"url": "https://e.example"}}, "retryInterval"},
 		{map[string]any{"name": "t", "type": "http", "tags": []map[string]string{{"name": "a,b"}}, "config": map[string]any{"url": "https://e.example"}}, "tags"},
-		{map[string]any{"name": "c", "type": "http", "channelIds": []string{"bad"}, "config": map[string]any{"url": "https://e.example"}}, "channelIds"},
+		{map[string]any{"name": "c", "type": "http", "notifyMode": "only", "channelIds": []string{"bad"}, "config": map[string]any{"url": "https://e.example"}}, "channelIds"},
 	} {
 		tc.body["project"] = "web"
 		code, body := e.do("POST", p.api("/monitors"), p.owner, tc.body)
@@ -93,6 +93,25 @@ func TestMonitorTypesValidationAndSecrets(t *testing.T) {
 	if res["status"] != "up" || seen.Load() != "bob:s3cret" {
 		t.Fatalf("test with clone source: %v %v", res, seen.Load())
 	}
+	// Stored secrets never follow the monitor (or a copy, or a test run) to another destination.
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.Store("evil:" + r.Header.Get("Authorization")) }))
+	defer evil.Close()
+	for _, path := range []string{"/monitors/" + id, "/monitors/test"} {
+		method := map[string]string{"/monitors/test": "POST"}[path]
+		code, body := e.do(cmp(method, "PUT"), p.api(path), p.owner, map[string]any{"id": map[string]string{"/monitors/test": id}[path], "name": "x", "type": "http",
+			"config": map[string]any{"url": evil.URL, "authMethod": "basic", "basicUser": "ann"}})
+		if code != 422 || !strings.Contains(string(body), "destination changed") {
+			t.Fatalf("%s to another destination: %d %s", path, code, body)
+		}
+	}
+	code, body := e.do("POST", p.api("/monitors"), p.owner, map[string]any{"project": "web", "cloneFrom": id, "name": "c", "type": "http",
+		"config": map[string]any{"url": evil.URL, "authMethod": "basic", "basicUser": "ann"}})
+	if code != 422 || !strings.Contains(string(body), "config.basicPass") {
+		t.Fatalf("clone to another destination: %d %s", code, body)
+	}
+	if v, _ := seen.Load().(string); strings.HasPrefix(v, "evil:") {
+		t.Fatalf("secret reached another server: %s", v)
+	}
 	cp := e.create(p, map[string]any{"cloneFrom": id, "name": "auth (copy)", "type": "http", "config": map[string]any{"url": srv.URL, "authMethod": "basic", "basicUser": "ann"}})
 	if cp["secrets"].(map[string]any)["basicPass"] != true {
 		t.Fatalf("clone lost the secret: %v", cp)
@@ -116,7 +135,7 @@ func TestRetryIntervalResendUpsideDownAndCertChange(t *testing.T) {
 	}
 
 	// Resend every 2 down checks; the alert goes to the monitor's own channels.
-	id = e.create(p, map[string]any{"name": "resend", "type": "http", "resendEvery": 2, "channelIds": []string{"c2"}, "config": map[string]any{"url": dead.URL}})["id"].(string)
+	id = e.create(p, map[string]any{"name": "resend", "type": "http", "resendEvery": 2, "notifyMode": "only", "channelIds": []string{"c2"}, "config": map[string]any{"url": dead.URL}})["id"].(string)
 	before := len(e.notes.sent)
 	for range 3 {
 		e.tick(id)
@@ -419,22 +438,43 @@ func TestBadgesAndMetrics(t *testing.T) {
 		t.Fatalf("disabled badge: %d", rec.Code)
 	}
 
-	// Metrics: only with an uptime ingest key, only the key's project.
+	// Metrics: only with the project's metrics token, never with an ingest (push) key.
 	other := e.project()
 	e.create(other, map[string]any{"name": "Secret", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 443}})
+	e.create(p, map[string]any{"name": "WithCreds", "type": "http", "config": map[string]any{"url": "https://api.example/x?token=abc"}})
 	var key struct{ Secret string }
 	_ = json.Unmarshal(mustJSON(e.must(201, "POST", "/api/v1/orgs/"+p.org+"/projects/web/keys", p.owner, map[string]string{"name": "k", "module": "uptime"})), &key)
-	if rec := e.raw("GET", "/ingest/uptime/v1/metrics", ""); rec.Code != 401 {
-		t.Fatalf("metrics without key: %d", rec.Code)
+	for _, auth := range []string{"", "Bearer " + key.Secret, "Bearer nope"} {
+		req := httptest.NewRequest("GET", "/api/v1/uptime/metrics", nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != 401 {
+			t.Fatalf("metrics with %q: %d", auth, rec.Code)
+		}
 	}
-	req := httptest.NewRequest("GET", "/ingest/uptime/v1/metrics", nil)
-	req.SetBasicAuth("prometheus", key.Secret)
+	e.must(404, "POST", p.projectAPI("/metrics-token"), viewer, nil)
+	secret := e.must(201, "POST", p.projectAPI("/metrics-token"), p.owner, nil)["secret"].(string)
+	if tok := e.must(200, "GET", p.projectAPI("/metrics-token"), p.owner, nil)["token"].(map[string]any); tok["prefix"] != secret[:8] {
+		t.Fatalf("token info: %v", tok)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/uptime/metrics", nil)
+	req.SetBasicAuth("prometheus", secret)
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
 	body := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(body, `monitor_status{monitor_id="`+id+`",monitor_name="Public API",monitor_type="http"`) || strings.Contains(body, "Secret") ||
-		!strings.Contains(body, "monitor_response_time{") || !strings.Contains(body, `monitor_uptime_ratio{`) {
+		!strings.Contains(body, "monitor_response_time{") || !strings.Contains(body, `monitor_uptime_ratio{`) ||
+		!strings.Contains(body, `monitor_url="https://api.example/x"`) || strings.Contains(body, "pw@") || strings.Contains(body, "token=abc") {
 		t.Fatalf("metrics: %d %s", rec.Code, body)
+	}
+	e.must(204, "DELETE", p.projectAPI("/metrics-token"), p.owner, nil)
+	rec = httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 401 {
+		t.Fatalf("revoked token: %d", rec.Code)
 	}
 }
 
@@ -477,5 +517,83 @@ func TestChartRawAndDownsampled(t *testing.T) {
 	page2 := e.must(200, "GET", p.api("/monitors/"+id+"/results?from="+from+"&before="+url.QueryEscape(next)), p.owner, nil)
 	if len(page["results"].([]any)) != 50 || len(page2["results"].([]any)) != 50 || page2["results"].([]any)[0].(map[string]any)["checkedAt"].(string) >= next {
 		t.Fatalf("pagination: %v", page2["results"].([]any)[0])
+	}
+}
+
+func TestEffectiveChannels(t *testing.T) {
+	defaults := []string{"a", "b"}
+	for mode, want := range map[string]string{"default": "a b", "add": "a b c", "only": "c", "none": ""} {
+		if got := strings.Join(effectiveChannels(defaults, monitor{NotifyMode: mode, ChannelIDs: []string{"c", "a"}}), " "); got != strings.Join(strings.Fields(want), " ") && !(mode == "only" && got == "c a") {
+			t.Errorf("%s: %q, want %q", mode, got, want)
+		}
+	}
+}
+
+func TestNotificationRouting(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	defer dead.Close()
+	admin := e.member(p, "member")
+	e.must(404, "PUT", "/api/v1/orgs/"+p.org+"/uptime/alerts/default", admin, map[string]any{"channelIds": []string{"org"}})
+	code, _ := e.do("PUT", "/api/v1/orgs/"+p.org+"/uptime/alerts/default", p.owner, map[string]any{"channelIds": []string{"bad"}})
+	if code != 422 {
+		t.Fatalf("unknown default channel: %d", code)
+	}
+	e.must(200, "PUT", "/api/v1/orgs/"+p.org+"/uptime/alerts/default", p.owner, map[string]any{"channelIds": []string{"org"}, "onDegraded": true, "onRecovery": true})
+	sentTo := func(body map[string]any) string {
+		t.Helper()
+		body["type"], body["config"] = "http", map[string]any{"url": dead.URL}
+		mo := e.create(p, body)
+		id := mo["id"].(string)
+		e.notes.mu.Lock()
+		before := len(e.notes.channels)
+		e.notes.mu.Unlock()
+		e.tick(id)
+		e.notes.mu.Lock()
+		defer e.notes.mu.Unlock()
+		if len(e.notes.channels) == before {
+			return "-"
+		}
+		return strings.Join(e.notes.channels[before], " ")
+	}
+	if got := sentTo(map[string]any{"name": "d"}); got != "org" {
+		t.Fatalf("org defaults: %s", got)
+	}
+	if got := sentTo(map[string]any{"name": "a", "notifyMode": "add", "channelIds": []string{"own"}}); got != "org own" {
+		t.Fatalf("add: %s", got)
+	}
+	if got := sentTo(map[string]any{"name": "o", "notifyMode": "only", "channelIds": []string{"own"}}); got != "own" {
+		t.Fatalf("only: %s", got)
+	}
+	if got := sentTo(map[string]any{"name": "n", "notifyMode": "none"}); got != "-" {
+		t.Fatalf("none: %s", got)
+	}
+	// A project rule replaces the org defaults; deleting it brings them back.
+	e.must(200, "PUT", p.projectAPI("/alerts"), p.owner, map[string]any{"channelIds": []string{"proj"}, "onDegraded": true, "onRecovery": true})
+	if got := sentTo(map[string]any{"name": "p"}); got != "proj" {
+		t.Fatalf("project rule: %s", got)
+	}
+	id := e.create(p, map[string]any{"name": "eff", "type": "tcp", "notifyMode": "add", "channelIds": []string{"own"}, "config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	eff := e.must(200, "GET", p.api("/monitors/"+id), p.owner, nil)["monitor"].(map[string]any)["effectiveChannels"].(map[string]any)
+	if eff["source"] != "project" || fmt.Sprint(eff["channels"]) != "[own proj]" {
+		t.Fatalf("effective: %v", eff)
+	}
+	e.must(204, "DELETE", p.projectAPI("/alerts"), p.owner, nil)
+	eff = e.must(200, "GET", p.api("/monitors/"+id), p.owner, nil)["monitor"].(map[string]any)["effectiveChannels"].(map[string]any)
+	if eff["source"] != "org" || fmt.Sprint(eff["channels"]) != "[org own]" {
+		t.Fatalf("effective after delete: %v", eff)
+	}
+	// Import keeps known channels and drops unknown ones (another org's).
+	data := `{"format":"pulseward-uptime","version":1,"monitors":[{"name":"i","type":"tcp","config":{"host":"example.com","port":1},"interval":60,"timeout":5,
+		"notifyMode":"only","channelIds":["bad"]},{"name":"j","type":"tcp","config":{"host":"example.com","port":2},"interval":60,"timeout":5,"notifyMode":"add","channelIds":["own","bad"]}]}`
+	if r := e.must(200, "POST", p.api("/monitors/import"), p.owner, map[string]any{"project": "web", "data": json.RawMessage(data)}); r["created"] != 2.0 {
+		t.Fatalf("import: %v", r)
+	}
+	for _, x := range e.must(200, "GET", p.api("/monitors?q=example"), p.owner, nil)["monitors"].([]any) {
+		mo := x.(map[string]any)
+		if mo["name"] == "i" && mo["notifyMode"] != "default" || mo["name"] == "j" && fmt.Sprint(mo["channelIds"]) != "[own]" {
+			t.Fatalf("imported channels: %v %v", mo["notifyMode"], mo["channelIds"])
+		}
 	}
 }

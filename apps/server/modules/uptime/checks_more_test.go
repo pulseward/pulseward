@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -568,5 +569,66 @@ func TestBadgeSVG(t *testing.T) {
 	svg := string(badgeSVG(`API <prod>`, "99.95%", badgeGreen))
 	if !strings.Contains(svg, "API &lt;prod&gt;") || !strings.Contains(svg, "99.95%") || strings.Contains(svg, "<prod>") {
 		t.Fatalf("svg %s", svg)
+	}
+}
+
+// TestMySQLFullAuthentication: caching_sha2 full authentication sends the password only over TLS
+// (or RSA-encrypted when the monitor opts in), never in response to a plaintext key request.
+func TestMySQLFullAuthentication(t *testing.T) {
+	srvCert := (*testCA)(nil).issue(t, []string{"db.test"}, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), false)
+	var gotPassword atomic.Value
+	nonce := []byte("abcdefghijklmnopqrst")
+	port := lineServer(t, func(c net.Conn) {
+		mc := &mysqlConn{rw: bufio.NewReadWriter(bufio.NewReader(c), bufio.NewWriter(c))}
+		g := append([]byte{10}, "8.4.0-fake\x00"...)
+		g = append(g, 1, 0, 0, 0)
+		g = append(g, nonce[:8]...)
+		g = append(g, 0, 0xff, 0xff, 45, 2, 0, 0xff, 0xff, 21) // caps include CLIENT_SSL (0x800)
+		g = append(g, make([]byte, 10)...)
+		g = append(append(g, nonce[8:]...), 0)
+		g = append(g, "caching_sha2_password\x00"...)
+		_ = mc.write(g)
+		resp, err := mc.read()
+		if err != nil {
+			return
+		}
+		if binary.LittleEndian.Uint32(resp)&0x800 != 0 && len(resp) == 32 { // SSLRequest
+			tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{srvCert}})
+			if tc.Handshake() != nil {
+				return
+			}
+			mc.rw = bufio.NewReadWriter(bufio.NewReader(tc), bufio.NewWriter(tc))
+			if resp, err = mc.read(); err != nil {
+				return
+			}
+		}
+		_ = resp
+		_ = mc.write([]byte{1, 4}) // perform full authentication
+		p, err := mc.read()
+		if err != nil {
+			return
+		}
+		if len(p) == 1 && p[0] == 2 { // public key request over plaintext
+			gotPassword.Store("key requested")
+			return
+		}
+		gotPassword.Store(strings.TrimRight(string(p), "\x00"))
+		_ = mc.write([]byte{0, 0, 0, 2, 0, 0, 0})
+		if p, err := mc.read(); err == nil && len(p) == 1 && p[0] == 0x0e {
+			_ = mc.write([]byte{0, 0, 0, 2, 0, 0, 0})
+		}
+	})
+	c := testChecker(t)
+	mon := func(conn string) monitor {
+		s, _ := c.sealer.Seal(conn)
+		return monitor{Type: "mysql", Timeout: 2, Config: config{ConnectionString: s}}
+	}
+	r := c.run(t.Context(), mon(fmt.Sprintf("mysql://monitor:pw@127.0.0.1:%d", port)))
+	if r.Status != resDown || !strings.Contains(r.Msg, "use TLS") || gotPassword.Load() != nil {
+		t.Fatalf("plaintext full auth: %+v (server got %v)", r, gotPassword.Load())
+	}
+	r = c.run(t.Context(), mon(fmt.Sprintf("mysql://monitor:pw@127.0.0.1:%d?tls=skip-verify", port)))
+	if r.Status != resUp || gotPassword.Load() != "pw" {
+		t.Fatalf("full auth over TLS: %+v (server got %v)", r, gotPassword.Load())
 	}
 }

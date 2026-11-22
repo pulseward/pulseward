@@ -87,6 +87,7 @@ export function OrgScope() {
       project: projectTenant,
       environment: scope.environments.some((e) => e.slug === env) ? env : null,
       can: (permission) => scope.permissions.includes(permission) || held.includes(permission),
+      projectsWith: (permission) => projectsWith(scope, permission),
       refresh: () => setVersion((v) => v + 1),
     };
   }, [scope, project, env]);

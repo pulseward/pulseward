@@ -1,10 +1,12 @@
 package uptime
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"html"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -20,14 +22,75 @@ import (
 //	GET /api/v1/uptime/badge/{token}/uptime.svg?duration=24h|7d|30d|90d|1y
 //	GET /api/v1/uptime/badge/{token}/response.svg                 average response time, 24h
 //	GET /api/v1/uptime/badge/{token}/cert-exp.svg                 days until the certificate expires
-//	GET /ingest/uptime/v1/metrics                                 Prometheus text; uptime ingest key (Bearer, Basic password or ?key=)
+//	GET /api/v1/uptime/metrics                                    Prometheus text; the project's metrics token (Bearer or Basic password)
+//	GET|POST|DELETE /api/v1/orgs/{org}/projects/{project}/uptime/metrics-token   uptime.settings.manage
 //
 // A badge token is created per monitor on request (POST /monitors/{id}/badge) and shows only the
-// monitor's name and the figure, like a status page. Metrics cover the key's project, with Uptime
-// Kuma's metric names (monitor_status: 0 down, 1 up, 2 pending, 3 maintenance, 4 degraded).
+// monitor's name and the figure, like a status page. Metrics need a dedicated read-only token per
+// project (never a push or ingest key: those live in cron scripts), stored as SHA-256 and shown
+// once. Metric names follow Uptime Kuma (monitor_status: 0 down, 1 up, 2 pending, 3 maintenance,
+// 4 degraded); monitor_url carries no user info, query or fragment.
 func (m *Module) registerBadges(r *kernel.Router) {
 	r.Public("GET", "/badge/{token}/{kind}", m.badge)
-	r.IngestWith("GET", "/v1/metrics", keyFromRequest, m.metrics)
+	r.Public("GET", "/metrics", m.metrics)
+	const perm = "uptime.settings.manage"
+	r.Project("GET", "/metrics-token", perm, m.getMetricsToken)
+	r.Project("POST", "/metrics-token", perm, m.newMetricsToken)
+	r.Project("DELETE", "/metrics-token", perm, m.deleteMetricsToken)
+}
+
+func hashToken(t string) []byte { h := sha256.Sum256([]byte(t)); return h[:] }
+
+func (m *Module) getMetricsToken(w http.ResponseWriter, r *http.Request) error {
+	var tok struct {
+		Prefix    string    `json:"prefix"`
+		CreatedAt time.Time `json:"createdAt"`
+	}
+	err := m.deps.Pool.QueryRow(r.Context(), `SELECT prefix, created_at FROM uptime.metrics_tokens WHERE project_id = $1`, kernel.ProjectFrom(r.Context()).ID).Scan(&tok.Prefix, &tok.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		kernel.WriteJSON(w, http.StatusOK, map[string]any{"token": nil})
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("metrics token: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"token": tok})
+	return nil
+}
+
+func (m *Module) newMetricsToken(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p := kernel.ProjectFrom(ctx)
+	secret := "pwm_" + newToken()
+	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO uptime.metrics_tokens (project_id, token_hash, prefix) VALUES ($1, $2, $3)
+		ON CONFLICT (project_id) DO UPDATE SET token_hash = $2, prefix = $3, created_at = now()`, p.ID, hashToken(secret), secret[:8]); err != nil {
+		return fmt.Errorf("create metrics token: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.metrics_token.created", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "uptime_metrics_token",
+		TargetID: p.ID, Meta: map[string]any{"prefix": secret[:8]}})
+	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"secret": secret, "prefix": secret[:8]})
+	return nil
+}
+
+func (m *Module) deleteMetricsToken(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p := kernel.ProjectFrom(ctx)
+	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM uptime.metrics_tokens WHERE project_id = $1`, p.ID); err != nil {
+		return fmt.Errorf("delete metrics token: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.metrics_token.deleted", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "uptime_metrics_token", TargetID: p.ID})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// cleanURL drops user info, query and fragment (they may carry credentials).
+func cleanURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User, u.RawQuery, u.Fragment, u.ForceQuery = nil, "", "", false
+	return u.String()
 }
 
 const (
@@ -152,7 +215,19 @@ func promLabel(s string) string {
 
 func (m *Module) metrics(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p := kernel.ProjectFrom(ctx)
+	tok := kernel.BearerKey(r)
+	if _, pw, ok := r.BasicAuth(); ok && tok == "" {
+		tok = pw
+	}
+	var p kernel.Project
+	err := m.deps.Pool.QueryRow(ctx, `SELECT project_id::text FROM uptime.metrics_tokens WHERE token_hash = $1`, hashToken(tok)).Scan(&p.ID)
+	if tok == "" || errors.Is(err, pgx.ErrNoRows) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="pulseward-uptime"`)
+		return kernel.Errorf(http.StatusUnauthorized, "invalid_token", "A metrics token of the project is required.")
+	}
+	if err != nil {
+		return fmt.Errorf("metrics token: %w", err)
+	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+monitorCols+`, m.status, m.last_response_ms, m.tls_expires_at, coalesce((m.tls_info->>'valid')::boolean, true),
 			`+inMaintenance+`,
 			(SELECT CASE WHEN count(*) > 0 THEN count(*) FILTER (WHERE status <> 0)::float8 / count(*) END FROM uptime.check_results
@@ -172,12 +247,12 @@ func (m *Module) metrics(w http.ResponseWriter, r *http.Request) error {
 			rows.Close()
 			return fmt.Errorf("scan metrics: %w", err)
 		}
-		url, host := "", mon.Config.Host
+		target, host := "", mon.Config.Host
 		if mon.Type == "http" || mon.Type == "websocket" {
-			url = mon.Config.URL
+			target = cleanURL(mon.Config.URL)
 		}
 		labels := fmt.Sprintf(`monitor_id="%s",monitor_name="%s",monitor_type="%s",monitor_url="%s",monitor_hostname="%s",monitor_port="%d",project="%s"`,
-			mon.ID, promLabel(mon.Name), mon.Type, promLabel(url), promLabel(host), mon.Config.Port, promLabel(p.Slug))
+			mon.ID, promLabel(mon.Name), mon.Type, promLabel(target), promLabel(host), mon.Config.Port, promLabel(mon.ProjectSlug))
 		v := map[string]int{"down": 0, "up": 1, "pending": 2, "degraded": 4}[status]
 		if maint {
 			v = 3

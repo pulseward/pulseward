@@ -155,6 +155,8 @@ type exportMonitor struct {
 	UpsideDown    bool     `json:"upsideDown,omitempty"`
 	Paused        bool     `json:"paused,omitempty"`
 	Project       string   `json:"project,omitempty"`
+	NotifyMode    string   `json:"notifyMode,omitempty"`
+	ChannelIDs    []string `json:"channelIds,omitempty"`
 }
 
 const exportFormat = "pulseward-uptime"
@@ -172,7 +174,7 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request) error {
 	for _, mo := range list {
 		e := exportMonitor{Name: mo.Name, Description: mo.Description, Type: mo.Type, Tags: tagNames(mo.Tags), Config: mo.Config, Interval: mo.Interval,
 			Timeout: mo.Timeout, Retries: mo.Retries, RetryInterval: mo.RetryInterval, ResendEvery: mo.ResendEvery, UpsideDown: mo.UpsideDown,
-			Paused: mo.Paused, Project: mo.Project}
+			Paused: mo.Paused, Project: mo.Project, NotifyMode: mo.NotifyMode, ChannelIDs: mo.ChannelIDs}
 		for i := range e.Config.Headers {
 			e.Config.Headers[i].Value = ""
 		}
@@ -272,7 +274,7 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 			}
 			items = append(items, importItem{key: e.Name, parentKey: e.Group, paused: e.Paused, in: monitorInput{Project: in.Project, Name: e.Name,
 				Description: e.Description, Type: e.Type, Config: e.Config, Tags: tags, Interval: e.Interval, Timeout: e.Timeout, Retries: e.Retries,
-				RetryInterval: e.RetryInterval, ResendEvery: e.ResendEvery, UpsideDown: e.UpsideDown}})
+				RetryInterval: e.RetryInterval, ResendEvery: e.ResendEvery, UpsideDown: e.UpsideDown, NotifyMode: e.NotifyMode, ChannelIDs: e.ChannelIDs}})
 		}
 	case data.MonitorList != nil:
 		for _, k := range data.MonitorList {
@@ -302,6 +304,9 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 			if id, ok := ids[it.parentKey]; ok {
 				it.in.ParentID = &id
 			}
+		}
+		if err := m.keepKnownChannels(ctx, &it.in); err != nil {
+			return err
 		}
 		token := ""
 		if it.pushToken != "" {
@@ -491,5 +496,22 @@ func (m *Module) listPings(w http.ResponseWriter, r *http.Request) error {
 		next = &c
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"pings": nonNil(list), "nextCursor": next})
+	return nil
+}
+
+// keepKnownChannels drops channel IDs that are not channels of this org (an export from another
+// org); a monitor left without its own channels falls back to the defaults (only) or keeps them (add).
+func (m *Module) keepKnownChannels(ctx context.Context, in *monitorInput) error {
+	if len(in.ChannelIDs) == 0 {
+		return nil
+	}
+	unknown, err := m.deps.Notify.ValidChannels(ctx, kernel.OrgFrom(ctx), in.ChannelIDs)
+	if err != nil {
+		return fmt.Errorf("validate channels: %w", err)
+	}
+	in.ChannelIDs = slices.DeleteFunc(in.ChannelIDs, func(id string) bool { return slices.Contains(unknown, id) })
+	if len(in.ChannelIDs) == 0 && (in.NotifyMode == "add" || in.NotifyMode == "only") {
+		in.NotifyMode = "default"
+	}
 	return nil
 }

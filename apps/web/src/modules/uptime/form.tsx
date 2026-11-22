@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
-import { Field } from "@a31labs/rax/field";
+import { Combobox } from "@a31labs/rax/combobox";
+import { Field, useBlurValidation } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -14,104 +15,162 @@ import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { Textarea } from "@a31labs/rax/textarea";
 import { TileGroup } from "@a31labs/rax/tile-group";
-import { api, ApiError } from "@/kernel/api";
-import { linkButton, StatusBadge, TYPE_LABEL, useApi, useUptime, validId, fmtMs } from "./lib";
-import type { CheckResult, Monitor, MonitorConfig, MonitorType } from "./types";
+import { api, ApiError, orgPath } from "@/kernel/api";
+import { fmtMs, linkButton, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
+import type { CheckResult, Monitor, MonitorConfig, MonitorType, Tag } from "./types";
 
-const TYPE_ITEMS: { value: MonitorType; label: string; description: string }[] = [
-  { value: "http", label: TYPE_LABEL.http, description: "Status code, keyword, JSON value and response time of a URL." },
-  { value: "tcp", label: TYPE_LABEL.tcp, description: "A TCP port accepts connections." },
-  { value: "dns", label: TYPE_LABEL.dns, description: "A DNS record resolves, optionally to an expected value." },
-  { value: "tls", label: TYPE_LABEL.tls, description: "A certificate is valid and not about to expire." },
-  { value: "heartbeat", label: TYPE_LABEL.heartbeat, description: "A cron job or worker pings a URL; a missed ping is an incident." },
-];
+const TYPE_HELP: Record<MonitorType, string> = {
+  http: "Status code, keyword, JSON value and response time of a URL.",
+  tcp: "A TCP port accepts connections.",
+  ping: "ICMP echo: the host answers pings.",
+  dns: "A record resolves (optionally with your resolver) to an expected value.",
+  tls: "A certificate is valid, matches the host and is not about to expire.",
+  grpc: "The standard gRPC health check reports SERVING.",
+  websocket: "A WebSocket endpoint accepts the upgrade.",
+  smtp: "A mail server greets, says EHLO and offers TLS.",
+  postgres: "Connect and run SELECT 1 (read-only).",
+  mysql: "Connect, authenticate and ping.",
+  redis: "Connect, authenticate and PING.",
+  heartbeat: "A cron job or worker pushes to a URL; a missed push is an incident.",
+  group: "Shows the worst status of the monitors in it.",
+};
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((m) => ({ value: m, label: m }));
-const RECORDS = ["A", "AAAA", "CNAME", "MX", "TXT", "NS"].map((m) => ({ value: m, label: m }));
+const RECORDS = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"].map((m) => ({ value: m, label: m }));
+const OPS = ["==", "!=", "<", "<=", ">", ">=", "contains"].map((m) => ({ value: m, label: m }));
+const CONN_EXAMPLE: Partial<Record<MonitorType, string>> = {
+  postgres: "postgres://monitor:password@db.example.com:5432/app?sslmode=require",
+  mysql: "mysql://monitor:password@db.example.com:3306/app?tls=true",
+  redis: "rediss://:password@cache.example.com:6379",
+};
 
-/** Create (/monitors/new[?type=heartbeat]) or edit (/monitors/:id/edit) a monitor. */
+/** Create (/monitors/new[?type=][&clone=id]) or edit (/monitors/:id/edit) a monitor. */
 export function MonitorFormPage() {
   const id = validId(useParams().id);
+  const [params] = useSearchParams();
+  const clone = validId(params.get("clone") ?? undefined);
   const u = useUptime();
-  const res = useApi<{ monitor: Monitor }>(id && u.api(`/monitors/${id}`));
-  if (id && !res.data)
+  const src = id ?? clone;
+  const res = useApi<{ monitor: Monitor }>(src && u.api(`/monitors/${src}`));
+  if (src && !res.data)
     return (
       <div className="flex flex-col gap-6">
-        <PageHeader icon={<Radio />} title="Edit monitor" />
+        <PageHeader icon={<Radio />} title={id ? "Edit monitor" : "Clone monitor"} />
         {res.error && <Alert tone="danger">{res.error.message}</Alert>}
       </div>
     );
-  return <MonitorForm key={id ?? "new"} monitor={res.data?.monitor ?? null} />;
+  return <MonitorForm key={src ?? "new"} monitor={id ? res.data!.monitor : null} cloneOf={clone ? res.data!.monitor : null} />;
 }
 
 type Header = { name: string; value: string; set?: boolean };
 const num = (s: string) => (s.trim() === "" ? 0 : Number(s));
+const str = (n: number | undefined) => (n ? String(n) : "");
+type Channel = { id: string; name: string; type: string };
 
-function MonitorForm({ monitor }: { monitor: Monitor | null }) {
+/** Which config fields a type shows (the rest are not sent). */
+export const fieldsFor = (t: MonitorType) => ({
+  url: t === "http" || t === "websocket",
+  http: t === "http",
+  hostPort: ["tcp", "tls", "grpc", "smtp"].includes(t),
+  host: ["tcp", "tls", "grpc", "smtp", "ping", "dns"].includes(t),
+  conn: ["postgres", "mysql", "redis"].includes(t),
+  certs: ["http", "websocket", "tls", "grpc", "smtp", "redis"].includes(t),
+  checks: t !== "heartbeat" && t !== "group",
+  headers: t === "http" || t === "websocket",
+  ipFamily: !["heartbeat", "group", "dns", "postgres", "mysql", "redis"].includes(t),
+});
+
+function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: Monitor | null }) {
   const u = useUptime();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const c = monitor?.config ?? {};
-  const [type, setType] = useState<MonitorType>(monitor?.type ?? (params.get("type") === "heartbeat" ? "heartbeat" : "http"));
-  const [project, setProject] = useState(u.project?.slug ?? "");
-  const [name, setName] = useState(monitor?.name ?? "");
-  const [interval, setIntervalS] = useState(String(monitor?.interval || (type === "heartbeat" ? 3600 : 60)));
-  const [timeout, setTimeoutS] = useState(String(monitor?.timeout ?? 10));
-  const [retries, setRetries] = useState(String(monitor?.retries ?? 0));
-  const [url, setUrl] = useState(c.url ?? "");
-  const [method, setMethod] = useState(c.method ?? "GET");
-  const [headers, setHeaders] = useState<Header[]>(monitor?.headers.map((h) => ({ name: h.name, value: "", set: true })) ?? []);
-  const [body, setBody] = useState(c.body ?? "");
-  const [codes, setCodes] = useState<string[]>(c.statusCodes ?? []);
-  const [keyword, setKeyword] = useState(c.keyword ?? "");
-  const [keywordAbsent, setKeywordAbsent] = useState(!!c.keywordAbsent);
-  const [jsonPath, setJsonPath] = useState(c.jsonPath ?? "");
-  const [jsonExpected, setJsonExpected] = useState(c.jsonExpected ?? "");
-  const [maxMs, setMaxMs] = useState(c.maxResponseMs ? String(c.maxResponseMs) : "");
-  const [follow, setFollow] = useState(monitor ? !!c.followRedirects : true);
-  const [host, setHost] = useState(c.host ?? "");
-  const [port, setPort] = useState(c.port ? String(c.port) : "");
-  const [recordType, setRecordType] = useState(c.recordType ?? "A");
-  const [expected, setExpected] = useState(c.expected ?? "");
-  const [warnDays, setWarnDays] = useState(String(c.warnDays ?? 14));
-  const [schedule, setSchedule] = useState(c.cron ? "cron" : "interval");
-  const [cron, setCron] = useState(c.cron ?? "");
-  const [timezone, setTimezone] = useState(c.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC");
-  const [grace, setGrace] = useState(String(c.graceSeconds ?? 300));
+  const base = monitor ?? cloneOf;
+  const initialType = (base?.type ?? (TYPES.includes(params.get("type") as MonitorType) ? params.get("type") : "http")) as MonitorType;
+  const [type, setType] = useState<MonitorType>(initialType);
+  const defaultProject = useDefaultProject("uptime.monitors.manage");
+  const [project, setProject] = useState(cloneOf?.project ?? defaultProject);
+  const [name, setName] = useState(cloneOf ? `${cloneOf.name} (copy)` : (monitor?.name ?? ""));
+  const [description, setDescription] = useState(base?.description ?? "");
+  const [parentId, setParentId] = useState(base?.parentId ?? "");
+  const [tags, setTags] = useState<string[]>(base?.tags.map((t) => t.name) ?? []);
+  const [interval, setIntervalS] = useState(String(base?.interval || (initialType === "heartbeat" ? 3600 : 60)));
+  const [timeout, setTimeoutS] = useState(String(base?.timeout ?? 10));
+  const [retries, setRetries] = useState(String(base?.retries ?? 0));
+  const [retryInterval, setRetryInterval] = useState(str(base?.retryInterval));
+  const [resendEvery, setResendEvery] = useState(str(base?.resendEvery));
+  const [upsideDown, setUpsideDown] = useState(!!base?.upsideDown);
+  const [notifyMode, setNotifyMode] = useState<Monitor["notifyMode"]>(base?.notifyMode ?? "default");
+  const [channelIds, setChannelIds] = useState<string[]>(base?.channelIds ?? []);
+  const [c, setCfg] = useState<MonitorConfig>(() => ({
+    method: "GET",
+    followRedirects: !base,
+    recordType: "A",
+    graceSeconds: 300,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
+    ...(base?.config ?? {}),
+  }));
+  const set = <K extends keyof MonitorConfig>(k: K, v: MonitorConfig[K]) => setCfg((x) => ({ ...x, [k]: v }));
+  const [headers, setHeaders] = useState<Header[]>(base?.headers.map((h) => ({ name: h.name, value: "", set: true })) ?? []);
+  const [schedule, setSchedule] = useState(base?.config.cron ? "cron" : "interval");
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [test, setTest] = useState<CheckResult | null>(null);
+  const monitors = useApi<{ monitors: Monitor[] }>(u.api("/monitors", { type: "group" }));
+  const knownTags = useApi<{ tags: Tag[] }>(u.api("/tags"));
+  const channels = useApi<{ channels: Channel[] }>(`${orgPath(u.org.slug)}/notify/channels`);
+  const fs = fieldsFor(type);
+  const secrets = base?.secrets ?? {};
 
-  const f = error instanceof ApiError ? error.fields : {};
+  const nameCheck = useBlurValidation(name, (v) => (v.trim() ? undefined : "is required"));
+  const urlCheck = useBlurValidation(c.url ?? "", (v) =>
+    !fs.url ? undefined : !v.trim() ? "is required" : type === "websocket" ? (/^wss?:\/\/./.test(v) ? undefined : "must start with ws:// or wss://") : /^https?:\/\/./.test(v) ? undefined : "must start with http:// or https://",
+  );
+  const hostCheck = useBlurValidation(c.host ?? "", (v) => (fs.host && !v.trim() ? "is required" : undefined));
+  const sf = error instanceof ApiError ? error.fields : {};
+  const f = (k: string, local?: string) => sf[k] ?? local;
   const general = error && (!(error instanceof ApiError) || Object.keys(error.fields).length === 0) ? error.message : null;
+  const groupProject = monitor?.project ?? project;
+  const groups = (monitors.data?.monitors ?? []).filter((m) => m.id !== monitor?.id && (!groupProject || m.project === groupProject));
+  const tagColor = (n: string) => knownTags.data?.tags.find((t) => t.name === n)?.color;
 
   const input = () => {
     const config: MonitorConfig = {};
-    if (type === "http")
-      Object.assign(config, {
-        url: url.trim(),
-        method,
-        headers: headers.filter((h) => h.name.trim()).map((h) => ({ name: h.name.trim(), value: h.value })),
-        body: method === "GET" || method === "HEAD" ? "" : body,
-        statusCodes: codes,
-        keyword,
-        keywordAbsent,
-        jsonPath,
-        jsonExpected,
-        maxResponseMs: num(maxMs),
-        followRedirects: follow,
-      });
-    if (type === "tcp" || type === "tls") Object.assign(config, { host: host.trim(), port: num(port), maxResponseMs: num(maxMs) });
-    if (type === "tls") config.warnDays = num(warnDays);
-    if (type === "dns") Object.assign(config, { host: host.trim(), recordType, expected });
-    if (type === "heartbeat") Object.assign(config, { graceSeconds: num(grace), ...(schedule === "cron" && { cron, timezone }) });
+    const pick = (...keys: (keyof MonitorConfig)[]) => keys.forEach((k) => c[k] !== undefined && Object.assign(config, { [k]: c[k] }));
+    if (fs.checks) pick("maxResponseMs");
+    if (fs.ipFamily) pick("ipFamily");
+    if (fs.certs) pick("warnDays", "ignoreTls");
+    if (fs.url) pick("url", "userAgent");
+    if (fs.headers) config.headers = headers.filter((h) => h.name.trim()).map((h) => ({ name: h.name.trim(), value: h.value }));
+    if (fs.http) {
+      pick("method", "statusCodes", "keyword", "keywordAbsent", "keywordIgnoreCase", "jsonPath", "jsonOp", "jsonExpected", "followRedirects", "maxRedirects", "authMethod", "clientCert", "clientKey");
+      config.body = c.method === "GET" || c.method === "HEAD" ? "" : c.body;
+      if (c.authMethod === "basic") pick("basicUser", "basicPass");
+      if (c.authMethod === "bearer") pick("bearerToken");
+    }
+    if (fs.host) pick("host");
+    if (fs.hostPort) pick("port");
+    if (type === "ping") pick("count");
+    if (type === "dns") pick("recordType", "expected", "resolver");
+    if (type === "grpc") pick("service", "tls");
+    if (type === "smtp") pick("security");
+    if (fs.conn) pick("connectionString");
+    if (type === "mysql") pick("allowInsecureAuth");
+    if (type === "heartbeat") Object.assign(config, { graceSeconds: c.graceSeconds ?? 0, ...(schedule === "cron" && { cron: c.cron, timezone: c.timezone }) });
     return {
-      ...(!monitor && { project }),
+      ...(!monitor && { project, ...(cloneOf && { cloneFrom: cloneOf.id }) }),
       name,
+      description,
       type,
       config,
+      parentId: parentId || null,
+      tags: tags.map((t) => ({ name: t, color: tagColor(t) ?? "" })),
       interval: type === "heartbeat" && schedule === "cron" ? 0 : num(interval),
       timeout: num(timeout),
       retries: num(retries),
+      retryInterval: num(retryInterval),
+      resendEvery: num(resendEvery),
+      upsideDown,
+      notifyMode,
+      channelIds: notifyMode === "add" || notifyMode === "only" ? channelIds : [],
     };
   };
 
@@ -120,10 +179,7 @@ function MonitorForm({ monitor }: { monitor: Monitor | null }) {
     setBusy("save");
     setError(null);
     try {
-      const r = await api<{ monitor: Monitor }>(monitor ? `${u.apiBase}/monitors/${monitor.id}` : `${u.apiBase}/monitors`, {
-        method: monitor ? "PUT" : "POST",
-        body: input(),
-      });
+      const r = await api<{ monitor: Monitor }>(monitor ? `${u.apiBase}/monitors/${monitor.id}` : `${u.apiBase}/monitors`, { method: monitor ? "PUT" : "POST", body: input() });
       navigate(u.href(`/monitors/${r.monitor.id}`));
     } catch (e) {
       setError(e as Error);
@@ -146,172 +202,351 @@ function MonitorForm({ monitor }: { monitor: Monitor | null }) {
     }
   };
 
-  const title = monitor ? `Edit ${monitor.name}` : type === "heartbeat" ? "New heartbeat" : "New monitor";
-  const back = monitor ? u.href(`/monitors/${monitor.id}`) : u.href(type === "heartbeat" ? "/heartbeats" : "");
+  const title = monitor ? `Edit ${monitor.name}` : cloneOf ? `Clone ${cloneOf.name}` : "New monitor";
+  const back = monitor ? u.href(`/monitors/${monitor.id}`) : u.href("");
+  const secretHint = (k: keyof Monitor["secrets"]) => (secrets[k] ? "Saved, leave empty to keep (only for the same destination)" : "");
 
   return (
-    <div className="flex max-w-3xl flex-col gap-6">
-      <PageHeader icon={<Radio />} title={title} />
+    <div className="flex max-w-3xl min-w-0 flex-col gap-6">
+      <PageHeader icon={<Radio />} title={title} breadcrumbs={[{ label: "Monitors", href: u.href("") }, { label: title }]} />
       <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
-        <Panel title="What to monitor">
+        <Panel title="General">
           <div className="flex flex-col gap-5">
-            {!monitor && <TileGroup label="Type" value={type} onValueChange={(v) => setType(v as MonitorType)} items={TYPE_ITEMS} columns={3} />}
-            {!monitor && !u.project && (
-              <Field label="Project" hint="Slug of the project the monitor belongs to." error={f.project}>
-                <Input value={project} onChange={(e) => setProject(e.target.value)} mono />
-              </Field>
+            {!monitor && !cloneOf && (
+              <TileGroup label="Type" value={type} onValueChange={(v) => setType(v as MonitorType)} items={TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t], description: TYPE_HELP[t] }))} columns={3} />
             )}
-            {!monitor && u.project && f.project && <Alert tone="danger">Project: {f.project}</Alert>}
-            <Field label="Name" error={f.name}>
-              <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder={type === "heartbeat" ? "Nightly backup" : "API health"} />
+            {!monitor && <ProjectField value={project} onChange={setProject} permission="uptime.monitors.manage" error={sf.project} />}
+            <Field label="Name" error={f("name", nameCheck.error)}>
+              <Input value={name} onChange={(e) => setName(e.target.value)} onBlur={nameCheck.onBlur} maxLength={100} placeholder={type === "heartbeat" ? "Nightly backup" : "API health"} />
             </Field>
-            {type === "http" && (
-              <>
-                <Field label="URL" hint="Private addresses need PULSEWARD_UPTIME_ALLOW_PRIVATE on this instance." error={f["config.url"]}>
-                  <Input type="url" mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/health" />
-                </Field>
-                <Field label="Method" error={f["config.method"]}>
-                  <Select value={method} onValueChange={(v) => setMethod(v ?? "GET")} items={METHODS} />
-                </Field>
-              </>
-            )}
-            {(type === "tcp" || type === "tls" || type === "dns") && (
-              <div className="grid gap-4 sm:grid-cols-[1fr_10rem]">
-                <Field label={type === "dns" ? "Domain" : "Host"} error={f["config.host"]}>
-                  <Input mono value={host} onChange={(e) => setHost(e.target.value)} placeholder="example.com" />
-                </Field>
-                {type === "dns" ? (
-                  <Field label="Record type" error={f["config.recordType"]}>
-                    <Select value={recordType} onValueChange={(v) => setRecordType(v ?? "A")} items={RECORDS} />
-                  </Field>
-                ) : (
-                  <Field label="Port" error={f["config.port"]}>
-                    <Input type="number" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} placeholder={type === "tls" ? "443" : "5432"} />
-                  </Field>
-                )}
-              </div>
-            )}
-            {type === "dns" && (
-              <Field label="Expected value" hint="A record must contain this text. Leave empty to accept any answer." error={f["config.expected"]}>
-                <Input mono value={expected} onChange={(e) => setExpected(e.target.value)} placeholder="93.184.215.14" />
+            <Field label="Description" hint="Optional; shown on the monitor's page." error={sf.description}>
+              <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} maxLength={2000} />
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Group" hint="The group shows the worst status of its monitors." error={sf.parentId}>
+                <Select value={parentId || "-"} onValueChange={(v) => setParentId(v === "-" ? "" : (v ?? ""))} items={[{ value: "-", label: "No group" }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} />
               </Field>
-            )}
-            {type === "tls" && (
-              <Field label="Warn before expiry" hint="days; fewer days left makes the monitor degraded" error={f["config.warnDays"]}>
-                <Input type="number" inputMode="numeric" value={warnDays} onChange={(e) => setWarnDays(e.target.value)} />
+              <Field label="Tags" hint="Enter or comma adds a tag, e.g. prod or team:api." error={sf.tags}>
+                <TagInput value={tags} onValueChange={setTags} max={20} suggestions={knownTags.data?.tags.map((t) => t.name)} placeholder="prod" />
               </Field>
-            )}
+            </div>
           </div>
         </Panel>
 
-        {type === "http" && (
-          <Panel title="Assertions" description="All must pass; a failing assertion counts as down, a slow response as degraded.">
+        {type !== "group" && (
+          <Panel title={`${TYPE_LABEL[type]} options`} description={TYPE_HELP[type]}>
             <div className="flex flex-col gap-5">
-              <Field label="Accepted status codes" hint="Codes or ranges such as 200-299 or 301. Empty accepts 200-299." error={f["config.statusCodes"]}>
-                <TagInput value={codes} onValueChange={setCodes} placeholder="200-299" mono max={10} />
-              </Field>
-              <Field label="Keyword" hint="Searched in the first 64 KiB of the body." error={f["config.keyword"]}>
-                <Input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="ok" />
-              </Field>
-              {keyword && <Checkbox label="The keyword must NOT appear" checked={keywordAbsent} onCheckedChange={(v) => setKeywordAbsent(v)} />}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="JSON path" hint="e.g. status or data.items[0].state" error={f["config.jsonPath"]}>
-                  <Input mono value={jsonPath} onChange={(e) => setJsonPath(e.target.value)} />
+              {fs.url && (
+                <Field label="URL" hint="Private addresses need PULSEWARD_UPTIME_ALLOW_PRIVATE on this instance." error={f("config.url", urlCheck.error)}>
+                  <Input type="url" mono value={c.url ?? ""} onChange={(e) => set("url", e.target.value)} onBlur={urlCheck.onBlur} placeholder={type === "websocket" ? "wss://example.com/socket" : "https://example.com/health"} />
                 </Field>
-                <Field label="Expected JSON value" hint="Empty: the path only has to exist." error={f["config.jsonExpected"]}>
-                  <Input mono value={jsonExpected} onChange={(e) => setJsonExpected(e.target.value)} />
-                </Field>
-              </div>
-              <Checkbox label="Follow redirects (up to 10, each hop through the same address checks)" checked={follow} onCheckedChange={(v) => setFollow(v)} />
-            </div>
-          </Panel>
-        )}
-
-        {type === "http" && (
-          <Panel title="Request" description="Header values are stored encrypted and never shown again.">
-            <div className="flex flex-col gap-4">
-              {headers.map((h, i) => (
-                <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                  <Field label={`Header ${i + 1} name`} error={f[`config.headers.${i}.name`]}>
-                    <Input mono value={h.name} onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="Authorization" />
+              )}
+              {fs.http && (
+                <>
+                  <Field label="Method" error={sf["config.method"]}>
+                    <Select value={c.method ?? "GET"} onValueChange={(v) => set("method", v ?? "GET")} items={METHODS} />
                   </Field>
-                  <Field label="Value" error={f[`config.headers.${i}.value`]}>
-                    <Input
-                      mono
-                      type="password"
-                      autoComplete="off"
-                      value={h.value}
-                      onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-                      placeholder={h.set ? "Saved, leave empty to keep" : ""}
-                    />
+                  {c.method !== "GET" && c.method !== "HEAD" && (
+                    <Field label="Body" hint="JSON bodies are sent as application/json." error={sf["config.body"]}>
+                      <Textarea value={c.body ?? ""} onChange={(e) => set("body", e.target.value)} rows={4} className="font-mono" />
+                    </Field>
+                  )}
+                  <Field label="Accepted status codes" hint="Codes or ranges such as 200-299 or 301. Empty accepts 200-299." error={sf["config.statusCodes"]}>
+                    <TagInput value={c.statusCodes ?? []} onValueChange={(v) => set("statusCodes", v)} placeholder="200-299" mono max={10} />
                   </Field>
-                  <IconButton label={`Remove header ${i + 1}`} icon={<Trash2 />} variant="ghost" onClick={() => setHeaders((hs) => hs.filter((_, j) => j !== i))} />
+                  <Field label="Keyword" hint="Searched in the first 64 KiB of the body." error={sf["config.keyword"]}>
+                    <Input value={c.keyword ?? ""} onChange={(e) => set("keyword", e.target.value)} placeholder="ok" />
+                  </Field>
+                  {c.keyword && (
+                    <div className="flex flex-wrap gap-x-6 gap-y-2">
+                      <Checkbox label="Must NOT appear (invert)" checked={!!c.keywordAbsent} onCheckedChange={(v) => set("keywordAbsent", v)} />
+                      <Checkbox label="Ignore case" checked={!!c.keywordIgnoreCase} onCheckedChange={(v) => set("keywordIgnoreCase", v)} />
+                    </div>
+                  )}
+                  <div className="grid gap-4 sm:grid-cols-[1fr_7rem_1fr]">
+                    <Field label="JSON path" hint="e.g. status or data.items[0].n" error={sf["config.jsonPath"]}>
+                      <Input mono value={c.jsonPath ?? ""} onChange={(e) => set("jsonPath", e.target.value)} />
+                    </Field>
+                    <Field label="Operator" error={sf["config.jsonOp"]}>
+                      <Select value={c.jsonOp || "=="} onValueChange={(v) => set("jsonOp", v ?? "==")} items={OPS} />
+                    </Field>
+                    <Field label="Expected value" hint="Empty: the path only has to exist." error={sf["config.jsonExpected"]}>
+                      <Input mono value={c.jsonExpected ?? ""} onChange={(e) => set("jsonExpected", e.target.value)} />
+                    </Field>
+                  </div>
+                </>
+              )}
+              {fs.host && (
+                <div className={`grid gap-4 ${fs.hostPort || type === "dns" ? "sm:grid-cols-[1fr_10rem]" : ""}`}>
+                  <Field label={type === "dns" ? "Domain" : "Host"} error={f("config.host", hostCheck.error)}>
+                    <Input mono value={c.host ?? ""} onChange={(e) => set("host", e.target.value)} onBlur={hostCheck.onBlur} placeholder="example.com" />
+                  </Field>
+                  {type === "dns" && (
+                    <Field label="Record type" error={sf["config.recordType"]}>
+                      <Select value={c.recordType ?? "A"} onValueChange={(v) => set("recordType", v ?? "A")} items={RECORDS} />
+                    </Field>
+                  )}
+                  {fs.hostPort && (
+                    <Field label="Port" error={sf["config.port"]}>
+                      <Input type="number" inputMode="numeric" value={str(c.port)} onChange={(e) => set("port", num(e.target.value))} placeholder={({ tls: "443", grpc: "50051", smtp: "587", tcp: "5432" } as Record<string, string>)[type] ?? ""} />
+                    </Field>
+                  )}
                 </div>
-              ))}
-              {f["config.headers"] && <Alert tone="danger">Headers: {f["config.headers"]}</Alert>}
-              <div>
-                <Button size="sm" onClick={() => setHeaders((hs) => [...hs, { name: "", value: "" }])} disabled={headers.length >= 20}>
-                  <Plus aria-hidden size={16} /> Add header
-                </Button>
-              </div>
-              {method !== "GET" && method !== "HEAD" && (
-                <Field label="Body" error={f["config.body"]}>
-                  <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={4} className="font-mono" />
+              )}
+              {type === "dns" && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Expected value" hint="A record must contain this text; empty accepts any answer." error={sf["config.expected"]}>
+                    <Input mono value={c.expected ?? ""} onChange={(e) => set("expected", e.target.value)} />
+                  </Field>
+                  <Field label="Resolver" hint="IP[:port] of a DNS server; empty = the system resolver." error={sf["config.resolver"]}>
+                    <Input mono value={c.resolver ?? ""} onChange={(e) => set("resolver", e.target.value)} placeholder="1.1.1.1" />
+                  </Field>
+                </div>
+              )}
+              {type === "ping" && (
+                <Field label="Packets per check" hint="1 to 10; some lost = degraded, all lost = down." error={sf["config.count"]}>
+                  <Input type="number" inputMode="numeric" value={str(c.count)} onChange={(e) => set("count", num(e.target.value))} placeholder="3" />
                 </Field>
+              )}
+              {type === "grpc" && (
+                <>
+                  <Field label="Service" hint="Empty checks the server as a whole." error={sf["config.service"]}>
+                    <Input mono value={c.service ?? ""} onChange={(e) => set("service", e.target.value)} placeholder="my.package.Service" />
+                  </Field>
+                  <Checkbox label="Use TLS" checked={!!c.tls} onCheckedChange={(v) => set("tls", v)} />
+                </>
+              )}
+              {type === "smtp" && (
+                <Field label="Security" error={sf["config.security"]}>
+                  <SegmentedControl
+                    label="Security"
+                    value={c.security ?? "starttls"}
+                    onValueChange={(v) => set("security", v as MonitorConfig["security"])}
+                    items={[
+                      { value: "starttls", label: "STARTTLS" },
+                      { value: "tls", label: "TLS (465)" },
+                      { value: "none", label: "None" },
+                    ]}
+                  />
+                </Field>
+              )}
+              {fs.conn && (
+                <Field label="Connection string" hint={`Stored encrypted, never shown again${secrets.connectionString ? "; leave empty to keep it" : ""}. e.g. ${CONN_EXAMPLE[type]}`} error={sf["config.connectionString"]}>
+                  <Input mono type="password" autoComplete="off" value={c.connectionString ?? ""} onChange={(e) => set("connectionString", e.target.value)} placeholder={secrets.connectionString ? "Saved" : CONN_EXAMPLE[type]} />
+                </Field>
+              )}
+              {type === "mysql" && (
+                <Checkbox
+                  label="Allow insecure authentication: send the password RSA-encrypted with a key the server sends over plaintext (an attacker on the path could read it). Prefer ?tls=true."
+                  checked={!!c.allowInsecureAuth}
+                  onCheckedChange={(v) => set("allowInsecureAuth", v)}
+                />
+              )}
+              {type === "heartbeat" && (
+                <>
+                  <SegmentedControl
+                    label="Expected"
+                    value={schedule}
+                    onValueChange={setSchedule}
+                    items={[
+                      { value: "interval", label: "Every interval" },
+                      { value: "cron", label: "Cron schedule" },
+                    ]}
+                  />
+                  {schedule === "interval" ? (
+                    <Field label="Expected every" hint="seconds (3600 = hourly)" error={sf.interval}>
+                      <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
+                    </Field>
+                  ) : (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Cron expression" hint="minute hour day month weekday, e.g. 0 3 * * *" error={sf["config.cron"]}>
+                        <Input mono value={c.cron ?? ""} onChange={(e) => set("cron", e.target.value)} placeholder="0 3 * * *" />
+                      </Field>
+                      <Field label="Time zone" hint="IANA name" error={sf["config.timezone"]}>
+                        <Input value={c.timezone ?? ""} onChange={(e) => set("timezone", e.target.value)} placeholder="Europe/Vienna" />
+                      </Field>
+                    </div>
+                  )}
+                  <Field label="Grace period" hint="seconds a push may be late before the monitor is down" error={sf["config.graceSeconds"]}>
+                    <Input type="number" inputMode="numeric" value={String(c.graceSeconds ?? 0)} onChange={(e) => set("graceSeconds", num(e.target.value))} />
+                  </Field>
+                  <p className="m-0 text-sm text-ink-2">The push URL (Uptime Kuma and Healthchecks.io style) appears on the monitor's page after saving.</p>
+                </>
               )}
             </div>
           </Panel>
         )}
 
-        <Panel title="Schedule">
-          <div className="flex flex-col gap-5">
-            {type === "heartbeat" ? (
-              <>
-                <SegmentedControl
-                  label="Expected"
-                  value={schedule}
-                  onValueChange={setSchedule}
-                  items={[
-                    { value: "interval", label: "Every interval" },
-                    { value: "cron", label: "Cron schedule" },
-                  ]}
-                />
-                {schedule === "interval" ? (
-                  <Field label="Expected every" hint="seconds (3600 = hourly)" error={f.interval}>
+        {type !== "group" && (
+          <Panel title="Advanced" description="Schedule, retries and the finer points of the check.">
+            <div className="flex flex-col gap-5">
+              {fs.checks && (
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <Field label="Interval" hint="seconds (20 to 86400)" error={sf.interval}>
                     <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
                   </Field>
-                ) : (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Cron expression" hint="minute hour day month weekday, e.g. 0 3 * * *" error={f["config.cron"]}>
-                      <Input mono value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 3 * * *" />
-                    </Field>
-                    <Field label="Time zone" hint="IANA name" error={f["config.timezone"]}>
-                      <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Europe/Vienna" />
-                    </Field>
-                  </div>
-                )}
-                <Field label="Grace period" hint="seconds a ping may be late before the heartbeat is down" error={f["config.graceSeconds"]}>
-                  <Input type="number" inputMode="numeric" value={grace} onChange={(e) => setGrace(e.target.value)} />
-                </Field>
-              </>
-            ) : (
+                  <Field label="Timeout" hint="seconds (1 to 30)" error={sf.timeout}>
+                    <Input type="number" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />
+                  </Field>
+                  <Field label="Degraded above" hint="ms; empty = off" error={sf["config.maxResponseMs"]}>
+                    <Input type="number" inputMode="numeric" value={str(c.maxResponseMs)} onChange={(e) => set("maxResponseMs", num(e.target.value))} />
+                  </Field>
+                </div>
+              )}
               <div className="grid gap-4 sm:grid-cols-3">
-                <Field label="Interval" hint="seconds (20 to 86400)" error={f.interval}>
-                  <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
+                <Field label="Retries before down" hint="failures in a row tolerated" error={sf.retries}>
+                  <Input type="number" inputMode="numeric" value={retries} onChange={(e) => setRetries(e.target.value)} />
                 </Field>
-                <Field label="Timeout" hint="seconds (1 to 30)" error={f.timeout}>
-                  <Input type="number" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />
-                </Field>
-                {type !== "dns" && (
-                  <Field label="Degraded above" hint="ms; empty = off" error={f["config.maxResponseMs"]}>
-                    <Input type="number" inputMode="numeric" value={maxMs} onChange={(e) => setMaxMs(e.target.value)} />
+                {fs.checks && (
+                  <Field label="Retry interval" hint="seconds; empty = min(interval, 20)" error={sf.retryInterval}>
+                    <Input type="number" inputMode="numeric" value={retryInterval} onChange={(e) => setRetryInterval(e.target.value)} />
                   </Field>
                 )}
+                <Field label="Resend alert every" hint="down checks; empty = once" error={sf.resendEvery}>
+                  <Input type="number" inputMode="numeric" value={resendEvery} onChange={(e) => setResendEvery(e.target.value)} />
+                </Field>
               </div>
-            )}
-            <Field label="Retries before down" hint="Failed checks in a row that are tolerated before an incident opens (retried after 20 s)." error={f.retries}>
-              <Input type="number" inputMode="numeric" value={retries} onChange={(e) => setRetries(e.target.value)} />
+              {fs.certs && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Certificate expiry warning" hint="days left that make it degraded; empty = off" error={sf["config.warnDays"]}>
+                    <Input type="number" inputMode="numeric" value={str(c.warnDays)} onChange={(e) => set("warnDays", num(e.target.value))} placeholder={type === "tls" ? "14" : ""} />
+                  </Field>
+                  <div className="flex items-end pb-2">
+                    <Checkbox label="Ignore TLS errors (still reported)" checked={!!c.ignoreTls} onCheckedChange={(v) => set("ignoreTls", v)} />
+                  </div>
+                </div>
+              )}
+              {fs.ipFamily && (
+                <Field label="IP version" error={sf["config.ipFamily"]}>
+                  <SegmentedControl
+                    label="IP version"
+                    value={c.ipFamily || "any"}
+                    onValueChange={(v) => set("ipFamily", (v === "any" ? "" : v) as MonitorConfig["ipFamily"])}
+                    items={[
+                      { value: "any", label: "Any" },
+                      { value: "4", label: "IPv4" },
+                      { value: "6", label: "IPv6" },
+                    ]}
+                  />
+                </Field>
+              )}
+              {fs.url && (
+                <Field label="User agent" hint="Empty: Pulseward-Uptime/1" error={sf["config.userAgent"]}>
+                  <Input value={c.userAgent ?? ""} onChange={(e) => set("userAgent", e.target.value)} />
+                </Field>
+              )}
+              {fs.http && (
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="flex items-end pb-2">
+                      <Checkbox label="Follow redirects" checked={!!c.followRedirects} onCheckedChange={(v) => set("followRedirects", v)} />
+                    </div>
+                    {c.followRedirects && (
+                      <Field label="Max redirects" hint="each hop passes the same address checks" error={sf["config.maxRedirects"]}>
+                        <Input type="number" inputMode="numeric" value={str(c.maxRedirects)} onChange={(e) => set("maxRedirects", num(e.target.value))} placeholder="10" />
+                      </Field>
+                    )}
+                  </div>
+                  <Field label="Authentication" error={sf["config.authMethod"]}>
+                    <SegmentedControl
+                      label="Authentication"
+                      value={c.authMethod || "none"}
+                      onValueChange={(v) => set("authMethod", (v === "none" ? "" : v) as MonitorConfig["authMethod"])}
+                      items={[
+                        { value: "none", label: "None" },
+                        { value: "basic", label: "Basic" },
+                        { value: "bearer", label: "Bearer" },
+                      ]}
+                    />
+                  </Field>
+                  {c.authMethod === "basic" && (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="User" error={sf["config.basicUser"]}>
+                        <Input value={c.basicUser ?? ""} onChange={(e) => set("basicUser", e.target.value)} autoComplete="off" />
+                      </Field>
+                      <Field label="Password" hint={secretHint("basicPass")} error={sf["config.basicPass"]}>
+                        <Input type="password" autoComplete="off" value={c.basicPass ?? ""} onChange={(e) => set("basicPass", e.target.value)} />
+                      </Field>
+                    </div>
+                  )}
+                  {c.authMethod === "bearer" && (
+                    <Field label="Bearer token" hint={secretHint("bearerToken")} error={sf["config.bearerToken"]}>
+                      <Input type="password" mono autoComplete="off" value={c.bearerToken ?? ""} onChange={(e) => set("bearerToken", e.target.value)} />
+                    </Field>
+                  )}
+                  <Section title="Client certificate (mTLS)">
+                    <Field label="Certificate (PEM)" error={sf["config.clientCert"]}>
+                      <Textarea rows={3} className="font-mono" value={c.clientCert ?? ""} onChange={(e) => set("clientCert", e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />
+                    </Field>
+                    {c.clientCert && (
+                      <Field label="Private key (PEM)" hint={secretHint("clientKey") || "Stored encrypted, never shown again."} error={sf["config.clientKey"]}>
+                        <Textarea rows={3} className="font-mono" value={c.clientKey ?? ""} onChange={(e) => set("clientKey", e.target.value)} placeholder={secrets.clientKey ? "Saved" : "-----BEGIN PRIVATE KEY-----"} />
+                      </Field>
+                    )}
+                  </Section>
+                </>
+              )}
+              {fs.headers && (
+                <Section title="Request headers" hint="Values are stored encrypted and never shown again.">
+                  {headers.map((h, i) => (
+                    <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                      <Field label={`Header ${i + 1} name`} error={sf[`config.headers.${i}.name`]}>
+                        <Input mono value={h.name} onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="X-Api-Key" />
+                      </Field>
+                      <Field label="Value" error={sf[`config.headers.${i}.value`]}>
+                        <Input mono type="password" autoComplete="off" value={h.value} onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} placeholder={h.set ? "Saved, leave empty to keep" : ""} />
+                      </Field>
+                      <IconButton label={`Remove header ${i + 1}`} icon={<Trash2 />} variant="ghost" onClick={() => setHeaders((hs) => hs.filter((_, j) => j !== i))} />
+                    </div>
+                  ))}
+                  {sf["config.headers"] && <Alert tone="danger">Headers: {sf["config.headers"]}</Alert>}
+                  <div>
+                    <Button size="sm" onClick={() => setHeaders((hs) => [...hs, { name: "", value: "" }])} disabled={headers.length >= 20}>
+                      <Plus aria-hidden size={16} /> Add header
+                    </Button>
+                  </div>
+                </Section>
+              )}
+              {fs.checks && <Checkbox label="Upside down: the monitor is up when the check fails (e.g. a port that must stay closed)" checked={upsideDown} onCheckedChange={(v) => setUpsideDown(v)} />}
+            </div>
+          </Panel>
+        )}
+
+        <Panel title="Notifications" description="Who gets this monitor's alerts. Default channels are set for the organization or per project on the Alerts page.">
+          <div className="flex flex-col gap-4">
+            <Field label="Channels" error={sf.notifyMode}>
+              <Select
+                value={notifyMode}
+                onValueChange={(v) => setNotifyMode((v ?? "default") as Monitor["notifyMode"])}
+                items={[
+                  { value: "default", label: "Use the default channels" },
+                  { value: "add", label: "Default channels plus these" },
+                  { value: "only", label: "Only these channels" },
+                  { value: "none", label: "None (muted)" },
+                ]}
+              />
             </Field>
+            {(notifyMode === "add" || notifyMode === "only") && (
+              <Field label="Notification channels" error={sf.channelIds}>
+                <Combobox
+                  multiple
+                  value={channelIds}
+                  onValueChange={(v) => setChannelIds(v as string[])}
+                  items={(channels.data?.channels ?? []).map((ch) => ({ value: ch.id, label: `${ch.name} (${ch.type})` }))}
+                  placeholder="Choose channels"
+                  emptyText="No channels yet"
+                />
+              </Field>
+            )}
+            <p className="m-0 text-sm text-ink-2">
+              <Link to={u.href("/alerts")} className={textLink}>
+                Default channels
+              </Link>{" "}
+              ·{" "}
+              <Link to={`/${u.org.slug}/settings/notifications`} className={textLink}>
+                Organization settings &gt; Notifications
+              </Link>
+            </p>
           </div>
         </Panel>
 
@@ -319,15 +554,17 @@ function MonitorForm({ monitor }: { monitor: Monitor | null }) {
           <Alert tone={test.status === "up" ? "ok" : test.status === "degraded" ? "warn" : "danger"} title="Test result" aria-live="polite">
             <span className="inline-flex flex-wrap items-center gap-2">
               <StatusBadge status={test.status} /> {fmtMs(test.responseMs)} {test.message && `· ${test.message}`}
+              {test.tlsInfo && ` · certificate ${test.tlsInfo.valid ? "valid" : "invalid"} until ${new Date(test.tlsInfo.notAfter).toLocaleDateString()}`}
             </span>
           </Alert>
         )}
         {general && <Alert tone="danger">{general}</Alert>}
+        {Object.keys(sf).length > 0 && <Alert tone="danger">Some fields need attention; see the messages next to them.</Alert>}
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" type="submit" loading={busy === "save"} disabled={busy === "test"}>
             {monitor ? "Save monitor" : "Create monitor"}
           </Button>
-          {type !== "heartbeat" && (
+          {fs.checks && (
             <Button onClick={() => void runTest()} loading={busy === "test"} disabled={busy === "save"}>
               <Send aria-hidden size={16} /> Test now
             </Button>
@@ -338,5 +575,15 @@ function MonitorForm({ monitor }: { monitor: Monitor | null }) {
         </div>
       </form>
     </div>
+  );
+}
+
+function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <fieldset className="m-0 flex min-w-0 flex-col gap-4 border-0 border-t border-line p-0 pt-4">
+      <legend className="pb-1 font-semibold">{title}</legend>
+      {hint && <p className="m-0 -mt-2 text-sm text-ink-2">{hint}</p>}
+      {children}
+    </fieldset>
   );
 }

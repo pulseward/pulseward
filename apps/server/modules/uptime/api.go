@@ -133,7 +133,9 @@ type monitorJSON struct {
 	RetryInterval  int             `json:"retryInterval"`
 	ResendEvery    int             `json:"resendEvery"`
 	UpsideDown     bool            `json:"upsideDown"`
-	ChannelIDs     []string        `json:"channelIds"` // null = the project's alert rule
+	NotifyMode     string          `json:"notifyMode"`                  // default | add | only | none
+	ChannelIDs     []string        `json:"channelIds"`                  // the monitor's own channels (add, only)
+	Effective      *effectiveJSON  `json:"effectiveChannels,omitempty"` // detail: who gets the alerts
 	Paused         bool            `json:"paused"`
 	Status         string          `json:"status"` // pending | up | down | degraded
 	StatusSince    time.Time       `json:"statusSince"`
@@ -168,7 +170,7 @@ func scanMonitor(row pgx.CollectableRow) (monitorJSON, error) {
 	err := row.Scan(append(monitorPtrs(&mon), &j.Paused, &j.Status, &j.StatusSince, &j.LastCheckAt, &j.LastResponseMs, &j.LastMessage,
 		&j.TLSExpiresAt, &token, &j.LastPingAt, &j.NextCheckAt, &j.CreatedAt, &j.UpdatedAt, &j.Description, &tags, &j.BadgeToken, &j.TLS, &j.InMaintenance)...)
 	j.ID, j.Project, j.Name, j.Type, j.Interval, j.Timeout, j.Retries = mon.ID, mon.ProjectID, mon.Name, mon.Type, mon.Interval, mon.Timeout, mon.Retries
-	j.RetryInterval, j.ResendEvery, j.UpsideDown, j.ParentID, j.ChannelIDs = mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ParentID, mon.ChannelIDs
+	j.RetryInterval, j.ResendEvery, j.UpsideDown, j.ParentID, j.ChannelIDs, j.NotifyMode = mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ParentID, nonNil(mon.ChannelIDs), mon.NotifyMode
 	j.Target = target(mon)
 	j.Headers = []headerJSON{}
 	for _, h := range mon.Config.Headers {
@@ -417,6 +419,13 @@ func (m *Module) getMonitor(w http.ResponseWriter, r *http.Request) error {
 	st.Checks = total
 	st.Uptime["24h"] = pct(ok, total)
 	mo.Uptime24h = st.Uptime["24h"]
+	var mon monitor
+	mon.ChannelIDs, mon.NotifyMode = mo.ChannelIDs, mo.NotifyMode
+	rule, source, err := m.defaultRule(ctx, kernel.OrgFrom(ctx).ID, projectIDOf(ctx, mo.Project))
+	if err != nil {
+		return err
+	}
+	mo.Effective = &effectiveJSON{Source: source, Defaults: rule.ChannelIDs, Channels: effectiveChannels(rule.ChannelIDs, mon)}
 	for key, n := range map[string]int{"7d": 7, "30d": 30, "90d": 90, "1y": 365} {
 		var good, all int
 		for _, d := range year[365-n:] {
@@ -445,7 +454,8 @@ type monitorInput struct {
 	RetryInterval int       `json:"retryInterval"`
 	ResendEvery   int       `json:"resendEvery"`
 	UpsideDown    bool      `json:"upsideDown"`
-	ChannelIDs    []string  `json:"channelIds"` // null = the project's alert rule
+	NotifyMode    string    `json:"notifyMode"` // "" = default
+	ChannelIDs    []string  `json:"channelIds"` // the monitor's own channels (add, only)
 }
 
 var (
@@ -500,7 +510,7 @@ func oneLine(bad map[string]string, field, v string, n int) {
 func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (monitor, map[string]string, error) {
 	bad := map[string]string{}
 	out := monitor{Name: strings.TrimSpace(in.Name), Type: in.Type, Interval: in.Interval, Timeout: in.Timeout, Retries: in.Retries,
-		RetryInterval: in.RetryInterval, ResendEvery: in.ResendEvery, UpsideDown: in.UpsideDown, ParentID: in.ParentID, ChannelIDs: in.ChannelIDs}
+		RetryInterval: in.RetryInterval, ResendEvery: in.ResendEvery, UpsideDown: in.UpsideDown, ParentID: in.ParentID, NotifyMode: cmp(in.NotifyMode, "default")}
 	checkName(bad, "name", out.Name, 100)
 	if cur != nil && in.Type != cur.Type {
 		bad["type"] = "cannot change; create a new monitor"
@@ -515,16 +525,25 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 	if len(in.Description) > 2000 {
 		bad["description"] = "must be at most 2000 characters"
 	}
-	if in.ChannelIDs != nil {
-		out.ChannelIDs = slices.Compact(slices.Sorted(slices.Values(in.ChannelIDs)))
+	if !slices.Contains([]string{"default", "add", "only", "none"}, out.NotifyMode) {
+		bad["notifyMode"] = "must be default, add, only or none"
+	}
+	if out.NotifyMode == "add" || out.NotifyMode == "only" {
+		out.ChannelIDs = slices.Compact(slices.Sorted(slices.Values(nonNil(in.ChannelIDs))))
+		if len(out.ChannelIDs) == 0 {
+			bad["channelIds"] = "choose at least one channel"
+		}
 		if err := m.checkChannels(ctx, out.ChannelIDs, bad); err != nil {
 			return out, bad, err
 		}
 	}
 	c, cfg := in.Config, config{}
+	// Stored secrets and header values are only reused for the same destination: pointing a monitor
+	// (or a copy or a test run) elsewhere must not send them to a new server.
+	reuse := cur != nil && (originOf(cur.Type, cur.Config) == originOf(in.Type, c) || slices.Contains([]string{"postgres", "mysql", "redis"}, in.Type) && c.ConnectionString == "")
 	// keep returns the stored sealed value of a secret field (update, clone, test) or "".
 	keep := func(name string) string {
-		if cur == nil {
+		if !reuse {
 			return ""
 		}
 		cc := cur.Config
@@ -533,6 +552,12 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 	// secret seals a new value or keeps the stored one; required fails when neither exists.
 	secret := func(name, v string, required bool) (string, error) {
 		if v == "" {
+			if cur != nil && !reuse {
+				if cc := cur.Config; *secretFields(&cc)[name] != "" {
+					bad["config."+name] = "enter it again: the destination changed"
+					return "", nil
+				}
+			}
 			if k := keep(name); k != "" || !required {
 				return k, nil
 			}
@@ -609,7 +634,7 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 		}
 		oneLine(bad, "config.userAgent", c.UserAgent, 200)
 		cfg.UserAgent = strings.TrimSpace(c.UserAgent)
-		if cfg.Headers, err = m.validHeaders(c.Headers, cur, bad); err != nil {
+		if cfg.Headers, err = m.validHeaders(c.Headers, map[bool]*monitor{true: cur}[reuse], bad); err != nil {
 			return out, bad, err
 		}
 		if in.Type == "websocket" {
@@ -756,6 +781,7 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 		} else if cur != nil {
 			cfg.Host, cfg.Port = cur.Config.Host, cur.Config.Port
 		}
+		cfg.AllowInsecureAuth = in.Type == "mysql" && c.AllowInsecureAuth
 		if bad["config.connectionString"] == "" {
 			if cfg.ConnectionString, err = secret("connectionString", c.ConnectionString, true); err != nil {
 				return out, bad, errNoKey
@@ -790,7 +816,7 @@ func (m *Module) validHeaders(in []header, cur *monitor, bad map[string]string) 
 				}
 			}
 			if keep == nil {
-				bad[f+"value"] = "is required"
+				bad[f+"value"] = "is required (stored values are only kept for the same destination)"
 			} else {
 				out = append(out, header{Name: h.Name, Value: keep.Value})
 			}
@@ -953,11 +979,11 @@ func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, push
 	}
 	var id string
 	if err := m.deps.Pool.QueryRow(ctx, `INSERT INTO uptime.monitors (project_id, org_slug, project_slug, name, type, config, interval_s, timeout_s,
-			retries, heartbeat_token, next_check_at, org_id, description, parent_id, tags, retry_interval_s, resend_every, upside_down, channel_ids)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $5 = 'group' THEN '9999-12-31' ELSE $11::timestamptz END, $12, $13, $14, $15, $16, $17, $18, $19)
+			retries, heartbeat_token, next_check_at, org_id, description, parent_id, tags, retry_interval_s, resend_every, upside_down, channel_ids, notify_mode)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $5 = 'group' THEN '9999-12-31' ELSE $11::timestamptz END, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		RETURNING id::text`,
 		p.ID, kernel.OrgFrom(ctx).Slug, p.Slug, mon.Name, mon.Type, mon.Config, mon.Interval, mon.Timeout, mon.Retries, token, next, kernel.OrgFrom(ctx).ID,
-		strings.TrimSpace(in.Description), mon.ParentID, tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs).Scan(&id); err != nil {
+		strings.TrimSpace(in.Description), mon.ParentID, tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode).Scan(&id); err != nil {
 		return monitorJSON{}, 0, fmt.Errorf("insert monitor: %w", err)
 	}
 	if mon.ParentID != nil {
@@ -1012,11 +1038,11 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET name = $3, config = $4, interval_s = $5, timeout_s = $6, retries = $7,
 				org_slug = $8, project_slug = $9, updated_at = now(), description = $11, parent_id = $12, tags = $13, retry_interval_s = $14,
-				resend_every = $15, upside_down = $16, channel_ids = $17,
+				resend_every = $15, upside_down = $16, channel_ids = $17, notify_mode = $18,
 				next_check_at = CASE WHEN type = 'heartbeat' THEN $10 WHEN type = 'group' THEN '9999-12-31' ELSE now() END
 			WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
 			kernel.OrgFrom(ctx).Slug, projectSlugs(ctx)[cur.ProjectID], m.heartbeatDue(ctx, mon), strings.TrimSpace(in.Description), mon.ParentID,
-			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs); err != nil {
+			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
 		}
 		for _, g := range []*string{cur.ParentID, mon.ParentID} {
@@ -1191,6 +1217,10 @@ func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
 	case "group":
 		return kernel.Errorf(http.StatusConflict, "group", "Groups run no checks.")
 	}
+	if cur != nil { // the run may use the monitor's stored secrets
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.monitor.tested", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: cur.ProjectID,
+			TargetType: "uptime_monitor", TargetID: cur.ID, Meta: map[string]any{"name": mon.Name, "target": target(mon)}})
+	}
 	res := m.checks.run(ctx, mon)
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"result": resultJSON{CheckedAt: time.Now(), Status: statusCode[res.Status], ResponseMs: res.Ms, Message: res.Msg, TLS: res.TLS}})
 	return nil
@@ -1352,4 +1382,27 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "bucketSeconds": int(bucket.Seconds()), "points": nonNil(points)})
 	return nil
+}
+
+// originOf is where a monitor's secrets go: scheme, host and port of a URL, or host and port.
+func originOf(typ string, c config) string {
+	switch typ {
+	case "http", "websocket":
+		u, err := url.Parse(strings.TrimSpace(c.URL))
+		if err != nil {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "ws": "80", "https": "443", "wss": "443"}[u.Scheme]
+		}
+		return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+	case "postgres", "mysql", "redis":
+		if c.ConnectionString != "" {
+			if _, host, port, err := parseConn(typ, c.ConnectionString); err == nil {
+				return fmt.Sprintf("%s:%d", strings.ToLower(host), port)
+			}
+		}
+	}
+	return fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(c.Host)), c.Port)
 }

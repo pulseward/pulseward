@@ -45,6 +45,11 @@ export type TenantContext = {
    * UI: the server checks every request anyway.
    */
   can: (permission: string) => boolean;
+  /**
+   * The org's projects in which `permission` is held (e.g. where the user may create monitors), for
+   * project pickers on org-wide pages. Optional so test fixtures may omit it; the shell provides it.
+   */
+  projectsWith?: (permission: string) => Tenant[];
   /** Reloads org, projects, environments and permissions, e.g. after a rename or a grant change. */
   refresh: () => void;
 };

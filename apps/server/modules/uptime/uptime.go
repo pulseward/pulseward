@@ -73,6 +73,7 @@ func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "uptime.overview.view", Label: "View Uptime", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
 		{Key: "uptime.settings.manage", Label: "Manage Uptime alert channels", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: view},
+		{Key: "uptime.defaults.manage", Label: "Manage the organization's default Uptime alert channels", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin},
 		{Key: "uptime.monitors.view", Label: "View monitors, incidents and status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer, Requires: []string{"uptime.overview.view"}},
 		{Key: "uptime.monitors.manage", Label: "Create, edit, pause and delete monitors", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view,
 			Sensitive: "Monitors send requests from this server to the addresses they name."},

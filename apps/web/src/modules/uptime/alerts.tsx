@@ -5,6 +5,7 @@ import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { Combobox } from "@a31labs/rax/combobox";
+import { CopyField } from "@a31labs/rax/copy-field";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
@@ -20,30 +21,104 @@ type NotifyChannel = { id: string; name: string; type: string };
 
 export const MANAGE_ALERTS = "uptime.settings.manage";
 
-/** The project's alert rule (nav `project`: the shell asks for a project first). */
+/**
+ * Default alert channels: the organization's defaults and, with a project selected, the project's
+ * own rule (which replaces the defaults for that project), plus the project's metrics token.
+ */
 export function AlertsPage() {
   const u = useUptime();
-  const can = u.can(MANAGE_ALERTS);
-  const rule = useApi<{ rule: AlertRule }>(can && u.projectApi ? `${u.projectApi}/alerts` : null);
-  if (!can)
+  const canOrg = u.can("uptime.defaults.manage");
+  const canProject = u.can(MANAGE_ALERTS) && !!u.projectApi;
+  const orgRule = useApi<{ rule: AlertRule }>(canOrg ? `${orgPath(u.org.slug)}/uptime/alerts/default` : null);
+  const rule = useApi<{ rule: AlertRule }>(canProject ? `${u.projectApi}/alerts` : null);
+  if (!canOrg && !u.can(MANAGE_ALERTS))
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<BellRing />} title="Alerts" />
         <Panel>
-          <EmptyState title="No access to alerts" description="Ask an admin of this project to set up alerts or to grant you access." />
+          <EmptyState title="No access to alerts" description="Ask an admin to set up alerts or to grant you access." />
         </Panel>
       </div>
     );
   return (
     <div className="flex max-w-3xl flex-col gap-6">
       <PageHeader icon={<BellRing />} title="Alerts" />
-      {rule.error && <Alert tone="danger">{rule.error.message}</Alert>}
-      {rule.data && <RuleForm key={rule.data.rule.updatedAt ?? "new"} rule={rule.data.rule} onSaved={rule.reload} />}
+      <p className="m-0 text-ink-2">
+        Default channels get the alerts of every monitor set to "use the default channels" (a monitor can add channels, use only its own, or be muted in its
+        settings). A project's own rule replaces the organization defaults for its monitors.
+      </p>
+      {canOrg && (
+        <section className="flex flex-col gap-3" aria-label="Organization defaults">
+          {orgRule.error && <Alert tone="danger">{orgRule.error.message}</Alert>}
+          {orgRule.data && (
+            <RuleForm
+              key={orgRule.data.rule.updatedAt ?? "new"}
+              title="Organization defaults"
+              description="For every project without its own rule."
+              rule={orgRule.data.rule}
+              path={`${orgPath(u.org.slug)}/uptime/alerts/default`}
+              onSaved={orgRule.reload}
+            />
+          )}
+        </section>
+      )}
+      {u.can(MANAGE_ALERTS) && !u.project && <Alert tone="info">Select a project in the top bar to give it its own rule or a metrics token.</Alert>}
+      {canProject && rule.data && (
+        <RuleForm
+          key={`p-${rule.data.rule.updatedAt ?? "new"}`}
+          title={`Project ${u.project!.name}`}
+          description={rule.data.rule.updatedAt ? "This project's own rule (replaces the organization defaults)." : "Not set: the organization defaults apply. Saving creates the project's own rule."}
+          rule={rule.data.rule}
+          path={`${u.projectApi}/alerts`}
+          onSaved={rule.reload}
+          canReset={!!rule.data.rule.updatedAt}
+        />
+      )}
+      {canProject && <MetricsToken />}
     </div>
   );
 }
 
-function RuleForm({ rule, onSaved }: { rule: AlertRule; onSaved: () => void }) {
+function MetricsToken() {
+  const u = useUptime();
+  const tok = useApi<{ token: { prefix: string; createdAt: string } | null }>(`${u.projectApi}/metrics-token`);
+  const [secret, setSecret] = useState<string | null>(null);
+  const create = async () => {
+    const r = await api<{ secret: string }>(`${u.projectApi}/metrics-token`, { method: "POST" });
+    setSecret(r.secret);
+    tok.reload();
+  };
+  const url = `${window.location.origin}/api/v1/uptime/metrics`;
+  return (
+    <Panel title="Prometheus metrics" description="A read-only token for this project's monitor metrics (Uptime Kuma metric names). Push and ingest keys cannot read metrics.">
+      <div className="flex flex-col gap-4">
+        <CopyField label="Scrape URL" value={url} />
+        {secret && <CopyField label="Token (shown once)" value={secret} />}
+        <p className="m-0 text-sm text-ink-2">
+          {tok.data?.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
+          <span className="font-mono">authorization: credentials</span> (Bearer) in the scrape config.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => void create()}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>
+          {tok.data?.token && (
+            <Button
+              variant="danger"
+              onClick={async () => {
+                await api(`${u.projectApi}/metrics-token`, { method: "DELETE" });
+                setSecret(null);
+                tok.reload();
+              }}
+            >
+              Revoke
+            </Button>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function RuleForm({ title, description, rule, path, onSaved, canReset }: { title: string; description: string; rule: AlertRule; path: string; onSaved: () => void; canReset?: boolean }) {
   const u = useUptime();
   // core/notify may not exist yet: without the channel list, IDs are typed in.
   const channels = useApi<{ channels: NotifyChannel[] }>(`${orgPath(u.org.slug)}/notify/channels`);
@@ -62,7 +137,7 @@ function RuleForm({ rule, onSaved }: { rule: AlertRule; onSaved: () => void }) {
     setError(null);
     setNotice(null);
     try {
-      await api(`${u.projectApi}/alerts`, { method: "PUT", body: { channelIds: ids, onDegraded, onRecovery, remindMinutes: Number(remind || 0) } });
+      await api(path, { method: "PUT", body: { channelIds: ids, onDegraded, onRecovery, remindMinutes: Number(remind || 0) } });
       setNotice("Saved.");
       onSaved();
     } catch (e) {
@@ -76,7 +151,7 @@ function RuleForm({ rule, onSaved }: { rule: AlertRule; onSaved: () => void }) {
     setError(null);
     setNotice(null);
     try {
-      await api(`${u.projectApi}/alerts/test`, { method: "POST", body: { channelIds: ids } });
+      await api(`${orgPath(u.org.slug)}/projects/${u.project?.slug ?? ""}/uptime/alerts/test`, { method: "POST", body: { channelIds: ids } });
       setNotice("Test alert queued. It arrives in the chosen channels within a few seconds.");
     } catch (e) {
       setError(e as Error);
@@ -87,10 +162,7 @@ function RuleForm({ rule, onSaved }: { rule: AlertRule; onSaved: () => void }) {
 
   return (
     <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
-      <Panel
-        title="Notify"
-        description="Every monitor and heartbeat of this project alerts these channels when it goes down, and again when it recovers."
-      >
+      <Panel title={title} description={description}>
         <div className="flex flex-col gap-5">
           <Field
             label="Notification channels"
@@ -131,9 +203,21 @@ function RuleForm({ rule, onSaved }: { rule: AlertRule; onSaved: () => void }) {
         <Button variant="primary" type="submit" loading={busy === "save"} disabled={busy === "test"}>
           Save alerts
         </Button>
-        <Button onClick={() => void test()} loading={busy === "test"} disabled={busy === "save" || ids.length === 0}>
-          <Send aria-hidden size={16} /> Send test
-        </Button>
+        {u.project && (
+          <Button onClick={() => void test()} loading={busy === "test"} disabled={busy === "save" || ids.length === 0}>
+            <Send aria-hidden size={16} /> Send test
+          </Button>
+        )}
+        {canReset && (
+          <Button
+            onClick={async () => {
+              await api(path, { method: "DELETE" });
+              onSaved();
+            }}
+          >
+            Use organization defaults
+          </Button>
+        )}
       </div>
     </form>
   );
