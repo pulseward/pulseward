@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { RouteObject } from "react-router";
 
@@ -10,6 +11,29 @@ export type SummaryItem = {
   /** "danger" for figures that need attention when above 0 (e.g. monitors down). */
   tone?: "danger";
 };
+
+/** Subjects that span modules; each has a core page the shell renders (see ModuleDef.entities). */
+export type EntityKind = "ip" | "user";
+
+/**
+ * A module's part of a core entity page (/:org/ip/<ip>, /:org/user/<id or email>). The shell
+ * renders the sections of the modules the user may see, in module order, below a common header.
+ */
+export type EntitySection = {
+  /** The section (usually one or a few Panels), loading from the module's own APIs. */
+  Section: ComponentType<{ value: string }>;
+  /**
+   * What the module knows about the entity as Markdown (a "## <Module>" section), for the page's
+   * Copy for AI. Called outside React: load with `api()`; errors leave the module out.
+   */
+  markdown?: (ctx: { org: string; project: string | null; environment: string | null; value: string }) => Promise<string>;
+};
+
+/** The core page of an entity, keeping the project filter. Link every IP and user shown to it. */
+export function entityHref(org: string, kind: EntityKind, value: string, project?: string | null) {
+  const q = project ? `?project=${encodeURIComponent(project)}` : "";
+  return `/${org}/${kind}/${encodeURIComponent(value)}${q}`;
+}
 
 /**
  * A product module's UI (Errors, Observe, Security, Uptime, ...). Each module lives in
@@ -49,6 +73,8 @@ export type ModuleDef = {
    * Keep it to one cheap request; errors (e.g. 404 without access) just leave the card without figures.
    */
   summary?: (org: string, signal: AbortSignal) => Promise<SummaryItem[]>;
+  /** Sections on the core entity pages (IP, user), each from the module's own data. */
+  entities?: Partial<Record<EntityKind, EntitySection>>;
   /**
    * Set when the module accepts data under /ingest/<id>: project settings then offer API keys for
    * it (a key only opens its own module). `connection` lists what to show with a new key, e.g.

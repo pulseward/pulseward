@@ -16,7 +16,7 @@ import type { Issue } from "./types";
 /** Title with short ID (it names the project) and culprit below; both truncate. */
 export function IssueTitle({ issue }: { issue: Issue }) {
   return (
-    <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md lg:max-w-xl">
+    <span className="flex max-w-64 min-w-0 flex-col sm:max-w-sm 2xl:max-w-xl">
       <span className="truncate" title={issue.title}>
         {issue.title}
       </span>

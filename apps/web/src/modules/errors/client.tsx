@@ -4,7 +4,8 @@ import { MonitorSmartphone } from "lucide-react";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { Panel } from "@a31labs/rax/panel";
 import { Copyable } from "@/kernel/copy";
-import { textLink, useErrors } from "./lib";
+import { GeoAttribution } from "@/kernel/geo";
+import { IpLink, textLink, useErrors, UserLink } from "./lib";
 import type { ErrorEvent } from "./types";
 
 /** "AT" -> the flag emoji (regional indicator symbols); "" for anything but two letters. */
@@ -43,8 +44,10 @@ export function ClientPanel({ event }: { event: ErrorEvent }) {
   const place = [c.city, c.region !== c.city && c.region, c.country].filter(Boolean).join(", ");
 
   const items: { key: string; value: ReactNode; mono?: boolean }[] = [];
-  if (user) items.push({ key: "User", value: <Copyable value={user.label} what="user" display={link(user.label, { tag: `user:${user.tag}` }, "Events of this user")} /> });
-  if (c.ip) items.push({ key: "IP", value: <Copyable value={c.ip} what="IP address" mono display={link(c.ip, { ip: c.ip }, "Events from this IP")} /> });
+  // User and IP open their entity pages (all products); the events like this one are a click away there.
+  const userValue = user && (typeof event.user?.id === "string" || typeof event.user?.id === "number" ? String(event.user.id) : user.label);
+  if (user && userValue) items.push({ key: "User", value: user.tag.startsWith("ip:") ? <IpLink org={e.org.slug} ip={userValue} /> : <UserLink org={e.org.slug} user={userValue} /> });
+  if (c.ip) items.push({ key: "IP", value: <IpLink org={e.org.slug} ip={c.ip} /> });
   if (place)
     items.push({
       key: "Location",
@@ -77,7 +80,10 @@ export function ClientPanel({ event }: { event: ErrorEvent }) {
   if (!items.length) return null;
   return (
     <Panel icon={<MonitorSmartphone />} title="Client" description={c.userAgent} className="[&_p]:break-all">
-      <KeyValueList items={items} />
+      <div className="flex flex-col gap-3">
+        <KeyValueList items={items} />
+        {place && <GeoAttribution />}
+      </div>
     </Panel>
   );
 }

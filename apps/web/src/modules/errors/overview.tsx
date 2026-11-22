@@ -9,7 +9,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
-import { EventsChart, fmt, linkButton, shortId, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, linkButton, shortId, textLink, useApi, useErrors } from "./lib";
 import { issueColumns } from "./issues";
 import type { Overview } from "./types";
 
@@ -18,6 +18,7 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const res = useApi<Overview>(e.api("/overview"));
   const d = res.data;
+  const stat = (n: number | undefined, to: string) => (n === undefined ? "–" : <Link to={to} className={textLink}>{fmt(n)}</Link>);
   const noData = d && d.unresolved === 0 && d.events24h === 0 && d.topIssues.length === 0;
 
   return (
@@ -53,9 +54,9 @@ export function OverviewPage() {
         !res.error && (
           <>
             <StatGrid separate>
-              <Stat label="Unresolved issues" value={d ? fmt(d.unresolved) : "–"} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
-              <Stat label="New issues" value={d ? fmt(d.newIssues24h) : "–"} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
-              <Stat label="Events" value={d ? fmt(d.events24h) : "–"} hint="last 24 hours" icon={<Activity />} />
+              <Stat label="Unresolved issues" value={stat(d?.unresolved, e.href("/issues"))} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
+              <Stat label="New issues" value={stat(d?.newIssues24h, e.href("/issues", { status: "all", sort: "firstSeen", q: "age:-24h" }))} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
+              <Stat label="Events" value={stat(d?.events24h, e.href("/events"))} hint="last 24 hours" icon={<Activity />} />
             </StatGrid>
             <Panel icon={<Activity />} title="Events, last 24 hours">
               <EventsChart buckets={d?.hourly} unit="hour" label="Events, last 24 hours" />

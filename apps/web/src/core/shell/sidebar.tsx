@@ -92,6 +92,8 @@ export function TopBar() {
   else if (pathname.startsWith(`/${org.slug}/settings`)) page = "Organization settings";
   else if (projectSettings) page = "Project settings";
   else if (active.module) page = active.entry?.label ?? active.module.label;
+  else if (pathname.startsWith(`/${org.slug}/ip/`)) page = "IP address";
+  else if (pathname.startsWith(`/${org.slug}/user/`)) page = "User";
   else page = "Overview";
 
   const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];

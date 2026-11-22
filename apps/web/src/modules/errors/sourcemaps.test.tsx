@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ToastProvider } from "@a31labs/rax/toast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -52,9 +53,11 @@ describe("source maps page", () => {
     };
     const router = createMemoryRouter([{ path: "/:org/errors", children: errors.routes }], { initialEntries: ["/acme/errors/sourcemaps"] });
     render(
-      <TenantCtx.Provider value={tenant}>
-        <RouterProvider router={router} />
-      </TenantCtx.Provider>,
+      <ToastProvider>
+        <TenantCtx.Provider value={tenant}>
+          <RouterProvider router={router} />
+        </TenantCtx.Provider>
+      </ToastProvider>,
     );
     expect(await screen.findByText("shop@1.0.0")).toBeTruthy();
     expect(screen.getByText("2.5 MiB")).toBeTruthy();

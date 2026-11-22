@@ -803,6 +803,11 @@ func TestAPIReleases(t *testing.T) {
 	if got := numbers(apiGet[issuePage](e, base+"/issues?status=all&q=firstRelease:1.1", u).Issues); !slices.Equal(got, []int64{2}) {
 		t.Fatalf("new in 1.1: %v", got)
 	}
+	e.exec(`UPDATE errors.issues SET first_seen = now() - interval '3 days' WHERE id = $1`, i1)
+	if got := numbers(apiGet[issuePage](e, base+"/issues?status=all&sort=firstSeen&q=age:-24h", u).Issues); !slices.Equal(got, []int64{2, 3}) {
+		t.Fatalf("new in 24h: %v", got)
+	}
+	e.want("GET", base+"/issues?q=age:yesterday", u, nil, 422)
 	// Another org's member, and the same version in another org, stay apart.
 	o2 := e.org("web")
 	e.event(e.issue(o2.projects["web"], 1, apiIssue{"X", "", "error", "unresolved"}), now, "production", "1.1", nil)

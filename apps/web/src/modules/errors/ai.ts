@@ -1,6 +1,6 @@
 // "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
 import { md, truncate } from "@/kernel/copy-for-ai";
-import type { ErrorEvent, Frame, Issue, IssueDetail, Overview, Stacktrace } from "./types";
+import type { ErrorEvent, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace } from "./types";
 
 const MAX_FRAMES = 40; // per stack, newest first
 const MAX_CRUMBS = 30;
@@ -198,5 +198,57 @@ export function overviewMarkdown(project: string, environment: string | null, o:
     o.hourly.some((b) => b.count) ? md.table(["Hour starting", "Events"], o.hourly.filter((b) => b.count).map((b) => [b.t, b.count])) : "No events.",
     md.heading(2, "Top unresolved issues, last 24 hours"),
     o.topIssues.length ? issueRows(o.topIssues) : "None.",
+  );
+}
+
+const eventRows = (events: ProjectEvent[]) =>
+  md.table(
+    ["Event ID", "Issue", "Message", "Level", "Environment", "Release", "User", "Time"],
+    events.map((ev) => [ev.eventId, shortId(ev.project, ev.issueNumber), ev.message || ev.issueTitle, ev.level, ev.environment, ev.release, ev.user, ev.timestamp]),
+  );
+
+/** The visible page of the event list. */
+export function eventsMarkdown(project: string, filter: string, events: ProjectEvent[]): string {
+  return md.join(
+    `Error events of ${project} from Pulseward (Sentry-compatible error tracking). Help me see patterns: which issues, releases, environments and users they concentrate on.`,
+    md.heading(1, `Events (${filter})`),
+    events.length ? eventRows(events) : "No events match.",
+  );
+}
+
+/** The release list. */
+export function releasesMarkdown(project: string, environment: string | null, releases: Release[]): string {
+  return md.join(
+    `Releases of ${project} from Pulseward (Sentry-compatible error tracking). Help me judge which releases introduced problems.`,
+    md.heading(1, `Releases${environment ? ` (environment ${environment})` : ""}`),
+    releases.length
+      ? md.table(["Version", "Project", "Events", "New issues", "First seen", "Last seen"], releases.map((r) => [r.version, r.project, r.eventCount, r.newIssues, r.firstSeen, r.lastSeen]))
+      : "No releases.",
+  );
+}
+
+/** One release: its projects, environments, daily events and the issues new in it. */
+export function releaseMarkdown(version: string, environment: string | null, d: ReleaseDetail, issues: Issue[]): string {
+  return md.join(
+    `A release of our app as seen by Pulseward (Sentry-compatible error tracking). Help me judge whether this release is healthy and which new issues it introduced.`,
+    md.heading(1, `Release ${version}${environment ? ` (environment ${environment})` : ""}`),
+    md.table(["Project", "Events", "New issues", "First seen", "Last seen"], d.releases.map((r) => [r.project, r.eventCount, r.newIssues, r.firstSeen, r.lastSeen])),
+    md.heading(2, "Events per environment"),
+    d.environments.length ? md.table(["Environment", "Events", "Last seen"], d.environments.map((x) => [x.name || "(none)", x.eventCount, x.lastSeen])) : "None.",
+    md.heading(2, "Events per day, last 30 days (days without events left out)"),
+    d.daily.some((b) => b.count) ? md.table(["Day", "Events"], d.daily.filter((b) => b.count).map((b) => [b.t.slice(0, 10), b.count])) : "No events.",
+    md.heading(2, "Issues first seen in this release"),
+    issues.length ? issueRows(issues) : "None.",
+  );
+}
+
+/** The Errors part of an entity page (IP or user): the issues and recent events of that subject. */
+export function entityMarkdown(what: string, issues: Issue[], events: ProjectEvent[]): string {
+  return md.join(
+    md.heading(2, `Errors (Sentry-compatible error tracking): ${what}`),
+    md.heading(3, "Issues"),
+    issues.length ? issueRows(issues) : "None.",
+    md.heading(3, "Recent events"),
+    events.length ? eventRows(events) : "None.",
   );
 }
