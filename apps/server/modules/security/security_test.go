@@ -624,3 +624,29 @@ func TestAlerts(t *testing.T) {
 		t.Errorf("slack format: %s %v", b, err)
 	}
 }
+
+// The raw IP a finding keeps is only shown for findings of projects in the request's scope.
+func TestKnownIPScoped(t *testing.T) {
+	e := newEnv(t)
+	a := e.project("", "")
+	b := e.project(a.org, a.owner)
+	for range 20 {
+		e.send(b, failedLogin("203.0.113.150", "z@x"))
+	}
+	// A successful sign-in in a: no rule fires there, so a has no finding with the address.
+	e.send(a, ev("auth.login.succeeded", map[string]any{"ip": "203.0.113.150", "actor": map[string]any{"emailHash": hashOf("y@x")}}))
+	type ov struct{ TopIps []ipRow }
+	if got := get[ov](e, a.api("/overview?project="+a.slug), a.owner).TopIps; len(got) != 1 || got[0].IP != "" || got[0].Total != 1 {
+		t.Errorf("project a sees b's finding IP: %+v", got)
+	}
+	if got := get[ov](e, a.api("/overview"), a.owner).TopIps; len(got) != 1 || got[0].IP != "203.0.113.150" {
+		t.Errorf("org-wide: %+v", got)
+	}
+	acc := get[struct{ IPs []ipRow }](e, a.api("/accounts/"+hashOf("y@x")+"?project="+a.slug), a.owner)
+	if len(acc.IPs) != 1 || acc.IPs[0].IP != "" {
+		t.Errorf("account profile leaks: %+v", acc.IPs)
+	}
+	if p := get[struct{ IP string }](e, a.api("/ips/"+get[ov](e, a.api("/overview?project="+a.slug), a.owner).TopIps[0].IPHash+"?project="+a.slug), a.owner); p.IP != "" {
+		t.Errorf("ip profile leaks: %q", p.IP)
+	}
+}

@@ -226,7 +226,7 @@ type accountRow struct {
 }
 
 // knownIP is the SQL for an ip hash's raw address: stored in the events, else from a finding.
-const knownIP = `COALESCE(max(host(ip)), (SELECT f.ip FROM security.findings f WHERE f.org_id = $4 AND f.subject_kind = 'ip'
+const knownIP = `COALESCE(max(host(ip)), (SELECT f.ip FROM security.findings f WHERE f.org_id = $4 AND f.project_id = ANY($1) AND f.subject_kind = 'ip'
 	AND f.subject = ip_hash AND f.ip <> '' LIMIT 1), '')`
 
 func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
