@@ -54,3 +54,10 @@ func (NopNotifier) Notify(context.Context, Org, []string, Notification) error { 
 func (NopNotifier) ValidChannels(_ context.Context, _ Org, ids []string) ([]string, error) {
 	return ids, nil
 }
+
+// ChannelImporter is implemented by core/notify alongside Notifier, for one-off migrations of
+// webhook targets a module stored itself before channels existed: it creates a channel of org and
+// returns its ID. Check for it with a type assertion on Deps.Notify.
+type ChannelImporter interface {
+	ImportWebhook(ctx context.Context, org Org, name, typ, url string) (id string, err error)
+}

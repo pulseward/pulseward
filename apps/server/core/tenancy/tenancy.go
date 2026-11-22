@@ -292,3 +292,41 @@ func (m *Module) InvitationEmail(ctx context.Context, token string) (string, err
 }
 
 func hash(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
+
+// ProjectByID returns a project and its organization by project ID, for background work that only
+// stored IDs (wired into modules from cmd/pulseward, not part of kernel.Tenancy). kernel.ErrNotFound if missing.
+func (m *Module) ProjectByID(ctx context.Context, id string) (kernel.Org, kernel.Project, error) {
+	var o kernel.Org
+	var p kernel.Project
+	if !isUUID(id) {
+		return o, p, kernel.ErrNotFound
+	}
+	err := m.deps.Pool.QueryRow(ctx, `SELECT o.id::text, o.slug, o.name, p.id::text, p.slug, p.name FROM tenancy.projects p
+		JOIN tenancy.organizations o ON o.id = p.org_id WHERE p.id = $1`, id).Scan(&o.ID, &o.Slug, &o.Name, &p.ID, &p.Slug, &p.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return o, p, kernel.ErrNotFound
+	}
+	p.OrgID = o.ID
+	return o, p, err
+}
+
+// OrgByID returns an organization and all of its projects by org ID, like ProjectByID.
+func (m *Module) OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.Project, error) {
+	var o kernel.Org
+	if !isUUID(id) {
+		return o, nil, kernel.ErrNotFound
+	}
+	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, slug, name FROM tenancy.organizations WHERE id = $1`, id).Scan(&o.ID, &o.Slug, &o.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return o, nil, kernel.ErrNotFound
+	}
+	if err != nil {
+		return o, nil, err
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT id::text, org_id::text, slug, name FROM tenancy.projects WHERE org_id = $1 ORDER BY name, slug`, id)
+	ps, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (kernel.Project, error) {
+		var x kernel.Project
+		return x, r.Scan(&x.ID, &x.OrgID, &x.Slug, &x.Name)
+	})
+	return o, ps, err
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/a31labs/pulseward/apps/server/core/audit"
 	"github.com/a31labs/pulseward/apps/server/core/auth"
+	"github.com/a31labs/pulseward/apps/server/core/notify"
 	"github.com/a31labs/pulseward/apps/server/core/tenancy"
 	"github.com/a31labs/pulseward/apps/server/internal/config"
 	"github.com/a31labs/pulseward/apps/server/internal/db"
@@ -53,9 +54,11 @@ func run(log *slog.Logger) error {
 	defer pool.Close()
 
 	mux := http.NewServeMux()
-	deps := kernel.Deps{Pool: pool, Log: log, Notify: kernel.NopNotifier{}}
+	deps := kernel.Deps{Pool: pool, Log: log}
 	aud := audit.New(deps)
 	deps.Audit = aud
+	ntf := notify.New(deps)
+	deps.Notify = ntf
 	p := kernel.NewPlatform(deps, mux)
 	p.TrustProxy = cfg.TrustProxy
 
@@ -69,11 +72,12 @@ func run(log *slog.Logger) error {
 	errs.SetCore(au, ten)
 	sec := security.New(deps)
 	sec.SetCore(au, ten)
+	errs.SetProjects(ten)
 
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
-		au, ten, aud,
+		au, ten, aud, ntf,
 		errs,
 		observe.New(deps),
 		sec,

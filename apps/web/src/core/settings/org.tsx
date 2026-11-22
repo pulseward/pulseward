@@ -39,6 +39,7 @@ export function OrgSettingsLayout() {
     { value: "members", label: "Members", show: can("tenancy.members.view") },
     { value: "roles", label: "Roles", show: can("tenancy.org.view") },
     { value: "projects", label: "Projects", show: can("tenancy.org.view") },
+    { value: "notifications", label: "Notifications", show: can("notify.channels.view") },
     { value: "audit", label: "Audit log", show: can("audit.log.view") },
   ].filter((i) => i.show);
   return (

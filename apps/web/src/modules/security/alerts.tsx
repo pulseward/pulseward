@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { BellRing } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -46,12 +47,16 @@ export function AlertsPage() {
       />
       {channels.error && (
         <Alert tone="info" title="No notification channels yet">
-          Alerts go to the organization's notification channels (Slack, Discord, Teams, Google Chat, Generic webhook). They could not be loaded: {channels.error.message}
+          Alerts go to the organization's notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn). They could not be loaded: {channels.error.message}
         </Alert>
       )}
       {channels.data && channels.data.channels.length === 0 && (
         <Alert tone="info" title="No notification channels yet">
-          An organization admin adds channels in the organization settings; then pick them here.
+          An organization admin adds channels in{" "}
+          <Link to={`/${s.org.slug}/settings/notifications`} className="text-accent-text underline underline-offset-2">
+            Organization settings &gt; Notifications
+          </Link>
+          ; then pick them here.
         </Alert>
       )}
       <DataTable

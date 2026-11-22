@@ -1,0 +1,34 @@
+{
+  "allowed_mentions": {
+    "parse": []
+  },
+  "embeds": [
+    {
+      "color": 15026253,
+      "description": "app.js in run",
+      "fields": [
+        {
+          "inline": true,
+          "name": "Level",
+          "value": "error"
+        },
+        {
+          "inline": true,
+          "name": "Environment",
+          "value": "production"
+        },
+        {
+          "inline": true,
+          "name": "Events",
+          "value": "3"
+        }
+      ],
+      "footer": {
+        "text": "Pulseward · Acme · web"
+      },
+      "timestamp": "2026-11-22T11:00:00Z",
+      "title": "New issue WEB-42: TypeError: a \u003c b \u0026 c",
+      "url": "https://pw.example/acme/errors/issues/WEB-42"
+    }
+  ]
+}

@@ -3,202 +3,103 @@ package errors
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
-	"io"
-	"log/slog"
-	"net"
-	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-func intp(n int) *int { return &n }
+// fakeNotifier records notifications; valid maps channel ID -> org ID.
+type fakeNotifier struct {
+	mu       sync.Mutex
+	valid    map[string]string
+	sent     []sentNote
+	imported []string // "<org> <name> <type> <url>"
+}
 
-func TestAlertRuleMatch(t *testing.T) {
-	freq := alertRule{FreqCount: intp(5), FreqMinutes: intp(10)}
-	cases := []struct {
-		name             string
-		r                alertRule
-		prev, env, level string
-		want             string
-	}{
-		{"new", alertRule{OnNew: true}, "", "prod", "error", "new"},
-		{"new off", alertRule{OnRegression: true}, "", "prod", "error", ""},
-		{"regression", alertRule{OnRegression: true}, "resolved", "prod", "error", "regression"},
-		{"unresolved is no regression", alertRule{OnRegression: true}, "unresolved", "prod", "error", ""},
-		{"ignored never alerts", alertRule{OnNew: true, OnRegression: true, FreqCount: intp(1), FreqMinutes: intp(1)}, "ignored", "", "fatal", ""},
-		{"frequency", freq, "unresolved", "", "error", "frequency"},
-		{"frequency on a new issue", freq, "", "", "error", "frequency"},
-		{"env matches", alertRule{OnNew: true, Environment: "prod"}, "", "prod", "error", "new"},
-		{"env differs", alertRule{OnNew: true, Environment: "prod"}, "", "staging", "error", ""},
-		{"level at minimum", alertRule{OnNew: true, MinLevel: "error"}, "", "", "error", "new"},
-		{"level above", alertRule{OnNew: true, MinLevel: "error"}, "", "", "fatal", "new"},
-		{"level below", alertRule{OnNew: true, MinLevel: "error"}, "", "", "warning", ""},
-	}
-	for _, c := range cases {
-		if got := c.r.match(c.prev, c.env, c.level); got != c.want {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+type sentNote struct {
+	org      kernel.Org
+	channels []string
+	n        kernel.Notification
+}
+
+func (f *fakeNotifier) Notify(_ context.Context, org kernel.Org, ids []string, n kernel.Notification) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, sentNote{org, ids, n})
+	return nil
+}
+
+func (f *fakeNotifier) ValidChannels(_ context.Context, org kernel.Org, ids []string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var unknown []string
+	for _, id := range ids {
+		if f.valid[id] != org.ID {
+			unknown = append(unknown, id)
 		}
 	}
+	return unknown, nil
 }
 
-func TestAlertBackoff(t *testing.T) {
-	want := []time.Duration{30 * time.Second, 2 * time.Minute, 8 * time.Minute, 32 * time.Minute}
-	for i, w := range want {
-		if got := alertBackoff(i + 1); got != w {
-			t.Errorf("backoff(%d) = %v, want %v", i+1, got, w)
+func (f *fakeNotifier) ImportWebhook(_ context.Context, org kernel.Org, name, typ, url string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.imported = append(f.imported, org.ID+" "+name+" "+typ+" "+url)
+	id := newUUID()
+	f.valid[id] = org.ID
+	return id, nil
+}
+
+func newUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	h := hex.EncodeToString(b)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+// events returns the event names notified to org, in order.
+func (f *fakeNotifier) events(org string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, s := range f.sent {
+		if s.org.ID == org {
+			out = append(out, s.n.Event)
 		}
 	}
+	return out
 }
 
-var samplePayload = alertPayload{Event: "issue.new", Rule: "Prod errors", Project: "web", Org: "acme", Environment: "production",
-	Issue: alertIssue{Number: 42, ShortID: "WEB-42", Title: "TypeError: a < b & c", Culprit: "app.js in run", Level: "error",
-		Status: "unresolved", URL: "https://pw.example/acme/errors/issues/WEB-42", EventCount: 3,
-		FirstSeen: time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC), LastSeen: time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC)}}
-
-func decode(t *testing.T, b []byte) map[string]any {
-	t.Helper()
-	var v map[string]any
-	if err := json.Unmarshal(b, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v
+func (f *fakeNotifier) last() sentNote {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sent[len(f.sent)-1]
 }
 
-func TestFormatAlert(t *testing.T) {
-	b, err := formatAlert("generic", samplePayload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := decode(t, b)
-	iss := g["issue"].(map[string]any)
-	if g["event"] != "issue.new" || g["project"] != "web" || g["org"] != "acme" || g["environment"] != "production" ||
-		iss["shortId"] != "WEB-42" || iss["number"] != 42.0 || iss["url"] != samplePayload.Issue.URL || iss["eventCount"] != 3.0 ||
-		iss["firstSeen"] != "2026-11-22T10:00:00Z" || iss["culprit"] != "app.js in run" || iss["status"] != "unresolved" || iss["level"] != "error" {
-		t.Fatalf("generic: %s", b)
-	}
-
-	b, _ = formatAlert("slack", samplePayload)
-	s := decode(t, b)
-	blocks := s["blocks"].([]any)
-	text := blocks[1].(map[string]any)["text"].(map[string]any)["text"].(string)
-	if s["text"] == "" || !strings.Contains(text, "<https://pw.example/acme/errors/issues/WEB-42|WEB-42: TypeError: a &lt; b &amp; c>") {
-		t.Fatalf("slack: %s", b)
-	}
-
-	b, _ = formatAlert("discord", samplePayload)
-	d := decode(t, b)
-	embed := d["embeds"].([]any)[0].(map[string]any)
-	if embed["title"] != "WEB-42: TypeError: a < b & c" || embed["url"] != samplePayload.Issue.URL || len(embed["fields"].([]any)) != 3 ||
-		embed["timestamp"] != "2026-11-22T11:00:00Z" {
-		t.Fatalf("discord: %s", b)
-	}
-
-	b, _ = formatAlert("teams", samplePayload)
-	tm := decode(t, b)
-	att := tm["attachments"].([]any)[0].(map[string]any)
-	card := att["content"].(map[string]any)
-	if tm["type"] != "message" || att["contentType"] != "application/vnd.microsoft.card.adaptive" || card["type"] != "AdaptiveCard" ||
-		card["actions"].([]any)[0].(map[string]any)["url"] != samplePayload.Issue.URL {
-		t.Fatalf("teams: %s", b)
-	}
-
-	b, _ = formatAlert("googlechat", samplePayload)
-	if gc := decode(t, b); !strings.Contains(gc["text"].(string), "<"+samplePayload.Issue.URL+"|WEB-42: TypeError: a &lt; b &amp; c>") {
-		t.Fatalf("googlechat: %s", b)
-	}
-
-	// Event text cannot inject links, mentions or formatting.
-	evil := samplePayload
-	evil.Issue.Title = "[click](https://evil.example) <!channel> *bold*"
-	b, _ = formatAlert("slack", evil)
-	if strings.Contains(string(b), "<!channel>") {
-		t.Errorf("slack: unescaped mention: %s", b)
-	}
-	if b, _ = formatAlert("googlechat", evil); strings.Contains(string(b), "<!channel>") {
-		t.Errorf("googlechat: unescaped mention: %s", b)
-	}
-	b, _ = formatAlert("teams", evil)
-	if strings.Contains(string(b), "[click](") || strings.Contains(string(b), "<!channel>") || !strings.Contains(string(b), `\\[click\\]`) {
-		t.Errorf("teams: unescaped markdown: %s", b)
-	}
-
-	// Without PULSEWARD_BASE_URL there is no link, and no empty link either.
-	p := samplePayload
-	p.Issue.URL = ""
-	for _, typ := range []string{"slack", "discord", "teams", "googlechat"} {
-		b, _ := formatAlert(typ, p)
-		if strings.Contains(string(b), `"url"`) || strings.Contains(string(b), "<|") {
-			t.Errorf("%s without base URL: %s", typ, b)
-		}
-	}
-	if _, err := formatAlert("email", p); err == nil {
-		t.Error("unknown type accepted")
-	}
+// channel registers a channel of o with the fake notifier.
+func (e *apiEnv) channel(o apiOrg) string {
+	id := newUUID()
+	e.ntf.mu.Lock()
+	e.ntf.valid[id] = o.id
+	e.ntf.mu.Unlock()
+	return id
 }
 
-// receiver is a TLS webhook endpoint answering with the queued status codes (then 200).
-type receiver struct {
-	mu     sync.Mutex
-	codes  []int
-	bodies [][]byte
-	paths  []string
-	srv    *httptest.Server
-}
-
-func newReceiver(t *testing.T) *receiver {
-	rc := &receiver{}
-	rc.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		rc.mu.Lock()
-		defer rc.mu.Unlock()
-		rc.bodies = append(rc.bodies, b)
-		rc.paths = append(rc.paths, r.URL.Path)
-		code := http.StatusOK
-		if len(rc.codes) > 0 {
-			code, rc.codes = rc.codes[0], rc.codes[1:]
-		}
-		w.WriteHeader(code)
-	}))
-	t.Cleanup(rc.srv.Close)
-	return rc
-}
-
-func (rc *receiver) count() int {
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-	return len(rc.bodies)
-}
-
-// newAlertEnv is newAPIEnv with a secret key, a base URL and a webhook client that sends every
-// request to rc, whatever the host (httptest listens on loopback, which safehttp refuses).
-func newAlertEnv(t *testing.T, rc *receiver) *apiEnv {
-	t.Setenv("PULSEWARD_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
-	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example/")
-	prev := newAlertClient
-	newAlertClient = func() *http.Client {
-		addr := rc.srv.Listener.Addr().String()
-		return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test server, any host name
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, addr)
-			}}}
-	}
-	t.Cleanup(func() { newAlertClient = prev })
-	return newAPIEnv(t)
-}
-
-// worker returns a module sharing e's database, to run the delivery worker by hand.
-func (e *apiEnv) worker() *Module {
-	return New(kernel.Deps{Pool: e.pool, Log: slog.New(slog.DiscardHandler), Audit: e.aud})
-}
+func alertsBase(o apiOrg) string { return "/api/v1/orgs/" + o.slug + "/errors/alerts" }
 
 func (e *apiEnv) ingestKey(o apiOrg, project string) string {
 	e.t.Helper()
@@ -219,6 +120,481 @@ func (e *apiEnv) ingest(key string, event map[string]any) {
 	}
 }
 
+func (e *apiEnv) createRule(o apiOrg, body map[string]any) ruleJSON {
+	e.t.Helper()
+	var r struct{ Rule ruleJSON }
+	if err := json.Unmarshal(e.want("POST", alertsBase(o)+"/rules", o.owner, body, 201), &r); err != nil {
+		e.t.Fatal(err)
+	}
+	return r.Rule
+}
+
+func (a *apiAudit) json() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	b, _ := json.Marshal(a.events)
+	return string(b)
+}
+
+func rule(name string, channel string, triggers ...map[string]any) map[string]any {
+	return map[string]any{"name": name, "enabled": true, "triggers": triggers, "channels": []string{channel}}
+}
+
+func trig(typ string, kv ...any) map[string]any {
+	t := map[string]any{"type": typ}
+	for i := 0; i+1 < len(kv); i += 2 {
+		t[kv[i].(string)] = kv[i+1]
+	}
+	return t
+}
+
+// alertEnv is an env with one org (projects web and api), an ingest key for web and a channel.
+type alertEnv struct {
+	*apiEnv
+	o       apiOrg
+	key, ch string
+	webID   string
+	seen    int
+}
+
+func newAlertEnv(t *testing.T) *alertEnv {
+	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example/")
+	e := newAPIEnv(t)
+	o := e.org("web", "api")
+	return &alertEnv{apiEnv: e, o: o, key: e.ingestKey(o, "web"), ch: e.channel(o), webID: o.projects["web"]}
+}
+
+// expect checks the event names notified to the org since the last expect.
+func (a *alertEnv) expect(t *testing.T, what string, want ...string) {
+	t.Helper()
+	all := a.ntf.events(a.o.id)
+	got := all[a.seen:]
+	a.seen = len(all)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("%s: notified %v, want %v", what, got, want)
+	}
+}
+
+func n(i int) string { return strconv.Itoa(i) }
+
+func TestAlertNewRegressionAndActions(t *testing.T) {
+	a := newAlertEnv(t)
+	assignee := a.member(a.o, kernel.RoleMember)
+	body := rule("New and regressions", a.ch, trig("new_issue"), trig("regression"))
+	body["issueCooldownMinutes"] = 1
+	body["assignTo"] = assignee
+	r := a.createRule(a.o, body)
+	if r.IssueCooldownMinutes != 1 || len(r.Projects) != 0 || r.Channels[0] != a.ch {
+		t.Fatalf("rule: %+v", r)
+	}
+	a.ingest(a.key, ev("TypeError", "boom", map[string]any{"environment": "production", "release": "1.0"}))
+	a.expect(t, "new", "issue.new_issue")
+	last := a.ntf.last()
+	if last.channels[0] != a.ch || last.n.Source != "errors" || last.n.Severity != kernel.SeverityError || last.n.Project.Slug != "web" ||
+		last.n.URL != "https://pw.example/"+a.o.slug+"/errors/issues/WEB-1" || !strings.HasPrefix(last.n.Title, "New issue WEB-1: TypeError: boom") {
+		t.Fatalf("notification: %+v", last.n)
+	}
+	if last.n.Data["issue"].(map[string]any)["shortId"] != "WEB-1" || last.n.Data["event"].(map[string]any)["release"] != "1.0" {
+		t.Fatalf("data: %+v", last.n.Data)
+	}
+	var assigned *string
+	_ = a.pool.QueryRow(context.Background(), `SELECT assignee_id::text FROM errors.issues WHERE project_id = $1 AND number = 1`, a.webID).Scan(&assigned)
+	if assigned == nil || *assigned != assignee {
+		t.Fatalf("assign action: %v", assigned)
+	}
+
+	a.ingest(a.key, ev("TypeError", "boom", nil)) // same issue, not new
+	a.expect(t, "repeat")
+	a.want("PATCH", a.o.base("web")+"/issues/1", a.o.owner, map[string]string{"status": "resolved"}, 200)
+	a.exec(`UPDATE errors.alert_state SET fired_at = now() - interval '2 minutes'`)
+	a.ingest(a.key, ev("TypeError", "boom", nil))
+	a.expect(t, "regression", "issue.regression")
+	a.want("PATCH", a.o.base("web")+"/issues/1", a.o.owner, map[string]string{"status": "ignored"}, 200)
+	a.exec(`UPDATE errors.alert_state SET fired_at = now() - interval '2 minutes'`)
+	a.ingest(a.key, ev("TypeError", "boom", nil))
+	a.expect(t, "ignored issue")
+
+	// Disabled and muted rules fire nothing; unmuting restores them.
+	body["enabled"] = false
+	a.want("PUT", alertsBase(a.o)+"/rules/"+r.ID, a.o.owner, body, 200)
+	a.ingest(a.key, ev("RangeError", "disabled", nil))
+	a.expect(t, "disabled")
+	body["enabled"] = true
+	a.want("PUT", alertsBase(a.o)+"/rules/"+r.ID, a.o.owner, body, 200)
+	var muted struct{ Rule ruleJSON }
+	_ = json.Unmarshal(a.want("POST", alertsBase(a.o)+"/rules/"+r.ID+"/mute", a.o.owner, map[string]int{"minutes": 60}, 200), &muted)
+	if muted.Rule.MutedUntil == nil || !strings.Contains(a.aud.json(), "errors.alert_rule.muted") {
+		t.Fatal("not muted")
+	}
+	a.ingest(a.key, ev("RangeError", "muted", nil))
+	a.expect(t, "muted")
+	a.want("POST", alertsBase(a.o)+"/rules/"+r.ID+"/mute", a.o.owner, map[string]int{"minutes": 0}, 200)
+	a.ingest(a.key, ev("EvalError", "unmuted", nil))
+	a.expect(t, "unmuted", "issue.new_issue")
+
+	// Rule cooldown: at most once per 60 minutes for the whole rule.
+	body["cooldownMinutes"] = 60
+	a.want("PUT", alertsBase(a.o)+"/rules/"+r.ID, a.o.owner, body, 200)
+	a.ingest(a.key, ev("SyntaxError", "cooling", nil))
+	a.expect(t, "rule cooldown")
+	a.exec(`UPDATE errors.alert_rules SET last_fired_at = now() - interval '61 minutes' WHERE id = $1`, r.ID)
+	a.ingest(a.key, ev("URIError", "cooled", nil))
+	a.expect(t, "after the rule cooldown", "issue.new_issue")
+
+	// Another org's events never reach this org's rules, and the other way round.
+	other := a.org("web")
+	a.ingest(a.ingestKey(other, "web"), ev("TypeError", "theirs", nil))
+	a.expect(t, "other org")
+	if got := a.ntf.events(other.id); len(got) != 0 {
+		t.Fatalf("other org notified: %v", got)
+	}
+}
+
+func TestAlertFrequencyUsersEscalating(t *testing.T) {
+	a := newAlertEnv(t)
+	prod := map[string]any{"environment": "production"}
+	body := rule("Hot", a.ch, trig("frequency", "count", 2, "minutes", 10))
+	body["filters"] = map[string]any{"environment": "production", "minLevel": "error"}
+	r := a.createRule(a.o, body)
+	a.ingest(a.key, ev("TypeError", "hot", prod))
+	a.ingest(a.key, ev("TypeError", "hot", prod))
+	a.ingest(a.key, ev("TypeError", "hot", map[string]any{"environment": "staging"}))                        // not counted
+	a.ingest(a.key, ev("TypeError", "hot", map[string]any{"environment": "production", "level": "warning"})) // not counted
+	a.expect(t, "below the threshold")
+	a.ingest(a.key, ev("TypeError", "hot", prod)) // the third matching event in 10 minutes
+	a.expect(t, "frequency", "issue.frequency")
+	if last := a.ntf.last().n; !strings.Contains(last.Body, "more than 2 events in 10 min") {
+		t.Fatalf("body: %q", last.Body)
+	}
+	a.ingest(a.key, ev("TypeError", "hot", prod))
+	a.expect(t, "issue cooldown (default 30 min)")
+	a.exec(`UPDATE errors.alert_state SET fired_at = now() - interval '31 minutes' WHERE rule_id = $1`, r.ID)
+	a.ingest(a.key, ev("TypeError", "hot", prod))
+	a.expect(t, "after the issue cooldown", "issue.frequency")
+	// Old events do not count.
+	a.ingest(a.key, ev("RangeError", "cold", prod))
+	a.exec(`UPDATE errors.events SET timestamp = now() - interval '1 hour' WHERE project_id = $1`, a.webID)
+	a.ingest(a.key, ev("RangeError", "cold", prod))
+	a.ingest(a.key, ev("RangeError", "cold", prod))
+	a.expect(t, "events outside the window")
+	a.want("DELETE", alertsBase(a.o)+"/rules/"+r.ID, a.o.owner, nil, 204)
+
+	// Unique users: more than 1 user in 10 minutes.
+	a.createRule(a.o, rule("Users", a.ch, trig("users", "count", 1, "minutes", 10)))
+	user := func(id string) map[string]any { return map[string]any{"user": map[string]any{"id": id}} }
+	a.ingest(a.key, ev("UserError", "u", user("u1")))
+	a.ingest(a.key, ev("UserError", "u", user("u1")))
+	a.expect(t, "one user")
+	a.ingest(a.key, ev("UserError", "u", user("u2")))
+	a.expect(t, "two users", "issue.users")
+
+	// Escalating: an ignored issue with more than 2 events in 10 minutes.
+	a.createRule(a.o, rule("Escalating", a.ch, trig("escalating", "count", 2, "minutes", 10)))
+	a.ingest(a.key, ev("IgnoredError", "i", nil))
+	a.expect(t, "a new issue is not escalating")
+	var number int
+	_ = a.pool.QueryRow(context.Background(), `SELECT number FROM errors.issues WHERE project_id = $1 AND type = 'IgnoredError'`, a.webID).Scan(&number)
+	a.want("PATCH", a.o.base("web")+"/issues/"+n(number), a.o.owner, map[string]string{"status": "ignored"}, 200)
+	a.ingest(a.key, ev("IgnoredError", "i", nil))
+	a.expect(t, "ignored, 2 events")
+	a.ingest(a.key, ev("IgnoredError", "i", nil))
+	a.expect(t, "ignored, 3 events", "issue.escalating")
+}
+
+func TestAlertNewReleaseAndFilters(t *testing.T) {
+	a := newAlertEnv(t)
+	body := rule("Release", a.ch, trig("new_release"))
+	body["issueCooldownMinutes"] = 1
+	a.createRule(a.o, body)
+	rel := func(v string) map[string]any { return map[string]any{"release": v} }
+	a.ingest(a.key, ev("TypeError", "r", rel("1.0")))
+	a.expect(t, "first release", "issue.new_release")
+	if title := a.ntf.last().n.Title; !strings.HasPrefix(title, "Issue in release 1.0 WEB-1") {
+		t.Fatalf("title %q", title)
+	}
+	a.exec(`UPDATE errors.alert_state SET fired_at = now() - interval '2 minutes'`)
+	a.ingest(a.key, ev("TypeError", "r", rel("1.0")))
+	a.expect(t, "same release")
+	a.ingest(a.key, ev("TypeError", "r", rel("1.1")))
+	a.expect(t, "next release", "issue.new_release")
+	a.exec(`UPDATE errors.alert_state SET fired_at = now() - interval '2 minutes'`)
+	a.ingest(a.key, ev("TypeError", "r", rel("1.0"))) // back to a release it was seen in
+	a.expect(t, "old release again")
+	a.exec(`DELETE FROM errors.alert_rules WHERE org_id = $1`, a.o.id)
+
+	// Each filter on a new-issue rule: a miss, then a match (distinct exception types make distinct issues).
+	cases := []struct {
+		name        string
+		filters     map[string]any
+		match, miss map[string]any
+	}{
+		{"environment", map[string]any{"environment": "production"}, map[string]any{"environment": "production"}, map[string]any{"environment": "staging"}},
+		{"level", map[string]any{"minLevel": "error"}, map[string]any{"level": "fatal"}, map[string]any{"level": "warning"}},
+		{"release", map[string]any{"release": "2.0"}, rel("2.0"), rel("2.1")},
+		{"tag value", map[string]any{"tags": []any{map[string]any{"key": "feature", "value": "checkout"}}},
+			map[string]any{"tags": map[string]any{"feature": "checkout"}}, map[string]any{"tags": map[string]any{"feature": "search"}}},
+		{"tag set", map[string]any{"tags": []any{map[string]any{"key": "tenant"}}},
+			map[string]any{"tags": map[string]any{"tenant": "a"}}, map[string]any{"tags": map[string]any{"other": "a"}}},
+		{"derived tag", map[string]any{"tags": []any{map[string]any{"key": "user", "value": "id:u7"}}},
+			map[string]any{"user": map[string]any{"id": "u7"}}, map[string]any{"user": map[string]any{"id": "u8"}}},
+		{"contains", map[string]any{"contains": "PAYMENT"}, nil, nil},
+	}
+	for i, c := range cases {
+		r := a.createRule(a.o, map[string]any{"name": c.name, "enabled": true, "triggers": []any{trig("new_issue")}, "channels": []string{a.ch},
+			"filters": c.filters})
+		miss, hit := ev("Miss"+n(i), "x", c.miss), ev("Hit"+n(i), "x", c.match)
+		if c.name == "contains" {
+			miss, hit = ev("Miss"+n(i), "other", nil), ev("Hit"+n(i), "payment failed", nil)
+		}
+		a.ingest(a.key, miss)
+		a.expect(t, c.name+" miss")
+		a.ingest(a.key, hit)
+		a.expect(t, c.name+" match", "issue.new_issue")
+		a.want("DELETE", alertsBase(a.o)+"/rules/"+r.ID, a.o.owner, nil, 204)
+	}
+
+	// Release "latest": only events of the project's newest release.
+	a.createRule(a.o, map[string]any{"name": "latest", "enabled": true, "triggers": []any{trig("new_issue")}, "channels": []string{a.ch},
+		"filters": map[string]any{"release": "latest"}})
+	a.ingest(a.key, ev("Old", "x", rel("2.1"))) // 2.0 was first seen after 2.1
+	a.expect(t, "older release")
+	a.ingest(a.key, ev("Newest", "x", rel("3.0")))
+	a.expect(t, "latest release", "issue.new_issue")
+	a.exec(`DELETE FROM errors.alert_rules WHERE org_id = $1`, a.o.id)
+
+	// Issue type and assignment, and the project filter.
+	a.createRule(a.o, map[string]any{"name": "type", "enabled": true, "triggers": []any{trig("new_issue")}, "channels": []string{a.ch},
+		"filters": map[string]any{"issueType": "KeyError", "assigned": "unassigned"}, "projects": []string{"web"}})
+	a.ingest(a.key, ev("ValueError", "x", nil))
+	a.expect(t, "other type")
+	a.ingest(a.key, ev("KeyError", "x", nil))
+	a.expect(t, "type", "issue.new_issue")
+	a.exec(`DELETE FROM errors.alert_rules WHERE org_id = $1`, a.o.id)
+	a.createRule(a.o, map[string]any{"name": "api only", "enabled": true, "triggers": []any{trig("new_issue")}, "channels": []string{a.ch},
+		"projects": []string{"api"}})
+	a.ingest(a.key, ev("ApiOnly", "x", nil))
+	a.expect(t, "project filter")
+	a.ingest(a.ingestKey(a.o, "api"), ev("ApiOnly", "x", nil))
+	a.expect(t, "project filter match", "issue.new_issue")
+}
+
+func TestAlertPeriodic(t *testing.T) {
+	a := newAlertEnv(t)
+	ctx := context.Background()
+	vol := a.createRule(a.o, rule("Volume", a.ch, trig("volume", "count", 3, "minutes", 10)))
+	for range 3 {
+		a.ingest(a.key, ev("VolError", "v", nil))
+	}
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "3 events")
+	a.ingest(a.key, ev("VolError", "v", nil))
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "4 events", "errors.volume")
+	if last := a.ntf.last().n; !strings.HasPrefix(last.Title, "Error volume: 4 events in 10 min") || last.Project != nil {
+		t.Fatalf("volume notification: %+v", last)
+	}
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "waits its window")
+	a.want("DELETE", alertsBase(a.o)+"/rules/"+vol.ID, a.o.owner, nil, 204)
+
+	// Spike: at least 3x the previous window and at least 4 events.
+	body := rule("Spike", a.ch, trig("spike", "count", 4, "minutes", 10, "factor", 3))
+	body["projects"] = []string{"web"}
+	a.createRule(a.o, body)
+	a.exec(`UPDATE errors.events SET timestamp = now() - interval '15 minutes' WHERE project_id = $1`, a.webID) // 4 in the previous window
+	for range 8 {
+		a.ingest(a.key, ev("VolError", "v", nil))
+	}
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "2x")
+	for range 4 {
+		a.ingest(a.key, ev("VolError", "v", nil))
+	}
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "3x", "errors.spike")
+	if last := a.ntf.last().n; last.Project == nil || last.Project.Slug != "web" || last.Data["previous"] != int64(4) {
+		t.Fatalf("spike notification: %+v", last)
+	}
+	a.exec(`DELETE FROM errors.alert_rules WHERE org_id = $1`, a.o.id)
+
+	// Reminder: unresolved for more than 2 hours with events in the last hour; then not again for 2 hours.
+	a.createRule(a.o, rule("Reminder", a.ch, trig("reminder", "hours", 2)))
+	a.ingest(a.key, ev("VolError", "v", nil))
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "young issue")
+	a.exec(`UPDATE errors.issues SET first_seen = now() - interval '3 hours' WHERE project_id = $1`, a.webID)
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "old issue", "issue.reminder")
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "reminded already")
+}
+
+func TestAlertDryRun(t *testing.T) {
+	a := newAlertEnv(t)
+	for range 3 {
+		a.ingest(a.key, ev("DryError", "d", map[string]any{"environment": "production"}))
+	}
+	a.ingest(a.key, ev("OtherError", "o", map[string]any{"environment": "staging"}))
+	var res struct{ Results []dryRunResult }
+	body := map[string]any{"triggers": []any{trig("new_issue"), trig("frequency", "count", 2, "minutes", 60), trig("volume", "count", 1, "minutes", 60),
+		trig("new_release"), trig("users", "count", 5, "minutes", 10), trig("spike", "count", 1, "minutes", 60, "factor", 2), trig("reminder", "hours", 1),
+		trig("regression"), trig("escalating", "count", 1, "minutes", 10)},
+		"filters": map[string]any{"environment": "production"}}
+	_ = json.Unmarshal(a.want("POST", alertsBase(a.o)+"/dry-run", a.o.owner, body, 200), &res)
+	got := map[string]int64{}
+	for _, r := range res.Results {
+		got[r.Type] = r.Fires
+	}
+	if got["new_issue"] != 1 || got["frequency"] != 1 || got["volume"] != 1 || got["users"] != 0 || got["spike"] != 1 || len(res.Results) != 9 {
+		t.Fatalf("dry run: %+v", res.Results)
+	}
+	a.expect(t, "dry run sends nothing")
+	a.want("POST", alertsBase(a.o)+"/dry-run", a.o.owner, map[string]any{"triggers": []any{}}, 422)
+}
+
+func TestAlertAPI(t *testing.T) {
+	a := newAlertEnv(t)
+	o, b := a.o, alertsBase(a.o)
+	good := rule("Prod", a.ch, trig("new_issue"))
+
+	// Permission matrix: errors.settings.manage (admin) or nothing (404).
+	viewer, member, admin, stranger := a.member(o, kernel.RoleViewer), a.member(o, kernel.RoleMember), a.member(o, kernel.RoleAdmin), a.user()
+	for _, u := range []string{viewer, member, stranger} {
+		a.want("GET", b+"/rules", u, nil, 404)
+		a.want("POST", b+"/rules", u, good, 404)
+		a.want("POST", b+"/dry-run", u, good, 404)
+	}
+	a.want("GET", b+"/rules", "", nil, 401)
+	var created struct{ Rule ruleJSON }
+	_ = json.Unmarshal(a.want("POST", b+"/rules", admin, good, 201), &created)
+	r := created.Rule
+	if r.Name != "Prod" || len(r.Triggers) != 1 || r.IssueCooldownMinutes != 30 || r.CooldownMinutes != 0 || !strings.Contains(a.aud.json(), "errors.alert_rule.created") {
+		t.Fatalf("created: %+v", r)
+	}
+
+	// A member granted errors.settings.manage for web only: may create web rules, never sees org-wide ones.
+	webAdmin := a.member(o, kernel.RoleMember)
+	a.exec(`INSERT INTO tenancy.grants (org_id, user_id, permission, project_id) VALUES ($1, $2, 'errors.settings.manage', $3)`, o.id, webAdmin, a.webID)
+	var list struct{ Rules []ruleJSON }
+	_ = json.Unmarshal(a.want("GET", b+"/rules", webAdmin, nil, 200), &list)
+	if len(list.Rules) != 0 {
+		t.Fatalf("project admin sees org-wide rules: %+v", list.Rules)
+	}
+	a.want("PUT", b+"/rules/"+r.ID, webAdmin, good, 404)
+	var fieldErr struct{ Error kernel.APIError }
+	_ = json.Unmarshal(a.want("POST", b+"/rules", webAdmin, good, 422), &fieldErr)
+	if fieldErr.Error.Fields["projects"] == "" {
+		t.Fatalf("org-wide rule by a project admin: %+v", fieldErr.Error.Fields)
+	}
+	webRule := rule("Web", a.ch, trig("new_issue"))
+	webRule["projects"] = []string{"web"}
+	a.want("POST", b+"/rules", webAdmin, webRule, 201)
+	apiRule := rule("Api", a.ch, trig("new_issue"))
+	apiRule["projects"] = []string{"api"}
+	a.want("POST", b+"/rules", webAdmin, apiRule, 422)
+	_ = json.Unmarshal(a.want("GET", b+"/rules", webAdmin, nil, 200), &list)
+	if len(list.Rules) != 1 || list.Rules[0].Projects[0] != "web" {
+		t.Fatalf("project admin rules: %+v", list.Rules)
+	}
+	_ = json.Unmarshal(a.want("GET", b+"/rules?project=api", admin, nil, 200), &list)
+	if len(list.Rules) != 1 || list.Rules[0].ID != r.ID { // the org-wide rule covers api, the web rule does not
+		t.Fatalf("project filter: %+v", list.Rules)
+	}
+
+	// Validation.
+	fieldErr.Error.Fields = nil
+	_ = json.Unmarshal(a.want("POST", b+"/rules", admin, map[string]any{"name": " "}, 422), &fieldErr)
+	for _, f := range []string{"name", "triggers", "channels"} {
+		if fieldErr.Error.Fields[f] == "" {
+			t.Errorf("no field error for %s: %+v", f, fieldErr.Error.Fields)
+		}
+	}
+	bad := map[string]any{"name": "x", "channels": []string{a.channel(a.org())}, "projects": []string{"nope"}, "cooldownMinutes": -1,
+		"triggers": []any{trig("frequency", "count", 0, "minutes", 2000), trig("spike", "count", 1, "minutes", 10, "factor", 1), trig("bogus"),
+			trig("reminder"), trig("new_issue"), trig("new_issue")},
+		"filters":  map[string]any{"minLevel": "loud", "assigned": "maybe", "tags": []any{map[string]any{"key": ""}}},
+		"assignTo": a.user()}
+	fieldErr.Error.Fields = nil
+	_ = json.Unmarshal(a.want("POST", b+"/rules", admin, bad, 422), &fieldErr)
+	for _, f := range []string{"channels", "projects", "cooldownMinutes", "triggers.0.count", "triggers.0.minutes", "triggers.1.factor",
+		"triggers.2.type", "triggers.3.hours", "triggers.5.type", "filters.minLevel", "filters.assigned", "filters.tags.0.key", "assignTo"} {
+		if fieldErr.Error.Fields[f] == "" {
+			t.Errorf("no field error for %s: %+v", f, fieldErr.Error.Fields)
+		}
+	}
+	a.want("POST", b+"/rules", admin, map[string]any{"name": "x", "bogus": 1}, 400)
+
+	// Tenant isolation: another org cannot reach the rule.
+	other := a.org("web")
+	ob := alertsBase(other)
+	a.want("PUT", ob+"/rules/"+r.ID, other.owner, good, 404)
+	a.want("DELETE", ob+"/rules/"+r.ID, other.owner, nil, 404)
+	a.want("POST", ob+"/rules/"+r.ID+"/mute", other.owner, map[string]int{"minutes": 5}, 404)
+	_ = json.Unmarshal(a.want("GET", ob+"/rules", other.owner, nil, 200), &list)
+	if len(list.Rules) != 0 {
+		t.Fatalf("other org sees %d rules", len(list.Rules))
+	}
+	a.want("PUT", b+"/rules/not-a-uuid", admin, good, 404)
+	a.want("DELETE", b+"/rules/"+r.ID, admin, nil, 204)
+	a.want("DELETE", b+"/rules/"+r.ID, admin, nil, 404)
+	if !strings.Contains(a.aud.json(), "errors.alert_rule.deleted") {
+		t.Error("delete not audited")
+	}
+}
+
+// sealLegacy seals like the old alert rules did, to test their migration.
+func sealLegacy(t *testing.T, plain string) string {
+	master, _ := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
+	h := hmac.New(sha256.New, master)
+	h.Write([]byte("pulseward/errors/webhook-url"))
+	block, err := aes.NewCipher(h.Sum(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gcm, _ := cipher.NewGCM(block)
+	nonce := make([]byte, gcm.NonceSize())
+	_, _ = rand.Read(nonce)
+	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plain), nil))
+}
+
+func TestLegacyAlertMigration(t *testing.T) {
+	t.Setenv("PULSEWARD_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
+	a := newAlertEnv(t)
+	// Other tests' leftovers in the shared database are not this test's business.
+	a.exec(`DELETE FROM errors.alert_rules WHERE org_id IS NULL OR targets <> '[]'`)
+	targets, _ := json.Marshal([]map[string]string{
+		{"id": "t1", "type": "generic", "host": "hooks.example.com", "url": sealLegacy(t, "https://hooks.example.com/x?token=s3cret")},
+		{"id": "t2", "type": "slack", "host": "hooks.slack.com", "url": "garbage"},
+	})
+	var id string
+	if err := a.pool.QueryRow(context.Background(), `INSERT INTO errors.alert_rules (project_id, project_ids, name, triggers, filters, targets)
+		VALUES ($1, ARRAY[$1::uuid], 'Old rule', '[{"type":"new_issue"}]', '{"environment":"production","minLevel":""}', $2) RETURNING id::text`,
+		a.webID, targets).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	a.m.migrateLegacyAlerts(context.Background())
+	if len(a.ntf.imported) != 1 || a.ntf.imported[0] != a.o.id+" Old rule (hooks.example.com) generic https://hooks.example.com/x?token=s3cret" {
+		t.Fatalf("imported: %v", a.ntf.imported)
+	}
+	var list struct{ Rules []ruleJSON }
+	_ = json.Unmarshal(a.want("GET", alertsBase(a.o)+"/rules", a.o.owner, nil, 200), &list)
+	if len(list.Rules) != 1 || list.Rules[0].ID != id || len(list.Rules[0].Channels) != 1 || list.Rules[0].LegacyTargets != 1 ||
+		list.Rules[0].Projects[0] != "web" || list.Rules[0].Filters.Environment != "production" {
+		t.Fatalf("migrated: %+v", list.Rules)
+	}
+	// Idempotent: the broken target stays, nothing is imported twice.
+	a.m.migrateLegacyAlerts(context.Background())
+	if len(a.ntf.imported) != 1 {
+		t.Fatalf("imported again: %v", a.ntf.imported)
+	}
+	// The migrated rule fires through its new channel.
+	a.ingest(a.key, ev("TypeError", "legacy", map[string]any{"environment": "production"}))
+	a.expect(t, "migrated rule", "issue.new_issue")
+	if a.ntf.last().channels[0] != list.Rules[0].Channels[0] {
+		t.Fatal("wrong channel")
+	}
+}
+
 func (e *apiEnv) count(sql string, a ...any) int {
 	e.t.Helper()
 	var n int
@@ -227,321 +603,3 @@ func (e *apiEnv) count(sql string, a ...any) int {
 	}
 	return n
 }
-
-type ruleResp struct{ Rule ruleJSON }
-
-func (e *apiEnv) createRule(o apiOrg, project string, body map[string]any) ruleJSON {
-	e.t.Helper()
-	var r ruleResp
-	if err := json.Unmarshal(e.want("POST", o.base(project)+"/alerts/rules", o.owner, body, 201), &r); err != nil {
-		e.t.Fatal(err)
-	}
-	return r.Rule
-}
-
-func rule(name string, triggers map[string]any, url string) map[string]any {
-	return map[string]any{"name": name, "enabled": true, "triggers": triggers,
-		"targets": []any{map[string]any{"type": "generic", "url": url}}}
-}
-
-func TestAlertEnqueue(t *testing.T) {
-	rc := newReceiver(t)
-	e := newAlertEnv(t, rc)
-	o := e.org("web")
-	pid := o.projects["web"]
-	key := e.ingestKey(o, "web")
-	deliveries := func(trigger string) int {
-		return e.count(`SELECT count(*) FROM errors.alert_deliveries WHERE project_id = $1 AND trigger = $2`, pid, trigger)
-	}
-
-	r := e.createRule(o, "web", rule("New and regressions", map[string]any{"newIssue": true, "regression": true},
-		"https://hooks.example.com/x?token=s3cret"))
-	if r.Targets[0].Host != "hooks.example.com" || r.CooldownMinutes != 30 {
-		t.Fatalf("rule: %+v", r)
-	}
-	e.ingest(key, ev("TypeError", "boom", nil))
-	if n := deliveries("new"); n != 1 {
-		t.Fatalf("new: %d deliveries", n)
-	}
-	var payload alertPayload
-	if err := e.pool.QueryRow(context.Background(), `SELECT payload FROM errors.alert_deliveries WHERE project_id = $1`, pid).Scan(&payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload.Event != "issue.new" || payload.Issue.URL != "https://pw.example/"+o.slug+"/errors/issues/WEB-1" ||
-		payload.Issue.ShortID != "WEB-1" || payload.Rule != "New and regressions" || payload.Org != o.slug {
-		t.Fatalf("payload: %+v", payload)
-	}
-
-	e.ingest(key, ev("TypeError", "boom", nil)) // same issue, not new
-	if n := deliveries("new") + deliveries("regression"); n != 1 {
-		t.Fatalf("repeat event: %d deliveries", n)
-	}
-	e.want("PATCH", o.base("web")+"/issues/1", o.owner, map[string]string{"status": "resolved"}, 200)
-	e.ingest(key, ev("TypeError", "boom", nil))
-	if n := deliveries("regression"); n != 1 {
-		t.Fatalf("regression: %d deliveries", n)
-	}
-	e.want("PATCH", o.base("web")+"/issues/1", o.owner, map[string]string{"status": "ignored"}, 200)
-	e.ingest(key, ev("TypeError", "boom", nil))
-	if n := deliveries("regression") + deliveries("new"); n != 2 {
-		t.Fatalf("ignored issue alerted: %d deliveries", n)
-	}
-
-	// A disabled rule fires nothing.
-	body := rule("New and regressions", map[string]any{"newIssue": true}, "")
-	body["enabled"] = false
-	body["targets"] = []any{map[string]any{"id": r.Targets[0].ID, "type": "generic"}}
-	e.want("PUT", o.base("web")+"/alerts/rules/"+r.ID, o.owner, body, 200)
-	e.ingest(key, ev("RangeError", "other", nil))
-	if n := deliveries("new"); n != 1 {
-		t.Fatalf("disabled rule fired: %d", n)
-	}
-}
-
-func TestAlertFrequencyCooldown(t *testing.T) {
-	rc := newReceiver(t)
-	e := newAlertEnv(t, rc)
-	o := e.org("web")
-	pid := o.projects["web"]
-	key := e.ingestKey(o, "web")
-	body := rule("Hot", map[string]any{"frequency": map[string]int{"count": 2, "minutes": 10}}, "https://hooks.example.com/f")
-	body["filters"] = map[string]string{"environment": "production", "minLevel": "error"}
-	body["cooldownMinutes"] = 30
-	r := e.createRule(o, "web", body)
-	fired := func() int {
-		return e.count(`SELECT count(*) FROM errors.alert_deliveries WHERE project_id = $1 AND trigger = 'frequency'`, pid)
-	}
-	prod := map[string]any{"environment": "production"}
-	e.ingest(key, ev("TypeError", "hot", prod))
-	e.ingest(key, ev("TypeError", "hot", prod))
-	e.ingest(key, ev("TypeError", "hot", map[string]any{"environment": "staging"})) // other env: not counted as a trigger
-	e.ingest(key, ev("TypeError", "hot", map[string]any{"environment": "production", "level": "warning"}))
-	if n := fired(); n != 0 {
-		t.Fatalf("fired early or on a filtered event: %d", n)
-	}
-	e.ingest(key, ev("TypeError", "hot", prod)) // more than 2 in 10 minutes (4 events of the issue so far + this one)
-	if n := fired(); n != 1 {
-		t.Fatalf("frequency: %d deliveries", n)
-	}
-	e.ingest(key, ev("TypeError", "hot", prod))
-	if n := fired(); n != 1 {
-		t.Fatalf("cooldown ignored: %d deliveries", n)
-	}
-	e.exec(`UPDATE errors.alert_state SET fired_at = now() - interval '31 minutes' WHERE rule_id = $1`, r.ID)
-	e.ingest(key, ev("TypeError", "hot", prod))
-	if n := fired(); n != 2 {
-		t.Fatalf("after cooldown: %d deliveries", n)
-	}
-	// Old events do not count: a fresh issue with events outside the window stays quiet.
-	e.ingest(key, ev("RangeError", "cold", prod))
-	e.exec(`UPDATE errors.events SET timestamp = now() - interval '1 hour' WHERE project_id = $1`, pid)
-	e.ingest(key, ev("RangeError", "cold", prod))
-	e.ingest(key, ev("RangeError", "cold", prod))
-	if n := fired(); n != 2 {
-		t.Fatalf("events outside the window counted: %d deliveries", n)
-	}
-}
-
-func TestAlertWorker(t *testing.T) {
-	rc := newReceiver(t)
-	e := newAlertEnv(t, rc)
-	o := e.org("web")
-	pid := o.projects["web"]
-	key := e.ingestKey(o, "web")
-	// Leftovers of other tests in the shared database must not reach this receiver.
-	e.exec(`UPDATE errors.alert_deliveries SET status = 'failed' WHERE status = 'pending'`)
-	e.createRule(o, "web", rule("All new", map[string]any{"newIssue": true}, "https://hooks.example.com/hook/s3cret"))
-	w := e.worker()
-	ctx := context.Background()
-	type row struct {
-		Status, LastError string
-		Attempts          int
-		Wait              time.Duration
-	}
-	state := func() row {
-		var r row
-		var secs float64
-		if err := e.pool.QueryRow(ctx, `SELECT status, last_error, attempts, EXTRACT(EPOCH FROM next_attempt_at - now())::float8
-			FROM errors.alert_deliveries WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1`, pid).Scan(&r.Status, &r.LastError, &r.Attempts, &secs); err != nil {
-			t.Fatal(err)
-		}
-		r.Wait = time.Duration(secs * float64(time.Second))
-		return r
-	}
-	due := func() {
-		e.exec(`UPDATE errors.alert_deliveries SET next_attempt_at = now() WHERE project_id = $1 AND status = 'pending'`, pid)
-	}
-
-	rc.codes = []int{500, 503}
-	e.ingest(key, ev("TypeError", "w1", nil))
-	if err := w.deliverDue(ctx); err != nil {
-		t.Fatal(err)
-	}
-	s := state()
-	if s.Status != "pending" || s.Attempts != 1 || s.LastError != "HTTP 500" || s.Wait < 25*time.Second || s.Wait > 35*time.Second {
-		t.Fatalf("after attempt 1: %+v", s)
-	}
-	if err := w.deliverDue(ctx); err != nil { // not due yet
-		t.Fatal(err)
-	}
-	if rc.count() != 1 {
-		t.Fatalf("sent before the backoff passed: %d", rc.count())
-	}
-	due()
-	_ = w.deliverDue(ctx)
-	if s = state(); s.Attempts != 2 || s.Wait < 110*time.Second || s.Wait > 130*time.Second {
-		t.Fatalf("after attempt 2: %+v", s)
-	}
-	due()
-	_ = w.deliverDue(ctx)
-	if s = state(); s.Status != "sent" || s.Attempts != 3 || s.LastError != "" {
-		t.Fatalf("after attempt 3: %+v", s)
-	}
-	var got alertPayload
-	if err := json.Unmarshal(rc.bodies[2], &got); err != nil || got.Event != "issue.new" || got.Issue.Title == "" || rc.paths[2] != "/hook/s3cret" {
-		t.Fatalf("delivered %s to %s", rc.bodies[2], rc.paths[2])
-	}
-
-	// Five failures in a row: failed for good.
-	rc.codes = []int{500, 500, 500, 500, 500, 500}
-	e.ingest(key, ev("RangeError", "w2", nil))
-	for range 5 {
-		due()
-		_ = w.deliverDue(ctx)
-	}
-	if s = state(); s.Status != "failed" || s.Attempts != 5 || s.LastError != "HTTP 500" {
-		t.Fatalf("after 5 failures: %+v", s)
-	}
-	due()
-	_ = w.deliverDue(ctx)
-	if rc.count() != 8 {
-		t.Fatalf("%d requests, want 8 (3 + 5)", rc.count())
-	}
-}
-
-func TestAlertAPI(t *testing.T) {
-	rc := newReceiver(t)
-	e := newAlertEnv(t, rc)
-	o := e.org("web", "api")
-	base := o.base("web") + "/alerts"
-	good := rule("Prod", map[string]any{"newIssue": true}, "https://hooks.slack.com/services/T0/B0/s3cret")
-
-	// Permission matrix: errors.settings.manage (admin) or nothing (404).
-	viewer, member, admin, stranger := e.member(o, kernel.RoleViewer), e.member(o, kernel.RoleMember), e.member(o, kernel.RoleAdmin), e.user()
-	for _, u := range []string{viewer, member, stranger} {
-		e.want("GET", base+"/rules", u, nil, 404)
-		e.want("POST", base+"/rules", u, good, 404)
-		e.want("GET", base+"/deliveries", u, nil, 404)
-		e.want("POST", base+"/test", u, map[string]any{"targets": good["targets"]}, 404)
-	}
-	e.want("GET", base+"/rules", "", nil, 401)
-	var created ruleResp
-	_ = json.Unmarshal(e.want("POST", base+"/rules", admin, good, 201), &created)
-	r := created.Rule
-	if r.Name != "Prod" || len(r.Targets) != 1 || r.Targets[0].Type != "generic" || r.Targets[0].Host != "hooks.slack.com" {
-		t.Fatalf("created: %+v", r)
-	}
-
-	// The URL is sealed at rest and never returned or audited.
-	list := e.want("GET", base+"/rules", admin, nil, 200)
-	var stored string
-	if err := e.pool.QueryRow(context.Background(), `SELECT targets::text FROM errors.alert_rules WHERE id = $1`, r.ID).Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	audit, _ := json.Marshal(e.aud.events)
-	for what, s := range map[string]string{"list": string(list), "db": stored, "audit": string(audit)} {
-		if strings.Contains(s, "s3cret") {
-			t.Errorf("webhook secret in %s: %s", what, s)
-		}
-	}
-	if !strings.Contains(string(audit), "errors.alert_rule.created") {
-		t.Errorf("no audit: %s", audit)
-	}
-
-	// Validation.
-	var apiErr struct{ Error kernel.APIError }
-	_ = json.Unmarshal(e.want("POST", base+"/rules", admin, map[string]any{"name": " "}, 422), &apiErr)
-	for _, f := range []string{"name", "triggers", "targets"} {
-		if apiErr.Error.Fields[f] == "" {
-			t.Errorf("no field error for %s: %+v", f, apiErr.Error.Fields)
-		}
-	}
-	bad := map[string]any{"name": "x", "triggers": map[string]any{"frequency": map[string]int{"count": 0, "minutes": 2000}},
-		"filters": map[string]string{"minLevel": "loud"}, "cooldownMinutes": -1,
-		"targets": []any{
-			map[string]any{"type": "email", "url": "https://example.com/"},
-			map[string]any{"type": "generic", "url": "http://127.0.0.1:8080/"},
-			map[string]any{"type": "generic", "url": "http://169.254.169.254/latest"},
-			map[string]any{"type": "generic"},
-			map[string]any{"type": "generic", "id": "nope", "url": "https://example.com"},
-		}}
-	apiErr.Error.Fields = nil
-	_ = json.Unmarshal(e.want("POST", base+"/rules", admin, bad, 422), &apiErr)
-	for _, f := range []string{"triggers.frequency.count", "triggers.frequency.minutes", "filters.minLevel", "cooldownMinutes",
-		"targets.0.type", "targets.1.url", "targets.2.url", "targets.3.url", "targets.4.id"} {
-		if apiErr.Error.Fields[f] == "" {
-			t.Errorf("no field error for %s: %+v", f, apiErr.Error.Fields)
-		}
-	}
-	e.want("POST", base+"/rules", admin, map[string]any{"name": "x", "bogus": 1}, 400)
-
-	// Update keeps the stored URL when the target has no url, and can change its type.
-	upd := rule("Prod renamed", map[string]any{"regression": true}, "")
-	upd["targets"] = []any{map[string]any{"id": r.Targets[0].ID, "type": "slack"}, map[string]any{"type": "discord", "url": "https://discord.com/api/webhooks/1/x"}}
-	var updated ruleResp
-	_ = json.Unmarshal(e.want("PUT", base+"/rules/"+r.ID, admin, upd, 200), &updated)
-	u := updated.Rule
-	if u.Name != "Prod renamed" || len(u.Targets) != 2 || u.Targets[0].ID != r.Targets[0].ID || u.Targets[0].Type != "slack" ||
-		u.Targets[0].Host != "hooks.slack.com" || u.Targets[1].Host != "discord.com" || u.Triggers.NewIssue || !u.Triggers.Regression {
-		t.Fatalf("updated: %+v", u)
-	}
-	var sealed string
-	_ = e.pool.QueryRow(context.Background(), `SELECT targets->0->>'url' FROM errors.alert_rules WHERE id = $1`, r.ID).Scan(&sealed)
-	cfg := loadAlertConfig()
-	if plain, err := cfg.open(sealed); err != nil || plain != "https://hooks.slack.com/services/T0/B0/s3cret" {
-		t.Fatalf("kept URL: %q %v", plain, err)
-	}
-
-	// Send test: uses the stored URL of the saved target, records the delivery, reports failures.
-	rc.codes = []int{200, 500}
-	var tr struct{ Results []testResult }
-	_ = json.Unmarshal(e.want("POST", base+"/test", admin, map[string]any{"ruleId": r.ID, "name": "Prod renamed", "targets": upd["targets"]}, 200), &tr)
-	if len(tr.Results) != 2 || !tr.Results[0].OK || tr.Results[1].OK || tr.Results[1].Error != "HTTP 500" {
-		t.Fatalf("test results: %+v", tr.Results)
-	}
-	if !strings.Contains(string(rc.bodies[0]), `"blocks"`) || rc.paths[0] != "/services/T0/B0/s3cret" || !strings.Contains(string(rc.bodies[1]), `"embeds"`) {
-		t.Fatalf("test sent %s to %s", rc.bodies[0], rc.paths[0])
-	}
-	e.want("POST", base+"/test", admin, map[string]any{"targets": []any{map[string]any{"type": "generic", "url": "http://10.0.0.1/"}}}, 422)
-	var dl struct{ Deliveries []deliveryJSON }
-	_ = json.Unmarshal(e.want("GET", base+"/deliveries?rule="+r.ID, admin, nil, 200), &dl)
-	if len(dl.Deliveries) != 2 || dl.Deliveries[0].Trigger != "test" || *dl.Deliveries[0].RuleName != "Prod renamed" {
-		t.Fatalf("deliveries: %+v", dl.Deliveries)
-	}
-	if !strings.Contains(string(mustJSON(e.aud.events)), "errors.alert_rule.tested") {
-		t.Error("test not audited")
-	}
-
-	// Tenant isolation: another project of the org and another org cannot reach the rule.
-	other := e.org("web")
-	for _, c := range []struct{ base, user string }{{o.base("api") + "/alerts", o.owner}, {other.base("web") + "/alerts", other.owner}} {
-		e.want("PUT", c.base+"/rules/"+r.ID, c.user, upd, 404)
-		e.want("DELETE", c.base+"/rules/"+r.ID, c.user, nil, 404)
-		e.want("POST", c.base+"/test", c.user, map[string]any{"ruleId": r.ID, "targets": upd["targets"]}, 404)
-		var rl struct{ Rules []ruleJSON }
-		_ = json.Unmarshal(e.want("GET", c.base+"/rules", c.user, nil, 200), &rl)
-		_ = json.Unmarshal(e.want("GET", c.base+"/deliveries", c.user, nil, 200), &dl)
-		if len(rl.Rules) != 0 || len(dl.Deliveries) != 0 {
-			t.Fatalf("%s sees %d rules, %d deliveries", c.base, len(rl.Rules), len(dl.Deliveries))
-		}
-	}
-	e.want("PUT", base+"/rules/not-a-uuid", admin, upd, 404)
-
-	e.want("DELETE", base+"/rules/"+r.ID, admin, nil, 204)
-	e.want("DELETE", base+"/rules/"+r.ID, admin, nil, 404)
-	if !strings.Contains(string(mustJSON(e.aud.events)), "errors.alert_rule.deleted") {
-		t.Error("delete not audited")
-	}
-}
-
-func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }

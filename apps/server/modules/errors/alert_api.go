@@ -2,11 +2,9 @@ package errors
 
 import (
 	"context"
-	"crypto/rand"
 	stderrors "errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,166 +13,128 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-// registerAlertAPI mounts the alert API under .../errors/alerts (types.ts mirrors it). Every route
-// needs errors.settings.manage. Webhook URLs are write-only: responses carry each target's host.
+// registerAlertAPI mounts the alert rule API (OrgWide, errors.settings.manage; web: alerts.tsx).
 //
-//	GET    /alerts/rules             -> {rules: AlertRule[]}
-//	POST   /alerts/rules  RuleInput  -> 201 {rule}               audit errors.alert_rule.created
-//	PUT    /alerts/rules/{id}        -> {rule}                   audit errors.alert_rule.updated
-//	DELETE /alerts/rules/{id}        -> 204                      audit errors.alert_rule.deleted
-//	POST   /alerts/test {ruleId?, targets} -> {results: TestResult[]}  audit errors.alert_rule.tested
-//	GET    /alerts/deliveries?rule=  -> {deliveries: AlertDelivery[]} (the 50 most recent)
+//	GET    /alerts/rules[?project=]        -> {rules: AlertRule[]} (rules covering that project)
+//	POST   /alerts/rules  RuleInput        -> 201 {rule}                audit errors.alert_rule.created
+//	PUT    /alerts/rules/{id} RuleInput    -> {rule}                    audit errors.alert_rule.updated
+//	DELETE /alerts/rules/{id}              -> 204                       audit errors.alert_rule.deleted
+//	POST   /alerts/rules/{id}/mute {minutes} -> {rule} (0 unmutes)      audit errors.alert_rule.muted / unmuted
+//	POST   /alerts/dry-run RuleInput       -> {since, results: DryRunResult[]} (last 24 h, nothing is sent)
 //
-// A target in RuleInput is {id?, type, url?}: a new target needs url; an existing one (id) keeps
-// its stored URL unless url is set. ruleId lets a test use the stored URLs of a saved rule.
+// Visibility: users holding the permission org-wide (role or org grant) see and edit every rule;
+// others only rules whose project filter lists projects they manage. A rule without a project
+// filter covers every project, so only the former may create one.
 func (m *Module) registerAlertAPI(r *kernel.Router) {
 	const perm = "errors.settings.manage"
-	r.Project("GET", "/alerts/rules", perm, m.listRules)
-	r.Project("POST", "/alerts/rules", perm, m.saveRule)
-	r.Project("PUT", "/alerts/rules/{id}", perm, m.saveRule)
-	r.Project("DELETE", "/alerts/rules/{id}", perm, m.deleteRule)
-	r.Project("POST", "/alerts/test", perm, m.testTargets)
-	r.Project("GET", "/alerts/deliveries", perm, m.listDeliveries)
-}
-
-type alertFrequency struct {
-	Count   int `json:"count"`
-	Minutes int `json:"minutes"`
-}
-
-type alertTriggers struct {
-	NewIssue   bool            `json:"newIssue"`
-	Regression bool            `json:"regression"`
-	Frequency  *alertFrequency `json:"frequency"` // null = off; "more than count events in minutes"
-}
-
-type alertFilters struct {
-	Environment string `json:"environment"` // "" = any
-	MinLevel    string `json:"minLevel"`    // "" = any
-}
-
-type targetInput struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	URL  string `json:"url"`
+	r.OrgWide("GET", "/alerts/rules", perm, m.listRules)
+	r.OrgWide("POST", "/alerts/rules", perm, m.saveRule)
+	r.OrgWide("PUT", "/alerts/rules/{id}", perm, m.saveRule)
+	r.OrgWide("DELETE", "/alerts/rules/{id}", perm, m.deleteRule)
+	r.OrgWide("POST", "/alerts/rules/{id}/mute", perm, m.muteRule)
+	r.OrgWide("POST", "/alerts/dry-run", perm, m.dryRunRule)
 }
 
 type ruleInput struct {
-	Name            string        `json:"name"`
-	Enabled         bool          `json:"enabled"`
-	Triggers        alertTriggers `json:"triggers"`
-	Filters         alertFilters  `json:"filters"`
-	CooldownMinutes int           `json:"cooldownMinutes"` // 0 = default (30)
-	Targets         []targetInput `json:"targets"`
-}
-
-type targetJSON struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	Host string `json:"host"`
+	Name                 string       `json:"name"`
+	Enabled              bool         `json:"enabled"`
+	Projects             []string     `json:"projects"` // slugs; empty = every project
+	Triggers             []trigger    `json:"triggers"`
+	Filters              alertFilters `json:"filters"`
+	Channels             []string     `json:"channels"`
+	AssignTo             *string      `json:"assignTo"`
+	CooldownMinutes      int          `json:"cooldownMinutes"`      // rule: at most once per N minutes, 0 = no limit
+	IssueCooldownMinutes int          `json:"issueCooldownMinutes"` // at most once per issue per N minutes, 0 = default (30)
 }
 
 type ruleJSON struct {
-	ID              string        `json:"id"`
-	Name            string        `json:"name"`
-	Enabled         bool          `json:"enabled"`
-	Triggers        alertTriggers `json:"triggers"`
-	Filters         alertFilters  `json:"filters"`
-	CooldownMinutes int           `json:"cooldownMinutes"`
-	Targets         []targetJSON  `json:"targets"`
-	CreatedAt       time.Time     `json:"createdAt"`
-	UpdatedAt       time.Time     `json:"updatedAt"`
+	ID                   string       `json:"id"`
+	Name                 string       `json:"name"`
+	Enabled              bool         `json:"enabled"`
+	Projects             []string     `json:"projects"`
+	Triggers             []trigger    `json:"triggers"`
+	Filters              alertFilters `json:"filters"`
+	Channels             []string     `json:"channels"`
+	AssignTo             *string      `json:"assignTo"`
+	CooldownMinutes      int          `json:"cooldownMinutes"`
+	IssueCooldownMinutes int          `json:"issueCooldownMinutes"`
+	MutedUntil           *time.Time   `json:"mutedUntil"`
+	LastFiredAt          *time.Time   `json:"lastFiredAt"`
+	LegacyTargets        int          `json:"legacyTargets"` // old webhooks that could not be moved into channels
+	CreatedAt            time.Time    `json:"createdAt"`
+	UpdatedAt            time.Time    `json:"updatedAt"`
 }
 
-func (r *alertRule) json() ruleJSON {
-	out := ruleJSON{ID: r.ID, Name: r.Name, Enabled: r.Enabled, CooldownMinutes: r.CooldownMinutes,
-		Triggers: alertTriggers{NewIssue: r.OnNew, Regression: r.OnRegression},
-		Filters:  alertFilters{Environment: r.Environment, MinLevel: r.MinLevel},
-		Targets:  make([]targetJSON, len(r.Targets)), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
-	if r.FreqCount != nil {
-		out.Triggers.Frequency = &alertFrequency{Count: *r.FreqCount, Minutes: *r.FreqMinutes}
+// alertScope is who may see which rules (see registerAlertAPI).
+type alertScope struct {
+	all     bool
+	byID    map[string]kernel.Project // projects the user manages alerts for
+	bySlug  map[string]kernel.Project
+	ordered []kernel.Project
+}
+
+func (m *Module) alertScope(ctx context.Context) (*alertScope, error) {
+	pr, _ := kernel.PrincipalFrom(ctx)
+	org := kernel.OrgFrom(ctx)
+	const perm = "errors.settings.manage"
+	all, err := m.tenancy.Can(ctx, pr, perm, org, nil)
+	if err != nil {
+		return nil, fmt.Errorf("alert scope: %w", err)
 	}
-	for i, t := range r.Targets {
-		out.Targets[i] = targetJSON{ID: t.ID, Type: t.Type, Host: t.Host}
+	ps, err := m.tenancy.ProjectsWith(ctx, pr, perm, org)
+	if err != nil {
+		return nil, fmt.Errorf("alert scope: %w", err)
+	}
+	s := &alertScope{all: all, byID: map[string]kernel.Project{}, bySlug: map[string]kernel.Project{}, ordered: ps}
+	for _, p := range ps {
+		s.byID[p.ID], s.bySlug[p.Slug] = p, p
+	}
+	return s, nil
+}
+
+func (s *alertScope) visible(r *alertRule) bool {
+	if s.all {
+		return true
+	}
+	if len(r.ProjectIDs) == 0 {
+		return false
+	}
+	for _, id := range r.ProjectIDs {
+		if _, ok := s.byID[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *alertScope) json(r *alertRule) ruleJSON {
+	out := ruleJSON{ID: r.ID, Name: r.Name, Enabled: r.Enabled, Projects: []string{}, Triggers: r.Triggers, Filters: r.Filters,
+		Channels: r.ChannelIDs, AssignTo: r.AssignTo, CooldownMinutes: r.RuleCooldown, IssueCooldownMinutes: r.IssueCooldown,
+		MutedUntil: r.MutedUntil, LastFiredAt: r.LastFiredAt, LegacyTargets: r.Legacy, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	for _, id := range r.ProjectIDs {
+		if p, ok := s.byID[id]; ok { // deleted projects drop out
+			out.Projects = append(out.Projects, p.Slug)
+		}
+	}
+	if out.Filters.Tags == nil {
+		out.Filters.Tags = []tagFilter{}
 	}
 	return out
 }
 
-const (
-	maxTargets  = 5
-	defCooldown = 30
-)
+var errRuleNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Alert rule not found.")
 
-var (
-	errRuleNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Alert rule not found.")
-	errNoKey        = kernel.Errorf(http.StatusServiceUnavailable, "no_secret_key", "Set PULSEWARD_SECRET_KEY to store webhook URLs.")
-)
-
-func newTargetID() string { return strings.ToLower(rand.Text()[:12]) }
-
-// resolveTargets validates in against the rule's existing targets and seals new URLs.
-func (m *Module) resolveTargets(in []targetInput, existing []alertTarget, bad map[string]string) ([]alertTarget, error) {
-	if len(in) == 0 {
-		bad["targets"] = "add at least one webhook"
-	} else if len(in) > maxTargets {
-		bad["targets"] = fmt.Sprintf("at most %d webhooks", maxTargets)
-	}
-	out := make([]alertTarget, 0, len(in))
-	for i, t := range in {
-		f := "targets." + strconv.Itoa(i) + "."
-		if !slices.Contains(targetTypes, t.Type) {
-			bad[f+"type"] = "must be slack, discord, teams, googlechat or generic"
-		}
-		var cur *alertTarget
-		if t.ID != "" {
-			if j := slices.IndexFunc(existing, func(x alertTarget) bool { return x.ID == t.ID }); j >= 0 {
-				cur = &existing[j]
-			} else {
-				bad[f+"id"] = "is not a webhook of this rule"
-				continue
-			}
-		}
-		u := strings.TrimSpace(t.URL)
-		switch {
-		case u == "" && cur == nil:
-			bad[f+"url"] = "is required"
-		case u == "":
-			out = append(out, alertTarget{ID: cur.ID, Type: t.Type, Host: cur.Host, URL: cur.URL})
-		case len(u) > 2048:
-			bad[f+"url"] = "is too long"
-		default:
-			if err := safehttp.CheckURL(u); err != nil {
-				bad[f+"url"] = err.Error()
-				continue
-			}
-			sealed, err := m.alerts.seal(u)
-			if err != nil {
-				return nil, errNoKey
-			}
-			pu, _ := url.Parse(u)
-			id := newTargetID()
-			if cur != nil {
-				id = cur.ID
-			}
-			out = append(out, alertTarget{ID: id, Type: t.Type, Host: pu.Hostname(), URL: sealed})
-		}
-	}
-	return out, nil
-}
-
-// loadRule returns the current project's rule {id}, or errRuleNotFound.
-func (m *Module) loadRule(ctx context.Context, id string) (alertRule, error) {
+// loadRule returns the org's rule {id} if the scope may see it, or errRuleNotFound.
+func (m *Module) loadRule(ctx context.Context, s *alertScope, id string) (alertRule, error) {
 	if !uuidExactRe.MatchString(id) {
 		return alertRule{}, errRuleNotFound
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+ruleCols+` FROM errors.alert_rules WHERE project_id = $1 AND id = $2`,
-		kernel.ProjectFrom(ctx).ID, id)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+ruleCols+` FROM errors.alert_rules WHERE org_id = $1 AND id = $2`, kernel.OrgFrom(ctx).ID, id)
 	r, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[alertRule])
-	if stderrors.Is(err, pgx.ErrNoRows) {
+	if stderrors.Is(err, pgx.ErrNoRows) || err == nil && !s.visible(&r) {
 		return alertRule{}, errRuleNotFound
 	}
 	if err != nil {
@@ -184,28 +144,193 @@ func (m *Module) loadRule(ctx context.Context, id string) (alertRule, error) {
 }
 
 func (m *Module) listRules(w http.ResponseWriter, r *http.Request) error {
-	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT `+ruleCols+` FROM errors.alert_rules WHERE project_id = $1 ORDER BY name, id`,
-		kernel.ProjectFrom(r.Context()).ID)
+	ctx := r.Context()
+	s, err := m.alertScope(ctx)
+	if err != nil {
+		return err
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+ruleCols+` FROM errors.alert_rules WHERE org_id = $1 ORDER BY lower(name), id`, kernel.OrgFrom(ctx).ID)
 	rules, err := pgx.CollectRows(rows, pgx.RowToStructByPos[alertRule])
 	if err != nil {
 		return fmt.Errorf("list rules: %w", err)
 	}
-	out := make([]ruleJSON, len(rules))
+	filtered := r.URL.Query().Has("project")
+	in := kernel.ProjectIDs(ctx)
+	out := []ruleJSON{}
 	for i := range rules {
-		out[i] = rules[i].json()
+		x := &rules[i]
+		if !s.visible(x) {
+			continue
+		}
+		if filtered && len(x.ProjectIDs) > 0 && !slices.ContainsFunc(x.ProjectIDs, func(id string) bool { return slices.Contains(in, id) }) {
+			continue
+		}
+		out = append(out, s.json(x))
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"rules": out})
 	return nil
 }
 
+const (
+	maxTriggers = 10
+	maxChannels = 10
+	maxTags     = 10
+	defCooldown = 30
+)
+
+var triggerTypes = triggerOrder
+
+// validateRule checks in, resolves its projects and fills bad with per-field messages.
+func (m *Module) validateRule(ctx context.Context, s *alertScope, in *ruleInput, bad map[string]string, channels bool) (alertRule, error) {
+	r := alertRule{Name: strings.TrimSpace(in.Name), Enabled: in.Enabled, Triggers: in.Triggers, Filters: in.Filters,
+		ChannelIDs: in.Channels, AssignTo: in.AssignTo, RuleCooldown: in.CooldownMinutes, IssueCooldown: in.IssueCooldownMinutes, ProjectIDs: []string{}}
+	if r.Name == "" {
+		bad["name"] = "is required"
+	} else if utf8.RuneCountInString(r.Name) > 100 {
+		bad["name"] = "must be at most 100 characters"
+	}
+	for _, slug := range in.Projects {
+		p, ok := s.bySlug[slug]
+		if !ok {
+			bad["projects"] = "includes a project you cannot manage alerts for: " + slug
+			continue
+		}
+		if !slices.Contains(r.ProjectIDs, p.ID) {
+			r.ProjectIDs = append(r.ProjectIDs, p.ID)
+		}
+	}
+	if len(in.Projects) == 0 && !s.all {
+		bad["projects"] = "choose projects: you manage alerts only for some projects"
+	}
+
+	if len(r.Triggers) == 0 {
+		bad["triggers"] = "choose at least one trigger"
+	} else if len(r.Triggers) > maxTriggers {
+		bad["triggers"] = fmt.Sprintf("at most %d triggers", maxTriggers)
+	}
+	between := func(f string, v, lo, hi int) {
+		if v < lo || v > hi {
+			bad[f] = fmt.Sprintf("must be between %d and %d", lo, hi)
+		}
+	}
+	seen := map[string]bool{}
+	for i := range r.Triggers {
+		t := &r.Triggers[i]
+		f := "triggers." + strconv.Itoa(i) + "."
+		if !slices.Contains(triggerTypes, t.Type) {
+			bad[f+"type"] = "is not a trigger type"
+			continue
+		}
+		if seen[t.Type] {
+			bad[f+"type"] = "is used twice"
+		}
+		seen[t.Type] = true
+		c, mi, fa, h := t.Count, t.Minutes, t.Factor, t.Hours
+		*t = trigger{Type: t.Type} // keep only the fields the type uses
+		switch t.Type {
+		case trigEscalating, trigFrequency, trigUsers, trigVolume:
+			between(f+"count", c, 1, maxCount)
+			between(f+"minutes", mi, 1, 1440)
+			t.Count, t.Minutes = c, mi
+		case trigSpike:
+			between(f+"count", c, 1, maxCount)
+			between(f+"minutes", mi, 5, 1440)
+			if fa < 1.1 || fa > 100 {
+				bad[f+"factor"] = "must be between 1.1 and 100"
+			}
+			t.Count, t.Minutes, t.Factor = c, mi, fa
+		case trigReminder:
+			between(f+"hours", h, 1, 720)
+			t.Hours = h
+		}
+	}
+
+	fl := &r.Filters
+	fl.Environment, fl.Release, fl.Contains, fl.IssueType = strings.TrimSpace(fl.Environment), strings.TrimSpace(fl.Release),
+		strings.TrimSpace(fl.Contains), strings.TrimSpace(fl.IssueType)
+	for name, v := range map[string]string{"environment": fl.Environment, "release": fl.Release, "contains": fl.Contains, "issueType": fl.IssueType} {
+		if len(v) > 200 {
+			bad["filters."+name] = "must be at most 200 characters"
+		}
+	}
+	if fl.MinLevel != "" && !slices.Contains(levels, fl.MinLevel) {
+		bad["filters.minLevel"] = "must be fatal, error, warning, info or debug"
+	}
+	if fl.Assigned != "" && fl.Assigned != "assigned" && fl.Assigned != "unassigned" {
+		bad["filters.assigned"] = "must be assigned or unassigned"
+	}
+	if len(fl.Tags) > maxTags {
+		bad["filters.tags"] = fmt.Sprintf("at most %d tags", maxTags)
+	}
+	for i := range fl.Tags {
+		t := &fl.Tags[i]
+		t.Key, t.Value = strings.TrimSpace(t.Key), strings.TrimSpace(t.Value)
+		if t.Key == "" || len(t.Key) > 200 {
+			bad["filters.tags."+strconv.Itoa(i)+".key"] = "is required (at most 200 characters)"
+		}
+		if len(t.Value) > 200 {
+			bad["filters.tags."+strconv.Itoa(i)+".value"] = "must be at most 200 characters"
+		}
+	}
+	if fl.Tags == nil {
+		fl.Tags = []tagFilter{}
+	}
+
+	if r.IssueCooldown == 0 {
+		r.IssueCooldown = defCooldown
+	}
+	between("issueCooldownMinutes", r.IssueCooldown, 1, 10080)
+	between("cooldownMinutes", r.RuleCooldown, 0, 10080)
+
+	if !channels {
+		return r, nil
+	}
+	if len(r.ChannelIDs) == 0 {
+		bad["channels"] = "choose at least one notification channel"
+	} else if len(r.ChannelIDs) > maxChannels {
+		bad["channels"] = fmt.Sprintf("at most %d channels", maxChannels)
+	} else {
+		r.ChannelIDs = slices.Compact(slices.Sorted(slices.Values(r.ChannelIDs)))
+		unknown, err := m.deps.Notify.ValidChannels(ctx, kernel.OrgFrom(ctx), r.ChannelIDs)
+		if err != nil {
+			return r, err
+		}
+		if len(unknown) > 0 {
+			bad["channels"] = "includes channels that do not exist (deleted?)"
+		}
+	}
+	if a := r.AssignTo; a != nil && *a == "" {
+		r.AssignTo = nil
+	} else if a != nil {
+		ok := true
+		ps := r.ProjectIDs
+		if len(ps) == 0 {
+			ps = ids(s.ordered)
+		}
+		for _, id := range ps {
+			if see, err := m.canSee(ctx, s.byID[id], *a); err != nil {
+				return r, err
+			} else if !see {
+				ok = false
+			}
+		}
+		if !ok {
+			bad["assignTo"] = "must be a member who can see the rule's projects"
+		}
+	}
+	return r, nil
+}
+
 // saveRule creates a rule (POST) or replaces rule {id} (PUT).
 func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p := kernel.ProjectFrom(ctx)
+	s, err := m.alertScope(ctx)
+	if err != nil {
+		return err
+	}
 	var cur alertRule
 	if id := r.PathValue("id"); id != "" {
-		var err error
-		if cur, err = m.loadRule(ctx, id); err != nil {
+		if cur, err = m.loadRule(ctx, s, id); err != nil {
 			return err
 		}
 	}
@@ -214,209 +339,142 @@ func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	bad := map[string]string{}
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" {
-		bad["name"] = "is required"
-	} else if utf8.RuneCountInString(in.Name) > 100 {
-		bad["name"] = "must be at most 100 characters"
-	}
-	tr := in.Triggers
-	if !tr.NewIssue && !tr.Regression && tr.Frequency == nil {
-		bad["triggers"] = "choose at least one trigger"
-	}
-	var fc, fm *int
-	if f := tr.Frequency; f != nil {
-		if f.Count < 1 || f.Count > 10000 {
-			bad["triggers.frequency.count"] = "must be between 1 and 10000"
-		}
-		if f.Minutes < 1 || f.Minutes > 1440 {
-			bad["triggers.frequency.minutes"] = "must be between 1 and 1440"
-		}
-		fc, fm = &f.Count, &f.Minutes
-	}
-	in.Filters.Environment = strings.TrimSpace(in.Filters.Environment)
-	if len(in.Filters.Environment) > 100 {
-		bad["filters.environment"] = "must be at most 100 characters"
-	}
-	if l := in.Filters.MinLevel; l != "" && !slices.Contains(levels, l) {
-		bad["filters.minLevel"] = "must be fatal, error, warning, info or debug"
-	}
-	if in.CooldownMinutes == 0 {
-		in.CooldownMinutes = defCooldown
-	}
-	if in.CooldownMinutes < 1 || in.CooldownMinutes > 1440 {
-		bad["cooldownMinutes"] = "must be between 1 and 1440"
-	}
-	targets, err := m.resolveTargets(in.Targets, cur.Targets, bad)
+	rule, err := m.validateRule(ctx, s, &in, bad, true)
 	if err != nil {
 		return err
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-
+	org := kernel.OrgFrom(ctx)
 	var rows pgx.Rows
-	args := []any{p.ID, in.Name, in.Enabled, tr.NewIssue, tr.Regression, fc, fm, in.Filters.Environment, in.Filters.MinLevel,
-		in.CooldownMinutes, targets}
+	args := []any{org.ID, rule.Name, rule.Enabled, rule.ProjectIDs, rule.Triggers, rule.Filters, rule.ChannelIDs, rule.AssignTo,
+		rule.IssueCooldown, rule.RuleCooldown}
 	action, status := "errors.alert_rule.created", http.StatusCreated
 	if cur.ID == "" {
-		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO errors.alert_rules (project_id, name, enabled, on_new, on_regression, freq_count,
-			freq_minutes, environment, min_level, cooldown_minutes, targets) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-			RETURNING `+ruleCols, args...)
+		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO errors.alert_rules (org_id, name, enabled, project_ids, triggers, filters, channel_ids,
+			assign_to, cooldown_minutes, rule_cooldown_minutes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING `+ruleCols, args...)
 	} else {
 		action, status = "errors.alert_rule.updated", http.StatusOK
-		rows, _ = m.deps.Pool.Query(ctx, `UPDATE errors.alert_rules SET name = $2, enabled = $3, on_new = $4, on_regression = $5,
-			freq_count = $6, freq_minutes = $7, environment = $8, min_level = $9, cooldown_minutes = $10, targets = $11, updated_at = now()
-			WHERE project_id = $1 AND id = $12 RETURNING `+ruleCols, append(args, cur.ID)...)
+		rows, _ = m.deps.Pool.Query(ctx, `UPDATE errors.alert_rules SET name = $2, enabled = $3, project_ids = $4, triggers = $5, filters = $6,
+			channel_ids = $7, assign_to = $8, cooldown_minutes = $9, rule_cooldown_minutes = $10, updated_at = now()
+			WHERE org_id = $1 AND id = $11 RETURNING `+ruleCols, append(args, cur.ID)...)
 	}
-	rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[alertRule])
+	saved, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[alertRule])
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return errRuleNotFound // deleted meanwhile
 	}
 	if err != nil {
 		return fmt.Errorf("save rule: %w", err)
 	}
-	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: p.OrgID, ProjectID: p.ID, TargetType: "alert_rule",
-		TargetID: rule.ID, Meta: ruleMeta(&rule)})
-	kernel.WriteJSON(w, status, map[string]any{"rule": rule.json()})
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: org.ID, TargetType: "alert_rule", TargetID: saved.ID, Meta: ruleMeta(s, &saved)})
+	kernel.WriteJSON(w, status, map[string]any{"rule": s.json(&saved)})
 	return nil
 }
 
-// ruleMeta is the audit meta of a rule: never URLs, only target types and hosts.
-func ruleMeta(r *alertRule) map[string]any {
-	targets := make([]string, len(r.Targets))
-	for i, t := range r.Targets {
-		targets[i] = t.Type + " " + t.Host
+// ruleMeta is the audit meta of a rule: names, types and IDs only (channel secrets live in core/notify).
+func ruleMeta(s *alertScope, r *alertRule) map[string]any {
+	types := make([]string, len(r.Triggers))
+	for i, t := range r.Triggers {
+		types[i] = t.Type
 	}
-	return map[string]any{"name": r.Name, "enabled": r.Enabled, "targets": targets}
+	j := s.json(r)
+	return map[string]any{"name": r.Name, "enabled": r.Enabled, "projects": j.Projects, "triggers": types, "channels": r.ChannelIDs}
 }
 
 func (m *Module) deleteRule(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	rule, err := m.loadRule(ctx, r.PathValue("id"))
+	s, err := m.alertScope(ctx)
 	if err != nil {
 		return err
 	}
-	p := kernel.ProjectFrom(ctx)
-	tag, err := m.deps.Pool.Exec(ctx, `DELETE FROM errors.alert_rules WHERE project_id = $1 AND id = $2`, p.ID, rule.ID)
+	rule, err := m.loadRule(ctx, s, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	org := kernel.OrgFrom(ctx)
+	tag, err := m.deps.Pool.Exec(ctx, `DELETE FROM errors.alert_rules WHERE org_id = $1 AND id = $2`, org.ID, rule.ID)
 	if err != nil {
 		return fmt.Errorf("delete rule: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return errRuleNotFound
 	}
-	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "errors.alert_rule.deleted", OrgID: p.OrgID, ProjectID: p.ID,
-		TargetType: "alert_rule", TargetID: rule.ID, Meta: ruleMeta(&rule)})
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "errors.alert_rule.deleted", OrgID: org.ID, TargetType: "alert_rule", TargetID: rule.ID,
+		Meta: ruleMeta(s, &rule)})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-type testResult struct {
-	TargetID string `json:"targetId"`
-	Type     string `json:"type"`
-	Host     string `json:"host"`
-	OK       bool   `json:"ok"`
-	Error    string `json:"error,omitempty"`
-}
-
-// testTargets sends a sample alert to each target right away and records the deliveries.
-func (m *Module) testTargets(w http.ResponseWriter, r *http.Request) error {
+// muteRule snoozes a rule for minutes (at most 30 days); 0 unmutes.
+func (m *Module) muteRule(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	s, err := m.alertScope(ctx)
+	if err != nil {
+		return err
+	}
+	rule, err := m.loadRule(ctx, s, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
 	var in struct {
-		RuleID  string        `json:"ruleId"`
-		Name    string        `json:"name"`
-		Targets []targetInput `json:"targets"`
+		Minutes int `json:"minutes"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	var cur alertRule
-	if in.RuleID != "" {
-		var err error
-		if cur, err = m.loadRule(ctx, in.RuleID); err != nil {
-			return err
-		}
+	if in.Minutes < 0 || in.Minutes > 30*24*60 {
+		return kernel.Invalid(map[string]string{"minutes": "must be between 0 and 43200"})
+	}
+	var until *time.Time
+	action := "errors.alert_rule.unmuted"
+	if in.Minutes > 0 {
+		t := time.Now().Add(time.Duration(in.Minutes) * time.Minute)
+		until, action = &t, "errors.alert_rule.muted"
+	}
+	org := kernel.OrgFrom(ctx)
+	rows, _ := m.deps.Pool.Query(ctx, `UPDATE errors.alert_rules SET muted_until = $3 WHERE org_id = $1 AND id = $2 RETURNING `+ruleCols, org.ID, rule.ID, until)
+	saved, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[alertRule])
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return errRuleNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("mute rule: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: org.ID, TargetType: "alert_rule", TargetID: rule.ID,
+		Meta: map[string]any{"name": rule.Name, "minutes": in.Minutes}})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"rule": s.json(&saved)})
+	return nil
+}
+
+// dryRunRule estimates how often an (unsaved) rule would have fired in the last 24 hours.
+func (m *Module) dryRunRule(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	s, err := m.alertScope(ctx)
+	if err != nil {
+		return err
+	}
+	var in ruleInput
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
 	}
 	bad := map[string]string{}
-	targets, err := m.resolveTargets(in.Targets, cur.Targets, bad)
+	in.Name = "dry run" // a name is not needed to simulate
+	rule, err := m.validateRule(ctx, s, &in, bad, false)
 	if err != nil {
 		return err
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-	org, p := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
-	now := time.Now().UTC()
-	payload := alertPayload{Event: "test", Rule: cut(strings.TrimSpace(in.Name), 100), Project: p.Slug, Org: org.Slug, Environment: "production",
-		Issue: alertIssue{ShortID: strings.ToUpper(p.Slug) + "-0", Title: "Test alert from Pulseward", Culprit: "This is what an alert looks like.",
-			Level: "error", Status: "unresolved", FirstSeen: now, LastSeen: now, EventCount: 1}}
-	if m.alerts.baseURL != "" {
-		payload.Issue.URL = m.alerts.baseURL + "/" + org.Slug + "/errors/issues?project=" + p.Slug
+	projs := rule.ProjectIDs
+	if len(projs) == 0 {
+		projs = ids(s.ordered)
 	}
-	var ruleID *string
-	if cur.ID != "" {
-		ruleID = &cur.ID
-	}
-	results := make([]testResult, len(targets))
-	// ponytail: sequential, at most 5 targets x the client timeout; parallelize if that wait hurts.
-	for i, t := range targets {
-		err := m.send(ctx, t, payload)
-		res := testResult{TargetID: t.ID, Type: t.Type, Host: t.Host, OK: err == nil}
-		status, lastErr := "sent", ""
-		if err != nil {
-			status, lastErr = "failed", errText(err)
-			res.Error = lastErr
-		}
-		results[i] = res
-		if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO errors.alert_deliveries (project_id, rule_id, target_id, target_type, target_host,
-			trigger, payload, status, attempts, last_error, sent_at) VALUES ($1, $2, $3, $4, $5, 'test', $6, $7, 1, $8,
-			CASE WHEN $7 = 'sent' THEN now() END)`, p.ID, ruleID, t.ID, t.Type, t.Host, payload, status, lastErr); err != nil {
-			return fmt.Errorf("record test delivery: %w", err)
-		}
-	}
-	meta := ruleMeta(&alertRule{Name: payload.Rule, Targets: targets})
-	delete(meta, "enabled")
-	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "errors.alert_rule.tested", OrgID: p.OrgID, ProjectID: p.ID,
-		TargetType: "alert_rule", TargetID: cur.ID, Meta: meta})
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"results": results})
-	return nil
-}
-
-type deliveryJSON struct {
-	ID            string     `json:"id"`
-	RuleID        *string    `json:"ruleId"`
-	RuleName      *string    `json:"ruleName"`
-	IssueNumber   *int64     `json:"issueNumber"`
-	IssueTitle    *string    `json:"issueTitle"`
-	Trigger       string     `json:"trigger"`
-	TargetType    string     `json:"targetType"`
-	TargetHost    string     `json:"targetHost"`
-	Status        string     `json:"status"`
-	Attempts      int        `json:"attempts"`
-	LastError     string     `json:"lastError"`
-	CreatedAt     time.Time  `json:"createdAt"`
-	SentAt        *time.Time `json:"sentAt"`
-	NextAttemptAt time.Time  `json:"nextAttemptAt"`
-}
-
-func (m *Module) listDeliveries(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	var a args
-	sql := `SELECT d.id::text, d.rule_id::text, r.name, i.number, i.title, d.trigger, d.target_type, d.target_host, d.status,
-		d.attempts, d.last_error, d.created_at, d.sent_at, d.next_attempt_at
-		FROM errors.alert_deliveries d LEFT JOIN errors.alert_rules r ON r.id = d.rule_id LEFT JOIN errors.issues i ON i.id = d.issue_id
-		WHERE d.project_id = ` + a.add(kernel.ProjectFrom(ctx).ID)
-	if id := r.URL.Query().Get("rule"); id != "" {
-		if !uuidExactRe.MatchString(id) {
-			return kernel.Invalid(map[string]string{"rule": "is invalid"})
-		}
-		sql += " AND d.rule_id = " + a.add(id)
-	}
-	rows, _ := m.deps.Pool.Query(ctx, sql+" ORDER BY d.created_at DESC, d.id DESC LIMIT 50", a...)
-	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[deliveryJSON])
+	results, err := m.dryRun(ctx, &rule, projs)
 	if err != nil {
-		return fmt.Errorf("list deliveries: %w", err)
+		return err
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"deliveries": list})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"since": time.Now().Add(-24 * time.Hour).UTC(), "results": results})
 	return nil
 }

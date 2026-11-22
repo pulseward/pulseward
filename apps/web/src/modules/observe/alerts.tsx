@@ -262,11 +262,15 @@ export function AlertsPage() {
               {errors.channels && <p className="m-0 text-sm text-danger">{errors.channels}</p>}
               {channels.error ? (
                 <Alert tone="info" title="No notification channels yet">
-                  Alerts go to the organization's notification channels (Slack, Discord, Teams, Google Chat, Generic webhook). They could not be loaded: {channels.error.message}
+                  Alerts go to the organization's notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn). They could not be loaded: {channels.error.message}
                 </Alert>
               ) : channels.data && channels.data.channels.length === 0 ? (
                 <Alert tone="info" title="No notification channels yet">
-                  An organization admin adds channels in the organization settings; then pick them here.
+                  An organization admin adds channels in{" "}
+          <Link to={`/${o.org.slug}/settings/notifications`} className="text-accent-text underline underline-offset-2">
+            Organization settings &gt; Notifications
+          </Link>
+          ; then pick them here.
                 </Alert>
               ) : (
                 (channels.data?.channels ?? []).map((c) => (

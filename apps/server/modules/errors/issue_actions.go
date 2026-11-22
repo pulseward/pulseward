@@ -75,10 +75,15 @@ func (m *Module) people(ctx context.Context, p kernel.Project, ids []string) (ma
 
 // canSee reports whether user id may see project p's issues.
 func (m *Module) canSee(ctx context.Context, p kernel.Project, id string) (bool, error) {
+	return m.canSeeIn(ctx, kernel.OrgFrom(ctx), p, id)
+}
+
+// canSeeIn is canSee outside a request (background alerts).
+func (m *Module) canSeeIn(ctx context.Context, org kernel.Org, p kernel.Project, id string) (bool, error) {
 	if m.tenancy == nil || !uuidExactRe.MatchString(id) {
 		return false, nil
 	}
-	ok, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}, "errors.overview.view", kernel.OrgFrom(ctx), &p)
+	ok, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}, "errors.overview.view", org, &p)
 	if err != nil && !stderrors.Is(err, kernel.ErrTwoFactorRequired) {
 		return false, fmt.Errorf("check access: %w", err)
 	}

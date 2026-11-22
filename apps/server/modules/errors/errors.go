@@ -3,13 +3,15 @@
 //
 // Files: model.go is the shared contract (normalized event, issue). ingest*.go and retention.go
 // receive and store events (owner: ingestion). api*.go serves the dashboard (owner: read API).
-// alert*.go are the webhook alerts (rules, outbox, delivery worker, API).
+// alert*.go are the alert rules (triggers, filters, evaluation, API); delivery is core/notify's.
 package errors
 
 import (
 	"context"
 	"embed"
 	"io/fs"
+	"os"
+	"strings"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -18,16 +20,29 @@ import (
 var migrations embed.FS
 
 type Module struct {
-	deps    kernel.Deps
-	alerts  alertConfig
-	dir     kernel.Directory // user names for assignees and comment authors
-	tenancy kernel.Tenancy   // who may be assigned
+	deps     kernel.Deps
+	baseURL  string           // PULSEWARD_BASE_URL, for links in alerts
+	dir      kernel.Directory // user names for assignees and comment authors
+	tenancy  kernel.Tenancy   // who may be assigned
+	projects projectLookup    // background alerts: tenants by ID
+}
+
+// projectLookup is implemented by core/tenancy (wired in cmd/pulseward): background work that only
+// stored IDs (periodic alert triggers, the legacy alert migration) resolves orgs and projects.
+type projectLookup interface {
+	ProjectByID(ctx context.Context, id string) (kernel.Org, kernel.Project, error)
+	OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.Project, error)
 }
 
 // SetCore wires the user directory (auth) and tenancy; called once at startup, like audit's SetDirectory.
 func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.tenancy = dir, ten }
 
-func New(deps kernel.Deps) *Module { return &Module{deps: deps, alerts: loadAlertConfig()} }
+// SetProjects wires the tenant lookup by ID (tenancy); without it periodic alerts do not run.
+func (m *Module) SetProjects(p projectLookup) { m.projects = p }
+
+func New(deps kernel.Deps) *Module {
+	return &Module{deps: deps, baseURL: strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/")}
+}
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }
 
@@ -58,7 +73,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run deletes events and source maps past the retention period and sends alerts.
+// Run deletes events and source maps past the retention period and evaluates periodic alerts.
 func (m *Module) Run(ctx context.Context) error {
 	go m.runAlerts(ctx)
 	go m.runSourcemapRetention(ctx)
