@@ -69,7 +69,9 @@ func (*Module) Migrations() fs.FS {
 
 func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
-		{Key: "notify.channels.view", Label: "See notification channels (to pick them in alert rules)", Scope: kernel.ScopeOrg, MinRole: kernel.RoleMember},
+		// Names and types only: anyone who may edit alert rules in some product (often a project grant
+		// on top of viewer) must be able to pick channels.
+		{Key: "notify.channels.view", Label: "See notification channel names (to pick them in alert rules)", Scope: kernel.ScopeOrg, MinRole: kernel.RoleViewer},
 		{Key: "notify.channels.manage", Label: "Manage notification channels and see their delivery log", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
 			Sensitive: "Decides where alerts (issue titles, monitor states) are sent", Requires: []string{"notify.channels.view"}},
 	}

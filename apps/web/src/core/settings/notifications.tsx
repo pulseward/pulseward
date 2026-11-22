@@ -24,14 +24,15 @@ export type Channel = {
   name: string;
   type: ChannelType;
   enabled: boolean;
-  /** URLs and secrets are write-only: the API returns the host and whether a secret is set. */
-  host: string;
-  hasSecret: boolean;
-  createdBy: string | null;
-  createdAt: string;
-  updatedAt: string;
+  // Only in /channels/details (notify.channels.manage). URLs and secrets are write-only: the API
+  // returns the host and whether a secret is set.
+  host?: string;
+  hasSecret?: boolean;
+  createdBy?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
   /** Deliveries of the last 7 days. */
-  stats: { sent: number; failed: number; pending: number };
+  stats?: { sent: number; failed: number; pending: number };
 };
 export type Delivery = {
   id: string;
@@ -86,8 +87,9 @@ export function NotificationsPage() {
   const { org, can } = useTenant();
   const [params, setParams] = useSearchParams();
   const canManage = can(MANAGE);
-  const base = `${orgPath(org.slug)}/notifications`;
-  const channels = useApi<{ channels: Channel[] }>(`${base}/channels`);
+  const base = `${orgPath(org.slug)}/notify`;
+  // Members get names and types only; managers the details (host, secret set, delivery counts).
+  const channels = useApi<{ channels: Channel[] }>(`${base}/channels${canManage ? "/details" : ""}`);
   const fChannel = params.get("channel") ?? "";
   const fStatus = params.get("status") ?? "";
   const q = new URLSearchParams({ ...(fChannel && { channel: fChannel }), ...(fStatus && { status: fStatus }) }).toString();
@@ -101,7 +103,7 @@ export function NotificationsPage() {
       return p;
     });
 
-  const channelColumns: Column<Channel>[] = [
+  const allColumns: Column<Channel>[] = [
     {
       id: "name",
       header: "Channel",
@@ -112,7 +114,8 @@ export function NotificationsPage() {
             {c.name}
           </span>
           <span className="truncate text-sm font-normal text-ink-2">
-            {channelTypeLabel(c.type)} · {c.host}
+            {channelTypeLabel(c.type)}
+            {c.host && ` · ${c.host}`}
           </span>
         </span>
       ),
@@ -126,10 +129,11 @@ export function NotificationsPage() {
       id: "deliveries",
       header: "Last 7 days",
       cell: (c) => {
+        const st = c.stats ?? { sent: 0, failed: 0, pending: 0 };
         const parts: [number, string, string][] = [
-          [c.stats.sent, "sent", "sent"],
-          [c.stats.failed, "failed", "failed"],
-          [c.stats.pending, "pending", "pending"],
+          [st.sent, "sent", "sent"],
+          [st.failed, "failed", "failed"],
+          [st.pending, "pending", "pending"],
         ];
         const shown = parts.filter(([n]) => n > 0);
         if (shown.length === 0) return <span className="text-ink-2">No deliveries</span>;
@@ -151,6 +155,8 @@ export function NotificationsPage() {
       },
     },
   ];
+
+  const channelColumns = canManage ? allColumns : allColumns.filter((c) => c.id !== "deliveries");
 
   const deliveryColumns: Column<Delivery>[] = [
     {

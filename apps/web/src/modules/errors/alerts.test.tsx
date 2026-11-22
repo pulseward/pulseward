@@ -10,7 +10,7 @@ import { filterText, MANAGE, triggerText, type AlertRule } from "./alerts";
 configure({ asyncUtilTimeout: 5000 });
 
 const API = "/api/v1/orgs/acme/errors/alerts";
-const CHANNELS = "/api/v1/orgs/acme/notifications/channels";
+const CHANNELS = "/api/v1/orgs/acme/notify/channels";
 type Call = { method: string; url: string; body?: unknown };
 type Reply = { status?: number; body: unknown };
 

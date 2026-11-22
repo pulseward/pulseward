@@ -302,7 +302,7 @@ func (e *env) member(o org, role kernel.Role) string {
 	return id
 }
 
-func base(o org) string { return "/api/v1/orgs/" + o.Slug + "/notifications" }
+func base(o org) string { return "/api/v1/orgs/" + o.Slug + "/notify" }
 
 func (e *env) create(o org, body map[string]any) channelJSON {
 	e.t.Helper()
@@ -336,13 +336,13 @@ func TestChannelAPI(t *testing.T) {
 	b := base(o)
 	good := map[string]any{"name": "Ops Slack", "type": "slack", "url": "https://hooks.slack.com/services/T0/B0/s3cret"}
 
-	// Permissions: viewers and strangers see nothing; members may list (to pick channels) but not change.
+	// Permissions: strangers see nothing; every member may list names and types (to pick channels in
+	// alert rules) but neither details nor changes.
 	viewer, member, admin, stranger := e.member(o, kernel.RoleViewer), e.member(o, kernel.RoleMember), e.member(o, kernel.RoleAdmin), e.user()
-	for _, u := range []string{viewer, stranger} {
-		e.want("GET", b+"/channels", u, nil, 404)
-	}
+	e.want("GET", b+"/channels", stranger, nil, 404)
 	for _, u := range []string{viewer, member, stranger} {
 		e.want("POST", b+"/channels", u, good, 404)
+		e.want("GET", b+"/channels/details", u, nil, 404)
 		e.want("GET", b+"/deliveries", u, nil, 404)
 	}
 	e.want("GET", b+"/channels", "", nil, 401)
@@ -352,7 +352,11 @@ func TestChannelAPI(t *testing.T) {
 	if c.Name != "Ops Slack" || c.Type != "slack" || c.Host != "hooks.slack.com" || !c.Enabled || c.HasSecret || c.CreatedBy == nil || *c.CreatedBy != admin {
 		t.Fatalf("created: %+v", c)
 	}
-	list := e.want("GET", b+"/channels", member, nil, 200)
+	list := e.want("GET", b+"/channels", viewer, nil, 200)
+	if want := `{"channels":[{"id":"` + c.ID + `","name":"Ops Slack","type":"slack","enabled":true}]}`; strings.TrimSpace(string(list)) != want {
+		t.Fatalf("names list: %s", list)
+	}
+	list = append(list, e.want("GET", b+"/channels/details", admin, nil, 200)...)
 
 	// The URL is sealed at rest and never returned or audited.
 	var stored string
@@ -447,7 +451,7 @@ func TestChannelAPI(t *testing.T) {
 	}
 	e.want("GET", b+"/deliveries?status=bogus", admin, nil, 422)
 	var cl struct{ Channels []channelJSON }
-	_ = json.Unmarshal(e.want("GET", b+"/channels", admin, nil, 200), &cl)
+	_ = json.Unmarshal(e.want("GET", b+"/channels/details", admin, nil, 200), &cl)
 	if len(cl.Channels) != 1 || cl.Channels[0].Stats != (stats{Sent: 1, Failed: 1}) {
 		t.Fatalf("stats: %+v", cl.Channels)
 	}
@@ -463,7 +467,7 @@ func TestChannelAPI(t *testing.T) {
 	e.want("PUT", ob+"/channels/"+c.ID, other.owner, good, 404)
 	e.want("DELETE", ob+"/channels/"+c.ID, other.owner, nil, 404)
 	e.want("POST", ob+"/channels/"+c.ID+"/test", other.owner, nil, 404)
-	_ = json.Unmarshal(e.want("GET", ob+"/channels", other.owner, nil, 200), &cl)
+	_ = json.Unmarshal(e.want("GET", ob+"/channels/details", other.owner, nil, 200), &cl)
 	_ = json.Unmarshal(e.want("GET", ob+"/deliveries?channel="+c.ID, other.owner, nil, 200), &dl)
 	if len(cl.Channels) != 0 || len(dl.Deliveries) != 0 {
 		t.Fatalf("other org sees %d channels, %d deliveries", len(cl.Channels), len(dl.Deliveries))
@@ -582,7 +586,7 @@ func TestImportWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cl struct{ Channels []channelJSON }
-	_ = json.Unmarshal(e.want("GET", base(o)+"/channels", o.owner, nil, 200), &cl)
+	_ = json.Unmarshal(e.want("GET", base(o)+"/channels/details", o.owner, nil, 200), &cl)
 	if len(cl.Channels) != 1 || cl.Channels[0].ID != id || cl.Channels[0].Type != "webhook" || cl.Channels[0].Host != "hooks.example.com" {
 		t.Fatalf("imported: %+v", cl.Channels)
 	}

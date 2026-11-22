@@ -125,7 +125,7 @@ export function AlertsPage() {
   const [params, setParams] = useSearchParams();
   const can = e.can(MANAGE);
   const rules = useApi<{ rules: AlertRule[] }>(can ? e.api("/alerts/rules") : null);
-  const channels = useApi<{ channels: Channel[] }>(can && e.can("notify.channels.view") ? `${orgPath(e.org.slug)}/notifications/channels` : null);
+  const channels = useApi<{ channels: Channel[] }>(can && e.can("notify.channels.view") ? `${orgPath(e.org.slug)}/notify/channels` : null);
   const open = params.get("rule");
   const editing = open === "new" ? null : rules.data?.rules.find((r) => r.id === open);
   const setOpen = (id: string | null) =>

@@ -15,28 +15,48 @@ import (
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-// registerAPI mounts the channel API under /api/v1/orgs/{org}/notifications (web: core/settings/
-// notifications.tsx mirrors it). URLs and secrets are write-only: responses carry the host and
-// hasSecret.
+// registerAPI mounts the channel API under /api/v1/orgs/{org}/notify (web: core/settings/
+// notifications.tsx; product alert pages read the plain list). URLs and secrets are write-only.
 //
-//	GET    /notifications/channels             -> {channels: Channel[]}       notify.channels.view
-//	POST   /notifications/channels  Input      -> 201 {channel}               manage, audit notify.channel.created
-//	PUT    /notifications/channels/{id} Input  -> {channel}                   manage, audit notify.channel.updated
-//	DELETE /notifications/channels/{id}        -> 204                         manage, audit notify.channel.deleted
-//	POST   /notifications/channels/{id}/test   -> {ok, error?}                manage, audit notify.channel.tested
-//	GET    /notifications/deliveries?channel=&status=&source=  -> {deliveries} (newest 100) manage
+//	GET    /notify/channels                -> {channels: [{id, name, type, enabled}]}  notify.channels.view (viewer: for alert rule pickers)
+//	GET    /notify/channels/details        -> {channels: Channel[]} (+ host, hasSecret, stats)  manage
+//	POST   /notify/channels  Input         -> 201 {channel}               manage, audit notify.channel.created
+//	PUT    /notify/channels/{id} Input     -> {channel}                   manage, audit notify.channel.updated
+//	DELETE /notify/channels/{id}           -> 204                         manage, audit notify.channel.deleted
+//	POST   /notify/channels/{id}/test      -> {ok, error?, deliveryId}    manage, audit notify.channel.tested
+//	GET    /notify/deliveries?channel=&status=&source=  -> {deliveries} (newest 100) manage
 //
 // Input is {name, type, enabled?, url?, secret?}: url is required on create and kept when empty on
 // update; secret (Generic webhook signing secret, Alphorn API key) is kept when absent, removed
 // when "", and must be sent again (or cleared) when the URL changes.
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, manage = "notify.channels.view", "notify.channels.manage"
-	r.Org("GET", "/notifications/channels", view, m.listChannels)
-	r.Org("POST", "/notifications/channels", manage, m.saveChannel)
-	r.Org("PUT", "/notifications/channels/{id}", manage, m.saveChannel)
-	r.Org("DELETE", "/notifications/channels/{id}", manage, m.deleteChannel)
-	r.Org("POST", "/notifications/channels/{id}/test", manage, m.testChannel)
-	r.Org("GET", "/notifications/deliveries", manage, m.listDeliveries)
+	r.Org("GET", "/notify/channels", view, m.listChannelNames)
+	r.Org("GET", "/notify/channels/details", manage, m.listChannels)
+	r.Org("POST", "/notify/channels", manage, m.saveChannel)
+	r.Org("PUT", "/notify/channels/{id}", manage, m.saveChannel)
+	r.Org("DELETE", "/notify/channels/{id}", manage, m.deleteChannel)
+	r.Org("POST", "/notify/channels/{id}/test", manage, m.testChannel)
+	r.Org("GET", "/notify/deliveries", manage, m.listDeliveries)
+}
+
+// listChannelNames is what alert rule editors of every module need: names and types, nothing about
+// where a channel points.
+func (m *Module) listChannelNames(w http.ResponseWriter, r *http.Request) error {
+	type name struct {
+		ID      string `json:"id"`
+		Name    string `json:"name"`
+		Type    string `json:"type"`
+		Enabled bool   `json:"enabled"`
+	}
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, name, type, enabled FROM notify.channels WHERE org_id = $1 ORDER BY lower(name), id`,
+		kernel.OrgFrom(r.Context()).ID)
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[name])
+	if err != nil {
+		return fmt.Errorf("list channels: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"channels": list})
+	return nil
 }
 
 type stats struct {

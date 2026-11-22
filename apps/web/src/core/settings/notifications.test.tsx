@@ -10,7 +10,7 @@ import { channelTypeLabel, CHANNEL_TYPES, MANAGE, NotificationsPage, VIEW, type 
 
 configure({ asyncUtilTimeout: 5000 });
 
-const BASE = "/api/v1/orgs/acme/notifications";
+const BASE = "/api/v1/orgs/acme/notify";
 type Call = { url: string; method: string; body?: unknown };
 
 function mockApi(replies: Record<string, [number, unknown]>) {
@@ -86,7 +86,7 @@ describe("notification channels", () => {
 
   it("lists channels with counts linking to the filtered delivery log", async () => {
     const calls = mockApi({
-      [`GET ${BASE}/channels`]: [200, { channels: [channel] }],
+      [`GET ${BASE}/channels/details`]: [200, { channels: [channel] }],
       [`GET ${BASE}/deliveries`]: [200, { deliveries: [delivery("sent"), delivery("failed", { lastError: "HTTP 500", attempts: 5 }), delivery("pending")] }],
     });
     const at = renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW, MANAGE]);
@@ -106,17 +106,17 @@ describe("notification channels", () => {
   });
 
   it("members see channels read-only, without the delivery log", async () => {
-    const calls = mockApi({ [`GET ${BASE}/channels`]: [200, { channels: [channel] }] });
+    const calls = mockApi({ [`GET ${BASE}/channels`]: [200, { channels: [{ id: "c1", name: "Ops hook", type: "webhook", enabled: true }] }] });
     renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW], "member");
     expect(await screen.findByText("Ops hook")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "New channel" })).toBeNull();
     expect(screen.queryByRole("table", { name: "Delivery log" })).toBeNull();
-    expect(calls.every((c) => !c.url.includes("deliveries"))).toBe(true);
+    expect(calls.every((c) => !c.url.includes("deliveries") && !c.url.includes("details"))).toBe(true);
   });
 
   it("creates a channel with field errors next to the inputs", async () => {
     const calls = mockApi({
-      [`GET ${BASE}/channels`]: [200, { channels: [] }],
+      [`GET ${BASE}/channels/details`]: [200, { channels: [] }],
       [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
       [`POST ${BASE}/channels`]: [422, { error: { code: "invalid", message: "Some fields are invalid.", fields: { url: "must be a public address" } } }],
     });
@@ -131,7 +131,7 @@ describe("notification channels", () => {
 
   it("tests a saved channel and keeps its secret unless changed", async () => {
     const calls = mockApi({
-      [`GET ${BASE}/channels`]: [200, { channels: [channel] }],
+      [`GET ${BASE}/channels/details`]: [200, { channels: [channel] }],
       [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
       [`POST ${BASE}/channels/c1/test`]: [200, { ok: false, error: "HTTP 404" }],
       [`PUT ${BASE}/channels/c1`]: [200, { channel }],
