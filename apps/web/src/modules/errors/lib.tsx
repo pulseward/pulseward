@@ -144,11 +144,12 @@ export function LoadMore({ list }: { list: { next: string | null; loadMore: () =
   );
 }
 
-const levelTone: Record<Level, "danger" | "warn" | "neutral" | "idle"> = {
+// rax DESIGN.md, Badge: log levels map onto status tones, so every level carries a glyph
+const levelTone: Record<Level, "danger" | "warn" | "info" | "idle"> = {
   fatal: "danger",
   error: "danger",
   warning: "warn",
-  info: "neutral",
+  info: "info",
   debug: "idle",
 };
 export const LEVELS: Level[] = ["fatal", "error", "warning", "info", "debug"];
