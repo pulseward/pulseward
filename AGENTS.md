@@ -8,7 +8,7 @@ Self-hosted developer operations platform: error tracking (Sentry protocol), obs
 - **Database**: PostgreSQL 18 via `pgx/v5` (`pgxpool`). No ORM, no query builder. No Redis, Kafka, ClickHouse or other infrastructure in the core.
 - **Jobs**: River (Postgres-backed) when the first job arrives. Uptime checks get their own Go scheduler; ingestion never becomes one job per event.
 - **Frontend**: React 19 + TypeScript 6 + Vite 8 + React Router 7 (library mode), SPA embedded into the Go binary. pnpm only, do not use npm or yarn.
-- **UI**: `@a31labs/rax` design system (rules: `node_modules/@a31labs/rax/DESIGN.md`, read it before building UI) + Tailwind CSS v4 for layout. Icons: `lucide-react` only.
+- **UI**: `@a31labs/rax` design system (rules: `apps/web/node_modules/@a31labs/rax/DESIGN.md`, read it before building UI) + Tailwind CSS v4 for layout. Icons: `lucide-react` only.
 - **Testing**: `go test` (tests needing Postgres read `TEST_DATABASE_URL` and skip when unset), Vitest, Playwright for e2e.
 
 ## Design Principles
@@ -151,6 +151,6 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - **Postgres 18**: `uuidv7()` is built in (use it for primary keys). Docker images store data in `/var/lib/postgresql/18/docker`; mount `/var/lib/postgresql`.
 - **Tailwind v4** is CSS-first: no `tailwind.config.js`.
 - **React 19**: `ref` is a regular prop, no `forwardRef`. **React Router 7**: import from `react-router` (not `react-router-dom`).
-- **rax is linked, not installed** (`link:../../../rax/packages/rax`): the rax repo must sit next to this one with `dist` built. Switch to the npm version once published.
+- **rax is vendored** as `vendor/a31labs-rax-<sha>.tgz` (packed from the last rax commit). Update with `scripts/vendor-rax.sh [path-to-rax]`, then `pnpm add "@a31labs/rax@file:../../vendor/<file>"` in `apps/web`. Switch to the npm version once published. Its rules ship inside: `apps/web/node_modules/@a31labs/rax/DESIGN.md`.
 
 When unsure about an API, verify against the installed version rather than assuming.

@@ -10,7 +10,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@a31labs/rax": "link:../../../rax/packages/rax",
+    "@a31labs/rax": "file:../../vendor/a31labs-rax-d7de395.tgz",
     "lucide-react": "^1.77.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
