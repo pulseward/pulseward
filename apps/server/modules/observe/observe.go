@@ -43,21 +43,23 @@ type Module struct {
 	writers   chan struct{}
 	mem       *semaphore.Weighted // bytes, see memBudget
 
-	mu       sync.Mutex
-	inflight map[string]int // per project
-	total    int
+	mu         sync.Mutex
+	inflight   map[string]int   // requests per project
+	projectMem map[string]int64 // memory charge per project, see projectMemBudget
+	total      int
 }
 
 // New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1) and
 // PULSEWARD_OBSERVE_RATE_LIMIT (items per second and project, default 20000; bursts up to 10x).
 func New(deps kernel.Deps) *Module {
 	return &Module{
-		deps:      deps,
-		retention: envInt("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention),
-		limits:    newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
-		writers:   make(chan struct{}, maxWriters),
-		inflight:  map[string]int{},
-		mem:       semaphore.NewWeighted(memBudget),
+		deps:       deps,
+		retention:  envInt("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention),
+		limits:     newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
+		writers:    make(chan struct{}, maxWriters),
+		inflight:   map[string]int{},
+		projectMem: map[string]int64{},
+		mem:        semaphore.NewWeighted(memBudget),
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/semaphore"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -43,8 +42,8 @@ import (
 
 const (
 	maxCompressedBody = 8 << 20
-	maxBody           = 16 << 20 // decompressed protobuf (SDK batches are ~0.1-1 MB)
-	maxJSONBody       = 8 << 20  // decompressed JSON (it decodes to many times its size)
+	maxBody           = 8 << 20 // decompressed protobuf (SDK batches are ~0.1-1 MB)
+	maxJSONBody       = 4 << 20 // decompressed JSON (it decodes to many times its size)
 )
 
 var (
@@ -112,11 +111,14 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	if isJSON {
 		limit, factor = maxJSONBody, jsonFactor
 	}
-	mem := m.charge(r.Context(), factor)
+	mem := m.charge(r.Context(), proj.ID, factor)
 	defer mem.release()
 	body, err := readBody(r, limit, mem)
 	if errors.Is(err, errBusy) {
 		return status(w, isJSON, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+	}
+	if errors.Is(err, errProjectMem) {
+		return status(w, isJSON, http.StatusTooManyRequests, "Too much data in flight for this project, retry later.", time.Second)
 	}
 	if err != nil {
 		var ae *kernel.APIError
@@ -201,8 +203,8 @@ func readBody(r *http.Request, limit int64, mem *charge) ([]byte, error) {
 	switch {
 	case err == nil:
 		return b, nil
-	case errors.Is(err, errBusy):
-		return nil, errBusy
+	case errors.Is(err, errBusy), errors.Is(err, errProjectMem):
+		return nil, err
 	case errors.Is(err, errTooLarge):
 		return nil, errTooLarge
 	case errors.Is(err, os.ErrDeadlineExceeded):
@@ -322,41 +324,59 @@ func jsonText(v any) string {
 // the bytes it reads times an amplification factor (decoded messages, rows and JSON values),
 // measured with TestAmplification as all bytes allocated while reading and decoding (garbage
 // included, so an upper bound of what is live): protobuf about 15x, JSON about 29x. The largest
-// single request (16 MB x 16 or 8 MB x 32) needs half the budget.
+// single request (8 MB x 16 or 4 MB x 32) fits a project's quarter of the budget exactly.
 const (
-	memBudget   = 512 << 20
-	protoFactor = 16
-	jsonFactor  = 32
-	memWait     = 2 * time.Second
+	memBudget        = 512 << 20
+	projectMemBudget = memBudget / 4 // one project never holds more
+	protoFactor      = 16
+	jsonFactor       = 32
+	memWait          = 2 * time.Second
 )
 
-var errBusy = errors.New("memory budget exhausted")
+var (
+	errBusy       = errors.New("memory budget exhausted")
+	errProjectMem = errors.New("project memory budget exhausted")
+)
 
 // charge is one request's share of the memory budget.
 type charge struct {
-	sem    *semaphore.Weighted
-	ctx    context.Context
-	cancel context.CancelFunc
-	factor int64
-	held   int64
+	m       *Module
+	project string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	factor  int64
+	held    int64
 }
 
-func (m *Module) charge(ctx context.Context, factor int64) *charge {
+func (m *Module) charge(ctx context.Context, project string, factor int64) *charge {
 	ctx, cancel := context.WithCancel(ctx)
-	return &charge{sem: m.mem, ctx: ctx, cancel: cancel, factor: factor}
+	return &charge{m: m, project: project, ctx: ctx, cancel: cancel, factor: factor}
 }
 
-// take charges n bytes read, waiting at most memWait for budget.
+// take charges n bytes read: errProjectMem when the project would hold more than
+// projectMemBudget, errBusy when the global budget stays exhausted for memWait.
+// The charge grows with the bytes that arrived, so a stalled sender holds only what it sent so
+// far (at most projectMemBudget, for at most readTimeout).
+// ponytail: a project with stalled senders keeps up to its quarter of the budget for readTimeout;
+// add a minimum transfer rate if that ever starves anyone.
 func (c *charge) take(n int) error {
 	w := int64(n) * c.factor
-	if c.sem.TryAcquire(w) {
-		c.held += w
-		return nil
+	m := c.m
+	m.mu.Lock()
+	if m.projectMem[c.project]+w > projectMemBudget {
+		m.mu.Unlock()
+		return errProjectMem
 	}
-	ctx, cancel := context.WithTimeout(c.ctx, memWait)
-	defer cancel()
-	if err := c.sem.Acquire(ctx, w); err != nil {
-		return errBusy
+	m.projectMem[c.project] += w
+	m.mu.Unlock()
+	if !m.mem.TryAcquire(w) {
+		ctx, cancel := context.WithTimeout(c.ctx, memWait)
+		err := m.mem.Acquire(ctx, w)
+		cancel()
+		if err != nil {
+			m.unchargeProject(c.project, w)
+			return errBusy
+		}
 	}
 	c.held += w
 	return nil
@@ -365,8 +385,17 @@ func (c *charge) take(n int) error {
 func (c *charge) release() {
 	c.cancel()
 	if c.held > 0 {
-		c.sem.Release(c.held)
+		c.m.mem.Release(c.held)
+		c.m.unchargeProject(c.project, c.held)
 		c.held = 0
+	}
+}
+
+func (m *Module) unchargeProject(project string, w int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.projectMem[project] -= w; m.projectMem[project] <= 0 {
+		delete(m.projectMem, project)
 	}
 }
 

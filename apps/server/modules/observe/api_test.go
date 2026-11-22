@@ -758,3 +758,36 @@ func TestMemoryBudget(t *testing.T) {
 	}
 	e.mod.mem.Release(memBudget)
 }
+
+// One project holds at most projectMemBudget: beyond it its exports get 429, while another
+// project's exports still go through.
+func TestProjectMemoryBudget(t *testing.T) {
+	e := newEnv(t)
+	hog, other := e.project(), e.project()
+	body, _ := proto.Marshal(logsOf("api", "prod", logRecord(time.Now(), 9, "budget", nil)))
+	send := func(p proj) (int, http.Header) {
+		code, hdr, _ := e.do("POST", "/ingest/observe/v1/logs", map[string]string{"Authorization": "Bearer " + e.key(p, "observe"), "Content-Type": "application/x-protobuf"}, body)
+		return code, hdr
+	}
+	held := e.mod.charge(context.Background(), hog.id, 1) // what slow, large requests of hog would hold
+	if err := held.take(projectMemBudget + 1); err != errProjectMem {
+		t.Fatalf("over the project budget: %v", err)
+	}
+	if err := held.take(projectMemBudget); err != nil {
+		t.Fatal(err)
+	}
+	if code, hdr := send(hog); code != 429 || hdr.Get("Retry-After") == "" {
+		t.Errorf("hog: %d %v", code, hdr)
+	}
+	if code, _ := send(other); code != 200 {
+		t.Errorf("other project: %d", code)
+	}
+	held.release()
+	if code, _ := send(hog); code != 200 {
+		t.Errorf("hog after release: %d", code)
+	}
+	if !e.mod.mem.TryAcquire(memBudget) {
+		t.Fatal("charge leaked")
+	}
+	e.mod.mem.Release(memBudget)
+}
