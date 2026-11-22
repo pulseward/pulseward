@@ -1,5 +1,7 @@
 import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Settings, Tag } from "lucide-react";
+import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
+import type { Overview } from "./types";
 
 export const errors: ModuleDef = {
   id: "errors",
@@ -7,16 +9,22 @@ export const errors: ModuleDef = {
   description: "Error tracking for your apps, using the official Sentry SDKs.",
   icon: Bug,
   viewPermission: "errors.overview.view",
+  orgWide: true,
   nav: [
     { label: "Overview", path: "", icon: LayoutDashboard },
     { label: "Issues", path: "issues", icon: CircleAlert },
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
     { label: "Feedback", path: "feedback", icon: MessageSquareText },
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
-    { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage" },
-    { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage" },
+    // Per-project configuration (Project API routes).
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage", project: true },
+    { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true },
+    { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage", project: true },
   ],
+  summary: async (org, signal) => {
+    const o = await api<Overview>(`${orgPath(org)}/errors/overview`, { signal });
+    return [{ label: "unresolved", value: o.unresolved, path: "issues" }]; // the issue list defaults to unresolved
+  },
   // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
   // The key alone identifies the project; the trailing project ID only has to be numeric.
   ingest: {
@@ -34,7 +42,8 @@ export const errors: ModuleDef = {
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },
     { path: "issues", lazy: async () => ({ Component: (await import("./issues")).IssuesPage }) },
-    { path: "issues/:number", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
+    // :issue is the short ID (WEB-42).
+    { path: "issues/:issue", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
     { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
     { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
     { path: "feedback", lazy: async () => ({ Component: (await import("./feedback")).FeedbackPage }) },

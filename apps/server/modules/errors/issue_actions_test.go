@@ -74,9 +74,9 @@ func TestAPIAssignAndBulk(t *testing.T) {
 	}
 	e.want("PATCH", b+"/issues/2", member, map[string]any{"assignee": ""}, 200)
 
-	// Bulk: numbers of another project are not touched (number 1 exists there too).
+	// Bulk: short IDs of another project are not touched with ?project=web (API-1 exists).
 	var u struct{ Updated int }
-	_ = json.Unmarshal(e.want("PATCH", b+"/issues", member, map[string]any{"numbers": []int64{1, 2, 99}, "status": "resolved", "assignee": ""}, 200), &u)
+	_ = json.Unmarshal(e.want("PATCH", b+"/issues", member, map[string]any{"issues": []string{"WEB-1", "web-2", "WEB-99", "API-1", "nope"}, "status": "resolved", "assignee": ""}, 200), &u)
 	if u.Updated != 2 {
 		t.Fatalf("updated %d", u.Updated)
 	}
@@ -86,17 +86,16 @@ func TestAPIAssignAndBulk(t *testing.T) {
 	if e.count(`SELECT count(*) FROM errors.issues WHERE id = $1 AND status = 'unresolved'`, otherID) != 1 {
 		t.Fatal("bulk update reached another project")
 	}
-	e.want("PATCH", b+"/issues", viewer, map[string]any{"numbers": []int64{3}, "status": "resolved"}, 404)
-	e.want("PATCH", b+"/issues", member, map[string]any{"numbers": []int64{}, "status": "resolved"}, 422)
-	e.want("PATCH", b+"/issues", member, map[string]any{"numbers": []int64{3}, "status": "open"}, 422)
-	e.want("PATCH", b+"/issues", outsider, map[string]any{"numbers": []int64{3}, "status": "resolved"}, 404)
+	e.want("PATCH", b+"/issues", viewer, map[string]any{"issues": []string{"WEB-3"}, "status": "resolved"}, 404)
+	e.want("PATCH", b+"/issues", member, map[string]any{"issues": []string{}, "status": "resolved"}, 422)
+	e.want("PATCH", b+"/issues", member, map[string]any{"issues": []string{"WEB-3"}, "status": "open"}, 422)
+	e.want("PATCH", b+"/issues", outsider, map[string]any{"issues": []string{"WEB-3"}, "status": "resolved"}, 404)
 
 	// Bulk delete: admins only, this project only, audited per issue.
-	e.want("DELETE", b+"/issues?numbers=1,2", member, nil, 404)
-	e.want("DELETE", b+"/issues?numbers=1,x", admin, nil, 422)
+	e.want("DELETE", b+"/issues?issues=WEB-1,WEB-2", member, nil, 404)
 	e.want("DELETE", b+"/issues", admin, nil, 422)
 	var del struct{ Deleted int }
-	_ = json.Unmarshal(e.want("DELETE", b+"/issues?numbers=1,2,99", admin, nil, 200), &del)
+	_ = json.Unmarshal(e.want("DELETE", b+"/issues?issues=WEB-1,WEB-2,WEB-99,API-1", admin, nil, 200), &del)
 	if del.Deleted != 2 {
 		t.Fatalf("deleted %d", del.Deleted)
 	}

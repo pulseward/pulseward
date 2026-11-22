@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { modules } from "@/modules";
-import { activeModule, guardRedirect, lastOrgKey, lastProjectKey, rootTarget, visibleModules, visibleNav, withEnv } from "./routing";
+import { activeModule, guardRedirect, lastOrgKey, legacyTarget, rootTarget, visibleModules, visibleNav, withEnv, withFilters } from "./routing";
 
 describe("guardRedirect", () => {
   const user = { id: "u1" };
@@ -25,8 +25,7 @@ describe("rootTarget", () => {
   it("opens onboarding without orgs", () => expect(rootTarget([], storage({}))).toBe("/new"));
   it("falls back to the first org", () => expect(rootTarget(orgs, storage({}))).toBe("/a"));
   it("ignores a remembered org the user left", () => expect(rootTarget(orgs, storage({ [lastOrgKey]: "gone" }))).toBe("/a"));
-  it("opens the last org and its last project", () =>
-    expect(rootTarget(orgs, storage({ [lastOrgKey]: "b", [lastProjectKey("b")]: "web" }))).toBe("/b/web"));
+  it("opens the last org", () => expect(rootTarget(orgs, storage({ [lastOrgKey]: "b" }))).toBe("/b"));
 });
 
 describe("permissions", () => {
@@ -43,11 +42,29 @@ describe("permissions", () => {
 
 describe("activeModule", () => {
   it("marks the longest matching entry", () => {
-    const { module, entry } = activeModule(modules, "/acme/web/errors/issues/123", "acme", "web");
+    const { module, entry } = activeModule(modules, "/acme/errors/issues/WEB-123", "acme");
     expect([module?.id, entry?.label]).toEqual(["errors", "Issues"]);
-    expect(activeModule(modules, "/acme/web/errors", "acme", "web").entry?.label).toBe("Overview");
-    expect(activeModule(modules, "/acme/web/settings", "acme", "web").module).toBeUndefined();
+    expect(activeModule(modules, "/acme/errors", "acme").entry?.label).toBe("Overview");
+    expect(activeModule(modules, "/acme/web/settings", "acme").module).toBeUndefined();
+    expect(activeModule(modules, "/acme/settings", "acme").module).toBeUndefined();
   });
+});
+
+describe("legacyTarget", () => {
+  it("moves project-first URLs to the org-wide view filtered to the project, keeping the query", () => {
+    expect(legacyTarget(modules, "/acme/web/errors/issues", "?env=prod&status=all", "acme", "web", "errors")).toBe("/acme/errors/issues?env=prod&status=all&project=web");
+    expect(legacyTarget(modules, "/acme/web/observe/logs/", "", "acme", "web", "errors")).toBe("/acme/observe/logs?project=web");
+  });
+  it("opens the first visible product for the bare project URL", () => {
+    expect(legacyTarget(modules, "/acme/web", "", "acme", "web", "observe")).toBe("/acme/observe?project=web");
+    expect(legacyTarget(modules, "/acme/web", "", "acme", "web", undefined)).toBeNull();
+  });
+  it("leaves unknown paths alone", () => expect(legacyTarget(modules, "/acme/web/nope", "", "acme", "web", "errors")).toBeNull());
+});
+
+it("withFilters keeps the project filter and environment in links", () => {
+  expect(withFilters("/a/errors", { project: "web", env: "prod" })).toBe("/a/errors?project=web&env=prod");
+  expect(withFilters("/a/errors", { project: null, env: null })).toBe("/a/errors");
 });
 
 it("withEnv keeps the environment in links", () => {

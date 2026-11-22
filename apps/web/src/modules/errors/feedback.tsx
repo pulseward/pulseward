@@ -7,12 +7,12 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
-import { LoadMore, useApi, useCursorList, useErrors } from "./lib";
+import { LoadMore, shortId, useApi, useCursorList, useErrors } from "./lib";
 import type { Feedback } from "./types";
 
 const who = (f: Feedback) => [f.name, f.email].filter(Boolean).join(" · ") || "Anonymous";
 
-/** Project-wide user feedback, newest first. Rows open the linked event in its issue. */
+/** User feedback of the projects in view, newest first. Rows open the linked event in its issue. */
 export function FeedbackPage() {
   const e = useErrors();
   const navigate = useNavigate();
@@ -33,7 +33,7 @@ export function FeedbackPage() {
     {
       id: "issue",
       header: "Issue",
-      cell: (f) => f.issueNumber !== null && <span className="block max-w-56 truncate font-mono" title={f.issueTitle ?? ""}>{e.shortId(f.issueNumber)}</span>,
+      cell: (f) => f.issueNumber !== null && <span className="block max-w-56 truncate font-mono" title={f.issueTitle ?? ""}>{shortId(f.project, f.issueNumber)}</span>,
     },
     { id: "source", header: "Source", cell: (f) => f.source.replaceAll("_", " ") },
     { id: "time", header: "Received", cell: (f) => <RelativeTime date={f.createdAt} /> },
@@ -50,7 +50,7 @@ export function FeedbackPage() {
         error={list.error?.message}
         onRetry={list.reload}
         pageSize={1000}
-        rowHref={(f) => (f.issueNumber !== null && f.eventId ? e.href(`/issues/${f.issueNumber}`, { event: f.eventId }) : undefined)}
+        rowHref={(f) => (f.issueNumber !== null && f.eventId ? e.href(`/issues/${shortId(f.project, f.issueNumber)}`, { event: f.eventId }) : undefined)}
         onRowNavigate={(h) => navigate(h)}
         empty={{
           title: "No feedback yet",
@@ -63,9 +63,9 @@ export function FeedbackPage() {
 }
 
 /** Feedback users sent about events of this issue. */
-export function IssueFeedbackPanel({ number }: { number: string }) {
+export function IssueFeedbackPanel({ issueId }: { issueId: string }) {
   const e = useErrors();
-  const res = useApi<{ feedback: Feedback[] }>(e.api(`/issues/${number}/feedback`));
+  const res = useApi<{ feedback: Feedback[] }>(e.issueApi(issueId, "/feedback"));
   const list = res.data?.feedback;
   return (
     <Panel icon={<MessageSquareText />} title="User feedback">
@@ -90,7 +90,7 @@ export function IssueFeedbackPanel({ number }: { number: string }) {
               </div>
               <p className="m-0 break-words whitespace-pre-wrap">{f.comments}</p>
               {f.eventId && (
-                <Link to={e.href(`/issues/${number}`, { event: f.eventId })} className="text-sm underline underline-offset-2">
+                <Link to={e.href(`/issues/${issueId}`, { event: f.eventId })} className="text-sm underline underline-offset-2">
                   Show the event
                 </Link>
               )}

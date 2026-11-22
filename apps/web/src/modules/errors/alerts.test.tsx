@@ -34,7 +34,7 @@ function open(path: string, permissions: string[] = [MANAGE]) {
     can: (p) => permissions.includes(p),
     refresh: () => {},
   };
-  const router = createMemoryRouter([{ path: "/:org/:project/errors", children: errors.routes }], { initialEntries: [path] });
+  const router = createMemoryRouter([{ path: "/:org/errors", children: errors.routes }], { initialEntries: [path] });
   render(
     <TenantCtx.Provider value={tenant}>
       <RouterProvider router={router} />
@@ -93,7 +93,7 @@ describe("alerts", () => {
         body: { deliveries: [delivery("sent"), delivery("failed", { lastError: "HTTP 500", attempts: 5 }), delivery("pending")] },
       },
     });
-    const at = open("/acme/web/errors/alerts");
+    const at = open("/acme/errors/alerts");
     const rules = await screen.findByRole("table", { name: "Alert rules" });
     expect(await within(rules).findByText("Production errors")).toBeTruthy();
     const deliveries = await screen.findByRole("table", { name: "Recent deliveries" });
@@ -103,7 +103,7 @@ describe("alerts", () => {
     expect(within(deliveries).getByText("Retrying")).toBeTruthy();
 
     await userEvent.click(within(rules).getByText("Production errors"));
-    await waitFor(() => expect(at()).toBe(`/acme/web/errors/alerts?rule=${rule.id}`));
+    await waitFor(() => expect(at()).toBe(`/acme/errors/alerts?rule=${rule.id}`));
     const dialog = await screen.findByRole("dialog");
     expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Production errors");
     expect(within(dialog).getByText("Saved for hooks.slack.com. Leave empty to keep it.")).toBeTruthy();
@@ -115,9 +115,9 @@ describe("alerts", () => {
       [`GET ${API}/deliveries`]: { body: { deliveries: [] } },
       [`POST ${API}/rules`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { "targets.0.url": "must be a public address" } } } },
     });
-    const at = open("/acme/web/errors/alerts");
+    const at = open("/acme/errors/alerts");
     await userEvent.click(await screen.findByRole("button", { name: "New rule" }));
-    await waitFor(() => expect(at()).toBe("/acme/web/errors/alerts?rule=new"));
+    await waitFor(() => expect(at()).toBe("/acme/errors/alerts?rule=new"));
     const dialog = await screen.findByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText("Name"), "Prod");
     await userEvent.type(within(dialog).getByLabelText("URL"), "https://127.0.0.1/hook");
@@ -140,7 +140,7 @@ describe("alerts", () => {
       [`GET ${API}/deliveries`]: { body: { deliveries: [] } },
       [`POST ${API}/test`]: { body: { results: [{ targetId: "t1", type: "slack", host: "hooks.slack.com", ok: false, error: "HTTP 404" }] } },
     });
-    open(`/acme/web/errors/alerts?rule=${rule.id}`);
+    open(`/acme/errors/alerts?rule=${rule.id}`);
     const dialog = await screen.findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Send test" }));
     expect(await within(dialog).findByText("Not delivered: HTTP 404")).toBeTruthy();
@@ -149,7 +149,7 @@ describe("alerts", () => {
 
   it("explains missing access without calling the API", async () => {
     const calls = mockApi({});
-    open("/acme/web/errors/alerts", []);
+    open("/acme/errors/alerts", []);
     expect(await screen.findByText("No access to alerts")).toBeTruthy();
     expect(calls).toHaveLength(0);
   });

@@ -17,7 +17,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { api, ApiError } from "@/kernel/api";
-import { capitalize, LEVELS, useApi, useErrors } from "./lib";
+import { capitalize, LEVELS, shortId, useApi, useProjectErrors } from "./lib";
 import type { Level } from "./types";
 
 // Mirrors apps/server/modules/errors/alert_api.go.
@@ -82,11 +82,11 @@ function DeliveryStatus({ d }: { d: AlertDelivery }) {
 
 /** Alert rules and recent deliveries. The open rule lives in `?rule=<id|new>`, so an edit link can be shared. */
 export function AlertsPage() {
-  const e = useErrors();
+  const e = useProjectErrors();
   const [params, setParams] = useSearchParams();
   const can = e.can(MANAGE);
-  const rules = useApi<{ rules: AlertRule[] }>(can ? `${e.apiBase}/alerts/rules` : null);
-  const deliveries = useApi<{ deliveries: AlertDelivery[] }>(can ? `${e.apiBase}/alerts/deliveries` : null);
+  const rules = useApi<{ rules: AlertRule[] }>(can ? `${e.projectApi}/alerts/rules` : null);
+  const deliveries = useApi<{ deliveries: AlertDelivery[] }>(can ? `${e.projectApi}/alerts/deliveries` : null);
   const open = params.get("rule");
   const editing = open === "new" ? null : rules.data?.rules.find((r) => r.id === open);
   const setOpen = (id: string | null) =>
@@ -168,8 +168,8 @@ export function AlertsPage() {
             {d.ruleName && ` · ${d.ruleName}`}
           </span>
           {d.issueNumber !== null && (
-            <Link to={e.href(`/issues/${d.issueNumber}`)} className="truncate text-sm font-normal" title={d.issueTitle ?? undefined}>
-              <span className="font-mono">{e.shortId(d.issueNumber)}</span> {d.issueTitle}
+            <Link to={e.href(`/issues/${shortId(e.project.slug, d.issueNumber)}`)} className="truncate text-sm font-normal" title={d.issueTitle ?? undefined}>
+              <span className="font-mono">{shortId(e.project.slug, d.issueNumber)}</span> {d.issueTitle}
             </Link>
           )}
         </span>
@@ -280,7 +280,7 @@ function RuleDrawer({
   onDeleted: () => void;
   onTested: () => void;
 }) {
-  const e = useErrors();
+  const e = useProjectErrors();
   const [name, setName] = useState(rule?.name ?? "");
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [newIssue, setNewIssue] = useState(rule ? rule.triggers.newIssue : true);
@@ -314,7 +314,7 @@ function RuleDrawer({
         cooldownMinutes: Number(cooldown),
         targets: targetBody(),
       };
-      const res = await api<{ rule: AlertRule }>(`${e.apiBase}/alerts/rules${rule ? `/${rule.id}` : ""}`, { method: rule ? "PUT" : "POST", body });
+      const res = await api<{ rule: AlertRule }>(`${e.projectApi}/alerts/rules${rule ? `/${rule.id}` : ""}`, { method: rule ? "PUT" : "POST", body });
       onSaved(res.rule.id);
     } catch (err) {
       setError(err as Error);
@@ -328,7 +328,7 @@ function RuleDrawer({
     setError(null);
     setResults(null);
     try {
-      const res = await api<{ results: TestResult[] }>(`${e.apiBase}/alerts/test`, {
+      const res = await api<{ results: TestResult[] }>(`${e.projectApi}/alerts/test`, {
         method: "POST",
         body: { ...(rule && { ruleId: rule.id }), name, targets: targetBody() },
       });
@@ -461,7 +461,7 @@ function RuleDrawer({
           description="The rule stops sending alerts and its delivery history is deleted."
           confirmLabel="Delete rule"
           onConfirm={async () => {
-            await api(`${e.apiBase}/alerts/rules/${rule.id}`, { method: "DELETE" });
+            await api(`${e.projectApi}/alerts/rules/${rule.id}`, { method: "DELETE" });
             onDeleted();
           }}
         />

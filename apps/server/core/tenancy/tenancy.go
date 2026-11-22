@@ -30,8 +30,43 @@ type Module struct {
 // SetDirectory wires the user directory (auth); called once at startup.
 func (m *Module) SetDirectory(d kernel.Directory) { m.users = d }
 
-// SetModules hands over the added modules, for the module labels of the permission catalog.
+// SetModules hands over the added modules, for the module labels of the permission catalog and
+// the reserved project slugs (product module IDs are dashboard URL segments: /:org/<module>).
 func (m *Module) SetModules(mods []kernel.Module) { m.modules = mods }
+
+// reservedProject reports whether slug may not name a project: it would collide with a dashboard
+// route under /:org (settings, a product module).
+func (m *Module) reservedProject(slug string) bool {
+	if reservedProjectSlugs[slug] {
+		return true
+	}
+	for _, mod := range m.modules {
+		if i := mod.Info(); !i.Core && i.ID == slug {
+			return true
+		}
+	}
+	return false
+}
+
+// reportReservedProjects logs existing projects whose slug is reserved (created before the
+// reservation). They keep working at /:org/:project/settings, but /:org/<slug> opens the product.
+// ponytail: a log line, no migration; rename them in the project settings.
+func (m *Module) reportReservedProjects(ctx context.Context) {
+	if m.deps.Pool == nil {
+		return
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT o.slug, p.slug FROM tenancy.projects p JOIN tenancy.organizations o ON o.id = p.org_id`)
+	var org, slug string
+	_, err := pgx.ForEachRow(rows, []any{&org, &slug}, func() error {
+		if m.reservedProject(slug) {
+			m.deps.Log.Warn("project slug collides with a dashboard route, rename it", "org", org, "project", slug)
+		}
+		return nil
+	})
+	if err != nil {
+		m.deps.Log.Error("tenancy: check reserved project slugs", "err", err)
+	}
+}
 
 func New(deps kernel.Deps, perms *kernel.Registry) *Module {
 	return &Module{deps: deps, perms: perms}
@@ -94,6 +129,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Org("POST", "/grants", "tenancy.members.manage", m.h(m.addGrant))
 	r.Org("DELETE", "/grants/{id}", "tenancy.members.manage", m.h(m.removeGrant))
 
+	r.OrgWide("GET", "/environments", "tenancy.project.view", m.h(m.orgEnvironments))
 	r.Project("GET", "/environments", "tenancy.project.view", m.h(m.listEnvironments))
 	r.Project("POST", "/environments", "tenancy.environments.manage", m.h(m.createEnvironment))
 	r.Project("PATCH", "/environments/{env}", "tenancy.environments.manage", m.h(m.updateEnvironment))
@@ -101,6 +137,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Project("GET", "/keys", "tenancy.keys.manage", m.h(m.listKeys))
 	r.Project("POST", "/keys", "tenancy.keys.manage", m.h(m.createKey))
 	r.Project("DELETE", "/keys/{key}", "tenancy.keys.manage", m.h(m.revokeKey))
+	m.reportReservedProjects(context.Background())
 	return nil
 }
 

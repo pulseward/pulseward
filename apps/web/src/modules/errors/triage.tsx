@@ -30,7 +30,7 @@ function useAssignees(current: Person | null) {
 }
 
 /** The issue's assignee: a select for people who may triage, else the name. */
-export function AssigneeSelect({ issue, number, onChanged }: { issue: Issue; number: string; onChanged: () => void }) {
+export function AssigneeSelect({ issue, issueId, onChanged }: { issue: Issue; issueId: string; onChanged: () => void }) {
   const e = useErrors();
   const items = useAssignees(issue.assignee);
   const [error, setError] = useState<string>();
@@ -40,7 +40,7 @@ export function AssigneeSelect({ issue, number, onChanged }: { issue: Issue; num
     setBusy(true);
     setError(undefined);
     try {
-      await api(e.api(`/issues/${number}`), { method: "PATCH", body: { assignee: v === NONE ? "" : v } });
+      await api(e.issueApi(issueId), { method: "PATCH", body: { assignee: v === NONE ? "" : v } });
       onChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -63,7 +63,9 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
   const [error, setError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState(false);
-  const numbers = [...selected].map(Number);
+  const issues = [...selected]; // short IDs
+  // Merging needs issues of one project.
+  const oneProject = new Set(issues.map((i) => i.slice(0, i.lastIndexOf("-")))).size === 1;
   const run = async (key: string, call: () => Promise<unknown>) => {
     setBusy(key);
     setError(undefined);
@@ -78,7 +80,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
     }
   };
   const patch = (key: string, body: { status?: IssueStatus; assignee?: string }) =>
-    run(key, () => api(e.api("/issues"), { method: "PATCH", body: { numbers, ...body } }));
+    run(key, () => api(e.api("/issues"), { method: "PATCH", body: { issues, ...body } }));
   const button = (key: string, label: string, body: { status?: IssueStatus; assignee?: string }) => (
     <Button size="sm" onClick={() => void patch(key, body)} loading={busy === key} disabled={busy !== null && busy !== key}>
       {label}
@@ -93,7 +95,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
         {button("reopen", "Reopen", { status: "unresolved" })}
         {button("me", "Assign to me", { assignee: "me" })}
         {button("unassign", "Unassign", { assignee: "" })}
-        {selected.size >= 2 && (
+        {selected.size >= 2 && oneProject && (
           <Button size="sm" onClick={() => setConfirmMerge(true)} disabled={busy !== null}>
             Merge
           </Button>
@@ -109,9 +111,9 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
         open={confirmMerge}
         onOpenChange={setConfirmMerge}
         title={`Merge ${selected.size} issues?`}
-        description="The issue with the most events keeps its number and status and takes over the events, users and comments of the others, which are removed. New events of the merged issues arrive in it. This cannot be undone."
+        description="The issue with the most events keeps its short ID and status and takes over the events, users and comments of the others, which are removed. New events of the merged issues arrive in it. This cannot be undone."
         confirmLabel="Merge issues"
-        onConfirm={() => run("merge", () => api(e.api("/issues/merge"), { method: "POST", body: { numbers } }))}
+        onConfirm={() => run("merge", () => api(e.api("/issues/merge"), { method: "POST", body: { issues } }))}
       />
       <ConfirmDialog
         open={confirmDelete}
@@ -119,7 +121,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
         title={`Delete ${selected.size} ${selected.size === 1 ? "issue" : "issues"}?`}
         description="The issues and all their events are deleted for good. New events with the same fingerprint open new issues."
         confirmLabel="Delete issues"
-        onConfirm={() => run("delete", () => api(e.api("/issues", { numbers: numbers.join(",") }), { method: "DELETE" }))}
+        onConfirm={() => run("delete", () => api(e.api("/issues", { issues: issues.join(",") }), { method: "DELETE" }))}
       />
     </>
   );

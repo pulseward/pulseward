@@ -9,7 +9,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
-import { EventsChart, fmt, linkButton, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, linkButton, shortId, useApi, useErrors } from "./lib";
 import { issueColumns } from "./issues";
 import type { Overview } from "./types";
 
@@ -22,7 +22,7 @@ export function OverviewPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={<Bug />} title="Overview" actions={d && <CopyForAI getText={() => overviewMarkdown(e.project.name, e.environment, d, e.shortId)} />} />
+      <PageHeader icon={<Bug />} title="Overview" actions={d && <CopyForAI getText={() => overviewMarkdown(e.scopeName, e.environment, d)} />} />
       {res.error && (
         <Alert tone="danger" title="Could not load the overview">
           {res.error.message}{" "}
@@ -72,11 +72,11 @@ export function OverviewPage() {
                 </Link>
               }
               rows={d?.topIssues ?? []}
-              columns={issueColumns(e.shortId)}
+              columns={issueColumns}
               getRowId={(i) => i.id}
               state={res.state}
               pageSize={1000}
-              rowHref={(i) => e.href(`/issues/${i.number}`)}
+              rowHref={(i) => e.href(`/issues/${shortId(i.project, i.number)}`)}
               onRowNavigate={(h) => navigate(h)}
               empty={{ title: "No unresolved issues", description: "Nothing needs attention right now." }}
             />

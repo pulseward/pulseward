@@ -351,7 +351,7 @@ func (m *Module) testTargets(w http.ResponseWriter, r *http.Request) error {
 		Issue: alertIssue{ShortID: strings.ToUpper(p.Slug) + "-0", Title: "Test alert from Pulseward", Culprit: "This is what an alert looks like.",
 			Level: "error", Status: "unresolved", FirstSeen: now, LastSeen: now, EventCount: 1}}
 	if m.alerts.baseURL != "" {
-		payload.Issue.URL = m.alerts.baseURL + "/" + org.Slug + "/" + p.Slug + "/errors/issues"
+		payload.Issue.URL = m.alerts.baseURL + "/" + org.Slug + "/errors/issues?project=" + p.Slug
 	}
 	var ruleID *string
 	if cur.ID != "" {

@@ -17,12 +17,14 @@ import (
 
 // --- access and catalog ---
 
-// access returns the caller's effective permission keys org-wide, or in ?project=<slug>.
+// access returns the caller's effective permission keys org-wide, or in ?project=<slug>. Without
+// ?project it adds projects: {<slug>: project-scoped keys held there}.
 func (m *Module) access(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	org := kernel.OrgFrom(ctx)
 	var projectID *string
-	if slug := r.URL.Query().Get("project"); slug != "" {
+	slug := r.URL.Query().Get("project")
+	if slug != "" {
 		p, err := m.Project(ctx, org, slug)
 		if err != nil {
 			return notFound(err)
@@ -35,19 +37,47 @@ func (m *Module) access(w http.ResponseWriter, r *http.Request) error {
 		org.ID, uid).Scan(&role); err != nil {
 		return notFound(err)
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT permission FROM tenancy.grants
-		WHERE org_id = $1 AND user_id = $2 AND (project_id IS NULL OR project_id = $3::uuid)`, org.ID, uid, projectID)
-	granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	// Every grant of the user in the org; project grants ("" = org-wide) apply to their project only.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT g.permission, COALESCE(p.slug, '') FROM tenancy.grants g
+		LEFT JOIN tenancy.projects p ON p.id = g.project_id WHERE g.org_id = $1 AND g.user_id = $2`, org.ID, uid)
+	type grant struct{ Perm, Project string }
+	grants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[grant])
 	if err != nil {
 		return fmt.Errorf("access: %w", err)
 	}
+	// held: by role, an org-wide grant, or a grant for project ("" = no project).
+	held := func(p kernel.Permission, project string) bool {
+		return m.perms.RoleHas(role, p.Key) || slices.ContainsFunc(grants, func(g grant) bool {
+			return g.Perm == p.Key && (g.Project == "" || g.Project == project)
+		})
+	}
 	perms := []string{}
 	for _, p := range m.perms.All() {
-		if m.perms.RoleHas(role, p.Key) || slices.Contains(granted, p.Key) {
+		if held(p, slug) {
 			perms = append(perms, p.Key)
 		}
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"role": role, "permissions": perms})
+	out := map[string]any{"role": role, "permissions": perms}
+	if projectID == nil {
+		// Org-wide product views: the project-scoped permissions per project, for the project filter
+		// and for can() across projects.
+		rows, _ := m.deps.Pool.Query(ctx, `SELECT slug FROM tenancy.projects WHERE org_id = $1`, org.ID)
+		slugs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("access: %w", err)
+		}
+		projects := map[string][]string{}
+		for _, s := range slugs {
+			projects[s] = []string{}
+			for _, p := range m.perms.All() {
+				if p.Scope == kernel.ScopeProject && held(p, s) {
+					projects[s] = append(projects[s], p.Key)
+				}
+			}
+		}
+		out["projects"] = projects
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 

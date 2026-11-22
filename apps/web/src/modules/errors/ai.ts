@@ -8,6 +8,9 @@ const MAX_BLOCK = 2_000; // bodies, extra data
 const CONTEXTS = ["runtime", "os", "client_os", "browser", "device", "app", "culture", "cloud_resource"];
 const HIDDEN_HEADERS = /^(cookie|set-cookie|authorization|proxy-authorization)$/i;
 
+/** An issue's short ID, its URL key: the upper-case project slug and the number (WEB-42). */
+export const shortId = (project: string, n: number) => `${project.toUpperCase()}-${n}`;
+
 const intro = (project: string) =>
   `An error from ${project} captured by Pulseward (Sentry-compatible). Help me find the root cause and a fix.`;
 
@@ -167,22 +170,22 @@ const rawJSON = (ev: ErrorEvent) => {
 export const eventOnlyMarkdown = (project: string, shortId: string, title: string, ev: ErrorEvent) =>
   md.join(intro(project), md.heading(1, `${shortId}: ${title}`), eventMarkdown(ev, 2), rawJSON(ev));
 
-const issueRows = (issues: Issue[], shortId: (n: number) => string) =>
+const issueRows = (issues: Issue[]) =>
   md.table(
     ["ID", "Title", "Culprit", "Level", "Status", "Events", "Last seen", "First seen"],
-    issues.map((i) => [shortId(i.number), i.title, i.culprit, i.level, i.status, i.eventCount, i.lastSeen, i.firstSeen]),
+    issues.map((i) => [shortId(i.project, i.number), i.title, i.culprit, i.level, i.status, i.eventCount, i.lastSeen, i.firstSeen]),
   );
 
 /** The visible page of the issue list. */
-export function issuesMarkdown(project: string, filter: string, issues: Issue[], shortId: (n: number) => string): string {
+export function issuesMarkdown(project: string, filter: string, issues: Issue[]): string {
   return md.join(
     `Issues of ${project} from Pulseward (Sentry-compatible error tracking). Help me prioritize them and spot related ones.`,
     md.heading(1, `Issues (${filter})`),
-    issues.length ? issueRows(issues, shortId) : "No issues match.",
+    issues.length ? issueRows(issues) : "No issues match.",
   );
 }
 
-export function overviewMarkdown(project: string, environment: string | null, o: Overview, shortId: (n: number) => string): string {
+export function overviewMarkdown(project: string, environment: string | null, o: Overview): string {
   return md.join(
     `The error overview of ${project} from Pulseward (Sentry-compatible error tracking). Help me judge the error health and what to look at first.`,
     md.heading(1, `Errors overview${environment ? ` (environment ${environment})` : ""}`),
@@ -194,6 +197,6 @@ export function overviewMarkdown(project: string, environment: string | null, o:
     md.heading(2, "Events per hour, last 24 hours (hours without events left out)"),
     o.hourly.some((b) => b.count) ? md.table(["Hour starting", "Events"], o.hourly.filter((b) => b.count).map((b) => [b.t, b.count])) : "No events.",
     md.heading(2, "Top unresolved issues, last 24 hours"),
-    o.topIssues.length ? issueRows(o.topIssues, shortId) : "None.",
+    o.topIssues.length ? issueRows(o.topIssues) : "None.",
   );
 }

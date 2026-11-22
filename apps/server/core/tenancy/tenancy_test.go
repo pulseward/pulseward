@@ -362,8 +362,12 @@ func TestGrantRules(t *testing.T) {
 		t.Errorf("project access misses grant: %s", acc.raw)
 	}
 	acc = e.want(e.do("GET", "/api/v1/orgs/"+slug+"/access", viewer), 200)
-	if strings.Contains(acc.raw, `"demo.items.edit"`) || acc.body["role"] != "viewer" {
+	if slices.Contains(acc.body["permissions"].([]any), any("demo.items.edit")) || acc.body["role"] != "viewer" {
 		t.Errorf("org access shows project grant: %s", acc.raw)
+	}
+	// ...but lists it under the project, for org-wide product views.
+	if web := acc.body["projects"].(map[string]any)["web"].([]any); !slices.Contains(web, any("demo.items.edit")) || slices.Contains(web, any("tenancy.org.view")) {
+		t.Errorf("org access projects = %s", acc.raw)
 	}
 	// ScopeOrg permissions cannot be granted per project.
 	e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.settings.manage", "project": "web"}), 422)
@@ -476,7 +480,13 @@ func TestOrgsProjectsEnvironments(t *testing.T) {
 		t.Errorf("orgs = %s", r.raw)
 	}
 	base := "/api/v1/orgs/" + slug
-	e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "S", "slug": "settings"}), 422)
+	// Slugs that are dashboard routes under /:org (settings, product modules) are reserved.
+	for _, s := range []string{"settings", "errors", "uptime", "demo"} {
+		if r := e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "S", "slug": s}), 422); !strings.Contains(r.raw, "reserved") {
+			t.Errorf("project slug %s: %s", s, r.raw)
+		}
+	}
+	e.want(e.do("PATCH", base+"/projects/web", owner, map[string]string{"slug": "observe"}), 422)
 	e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "Web again", "slug": "web"}), 422)
 
 	// Default environments.
@@ -496,6 +506,23 @@ func TestOrgsProjectsEnvironments(t *testing.T) {
 	e.want(e.do("DELETE", base+"/projects/web/environments/"+envID, owner), 204)
 	if e.aud.find("tenancy.environment.deleted", envID) == nil {
 		t.Error("environment.deleted not audited")
+	}
+
+	// Org-wide: environments of all projects merged by slug, or of the ?project filter.
+	e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "Api", "slug": "api"}), 201)
+	e.want(e.do("POST", base+"/projects/api/environments", owner, map[string]string{"name": "Preview", "slug": "preview"}), 201)
+	envSlugs := func(r resp) string {
+		var out []string
+		for _, x := range r.body["environments"].([]any) {
+			out = append(out, x.(map[string]any)["slug"].(string))
+		}
+		return strings.Join(out, ",")
+	}
+	if got := envSlugs(e.want(e.do("GET", base+"/environments", owner), 200)); got != "production,staging,development,preview" {
+		t.Errorf("org environments = %s", got)
+	}
+	if got := envSlugs(e.want(e.do("GET", base+"/environments?project=web", owner), 200)); got != "production,staging,development" {
+		t.Errorf("web environments = %s", got)
 	}
 
 	// Viewers see environments but cannot change them.
