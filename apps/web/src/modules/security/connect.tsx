@@ -101,7 +101,9 @@ export function ConnectPage() {
         description="Paste this prompt into the coding assistant working in your Next.js app. It finds the sign-in flows, permission checks, admin actions and API routes, wires the SDK in monitor mode, adds tests and reports what it changed."
         actions={<CopyForAI size="sm" label="Copy prompt" getText={() => text} />}
       >
-        <CodeBlock title="INTEGRATION_PROMPT.md" language="markdown" code={text} wrap />
+        <div className="max-h-[32rem] overflow-y-auto">
+          <CodeBlock title="INTEGRATION_PROMPT.md" language="markdown" code={text} wrap />
+        </div>
       </Panel>
       <Panel title="Manual setup">
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>

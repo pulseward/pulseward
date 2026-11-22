@@ -576,6 +576,9 @@ func TestPolicyAndActions(t *testing.T) {
 		t.Fatalf("auto block missing: %s", body)
 	}
 	acts := get[struct{ Actions []actionJSON }](e, p.api("/actions?active=true"), p.owner).Actions
+	if n := strings.Count(string(body), `"value":"203.0.113.99"`); n != 1 {
+		t.Errorf("auto blocks of one IP: %d", n)
+	}
 	auto := false
 	for _, a := range acts {
 		if a.Automatic && a.Value == "203.0.113.99" {

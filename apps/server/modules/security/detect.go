@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -314,9 +315,16 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, pro
 		kind, value = "ip", ip
 	}
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, automatic, expires_at)
-		VALUES ($1, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6)) RETURNING id::text`,
-		proj.ID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes).Scan(&id); err != nil {
+	// One active block per subject: another finding on an already blocked subject adds none.
+	err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, automatic, expires_at)
+		SELECT $1, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6)
+		WHERE NOT EXISTS (SELECT 1 FROM security.actions WHERE project_id = $1 AND type = 'block' AND kind = $3 AND value = $4
+			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
+		RETURNING id::text`, proj.ID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, fmt.Errorf("auto block: %w", err)
 	}
 	if err := bumpPolicy(ctx, tx, proj.ID); err != nil {
