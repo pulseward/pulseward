@@ -1,0 +1,266 @@
+import { useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { Ban } from "lucide-react";
+import { Badge } from "@a31labs/rax/badge";
+import { Button } from "@a31labs/rax/button";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Dialog } from "@a31labs/rax/dialog";
+import { Field } from "@a31labs/rax/field";
+import { Input } from "@a31labs/rax/input";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { SegmentedControl } from "@a31labs/rax/segmented-control";
+import { Select } from "@a31labs/rax/select";
+import { useToast } from "@a31labs/rax/toast";
+import { api, ApiError } from "@/kernel/api";
+import { Copyable } from "@/kernel/copy";
+import { describeAction, fmtTime, LoadError, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import type { Action } from "./types";
+
+type ActionType = Action["type"];
+type Kind = Action["kind"];
+
+const TYPES: { value: ActionType; label: string; kinds: Kind[] }[] = [
+  { value: "block", label: "Block", kinds: ["ip", "cidr", "account"] },
+  { value: "allow", label: "Allow (exempt from rules)", kinds: ["ip", "cidr", "account"] },
+  { value: "step_up", label: "Require step-up (re-authentication)", kinds: ["account"] },
+  { value: "lock_suggested", label: "Suggest locking the account (recorded only)", kinds: ["account"] },
+];
+const DURATIONS = [
+  { value: "15", label: "15 minutes" },
+  { value: "60", label: "1 hour" },
+  { value: "1440", label: "1 day" },
+  { value: "10080", label: "7 days" },
+  { value: "never", label: "Until revoked" },
+];
+const KIND_LABEL: Record<Kind, string> = { ip: "IP address", cidr: "IP range (CIDR)", account: "Account (user ID, email or email hash)" };
+
+export type ActionDraft = { type?: ActionType; kind?: Kind; value?: string; findingId?: string; reason?: string };
+
+/**
+ * Creates a response action in one project (blocks reach the SDKs on their next policy poll,
+ * within a minute). `projects` lists the project slugs to choose from.
+ */
+export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; projects: string[]; draft: ActionDraft | null; onClose: () => void; onDone: (a: Action) => void }) {
+  const toast = useToast();
+  const [type, setType] = useState<ActionType>(draft?.type ?? "block");
+  const [kind, setKind] = useState<Kind>(draft?.kind ?? "ip");
+  const [value, setValue] = useState(draft?.value ?? "");
+  const [minutes, setMinutes] = useState(draft?.type === "allow" ? "never" : "60");
+  const [reason, setReason] = useState(draft?.reason ?? "");
+  const [project, setProject] = useState(projects[0] ?? "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<ApiError | null>(null);
+  const kinds = TYPES.find((t) => t.value === type)!.kinds;
+  const submit = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const res = await api<{ action: Action }>(s.projectApi(project, "/actions"), {
+        method: "POST",
+        body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || minutes === "never" ? null : Number(minutes) },
+      });
+      toast.show({ title: `${describeAction(res.action)}: ${res.action.value}`, description: "The SDKs pick it up within a minute.", tone: "ok" });
+      onDone(res.action);
+    } catch (e) {
+      setErr(e instanceof ApiError ? e : new ApiError(0, "error", (e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open={draft !== null}
+      onOpenChange={(o) => !o && onClose()}
+      title="New response action"
+      description="Actions are audited and can be revoked at any time. Blocks apply in every mode; temporary is the default."
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={busy} disabled={!project || !value.trim()} onClick={() => void submit()}>
+            Save action
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {err && !Object.keys(err.fields).length && <p className="m-0 text-sm text-danger-text">{err.message}</p>}
+        {projects.length > 1 && (
+          <Field label="Project">
+            <Select value={project} onValueChange={setProject} items={projects.map((p) => ({ value: p, label: p }))} />
+          </Field>
+        )}
+        <Field label="Action" error={err?.fields.type}>
+          <Select
+            value={type}
+            onValueChange={(v) => {
+              setType(v);
+              const k = TYPES.find((t) => t.value === v)!.kinds;
+              if (!k.includes(kind)) setKind(k[0]!);
+            }}
+            items={TYPES.map((t) => ({ value: t.value, label: t.label }))}
+          />
+        </Field>
+        <Field label="Applies to" error={err?.fields.kind}>
+          <Select value={kind} onValueChange={setKind} items={kinds.map((k) => ({ value: k, label: KIND_LABEL[k] }))} />
+        </Field>
+        <Field label="Value" error={err?.fields.value} hint={kind === "account" ? "An email is hashed before it is stored." : undefined}>
+          <Input mono value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === "ip" ? "203.0.113.7" : kind === "cidr" ? "203.0.113.0/24" : "user ID or email"} />
+        </Field>
+        {type !== "lock_suggested" && (
+          <Field label="Duration" error={err?.fields.minutes}>
+            <Select value={minutes} onValueChange={setMinutes} items={DURATIONS} />
+          </Field>
+        )}
+        <Field label="Reason" error={err?.fields.reason}>
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why, for the actions log" />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+export function actionStatus(a: Action) {
+  if (a.type === "lock_suggested") return <Badge tone="info">Recorded</Badge>;
+  if (a.revokedAt) return <Badge tone="idle">Revoked</Badge>;
+  return a.active ? <Badge tone={a.type === "block" ? "danger" : "ok"}>Active</Badge> : <Badge tone="idle">Expired</Badge>;
+}
+
+/** Revokes an active action after a confirmation. */
+export function RevokeButton({ s, a, onDone }: { s: Sec; a: Action; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const toast = useToast();
+  if (!a.active || a.type === "lock_suggested" || !s.can("security.actions.manage")) return null;
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        Revoke
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Revoke "${describeAction(a)} ${a.value}"?`}
+        description="The SDKs drop it on their next policy poll, within a minute."
+        confirmLabel="Revoke"
+        onConfirm={async () => {
+          try {
+            await api(s.projectApi(a.project, `/actions/${a.id}/revoke`), { method: "POST" });
+            onDone();
+          } catch (e) {
+            toast.show({ title: "Could not revoke", description: (e as Error).message, tone: "danger" });
+          }
+        }}
+      />
+    </>
+  );
+}
+
+export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
+  return [
+    {
+      id: "action",
+      header: "Action",
+      cell: (a) => (
+        <span className="flex min-w-0 flex-col">
+          <span>{describeAction(a)}</span>
+          <span className="text-sm text-ink-2">
+            {a.project}
+            {a.automatic && " · automatic"}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: "value",
+      header: "Value",
+      cell: (a) =>
+        a.kind === "ip" || a.kind === "account" ? (
+          <Copyable value={a.value} what={a.kind} mono display={<Link className="text-accent-text hover:underline" to={s.href(`/${a.kind === "ip" ? "ips" : "accounts"}/${encodeURIComponent(a.value)}`)}>{a.value}</Link>} />
+        ) : (
+          <Copyable value={a.value} what="range" mono />
+        ),
+    },
+    { id: "status", header: "Status", cell: actionStatus },
+    { id: "expires", header: "Expires", cell: (a) => (a.type === "lock_suggested" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never") },
+    {
+      id: "by",
+      header: "By",
+      cell: (a) => (
+        <span className="flex flex-col">
+          <span>{a.automatic ? "Pulseward (auto block)" : personName(a.createdBy)}</span>
+          <span className="text-sm text-ink-2">{fmtTime(a.createdAt)}</span>
+        </span>
+      ),
+    },
+    {
+      id: "finding",
+      header: "Finding",
+      cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)}>Open</Link> : "–"),
+    },
+    { id: "reason", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, hideable: true },
+    { id: "revoke", header: "", cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
+  ];
+}
+
+/** Actions log: every block, allow, step-up and lock suggestion, manual and automatic. */
+export function ActionsPage() {
+  const s = useSecurity();
+  const navigate = useNavigate();
+  const { params, set } = useParam();
+  const active = params.get("active") === "true";
+  const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null }), "actions");
+  const [draft, setDraft] = useState<ActionDraft | null>(null);
+  const canAct = s.can("security.actions.manage") && !!s.project;
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader
+        icon={<Ban />}
+        title="Actions"
+        actions={
+          canAct && (
+            <Button variant="primary" onClick={() => setDraft({})}>
+              New action
+            </Button>
+          )
+        }
+      />
+      <SegmentedControl
+        label="Show"
+        value={active ? "active" : "all"}
+        onValueChange={(v) => set({ active: v === "active" ? "true" : null })}
+        items={[
+          { value: "all", label: "All actions" },
+          { value: "active", label: "Active" },
+        ]}
+      />
+      {list.error && <LoadError title="Could not load actions" error={list.error} retry={list.reload} />}
+      <DataTable
+        label="Actions"
+        title="Actions log"
+        description={s.project ? undefined : "Select a project to add an action here, or act from a finding or an IP or account page."}
+        rows={list.rows}
+        columns={actionColumns(s, list.reload)}
+        getRowId={(a) => a.id}
+        state={list.state}
+        pageSize={1000}
+        onRowNavigate={(h) => navigate(h)}
+        empty={{ title: "No actions", description: "Blocks and other responses appear here, with who took them and when." }}
+      />
+      <LoadMore list={list} />
+      {draft && s.project && (
+        <ActionDialog
+          s={s}
+          projects={[s.project.slug]}
+          draft={draft}
+          onClose={() => setDraft(null)}
+          onDone={() => {
+            setDraft(null);
+            list.reload();
+          }}
+        />
+      )}
+    </div>
+  );
+}

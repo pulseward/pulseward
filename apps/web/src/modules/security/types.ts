@@ -1,0 +1,131 @@
+// Mirrors apps/server/modules/security (api.go, actions.go, alert.go).
+
+export type Severity = "info" | "low" | "medium" | "high" | "critical";
+export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive";
+
+export type ClientInfo = {
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  asn?: number;
+  asOrg?: string;
+  browser?: string;
+  browserVersion?: string;
+  os?: string;
+  osVersion?: string;
+  deviceType?: string;
+};
+
+export type SecurityEvent = {
+  id: string;
+  projectId: string;
+  project: string;
+  timestamp: string;
+  type: string;
+  outcome: string;
+  severity: Severity;
+  actorId: string;
+  emailHash: string;
+  ip: string;
+  ipHash: string;
+  country: string;
+  client: ClientInfo;
+  method: string;
+  route: string;
+  status: number | null;
+  service: string;
+  environment: string;
+  attributes: Record<string, unknown>;
+};
+
+export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
+
+export type Finding = {
+  id: string;
+  project: string;
+  projects: string[];
+  rule: string;
+  severity: Severity;
+  title: string;
+  subjectKind: "ip" | "account";
+  subject: string;
+  ip: string;
+  country: string;
+  details: { measured?: number; limit?: number; windowSeconds?: number; unit?: string };
+  status: FindingStatus;
+  assignee: Person | null;
+  eventCount: number;
+  firstSeen: string;
+  lastSeen: string;
+  statusChangedAt: string;
+  createdAt: string;
+};
+
+export type Action = {
+  id: string;
+  project: string;
+  findingId: string | null;
+  type: "block" | "allow" | "step_up" | "lock_suggested";
+  kind: "ip" | "cidr" | "account";
+  value: string;
+  reason: string;
+  automatic: boolean;
+  expiresAt: string | null;
+  createdBy: Person | null;
+  createdAt: string;
+  revokedAt: string | null;
+  revokedBy: Person | null;
+  active: boolean;
+};
+
+export type IpRow = { ipHash: string; ip: string; country: string; failed: number; total: number };
+export type AccountRow = { account: string; actorId: string; failed: number; total: number };
+
+export type Overview = {
+  interval: number;
+  totals: { events: number; failedAuth: number; logins: number; blocked: number; denied: number; ips: number; accounts: number; openFindings: number };
+  volume: { t: string; total: number; failed: number; blocked: number }[];
+  topIps: IpRow[];
+  topAccounts: AccountRow[];
+  countries: { country: string; total: number; failed: number }[];
+  openBySeverity: Partial<Record<Severity, number>>;
+  recentFindings: Finding[];
+};
+
+export type CountRow = { key: string; count: number };
+
+export type ProfileStats = {
+  firstSeen: string | null;
+  lastSeen: string | null;
+  events: number;
+  failedAuth: number;
+  logins: number;
+  denied: number;
+  blocked: number;
+  types: CountRow[];
+  countries: CountRow[];
+  projects: string[];
+  client: ClientInfo | null;
+};
+
+export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[] };
+export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[] };
+
+export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
+export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
+
+export type PolicyResponse = {
+  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; version: number; updatedAt: string | null };
+  rules: Record<string, RuleConfig>;
+  catalog: RuleInfo[];
+  document: unknown;
+};
+
+export type AlertRule = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  minSeverity: Severity;
+  channels: string[];
+};
