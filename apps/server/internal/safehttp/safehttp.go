@@ -1,5 +1,5 @@
-// Package safehttp is the SSRF guard for outbound requests built from user input (webhooks).
-// Its client only speaks http and https, never follows redirects, ignores proxy settings, caps
+// Package safehttp is the SSRF guard for outbound requests built from user input (webhooks, uptime
+// checks). Its client only speaks http and https, follows no redirects unless asked (New), ignores proxy settings, caps
 // response bodies and dials only public addresses. The address check runs in the dialer on the
 // resolved IP that is actually dialed, so DNS rebinding (public on the first lookup, private on
 // the second) cannot get past it.
@@ -101,8 +101,59 @@ func CheckURL(raw string) error {
 // NewClient returns the guarded client. lookup nil uses the system resolver.
 func NewClient(lookup Lookup) *http.Client { return newClient(lookup, Blocked) }
 
-// newClient takes the address check as a parameter so tests can let a loopback test server pass.
-func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
+// Options configure New, for outbound requests that need more than a webhook does (uptime checks).
+type Options struct {
+	Lookup Lookup // nil = system resolver
+	// AllowPrivate also lets private, loopback and CGNAT addresses through: an instance-wide opt-in
+	// for monitoring internal services of a self-hosted install. Link-local addresses (cloud
+	// metadata at 169.254.169.254), unspecified, multicast and reserved ranges stay blocked.
+	AllowPrivate bool
+	Timeout      time.Duration // whole request and response headers; 0 = 10s
+	// MaxRedirects > 0 follows up to that many redirects; every hop goes through the same scheme
+	// and address checks. 0 never follows.
+	MaxRedirects int
+}
+
+// New returns a guarded client configured by o.
+func New(o Options) *http.Client {
+	c := newClient(o.Lookup, blockedFunc(o.AllowPrivate))
+	if o.Timeout > 0 {
+		c.Timeout = o.Timeout
+		c.Transport.(guard).next.(*http.Transport).ResponseHeaderTimeout = o.Timeout
+	}
+	if o.MaxRedirects > 0 {
+		c.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+			if len(via) > o.MaxRedirects {
+				return fmt.Errorf("stopped after %d redirects", o.MaxRedirects)
+			}
+			return nil
+		}
+	}
+	return c
+}
+
+// Dialer returns the guarded dial function for non-HTTP connections (uptime TCP and TLS checks):
+// it resolves with lookup (nil = system resolver) and dials only addresses the guard allows.
+func Dialer(lookup Lookup, allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return dialer(lookup, blockedFunc(allowPrivate))
+}
+
+func blockedFunc(allowPrivate bool) func(netip.Addr) bool {
+	if !allowPrivate {
+		return Blocked
+	}
+	return func(ip netip.Addr) bool {
+		u := ip.Unmap()
+		if u.IsLoopback() || u.IsPrivate() || (u.Is4() && cgnat.Contains(u)) {
+			return false
+		}
+		return Blocked(ip)
+	}
+}
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+func dialer(lookup Lookup, blocked func(netip.Addr) bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if lookup == nil {
 		lookup = defaultLookup
 	}
@@ -117,7 +168,7 @@ func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
 			return nil
 		},
 	}
-	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
@@ -142,11 +193,15 @@ func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
 		}
 		return nil, last
 	}
+}
+
+// newClient takes the address check as a parameter so tests can let a loopback test server pass.
+func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
 		Transport: guard{&http.Transport{
 			Proxy:                 nil, // a proxy from the environment would dial on our behalf, unchecked
-			DialContext:           dial,
+			DialContext:           dialer(lookup, blocked),
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: timeout,
 			MaxIdleConns:          10,

@@ -106,3 +106,36 @@ func TestClientAllowsPublicAndCaps(t *testing.T) {
 		t.Fatalf("redirect followed: %d", res.StatusCode)
 	}
 }
+
+func TestAllowPrivateOptIn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/hop":
+			http.Redirect(w, r, "/ok", http.StatusFound)
+		case "/meta":
+			http.Redirect(w, r, "http://169.254.169.254/", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	defer srv.Close()
+	if _, err := New(Options{}).Get(srv.URL); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("default: err = %v, want ErrBlocked", err)
+	}
+	c := New(Options{AllowPrivate: true, MaxRedirects: 3})
+	res, err := c.Get(srv.URL + "/hop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != 200 || res.Request.URL.Path != "/ok" {
+		t.Fatalf("redirect not followed: %d %s", res.StatusCode, res.Request.URL)
+	}
+	// Link-local (cloud metadata) stays blocked, also behind a redirect.
+	if _, err := c.Get(srv.URL + "/meta"); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("metadata: err = %v, want ErrBlocked", err)
+	}
+	if _, err := Dialer(nil, false)(t.Context(), "tcp", srv.Listener.Addr().String()); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("dialer: err = %v, want ErrBlocked", err)
+	}
+}

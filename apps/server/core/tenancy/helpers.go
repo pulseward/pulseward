@@ -21,6 +21,7 @@ var (
 	reservedOrgSlugs = map[string]bool{
 		"login": true, "setup": true, "register": true, "reset-password": true, "account": true, "new": true,
 		"invite": true, "api": true, "ingest": true, "assets": true, "healthz": true, "readyz": true, "settings": true,
+		"status": true, // public status pages (uptime)
 	}
 	reservedProjectSlugs = map[string]bool{"settings": true}
 

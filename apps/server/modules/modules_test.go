@@ -15,8 +15,8 @@ import (
 	"github.com/a31labs/pulseward/apps/server/modules/uptime"
 )
 
-// Skeleton modules only. Built-out modules (errors, observe) test themselves against the real core.
-var ids = []string{"security", "uptime"}
+// Skeleton modules only. Built-out modules (errors, observe, uptime) test themselves against the real core.
+var ids = []string{"security"}
 
 // fakeCore: cookie "s=viewer" is a viewer of org "acme" (project "web"); "s=stranger" is signed in
 // but no member. Permissions follow the registry's MinRole defaults, like the real tenancy.
@@ -55,13 +55,13 @@ func (fakeCore) InvitationEmail(context.Context, string) (string, error) {
 	return "", kernel.ErrNotFound
 }
 
-func newPlatform(t *testing.T, deps kernel.Deps) (*kernel.Platform, *http.ServeMux) {
+func newPlatform(t *testing.T, deps kernel.Deps, mods ...kernel.Module) (*kernel.Platform, *http.ServeMux) {
 	t.Helper()
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	core := fakeCore{p.Perms}
 	p.SetCore(core, core, core)
-	if err := p.Add(security.Module{}, uptime.Module{}); err != nil {
+	if err := p.Add(append([]kernel.Module{security.Module{}}, mods...)...); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Register(); err != nil { // panics on route conflicts and unregistered permissions
@@ -71,7 +71,8 @@ func newPlatform(t *testing.T, deps kernel.Deps) (*kernel.Platform, *http.ServeM
 }
 
 func TestOverviewRoutes(t *testing.T) {
-	_, mux := newPlatform(t, kernel.Deps{Log: slog.New(slog.DiscardHandler)})
+	deps := kernel.Deps{Log: slog.New(slog.DiscardHandler)}
+	_, mux := newPlatform(t, deps, uptime.New(deps)) // uptime only for route conflicts: its migrations need the core
 	for _, id := range ids {
 		base := "/api/v1/orgs/acme/projects/web/" + id + "/overview"
 		cases := []struct {
