@@ -116,7 +116,7 @@ export function MonitorPage() {
               {m.inMaintenance && <StatusBadge status="maintenance" />}
               <span className="text-sm text-ink-2">
                 since <RelativeTime date={m.statusSince} /> · {TYPE_LABEL[m.type]} · {m.config.cron ? `cron ${m.config.cron} (${m.config.timezone})` : `every ${fmtInterval(m.interval)}`}
-                {m.retries > 0 && ` · ${m.retries} retries`}
+                {m.retries > 0 && ` · ${m.retries} ${m.retries === 1 ? "retry" : "retries"}`}
               </span>
             </div>
             {m.lastMessage && shownStatus(m) !== "up" && (
@@ -140,10 +140,10 @@ export function MonitorPage() {
             <Stat label="Uptime 7d" value={fmtPct(stats?.uptime["7d"])} />
             <Stat label="Uptime 30d" value={fmtPct(stats?.uptime["30d"])} />
             <Stat label="Uptime 90d" value={fmtPct(stats?.uptime["90d"])} />
-            <Stat label={m.type === "heartbeat" ? "Run time p50 / p95" : "Response p50 / p95"} value={`${fmtMs(stats?.p50Ms)} / ${fmtMs(stats?.p95Ms)}`} hint="24h" />
+            <Stat label={m.type === "heartbeat" ? "Run time p50 / p95" : "Response p50 / p95"} value={stats?.p50Ms == null ? "–" : `${stats.p50Ms.toLocaleString()} / ${fmtMs(stats.p95Ms)}`} hint="24h" />
             {m.tlsExpiresAt && <Stat label="Certificate expires" value={<RelativeTime date={m.tlsExpiresAt} />} />}
           </StatGrid>
-          <ResponseChart id={m.id} />
+          <ResponseChart id={m.id} title={m.type === "heartbeat" ? "Run time" : "Response time"} />
           <Panel title="Last 90 days" description="Daily uptime (UTC days). Hover a day for its value.">
             <UptimeBars days={m.days ?? []} label={`${m.name}, last 90 days`} />
           </Panel>
@@ -223,7 +223,7 @@ const RANGES = [
   { value: "30d", label: "30 days" },
 ];
 
-function ResponseChart({ id }: { id: string }) {
+function ResponseChart({ id, title }: { id: string; title: string }) {
   const u = useUptime();
   const [range, setRange] = useState("24h");
   const res = useApi<{ points: ChartPoint[] }>(u.api(`/monitors/${id}/chart`, { range }));
@@ -233,13 +233,13 @@ function ResponseChart({ id }: { id: string }) {
   const failing = points.reduce((s, p) => s + p.down, 0);
   const tick = (t: string) => new Date(t).toLocaleString(undefined, range === "24h" ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
   return (
-    <Panel title="Response time" actions={<SegmentedControl label="Range" value={range} onValueChange={setRange} items={RANGES} />}>
+    <Panel title={title} actions={<SegmentedControl label="Range" value={range} onValueChange={setRange} items={RANGES} />}>
       <figure className="m-0 flex flex-col gap-2">
-        <ChartContainer config={{ avgMs: { label: "Average ms", color: 1 }, maxMs: { label: "Max ms", color: "neutral" } }} height={200} label={`Response time, ${range}: average ${fmtMs(avg)}`}>
+        <ChartContainer config={{ avgMs: { label: "Average ms", color: 1 }, maxMs: { label: "Max ms", color: "neutral" } }} height={200} label={`${title}, ${range}: average ${fmtMs(avg)}`}>
           <AreaChart data={points} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
             <CartesianGrid vertical={false} />
             <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} />
-            <YAxis tickLine={false} axisLine={false} width={56} unit=" ms" />
+            <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
             <ChartTooltip content={<ChartTooltipContent formatter={(v) => fmtMs(Number(v))} />} labelFormatter={(t) => tick(String(t))} />
             <Area dataKey="maxMs" stroke={chartVar("maxMs")} fill="transparent" strokeWidth={1} isAnimationActive={false} />
             <Area dataKey="avgMs" stroke={chartVar("avgMs")} fill={chartVar("avgMs")} fillOpacity={0.15} strokeWidth={2} isAnimationActive={false} />

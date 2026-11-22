@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -290,5 +291,5 @@ func target(mon monitor) string {
 	if c.Cron != "" {
 		return "cron " + c.Cron
 	}
-	return fmt.Sprintf("every %s", time.Duration(mon.Interval)*time.Second)
+	return "every " + strings.TrimSuffix(strings.TrimSuffix((time.Duration(mon.Interval)*time.Second).String(), "0s"), "0m") // 2m, 1h
 }
