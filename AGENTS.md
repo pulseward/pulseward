@@ -22,7 +22,7 @@ Self-hosted developer operations platform: error tracking (Sentry protocol), obs
 ## Architecture
 
 - `apps/server/kernel` - the contract. `Module` interface, `Router` (mounts routes and enforces authentication, CSRF, tenant resolution and the permission check), `Permission`/`Registry`/`Role`, `Auditor`, `Principal`/`Org`/`Project` context helpers, the JSON error format. Changing it touches every module: keep changes additive and small.
-- `apps/server/core/auth` - users, sessions, passwords, OAuth/OIDC, 2FA. Implements `kernel.Authenticator`. Schema `auth`.
+- `apps/server/core/auth` - users, sessions, passwords, OAuth/OIDC, 2FA. Implements `kernel.Authenticator`. Schema `auth`. Instance admin API (`/api/v1/auth/admin/users`: list, disable/enable, reset link; UI `/account/admin`): `startSession` is the one gate refusing disabled users on every sign-in path, `Authenticate` drops their sessions. Sessions store their sign-in method.
 - `apps/server/core/tenancy` - organizations, projects, environments, memberships, roles, permission grants, invitations, project API keys. Implements `kernel.Tenancy` (incl. `Can`, the single permission check) and `kernel.KeyAuthenticator`. Schema `tenancy`.
 - `apps/server/core/audit` - audit log storage and API. Implements `kernel.Auditor`. Schema `audit`. The org log (`/audit`, filters `action` prefix, `actor`, `target`, `from`/`to`, `id`; `/audit/export?format=csv|json`, audited, max 10000 rows) also shows account events (`auth.*`, no org) of current members since they joined, via `SetMembers(tenancy.MembersSince)` wired in `cmd/pulseward`. Retention: `PULSEWARD_AUDIT_RETENTION_DAYS`.
 - `apps/server/modules/<id>` - product modules (`errors`, `observe`, `security`, `uptime`).

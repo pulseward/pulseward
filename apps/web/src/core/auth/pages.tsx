@@ -44,6 +44,7 @@ function AuthForm({ title, description, onSubmit, children }: { title: string; d
 const loginErrors: Record<string, string> = {
   account_exists: "An account with this email already exists. Sign in with your password, then link the provider under Account.",
   signup_closed: "Sign-up needs an invitation. Ask an administrator to invite you.",
+  account_disabled: "This account is disabled. Ask an administrator of this Pulseward instance.",
   email_unverified: "The provider did not confirm your email address.",
   oauth_failed: "Sign-in with the provider failed. Try again.",
   unknown_provider: "This sign-in provider is not configured.",

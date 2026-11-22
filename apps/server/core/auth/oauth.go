@@ -490,6 +490,9 @@ func (m *Module) finishOAuth(w http.ResponseWriter, r *http.Request) error {
 		return redirect("/login/2fa?redirect=" + url.QueryEscape(st.Redirect))
 	}
 	if err := m.startSession(w, r, userID, method); err != nil {
+		if errors.Is(err, errDisabled) {
+			return redirect("/login?error=account_disabled")
+		}
 		return err
 	}
 	return redirect(st.Redirect)

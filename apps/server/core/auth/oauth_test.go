@@ -174,6 +174,12 @@ func TestOIDC(t *testing.T) {
 	c3.must(200, `"ok"`, "POST", "/api/v1/auth/login/2fa", map[string]string{"code": e.secretCode(setup["secret"].(string), 1)})
 	c3.must(200, `"method":"oauth:okta"`, "GET", "/api/v1/account/sessions", nil) // the method survives the 2FA step
 
+	// A disabled user cannot sign in with OAuth either.
+	e.pool.Exec(context.Background(), `UPDATE auth.users SET disabled_at = now() WHERE email = 'new@example.com'`)
+	if loc := idp.signIn(t, e.client(), "okta", "", newUser); loc != "/login?error=account_disabled" {
+		t.Fatalf("disabled: %s", loc)
+	}
+
 	// Tampered state.
 	s, loc := e.client().do("GET", "/api/v1/auth/oauth/okta/callback?code=x&state=forged", nil)
 	if s != 302 || loc != "/login?error=oauth_failed" {

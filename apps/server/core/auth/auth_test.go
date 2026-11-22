@@ -288,6 +288,38 @@ func TestAdminResetLink(t *testing.T) {
 	}
 }
 
+func TestAdminDisableUser(t *testing.T) {
+	e := newEnv(t, nil, func(c *Config) { c.OpenSignup = true })
+	admin := e.setupAdmin()
+	u := e.client()
+	u.must(200, `"ok"`, "POST", "/api/v1/auth/register", map[string]string{"name": "U", "email": "u@example.com", "password": pw})
+	uid := u.must(200, "", "GET", "/api/v1/account", nil)["id"].(string)
+	adminID := admin.must(200, "", "GET", "/api/v1/account", nil)["id"].(string)
+
+	// Instance admins only.
+	u.must(404, "not_found", "GET", "/api/v1/auth/admin/users", nil)
+	u.must(404, "not_found", "POST", "/api/v1/auth/admin/users/"+adminID+"/disable", nil)
+	admin.must(200, `"email":"u@example.com"`, "GET", "/api/v1/auth/admin/users", nil)
+	admin.must(422, "self", "POST", "/api/v1/auth/admin/users/"+adminID+"/disable", nil)
+	admin.must(404, "not_found", "POST", "/api/v1/auth/admin/users/nope/disable", nil)
+
+	// Disabling revokes sessions and blocks sign-in (after the password check, so it reveals nothing).
+	admin.must(204, "", "POST", "/api/v1/auth/admin/users/"+uid+"/disable", nil)
+	u.must(401, "", "GET", "/api/v1/account", nil)
+	c := e.client()
+	c.must(401, "invalid_credentials", "POST", "/api/v1/auth/login", map[string]string{"email": "u@example.com", "password": "wrong password!!"})
+	c.must(403, "account_disabled", "POST", "/api/v1/auth/login", map[string]string{"email": "u@example.com", "password": pw})
+	admin.must(200, `"disabledAt":"`, "GET", "/api/v1/auth/admin/users", nil)
+
+	admin.must(204, "", "POST", "/api/v1/auth/admin/users/"+uid+"/enable", nil)
+	c.must(200, `"ok"`, "POST", "/api/v1/auth/login", map[string]string{"email": "u@example.com", "password": pw})
+	for _, a := range []string{"auth.user.disabled", "auth.user.enabled"} {
+		if !e.audit.has(a) {
+			t.Errorf("audit %s missing", a)
+		}
+	}
+}
+
 func TestLoginRateLimit(t *testing.T) {
 	e := newEnv(t, nil, nil)
 	e.setupAdmin()
