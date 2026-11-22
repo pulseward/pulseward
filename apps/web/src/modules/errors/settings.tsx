@@ -19,7 +19,8 @@ const dsnFor = (key: string) => errors.ingest?.connection?.(key, window.location
 const SNIPPETS = [
   {
     value: "browser",
-    label: "JavaScript (browser)",
+    label: "Browser",
+    title: "JavaScript (browser)",
     code: (dsn: string) => `npm install @sentry/browser
 
 import * as Sentry from "@sentry/browser";
@@ -33,6 +34,7 @@ Sentry.init({
   {
     value: "node",
     label: "Node.js",
+    title: "JavaScript (Node.js)",
     code: (dsn: string) => `npm install @sentry/node
 
 // instrument.js, loaded before anything else
@@ -47,6 +49,7 @@ Sentry.init({
   {
     value: "python",
     label: "Python",
+    title: "Python",
     code: (dsn: string) => `pip install sentry-sdk
 
 import sentry_sdk
@@ -60,6 +63,7 @@ sentry_sdk.init(
   {
     value: "go",
     label: "Go",
+    title: "Go",
     code: (dsn: string) => `go get github.com/getsentry/sentry-go
 
 import "github.com/getsentry/sentry-go"
@@ -118,8 +122,8 @@ export function SettingsPage() {
               <CopyField label="DSN" value={dsn} />
             </div>
           ) : canKeys ? (
-            <form onSubmit={(ev) => void create(ev)} className="flex flex-col gap-4 sm:flex-row sm:items-end">
-              <Field label="Key name" hint="Where the key is used, e.g. the app or server." error={nameError} className="min-w-0 flex-1">
+            <form onSubmit={(ev) => void create(ev)} className="flex flex-col items-start gap-4">
+              <Field label="Key name" hint="Where the key is used, e.g. the app or server." error={nameError} className="w-full max-w-md">
                 <Input value={name} onChange={(ev) => setName(ev.target.value)} required maxLength={100} />
               </Field>
               <Button variant="primary" type="submit" loading={busy}>
@@ -143,7 +147,7 @@ export function SettingsPage() {
         <Tabs value={tab} onValueChange={setTab} items={SNIPPETS.map(({ value, label }) => ({ value, label }))}>
           {SNIPPETS.map((s) => (
             <TabPanel key={s.value} value={s.value} className="pt-4">
-              <CodeBlock title={s.label} code={s.code(dsn ?? dsnFor("<key>"))} />
+              <CodeBlock title={s.title} code={s.code(dsn ?? dsnFor("<key>"))} />
             </TabPanel>
           ))}
         </Tabs>

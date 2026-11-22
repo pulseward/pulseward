@@ -156,7 +156,13 @@ export function IssuePage() {
                 {tags.map((t) => (
                   <section key={t.key} className="flex flex-col gap-2">
                     <h3 className="m-0 truncate font-mono text-base font-semibold">{t.key}</h3>
-                    <BarList label={`Top values of ${t.key}`} showShare items={t.values.map((v) => ({ label: v.value, value: v.count }))} />
+                    <BarList
+                      label={`Top values of ${t.key}`}
+                      showShare
+                      // ponytail: rax BarList rows grow with long labels (grid item min-width: auto); min-w-0 restores the ellipsis.
+                      className="[&_li]:min-w-0"
+                      items={t.values.map((v) => ({ label: <span title={v.value}>{v.value}</span>, value: v.count }))}
+                    />
                   </section>
                 ))}
               </div>
@@ -199,46 +205,44 @@ export function EventViewer({ number }: { number: string }) {
 
   return (
     <>
-      <Panel
-        title="Event"
-        actions={
-          <nav aria-label="Events" className="flex flex-wrap gap-1">
-            <Button size="sm" variant="ghost" disabled={!d?.prevEventId} onClick={() => go("oldest")}>
+      <Panel title="Event">
+        <div className="flex flex-col gap-4">
+          <nav aria-label="Events" className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!d?.prevEventId} onClick={() => go("oldest")}>
               <ChevronsLeft aria-hidden size={16} /> Oldest
             </Button>
-            <Button size="sm" variant="ghost" disabled={!d?.prevEventId} onClick={() => go(d!.prevEventId!)}>
+            <Button size="sm" disabled={!d?.prevEventId} onClick={() => go(d!.prevEventId!)}>
               <ChevronLeft aria-hidden size={16} /> Older
             </Button>
-            <Button size="sm" variant="ghost" disabled={!d?.nextEventId} onClick={() => go(d!.nextEventId!)}>
+            <Button size="sm" disabled={!d?.nextEventId} onClick={() => go(d!.nextEventId!)}>
               Newer <ChevronRight aria-hidden size={16} />
             </Button>
-            <Button size="sm" variant="ghost" disabled={!d?.nextEventId} onClick={() => go("latest")}>
+            <Button size="sm" disabled={!d?.nextEventId} onClick={() => go("latest")}>
               Latest <ChevronsRight aria-hidden size={16} />
             </Button>
           </nav>
-        }
-      >
-        {!selected || res.error ? (
-          <Alert tone="danger" title={!selected || (res.error instanceof ApiError && res.error.status === 404) ? "Event not found" : "Could not load the event"}>
-            {res.error?.message}{" "}
-            <Button size="sm" onClick={() => go("latest")}>
-              Show the latest event
-            </Button>
-          </Alert>
-        ) : !ev ? (
-          <Skeleton width="60%" />
-        ) : (
-          <KeyValueList
-            items={[
-              { key: "Event ID", value: ev.eventId, mono: true },
-              { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
-              ...(ev.environment ? [{ key: "Environment", value: ev.environment }] : []),
-              ...(ev.release ? [{ key: "Release", value: ev.release, mono: true }] : []),
-              ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
-              ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
-            ]}
-          />
-        )}
+          {!selected || res.error ? (
+            <Alert tone="danger" title={!selected || (res.error instanceof ApiError && res.error.status === 404) ? "Event not found" : "Could not load the event"}>
+              {res.error?.message}{" "}
+              <Button size="sm" onClick={() => go("latest")}>
+                Show the latest event
+              </Button>
+            </Alert>
+          ) : !ev ? (
+            <Skeleton width="60%" />
+          ) : (
+            <KeyValueList
+              items={[
+                { key: "Event ID", value: ev.eventId, mono: true },
+                { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
+                ...(ev.environment ? [{ key: "Environment", value: ev.environment }] : []),
+                ...(ev.release ? [{ key: "Release", value: ev.release, mono: true }] : []),
+                ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
+                ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
+              ]}
+            />
+          )}
+        </div>
       </Panel>
       {ev && <EventSections key={ev.eventId} event={ev} />}
     </>

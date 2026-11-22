@@ -51,7 +51,7 @@ function FrameBody({ f }: { f: Frame }) {
           {lines.map((line, i) => {
             const current = i === pre.length;
             return (
-              <div key={i} className={`flex min-w-max px-3 ${current ? "bg-accent-soft font-medium" : ""}`} aria-current={current || undefined}>
+              <div key={i} className={`flex min-w-max border-l-2 px-3 ${current ? "border-accent bg-accent-soft font-medium" : "border-transparent"}`} aria-current={current || undefined}>
                 <span className="w-12 shrink-0 pr-3 text-right text-ink-2 select-none">{first + i}</span>
                 <span className="whitespace-pre">{line || " "}</span>
               </div>

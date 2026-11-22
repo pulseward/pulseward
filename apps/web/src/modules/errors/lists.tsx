@@ -18,12 +18,13 @@ export function EventsPage() {
       id: "event",
       header: "Event",
       cell: (ev) => (
-        <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md lg:max-w-xl">
+        <span className="flex max-w-64 min-w-0 flex-col sm:max-w-sm 2xl:max-w-xl">
           <span className="truncate" title={ev.message || ev.issueTitle}>
             {ev.message || ev.issueTitle}
           </span>
           <span className="truncate text-sm font-normal text-ink-2">
-            <span className="font-mono">{e.shortId(ev.issueNumber)}</span> · {ev.issueTitle}
+            <span className="font-mono">{e.shortId(ev.issueNumber)}</span>
+            {ev.message && ev.message !== ev.issueTitle && ` · ${ev.issueTitle}`}
           </span>
         </span>
       ),
@@ -31,7 +32,7 @@ export function EventsPage() {
     { id: "level", header: "Level", cell: (ev) => <LevelBadge level={ev.level} /> },
     { id: "environment", header: "Environment", cell: (ev) => ev.environment || null },
     { id: "release", header: "Release", cell: (ev) => (ev.release ? <span className="font-mono">{ev.release}</span> : null) },
-    { id: "user", header: "User", cell: (ev) => ev.user },
+    { id: "user", header: "User", cell: (ev) => ev.user && <span className="block max-w-48 truncate" title={ev.user}>{ev.user}</span> },
     { id: "time", header: "Time", cell: (ev) => <RelativeTime date={ev.timestamp} /> },
   ];
 
