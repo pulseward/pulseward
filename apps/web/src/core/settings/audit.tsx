@@ -290,6 +290,7 @@ function EntryDrawer({
   const e = inList ?? res.data?.events[0];
   return (
     <Drawer
+      size="lg"
       open={id !== null}
       onOpenChange={(o) => !o && onClose()}
       title={e ? e.action : "Audit entry"}

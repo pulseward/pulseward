@@ -361,6 +361,7 @@ function ChannelDrawer({
 
   return (
     <Drawer
+      size="lg"
       open
       onOpenChange={(o) => !o && onClose()}
       title={channel ? "Edit channel" : "New notification channel"}

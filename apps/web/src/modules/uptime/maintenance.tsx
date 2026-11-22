@@ -136,6 +136,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
   };
   return (
     <Drawer
+      size="lg"
       open
       onOpenChange={(o) => !o && onClose()}
       title={w ? "Edit maintenance window" : "New maintenance window"}
