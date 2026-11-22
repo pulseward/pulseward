@@ -9,6 +9,7 @@ import { Select } from "@a31labs/rax/select";
 import { api, orgPath, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { Copyable } from "@/kernel/copy";
+import { entityHref } from "@/kernel/module";
 import type { FindingStatus, Person, Severity } from "./types";
 
 // Time range: a preset in `range` (default 24h), anchored when the page opened or Refresh was hit.
@@ -24,7 +25,7 @@ export const RANGES = [
  * with the selected project as filter; `projectApi` the per-project routes (actions, policy, alerts).
  */
 export function useSecurity() {
-  const { org, project, environment, can } = useTenant();
+  const { org, project, environment, can, canIn, projects } = useTenant();
   const [params] = useSearchParams();
   const range = RANGES.find((r) => r.value === params.get("range")) ?? RANGES[1];
   const [anchor, setAnchor] = useState(() => Math.floor(Date.now() / 1000) * 1000);
@@ -43,6 +44,9 @@ export function useSecurity() {
     project,
     environment,
     can,
+    canIn,
+    /** Of `among` (default: the filter, else every project), those where the user holds `permission`. */
+    projectsWith: (permission: string, among?: string[]) => (among ?? (project ? [project.slug] : projects.map((p) => p.slug))).filter((p) => canIn(p, permission)),
     /** What the view covers, for texts. */
     scopeName: project?.name ?? `${org.name} (all projects)`,
     range: { value: range.value, from, to, refresh: () => setAnchor(Math.floor(Date.now() / 1000) * 1000) },
@@ -208,7 +212,7 @@ export function OutcomeBadge({ outcome }: { outcome: string }) {
 /** Shortens a hash for display: the first 10 characters. */
 export const short = (s: string) => (/^[0-9a-f]{32,}$/.test(s) ? `${s.slice(0, 10)}…` : s);
 
-/** An IP (or its hash when the address is not stored) linking to its profile, with copy. */
+/** An IP linking to the IP page (all products), or its hash (address not stored) to the Security profile, with copy. */
 export function IpLink({ s, ip, hash }: { s: Sec; ip: string; hash: string }) {
   const id = ip || hash;
   if (!id) return <span className="text-ink-2">–</span>;
@@ -218,7 +222,7 @@ export function IpLink({ s, ip, hash }: { s: Sec; ip: string; hash: string }) {
       what={ip ? "IP" : "IP hash"}
       mono
       display={
-        <Link to={s.href(`/ips/${encodeURIComponent(id)}`)} className="text-accent-text hover:underline" title={ip ? undefined : "IP hash (the address is not stored)"}>
+        <Link to={ip ? entityHref(s.org.slug, "ip", ip, s.project?.slug) : s.href(`/ips/${encodeURIComponent(id)}`)} className="text-accent-text hover:underline" title={ip ? `IP ${ip}` : "IP hash (the address is not stored)"}>
           {ip || short(hash)}
         </Link>
       }
@@ -226,7 +230,9 @@ export function IpLink({ s, ip, hash }: { s: Sec; ip: string; hash: string }) {
   );
 }
 
-/** An account (user ID or email hash) linking to its profile, with copy. */
+export const isHash = (s: string) => /^[0-9a-f]{64}$/.test(s);
+
+/** An account linking to the user page (a user ID) or the Security profile (an email hash), with copy. */
 export function AccountLink({ s, account }: { s: Sec; account: string }) {
   if (!account) return <span className="text-ink-2">–</span>;
   return (
@@ -235,7 +241,11 @@ export function AccountLink({ s, account }: { s: Sec; account: string }) {
       what="account"
       mono
       display={
-        <Link to={s.href(`/accounts/${encodeURIComponent(account)}`)} className="text-accent-text hover:underline" title={/^[0-9a-f]{64}$/.test(account) ? "Email hash" : "User ID"}>
+        <Link
+          to={isHash(account) ? s.href(`/accounts/${encodeURIComponent(account)}`) : entityHref(s.org.slug, "user", account, s.project?.slug)}
+          className="text-accent-text hover:underline"
+          title={isHash(account) ? "Email hash" : `User ${account}`}
+        >
           {short(account)}
         </Link>
       }

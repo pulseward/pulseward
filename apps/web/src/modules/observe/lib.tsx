@@ -16,6 +16,8 @@ import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { clientFields } from "./client";
 import { Copyable } from "@/kernel/copy";
+import { GeoAttribution } from "@/kernel/geo";
+import { entityHref } from "@/kernel/module";
 import type { Context } from "./ai";
 import type { Attributes, ClientInfo, VolumeBucket } from "./types";
 
@@ -91,7 +93,7 @@ export function TimeRangePicker({ range }: { range: TimeRange }) {
  * env, project and the time range; `href` dashboard links keeping env and the time range.
  */
 export function useObserve() {
-  const { org, project, environment, can } = useTenant();
+  const { org, project, environment, can, canIn } = useTenant();
   const { pathname } = useLocation();
   const aiContext = (filters?: Context["filters"]): Context => ({
     project: project ? `${org.slug}/${project.slug}` : `${org.slug} (all projects)`,
@@ -124,6 +126,7 @@ export function useObserve() {
     /** True when rows of several projects are shown: lists then show each row's project. */
     allProjects: project === null,
     can,
+    canIn,
     range,
     /** API path with env, project and the current time range; `params` may override from/to. */
     api: (path: string, p: Record<string, string | string[] | null | undefined> = {}) =>
@@ -430,11 +433,13 @@ export function LinesChart({
 
 /** Client/request fields of a record as a compact list; values can be copied and link to the logs filtered by them. */
 export function ClientSummary({
+  org,
   attrs,
   resource,
   info,
   filterHref,
 }: {
+  org: string;
   attrs: Attributes;
   resource?: Attributes;
   info?: ClientInfo;
@@ -453,11 +458,20 @@ export function ClientSummary({
             f.key === "" ? (
               f.value
             ) : (
-              <Copyable value={f.value} what={f.label.toLowerCase()} display={<FilterLink to={filterHref(f.key, f.value)} label={`Filter by ${f.key}`}>{f.value}</FilterLink>} />
+              <Copyable
+                value={f.value}
+                what={f.label.toLowerCase()}
+                display={
+                  // The client IP and the user open their entity pages (all products); other fields filter the logs.
+                  <FilterLink to={f.label === "Client IP" || f.label === "User" ? entityHref(org, f.label === "User" ? "user" : "ip", f.value) : filterHref(f.key, f.value)} label={f.label === "Client IP" ? `IP ${f.value}` : f.label === "User" ? `User ${f.value}` : `Filter by ${f.key}`}>
+                    {f.value}
+                  </FilterLink>
+                }
+              />
             ),
         }))}
       />
-      {info?.country && <p className="m-0 text-sm text-ink-2">IP Geolocation by DB-IP</p>}
+      {info?.country && <GeoAttribution />}
     </section>
   );
 }

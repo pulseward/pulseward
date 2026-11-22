@@ -14,7 +14,9 @@ import { Select } from "@a31labs/rax/select";
 import { useToast } from "@a31labs/rax/toast";
 import { api, ApiError } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
-import { describeAction, fmtTime, LoadError, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { actionsMarkdown } from "./ai";
+import { AccountLink, describeAction, fmtTime, IpLink, LoadError, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
 import type { Action } from "./types";
 
 type ActionType = Action["type"];
@@ -132,7 +134,7 @@ export function actionStatus(a: Action) {
 export function RevokeButton({ s, a, onDone }: { s: Sec; a: Action; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const toast = useToast();
-  if (!a.active || a.type === "lock_suggested" || !s.can("security.actions.manage")) return null;
+  if (!a.active || a.type === "lock_suggested" || !s.canIn(a.project, "security.actions.manage")) return null;
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)}>
@@ -176,8 +178,10 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
       id: "value",
       header: "Value",
       cell: (a) =>
-        a.kind === "ip" || a.kind === "account" ? (
-          <Copyable value={a.value} what={a.kind} mono display={<Link className="text-accent-text hover:underline" to={s.href(`/${a.kind === "ip" ? "ips" : "accounts"}/${encodeURIComponent(a.value)}`)}>{a.value}</Link>} />
+        a.kind === "ip" ? (
+          <IpLink s={s} ip={a.value} hash="" />
+        ) : a.kind === "account" ? (
+          <AccountLink s={s} account={a.value} />
         ) : (
           <Copyable value={a.value} what="range" mono />
         ),
@@ -197,7 +201,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
     {
       id: "finding",
       header: "Finding",
-      cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)}>Open</Link> : "–"),
+      cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)} aria-label={`Open finding ${a.findingId}`}>Open</Link> : "–"),
     },
     { id: "reason", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, hideable: true },
     { id: "revoke", header: "", cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
@@ -212,18 +216,21 @@ export function ActionsPage() {
   const active = params.get("active") === "true";
   const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null }), "actions");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  const canAct = s.can("security.actions.manage") && !!s.project;
+  const actIn = s.projectsWith("security.actions.manage");
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         icon={<Ban />}
         title="Actions"
         actions={
-          canAct && (
-            <Button variant="primary" onClick={() => setDraft({})}>
-              New action
-            </Button>
-          )
+          <div className="flex flex-wrap gap-2">
+            <CopyForAI getText={() => actionsMarkdown(list.rows, s.scopeName)} />
+            {actIn.length > 0 && (
+              <Button variant="primary" onClick={() => setDraft({})}>
+                New action
+              </Button>
+            )}
+          </div>
         }
       />
       <SegmentedControl
@@ -239,7 +246,6 @@ export function ActionsPage() {
       <DataTable
         label="Actions"
         title="Actions log"
-        description={s.project ? undefined : "Select a project to add an action here, or act from a finding or an IP or account page."}
         rows={list.rows}
         columns={actionColumns(s, list.reload)}
         getRowId={(a) => a.id}
@@ -249,10 +255,10 @@ export function ActionsPage() {
         empty={{ title: "No actions", description: "Blocks and other responses appear here, with who took them and when." }}
       />
       <LoadMore list={list} />
-      {draft && s.project && (
+      {draft && (
         <ActionDialog
           s={s}
-          projects={[s.project.slug]}
+          projects={actIn}
           draft={draft}
           onClose={() => setDraft(null)}
           onDone={() => {

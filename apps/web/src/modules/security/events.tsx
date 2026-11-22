@@ -7,6 +7,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { eventsMarkdown } from "./ai";
 import { AccountLink, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, useCursorList, useParam, useSecurity, type Sec } from "./lib";
@@ -52,21 +53,22 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
               { key: "Time", value: fmtTime(e.timestamp) },
               { key: "Event ID", value: <Copyable value={e.id} what="event ID" mono /> },
               { key: "Type", value: <FilterLink to={s.href("/events", { type: e.type })}>{e.type}</FilterLink> },
-              { key: "Project", value: e.project || "–" },
+              { key: "Project", value: e.project ? <FilterLink to={s.href("/events", { project: e.project })}>{e.project}</FilterLink> : "–" },
               { key: "Account", value: <AccountLink s={s} account={account(e)} /> },
               ...(e.actorId && e.emailHash ? [{ key: "User ID", value: <AccountLink s={s} account={e.actorId} /> }] : []),
               { key: "IP", value: <IpLink s={s} ip={e.ip} hash={e.ipHash} /> },
               ...(place ? [{ key: "Location", value: place }] : []),
               ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
               ...(c.browser ? [{ key: "Browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
-              ...(e.route ? [{ key: "Request", value: [e.method, e.route, e.status].filter(Boolean).join(" "), mono: true }] : []),
+              ...(e.route ? [{ key: "Request", value: <span className="font-mono">{e.method} <FilterLink to={s.href("/events", { route: e.route })}>{e.route}</FilterLink> {e.status ?? ""}</span> }] : []),
               ...(e.service ? [{ key: "Service", value: <FilterLink to={s.href("/events", { service: e.service })}>{e.service}</FilterLink> }] : []),
               ...(e.environment ? [{ key: "Environment", value: e.environment }] : []),
               { key: "Severity", value: e.severity },
+              ...(e.outcome ? [{ key: "Outcome", value: <FilterLink to={s.href("/events", { outcome: e.outcome })}>{e.outcome}</FilterLink> }] : []),
             ]}
           />
           {attrs && <CodeBlock title="Attributes" code={JSON.stringify(e.attributes, null, 2)} language="json" />}
-          {place && <p className="m-0 text-sm text-ink-2">IP Geolocation by DB-IP</p>}
+          {place && <GeoAttribution />}
         </div>
       )}
     </li>

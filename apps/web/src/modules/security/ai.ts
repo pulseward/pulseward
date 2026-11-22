@@ -1,5 +1,5 @@
 import { md } from "@/kernel/copy-for-ai";
-import type { AccountProfile, Action, Finding, IpProfile, SecurityEvent } from "./types";
+import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEvent } from "./types";
 
 // "Copy for AI" texts: self-contained Markdown with the data and a request for analysis. Account
 // keys are user IDs or email hashes (never emails); IPs appear only where the server stores them.
@@ -88,3 +88,63 @@ export function profileMarkdown(kind: "IP" | "account", id: string, p: IpProfile
     `Is this ${kind} malicious, compromised or legitimate? Explain the pattern and recommend a response.`,
   );
 }
+
+const findingRows = (findings: Finding[]) =>
+  md.table(
+    ["Title", "Rule", "Severity", "Status", "Subject", "Projects", "Events", "Last seen"],
+    findings.map((f) => [f.title, f.rule, f.severity, f.status, `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`, f.projects.join(", ") || f.project, f.eventCount, f.lastSeen]),
+  );
+
+export function findingsMarkdown(findings: Finding[], ctx: { scope: string; filters: Record<string, string> }) {
+  return md.join(
+    md.heading(1, "Pulseward Security: findings"),
+    md.kv([["Scope", ctx.scope], ...Object.entries(ctx.filters).filter(([, v]) => v).map(([k, v]) => [`Filter ${k}`, v] as [string, string]), ["Findings shown", findings.length]]),
+    "Detections of the Pulseward security platform rules over events our apps report.",
+    findings.length ? findingRows(findings) : "No findings.",
+    md.heading(2, "Request"),
+    "Prioritize these findings: which are likely real attacks, which look related (same IP, account or time), and what should we respond with first?",
+  );
+}
+
+export function actionsMarkdown(actions: Action[], scope: string) {
+  return md.join(
+    md.heading(1, "Pulseward Security: response actions"),
+    md.kv([["Scope", scope], ["Actions shown", actions.length]]),
+    actions.length
+      ? md.table(["Action", "Value", "Project", "Active", "Expires", "Automatic", "Reason", "Created"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.project, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.reason, a.createdAt]))
+      : "None.",
+    md.heading(2, "Request"),
+    "Review these blocks and other responses: are any too broad, stale or missing? Suggest what to revoke or extend.",
+  );
+}
+
+export function overviewMarkdown(o: Overview, ctx: { scope: string; from: string; to: string }) {
+  return md.join(
+    md.heading(1, "Pulseward Security: overview"),
+    md.kv([
+      ["Scope", ctx.scope],
+      ["Time range", `${ctx.from} to ${ctx.to}`],
+      ["Events", o.totals.events],
+      ["Failed sign-ins", o.totals.failedAuth],
+      ["Sign-ins", o.totals.logins],
+      ["Blocked", o.totals.blocked],
+      ["Denied", o.totals.denied],
+      ["Open findings", o.totals.openFindings],
+    ]),
+    md.heading(2, "Top attacked accounts"),
+    o.topAccounts.length ? md.table(["Account", "Failed", "Events"], o.topAccounts.map((a) => [a.account, a.failed, a.total])) : "None.",
+    md.heading(2, "Top IPs"),
+    o.topIps.length ? md.table(["IP", "Country", "Suspicious", "Events"], o.topIps.map((r) => [r.ip || `hash:${r.ipHash.slice(0, 12)}`, r.country, r.failed, r.total])) : "None.",
+    md.heading(2, "Open findings"),
+    o.recentFindings.length ? findingRows(o.recentFindings) : "None.",
+    md.heading(2, "Request"),
+    "Summarize our security posture in this range: anything under attack, what needs a response now?",
+  );
+}
+
+/** The Security part of an entity page: the profile, one heading level down. */
+export const entityMarkdown = (kind: "IP" | "account", id: string, p: IpProfile | AccountProfile) =>
+  profileMarkdown(kind, id, p, [])
+    .replace(/^## /gm, "### ")
+    .replace(/^# Security profile of/m, "## Security (attack detection):")
+    .replace(/\n### Recent events\n\nNone\./, "");

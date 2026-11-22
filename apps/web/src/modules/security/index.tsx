@@ -1,7 +1,11 @@
+import { lazy } from "react";
 import { Ban, BellRing, FileLock, LayoutDashboard, List, Plug, ShieldCheck, TriangleAlert } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview } from "./types";
+
+// Entity page sections load with their page.
+const entities = () => import("./entities");
 
 export const security: ModuleDef = {
   id: "security",
@@ -26,6 +30,10 @@ export const security: ModuleDef = {
       { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
       { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed" },
     ];
+  },
+  entities: {
+    ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
+    user: { Section: lazy(() => entities().then((m) => ({ default: m.UserSection }))), markdown: async (ctx) => (await entities()).userMarkdown(ctx) },
   },
   // The SDK takes the endpoint and the key separately (PULSEWARD_SECURITY_ENDPOINT / _KEY).
   ingest: {

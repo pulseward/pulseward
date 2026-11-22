@@ -9,6 +9,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { profileMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
@@ -17,19 +18,19 @@ import { findingColumns } from "./findings";
 import { AccountLink, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
 
-function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
+export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
   const link = (n: number, extra: Record<string, string> = {}) => <FilterLink to={s.href("/events", { range: "30d", ...filter, ...extra })}>{fmt(n)}</FilterLink>;
   return (
     <StatGrid separate>
       <Stat label="Events" value={link(st.events)} icon={<List />} />
       <Stat label="Failed sign-ins" value={link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
       <Stat label="Sign-ins" value={link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
-      <Stat label="Denied or blocked" value={fmt(st.denied + st.blocked)} icon={<Ban />} iconTone="warn" />
+      <Stat label="Denied or blocked" value={fmt(st.denied + st.blocked)} hint={`${fmt(st.denied)} denied, ${fmt(st.blocked)} blocked`} icon={<Ban />} iconTone="warn" />
     </StatGrid>
   );
 }
 
-function Summary({ st, extra }: { st: ProfileStats; extra: { key: string; value: React.ReactNode; mono?: boolean }[] }) {
+export function Summary({ s, st, extra, filter }: { s: Sec; st: ProfileStats; extra: { key: string; value: React.ReactNode; mono?: boolean }[]; filter: Record<string, string> }) {
   const c = st.client ?? {};
   const place = [c.city, c.region, c.country].filter(Boolean).join(", ");
   return (
@@ -40,15 +41,18 @@ function Summary({ st, extra }: { st: ProfileStats; extra: { key: string; value:
           ...extra,
           { key: "First seen", value: fmtTime(st.firstSeen) },
           { key: "Last seen", value: fmtTime(st.lastSeen) },
-          { key: "Projects", value: st.projects.join(", ") || "–" },
+          { key: "Projects", value: st.projects.length ? <span className="flex flex-wrap gap-x-2">{st.projects.map((p) => <FilterLink key={p} to={s.href("/events", { project: p, range: "30d", ...filter })}>{p}</FilterLink>)}</span> : "–" },
           { key: "Countries", value: st.countries.map((x) => `${x.key} (${fmt(x.count)})`).join(", ") || "–" },
           ...(place ? [{ key: "Last location", value: place }] : []),
           ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
           ...(c.browser ? [{ key: "Last browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
-          { key: "Event types", value: st.types.map((t) => `${t.key} (${fmt(t.count)})`).join(", ") || "–" },
+          {
+            key: "Event types",
+            value: st.types.length ? <span className="flex flex-wrap gap-x-2">{st.types.map((t) => <FilterLink key={t.key} to={s.href("/events", { type: t.key, range: "30d", ...filter })}>{`${t.key} (${fmt(t.count)})`}</FilterLink>)}</span> : "–",
+          },
         ]}
       />
-      {place && <p className="m-0 mt-2 text-sm text-ink-2">IP Geolocation by DB-IP</p>}
+      {place && <GeoAttribution className="m-0 mt-2 text-sm text-ink-2" />}
     </Panel>
   );
 }
@@ -73,7 +77,7 @@ export function IpPage() {
         title={`IP ${label}`}
         actions={
           <div className="flex flex-wrap gap-2">
-            {p.ip && s.can("security.actions.manage") && p.stats.projects.length > 0 && (
+            {p.ip && s.projectsWith("security.actions.manage", p.stats.projects).length > 0 && (
               <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "ip", value: p.ip })}>
                 Block IP
               </Button>
@@ -84,7 +88,9 @@ export function IpPage() {
       />
       <Stats s={s} st={p.stats} filter={{ ip: p.ip || p.ipHash }} />
       <Summary
+        s={s}
         st={p.stats}
+        filter={{ ip: p.ip || p.ipHash }}
         extra={[
           ...(p.ip ? [{ key: "IP", value: <Copyable value={p.ip} what="IP" mono /> }] : []),
           { key: "IP hash", value: <Copyable value={p.ipHash} what="IP hash" mono /> },
@@ -106,7 +112,7 @@ export function IpPage() {
       />
       <Related s={s} p={p} navigate={navigate} reload={res.reload} />
       <RecentEvents s={s} events={events.data?.events} />
-      {draft && <ActionDialog s={s} projects={s.project ? [s.project.slug] : p.stats.projects} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
+      {draft && <ActionDialog s={s} projects={s.projectsWith("security.actions.manage", p.stats.projects)} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
     </div>
   );
 }
@@ -123,7 +129,7 @@ export function AccountPage() {
   if (res.error) return <LoadError title="Could not load the account" error={res.error} retry={res.reload} />;
   const p = res.data;
   if (!p) return <Skeleton width="100%" className="h-64" />;
-  const canAct = s.can("security.actions.manage") && p.stats.projects.length > 0;
+  const canAct = s.projectsWith("security.actions.manage", p.stats.projects).length > 0;
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -145,7 +151,9 @@ export function AccountPage() {
       />
       <Stats s={s} st={p.stats} filter={{ account }} />
       <Summary
+        s={s}
         st={p.stats}
+        filter={{ account }}
         extra={[
           { key: "Account", value: <Copyable value={account} what="account" mono /> },
           ...(p.actorIds.filter((x) => x !== account).length ? [{ key: "User IDs", value: <span className="flex flex-col">{p.actorIds.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
@@ -169,12 +177,12 @@ export function AccountPage() {
       />
       <Related s={s} p={p} navigate={navigate} reload={res.reload} />
       <RecentEvents s={s} events={events.data?.events} />
-      {draft && <ActionDialog s={s} projects={s.project ? [s.project.slug] : p.stats.projects} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
+      {draft && <ActionDialog s={s} projects={s.projectsWith("security.actions.manage", p.stats.projects)} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
     </div>
   );
 }
 
-function Related({ s, p, navigate, reload }: { s: Sec; p: IpProfile | AccountProfile; navigate: (h: string) => void; reload: () => void }) {
+export function Related({ s, p, navigate, reload }: { s: Sec; p: IpProfile | AccountProfile; navigate: (h: string) => void; reload: () => void }) {
   return (
     <>
       <DataTable

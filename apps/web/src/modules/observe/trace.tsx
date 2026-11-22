@@ -146,7 +146,7 @@ function SpanDetails({ span: s, filterHref }: { span: Span; filterHref: (k: stri
   return (
     <Panel title={s.name} description={`${SPAN_KINDS[s.kind] ?? "Unspecified"} span of ${s.service}`} actions={<SpanStatusBadge code={s.statusCode} />}>
       <div className="flex flex-col gap-6">
-        <ClientSummary attrs={s.attributes} resource={s.resource} info={s.client} filterHref={filterHref} />
+        <ClientSummary org={o.org.slug} attrs={s.attributes} resource={s.resource} info={s.client} filterHref={filterHref} />
         <KeyValueList
           className="break-all"
           items={[

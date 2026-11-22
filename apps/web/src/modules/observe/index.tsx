@@ -8,6 +8,9 @@ export const otlpConnection = (key: string, origin: string) => [
   { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: `Authorization=Bearer ${key}` },
 ];
 
+// Entity page sections load with their page.
+const entities = () => import("./entities");
+
 // The home page renders through React.lazy so landing on /observe commits at once and the charts
 // chunk (recharts) loads while the page suspends.
 const Overview = lazy(() => import("./overview").then((m) => ({ default: m.OverviewPage })));
@@ -32,6 +35,10 @@ export const observe: ModuleDef = {
     { label: "Connect", path: "connect", icon: Plug, project: true },
   ],
   ingest: { connection: otlpConnection },
+  entities: {
+    ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
+    user: { Section: lazy(() => entities().then((m) => ({ default: m.UserSection }))), markdown: async (ctx) => (await entities()).userMarkdown(ctx) },
+  },
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
     {

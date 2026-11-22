@@ -55,7 +55,7 @@ export function TracesPage() {
       <PageHeader icon={<Waypoints />} title="Traces" actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
-            {o.can("observe.alerts.manage") && o.project && (
+            {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
               <Link to={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} className="rax-btn rax-btn--outline rax-btn--sm">
                 Create alert
               </Link>

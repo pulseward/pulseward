@@ -11,6 +11,9 @@ import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { useMode } from "@a31labs/rax/theme-toggle";
 import { AccountLink, FilterLink, fmt, IpLink, LoadError, RangePicker, timeFmt, useApi, useSecurity } from "./lib";
 import { findingColumns } from "./findings";
+import { overviewMarkdown } from "./ai";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { GeoAttribution } from "@/kernel/geo";
 import type { AccountRow, IpRow, Overview } from "./types";
 
 export function OverviewPage() {
@@ -24,7 +27,16 @@ export function OverviewPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={<LayoutDashboard />} title="Overview" actions={<RangePicker s={s} />} />
+      <PageHeader
+        icon={<LayoutDashboard />}
+        title="Overview"
+        actions={
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <RangePicker s={s} />
+            {d && <CopyForAI getText={() => overviewMarkdown(d, { scope: s.scopeName, from: s.range.from, to: s.range.to })} />}
+          </div>
+        }
+      />
       {res.error && <LoadError title="Could not load the overview" error={res.error} retry={res.reload} />}
       {empty ? (
         <Panel>
@@ -115,7 +127,7 @@ export function OverviewPage() {
             label="Countries"
             icon={<Globe />}
             title="Countries"
-            description={d?.countries.length ? "IP Geolocation by DB-IP" : "Needs PULSEWARD_GEOIP_DB on the server."}
+            description={d?.countries.length ? "Events by the country of their IP." : "Needs PULSEWARD_GEOIP_DB on the server."}
             rows={d?.countries ?? []}
             columns={[
               { id: "country", header: "Country", cell: (c) => c.country },
@@ -127,6 +139,7 @@ export function OverviewPage() {
             pageSize={1000}
             empty={{ title: "No locations", description: "Events from public IPs get a country when a GeoIP database is configured." }}
           />
+          {!!d?.countries.length && <GeoAttribution className="-mt-4 mb-0 text-sm text-ink-2" />}
         </>
       )}
     </div>

@@ -13,7 +13,7 @@ import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
-import { findingMarkdown } from "./ai";
+import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
 import { AccountLink, FilterLink, fmt, fmtSeconds, fmtTime, IpLink, LoadError, LoadMore, personName, SeverityBadge, STATUS_LABEL, StatusBadge, useApi, useCursorList, useParam, useSecurity, type Sec } from "./lib";
@@ -60,7 +60,11 @@ export function FindingsPage() {
   const list = useCursorList<Finding>(s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account") }), "findings");
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<TriangleAlert />} title="Findings" />
+      <PageHeader
+        icon={<TriangleAlert />}
+        title="Findings"
+        actions={<CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />}
+      />
       <FilterBar
         query={params.get("ip") ?? params.get("account") ?? ""}
         onQueryChange={(v) => {
@@ -141,13 +145,14 @@ export function FindingPage() {
       setBusy("");
     }
   };
-  const triage = s.can("security.findings.manage");
-  const act = s.can("security.actions.manage");
+  // Per project: in an unfiltered view the user may hold these in some projects only.
+  const triage = s.canIn(f.project, "security.findings.manage");
   const ipKnown = f.subjectKind === "ip" && f.ip;
   const minutes = f.details.windowSeconds;
   const value = f.subjectKind === "ip" ? f.ip : f.subject;
   const kind = f.subjectKind === "ip" ? "ip" : "account";
-  const projects = [f.project, ...f.projects.filter((p) => p !== f.project)].filter(Boolean);
+  const projects = s.projectsWith("security.actions.manage", [f.project, ...f.projects.filter((p) => p !== f.project)].filter(Boolean));
+  const act = projects.length > 0;
   const status = (st: FindingStatus, label: string) =>
     f.status !== st && (
       <Button size="sm" loading={busy === st} onClick={() => void patch(st, { status: st })}>
@@ -167,15 +172,26 @@ export function FindingPage() {
           <KeyValueList
             className="break-all"
             items={[
-              { key: "Severity", value: <SeverityBadge severity={f.severity} /> },
-              { key: "Status", value: <StatusBadge status={f.status} /> },
+              { key: "Severity", value: <Link to={s.href("/findings", { severity: f.severity, status: "all" })} title={`${f.severity} findings`}><SeverityBadge severity={f.severity} /></Link> },
+              { key: "Status", value: <Link to={s.href("/findings", { status: f.status })} title="Findings with this status"><StatusBadge status={f.status} /></Link> },
               { key: f.subjectKind === "ip" ? "IP" : "Account", value: subject(s, f) },
               { key: "Rule", value: <FilterLink to={s.href("/findings", { rule: f.rule, status: "all" })}>{f.rule}</FilterLink> },
               ...(f.details.measured !== undefined
                 ? [{ key: "Measured", value: `${fmt(f.details.measured)} ${f.details.unit ?? ""} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
                 : []),
               { key: "Events", value: <FilterLink to={s.href(f.subjectKind === "ip" ? `/ips/${encodeURIComponent(f.ip || f.subject)}` : `/accounts/${encodeURIComponent(f.subject)}`)}>{fmt(f.eventCount)}</FilterLink> },
-              { key: "Projects", value: f.projects.join(", ") || f.project },
+              {
+                key: "Projects",
+                value: (
+                  <span className="flex flex-wrap gap-x-2">
+                    {(f.projects.length ? f.projects : [f.project]).map((p) => (
+                      <FilterLink key={p} to={s.href("/findings", { project: p, status: "all" })}>
+                        {p}
+                      </FilterLink>
+                    ))}
+                  </span>
+                ),
+              },
               ...(f.country ? [{ key: "Country", value: f.country }] : []),
               { key: "First seen", value: fmtTime(f.firstSeen) },
               { key: "Last seen", value: fmtTime(f.lastSeen) },
