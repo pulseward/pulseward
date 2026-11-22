@@ -1,0 +1,233 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { TenantCtx, type TenantContext } from "@/kernel/context";
+import { EventSections } from "./event";
+import { errors } from "./index";
+import type { ErrorEvent, EventDetail, Issue, IssueDetail } from "./types";
+
+// Pages load lazily; give the first render time when the whole suite runs in parallel.
+configure({ asyncUtilTimeout: 5000 });
+
+const API = "/api/v1/orgs/acme/projects/web/errors";
+type Call = { method: string; url: string };
+
+/** Answers fetch by path (query ignored) and records every call. */
+function mockApi(replies: Record<string, unknown>) {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push({ method, url });
+    const path = url.split("?")[0]!;
+    const body = replies[`${method} ${path}`] ?? replies[path];
+    if (body === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 });
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  return calls;
+}
+
+function open(path: string, permissions: string[] = []) {
+  const tenant: TenantContext = {
+    org: { id: "o1", slug: "acme", name: "Acme", role: "viewer" },
+    project: { id: "p1", slug: "web", name: "Web" },
+    environment: "prod",
+    can: (p) => permissions.includes(p),
+    refresh: () => {},
+  };
+  const router = createMemoryRouter([{ path: "/:org/:project/errors", children: errors.routes }], { initialEntries: [path] });
+  render(
+    <TenantCtx.Provider value={tenant}>
+      <RouterProvider router={router} />
+    </TenantCtx.Provider>,
+  );
+  return () => router.state.location.pathname + router.state.location.search;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const issue: Issue = {
+  id: "i1",
+  number: 42,
+  title: "TypeError: Cannot read properties of undefined",
+  culprit: "app/checkout.ts in submit",
+  type: "TypeError",
+  level: "error",
+  platform: "javascript",
+  status: "unresolved",
+  firstSeen: "2026-11-20T10:00:00Z",
+  lastSeen: "2026-11-22T10:00:00Z",
+  eventCount: 17,
+  firstRelease: "1.0.0",
+  lastRelease: "1.2.0",
+};
+
+describe("issue list", () => {
+  it("reads filters from the URL and writes changes back, keeping env", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
+    const at = open("/acme/web/errors/issues?env=prod&status=resolved&level=error&sort=events&q=boom");
+    expect(await screen.findByText("WEB-42")).toBeTruthy();
+    expect(calls.at(-1)!.url).toBe(`${API}/issues?env=prod&status=resolved&level=error&q=boom&sort=events`);
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("boom");
+
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await waitFor(() => expect(at()).toBe("/acme/web/errors/issues?env=prod&status=all&level=error&sort=events&q=boom"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("status=all"));
+
+    // Back to the default status drops the parameter.
+    await userEvent.click(screen.getByRole("button", { name: "Unresolved" }));
+    await waitFor(() => expect(at()).toBe("/acme/web/errors/issues?env=prod&level=error&sort=events&q=boom"));
+
+    const search = screen.getByRole("searchbox");
+    await userEvent.clear(search);
+    await userEvent.type(search, "checkout");
+    await waitFor(() => expect(at()).toBe("/acme/web/errors/issues?env=prod&level=error&sort=events&q=checkout"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("q=checkout"));
+  });
+
+  it("loads the next page with the cursor", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: "c2" } });
+    open("/acme/web/errors/issues");
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(calls.at(-1)!.url).toBe(`${API}/issues?env=prod&status=unresolved&sort=lastSeen&cursor=c2`));
+  });
+});
+
+const frame = (fn: string, inApp: boolean) => ({ function: fn, filename: `${fn}.js`, lineno: 10, inApp });
+
+describe("stack trace", () => {
+  const event: ErrorEvent = {
+    eventId: "e1",
+    timestamp: "2026-11-22T10:00:00Z",
+    receivedAt: "2026-11-22T10:00:01Z",
+    level: "error",
+    exceptions: [
+      { type: "CauseError", value: "root cause", stacktrace: { frames: [frame("causeFn", true)] } },
+      {
+        type: "TypeError",
+        value: "raised",
+        // Oldest call first, as Sentry sends them.
+        stacktrace: {
+          frames: [
+            { ...frame("main", false) },
+            { ...frame("handler", true), preContext: ["a", "b"], contextLine: "boom()", postContext: ["c"] },
+            { ...frame("lib", false) },
+          ],
+        },
+      },
+    ],
+  };
+  const fnNames = () => screen.getAllByText(/^(main|handler|lib|causeFn)$/).map((e) => e.textContent);
+
+  it("shows the raised exception first, frames newest first, only in-app by default", async () => {
+    render(<EventSections event={event} />);
+    const types = screen.getAllByText(/^(TypeError|CauseError)$/).map((h) => h.textContent);
+    expect(types).toEqual(["TypeError", "CauseError"]);
+    expect(screen.getByText("Caused by")).toBeTruthy();
+
+    const toggle = screen.getByRole("switch", { name: "Only in-app frames" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(fnNames()).toEqual(["handler", "causeFn"]);
+
+    await userEvent.click(toggle);
+    expect(fnNames()).toEqual(["lib", "handler", "main", "causeFn"]);
+  });
+
+  it("highlights the frame's own line in its context", async () => {
+    render(<EventSections event={event} />);
+    // The newest visible frame is open: handler.js line 10 with two lines before it.
+    const current = document.querySelector('[aria-current="true"]')!;
+    expect(current.textContent).toBe("10boom()");
+    expect(screen.getByText("8")).toBeTruthy();
+  });
+
+  it("has no toggle without in-app frames", () => {
+    render(<EventSections event={{ ...event, exceptions: [{ type: "E", stacktrace: { frames: [frame("x", false)] } }] }} />);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText("x")).toBeTruthy();
+  });
+});
+
+const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [], hourly: [], daily: [] };
+const ev = (id: string): ErrorEvent => ({ eventId: id, timestamp: issue.lastSeen, receivedAt: issue.lastSeen, level: "error", message: `message ${id}` });
+const id = (c: string) => c.repeat(32); // event IDs are 32 hex characters
+const latest: EventDetail = { event: ev(id("c")), prevEventId: id("b"), nextEventId: null };
+const middle: EventDetail = { event: ev(id("b")), prevEventId: id("a"), nextEventId: id("c") };
+
+describe("issue detail", () => {
+  const replies = {
+    [`${API}/issues/42`]: detail,
+    [`${API}/issues/42/events/latest`]: latest,
+    [`${API}/issues/42/events/${id("b")}`]: middle,
+    [`PATCH ${API}/issues/42`]: { issue: { ...issue, status: "resolved" } },
+  };
+
+  it("hides status actions and delete without permission", async () => {
+    mockApi(replies);
+    open("/acme/web/errors/issues/42");
+    expect(await screen.findByText(issue.title)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ignore" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("offers resolve and ignore with errors.issues.manage, delete only with errors.settings.manage", async () => {
+    const calls = mockApi(replies);
+    open("/acme/web/errors/issues/42", ["errors.issues.manage"]);
+    await userEvent.click(await screen.findByRole("button", { name: "Resolve" }));
+    expect(screen.getByRole("button", { name: "Ignore" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH" && c.url === `${API}/issues/42?env=prod`)).toBe(true));
+  });
+
+  it("asks before deleting", async () => {
+    const calls = mockApi(replies);
+    open("/acme/web/errors/issues/42", ["errors.settings.manage"]);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("navigates events through the URL", async () => {
+    const calls = mockApi(replies);
+    const at = open("/acme/web/errors/issues/42?env=prod");
+    expect(await screen.findByText(`message ${id("c")}`)).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "Events" });
+    expect(within(nav).getByRole("button", { name: /Newer/ })).toHaveProperty("disabled", true);
+    expect(within(nav).getByRole("button", { name: /Latest/ })).toHaveProperty("disabled", true);
+
+    await userEvent.click(within(nav).getByRole("button", { name: /Older/ }));
+    await waitFor(() => expect(at()).toBe(`/acme/web/errors/issues/42?env=prod&event=${id("b")}`));
+    expect(await screen.findByText(`message ${id("b")}`)).toBeTruthy();
+    expect(calls.at(-1)!.url).toBe(`${API}/issues/42/events/${id("b")}?env=prod`);
+
+    await userEvent.click(within(nav).getByRole("button", { name: /Latest/ }));
+    await waitFor(() => expect(at()).toBe("/acme/web/errors/issues/42?env=prod"));
+    expect(await screen.findByText(`message ${id("c")}`)).toBeTruthy();
+  });
+
+  it("opens the event from the URL", async () => {
+    const calls = mockApi(replies);
+    open(`/acme/web/errors/issues/42?event=${id("b")}`);
+    expect(await screen.findByText(`message ${id("b")}`)).toBeTruthy();
+    expect(calls.some((c) => c.url.startsWith(`${API}/issues/42/events/${id("b")}`))).toBe(true);
+  });
+
+  it("never puts crafted URL values into API paths", async () => {
+    const calls = mockApi(replies);
+    open("/acme/web/errors/issues/42%2F..%2F..%2Fkeys", ["errors.issues.manage", "errors.settings.manage"]);
+    expect(await screen.findByText("Issue not found")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(calls).toEqual([]);
+
+    cleanup();
+    const calls2 = mockApi(replies);
+    open("/acme/web/errors/issues/42?event=..%2F..%2F..%2Fkeys");
+    expect(await screen.findByText("Event not found")).toBeTruthy();
+    expect(calls2.map((c) => c.url)).toEqual([`${API}/issues/42?env=prod`]);
+  });
+});

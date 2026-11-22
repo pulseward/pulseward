@@ -1,0 +1,251 @@
+import { useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { BarList } from "@a31labs/rax/bar-list";
+import { Button } from "@a31labs/rax/button";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { EmptyState } from "@a31labs/rax/empty-state";
+import { KeyValueList } from "@a31labs/rax/key-value-list";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { Spinner } from "@a31labs/rax/spinner";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { api, ApiError } from "@/kernel/api";
+import { EventSections } from "./event";
+import { EventsChart, fmt, LevelBadge, linkButton, StatusBadge, useApi, useErrors } from "./lib";
+import type { EventDetail, IssueDetail, IssueStatus } from "./types";
+
+// URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
+// crafted link (e.g. an encoded "../") can never point a request at another endpoint.
+const validNumber = (s: string | undefined) => (s && /^[1-9]\d*$/.test(s) ? s : null);
+const validEvent = (s: string | null) => (s === null ? "latest" : /^([0-9a-f]{32}|latest|oldest)$/.test(s) ? s : null);
+
+export function IssuePage() {
+  const e = useErrors();
+  const navigate = useNavigate();
+  const valid = validNumber(useParams().number);
+  const number = valid ?? "0";
+  const res = useApi<IssueDetail>(valid && e.api(`/issues/${number}`));
+  const [busy, setBusy] = useState<IssueStatus | null>(null);
+  const [actionError, setActionError] = useState<string>();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const shortId = valid ? e.shortId(Number(number)) : "Issue";
+
+  if (!valid || (res.error instanceof ApiError && res.error.status === 404))
+    return (
+      <div className="flex flex-col gap-6">
+        <PageHeader icon={<CircleAlert />} title={shortId} />
+        <Panel>
+          <EmptyState
+            title="Issue not found"
+            description="It may have been deleted, or it belongs to another project."
+            action={
+              <Link to={e.href("/issues")} className={linkButton.primary}>
+                Back to issues
+              </Link>
+            }
+          />
+        </Panel>
+      </div>
+    );
+  if (res.error)
+    return (
+      <Alert tone="danger" title="Could not load the issue">
+        {res.error.message}{" "}
+        <Button size="sm" onClick={res.reload}>
+          Retry
+        </Button>
+      </Alert>
+    );
+  if (!res.data)
+    return (
+      <div className="grid place-items-center py-16">
+        <Spinner />
+      </div>
+    );
+
+  const { issue, environments, tags, daily } = res.data;
+  const setStatus = async (status: IssueStatus) => {
+    setBusy(status);
+    setActionError(undefined);
+    try {
+      await api(e.api(`/issues/${number}`), { method: "PATCH", body: { status } });
+      res.reload();
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const statusButton = (status: IssueStatus, label: string) => (
+    <Button onClick={() => void setStatus(status)} loading={busy === status} disabled={busy !== null && busy !== status}>
+      {label}
+    </Button>
+  );
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        icon={<CircleAlert />}
+        title={shortId}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {e.can("errors.issues.manage") &&
+              (issue.status === "unresolved" ? (
+                <>
+                  {statusButton("resolved", "Resolve")}
+                  {statusButton("ignored", "Ignore")}
+                </>
+              ) : (
+                statusButton("unresolved", "Reopen")
+              ))}
+            {e.can("errors.settings.manage") && (
+              <Button variant="danger" onClick={() => setConfirmDelete(true)}>
+                Delete
+              </Button>
+            )}
+          </div>
+        }
+      />
+      <div className="flex min-w-0 flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={issue.status} />
+          <LevelBadge level={issue.level} />
+        </div>
+        <h2 className="m-0 line-clamp-3 text-lg font-bold break-words" title={issue.title}>
+          {issue.title}
+        </h2>
+        {issue.culprit && <p className="m-0 truncate font-mono text-sm text-ink-2">{issue.culprit}</p>}
+      </div>
+      {actionError && <Alert tone="danger">{actionError}</Alert>}
+
+      <StatGrid separate>
+        <Stat label="Events" value={fmt(issue.eventCount)} icon={<Activity />} />
+        <Stat label="First seen" value={<RelativeTime date={issue.firstSeen} />} icon={<History />} iconTone="neutral" />
+        <Stat label="Last seen" value={<RelativeTime date={issue.lastSeen} />} icon={<Clock />} iconTone="neutral" />
+      </StatGrid>
+
+      <div className="grid min-w-0 gap-6 lg:grid-cols-3">
+        <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
+          <Panel icon={<Activity />} title="Events, last 30 days">
+            <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
+          </Panel>
+          <EventViewer number={number} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          <Panel icon={<Tag />} title="Releases">
+            <KeyValueList
+              items={[
+                { key: "First seen in", value: issue.firstRelease || "–", mono: !!issue.firstRelease },
+                { key: "Last seen in", value: issue.lastRelease || "–", mono: !!issue.lastRelease },
+              ]}
+            />
+          </Panel>
+          <Panel icon={<Layers />} title="Environments">
+            {environments.length ? (
+              <BarList label="Events per environment" items={environments.map((env) => ({ label: env.name, value: env.eventCount }))} />
+            ) : (
+              <p className="m-0 text-ink-2">No environment reported.</p>
+            )}
+          </Panel>
+          <Panel icon={<Tags />} title="Tags" description="Top values over the most recent events.">
+            {tags.length ? (
+              <div className="flex flex-col gap-5">
+                {tags.map((t) => (
+                  <section key={t.key} className="flex flex-col gap-2">
+                    <h3 className="m-0 truncate font-mono text-base font-semibold">{t.key}</h3>
+                    <BarList
+                      label={`Top values of ${t.key}`}
+                      showShare
+                      // ponytail: rax BarList rows grow with long labels (grid item min-width: auto); min-w-0 restores the ellipsis.
+                      className="[&_li]:min-w-0"
+                      items={t.values.map((v) => ({ label: <span title={v.value}>{v.value}</span>, value: v.count }))}
+                    />
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <p className="m-0 text-ink-2">No tags.</p>
+            )}
+          </Panel>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title={`Delete ${shortId}?`}
+        description="The issue and all its events are deleted for good. New events with the same fingerprint open a new issue."
+        confirmLabel="Delete issue"
+        onConfirm={async () => {
+          await api(e.api(`/issues/${number}`), { method: "DELETE" });
+          navigate(e.href("/issues"));
+        }}
+      />
+    </div>
+  );
+}
+
+/** One event of the issue, chosen by ?event=<id> (default: the latest), with oldest/older/newer/latest navigation. */
+export function EventViewer({ number }: { number: string }) {
+  const e = useErrors();
+  const [params, setParams] = useSearchParams();
+  const selected = validEvent(params.get("event"));
+  const res = useApi<EventDetail>(selected && e.api(`/issues/${number}/events/${selected}`));
+  const go = (id: string) =>
+    setParams((p) => {
+      if (id === "latest") p.delete("event");
+      else p.set("event", id);
+      return p;
+    });
+  const d = res.data;
+  const ev = d?.event;
+
+  return (
+    <>
+      <Panel icon={<FileText />} title="Event">
+        <div className="flex flex-col gap-4">
+          <nav aria-label="Events" className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!d?.prevEventId} onClick={() => go("oldest")}>
+              <ChevronsLeft aria-hidden size={16} /> Oldest
+            </Button>
+            <Button size="sm" disabled={!d?.prevEventId} onClick={() => go(d!.prevEventId!)}>
+              <ChevronLeft aria-hidden size={16} /> Older
+            </Button>
+            <Button size="sm" disabled={!d?.nextEventId} onClick={() => go(d!.nextEventId!)}>
+              Newer <ChevronRight aria-hidden size={16} />
+            </Button>
+            <Button size="sm" disabled={!d?.nextEventId} onClick={() => go("latest")}>
+              Latest <ChevronsRight aria-hidden size={16} />
+            </Button>
+          </nav>
+          {!selected || res.error ? (
+            <Alert tone="danger" title={!selected || (res.error instanceof ApiError && res.error.status === 404) ? "Event not found" : "Could not load the event"}>
+              {res.error?.message}{" "}
+              <Button size="sm" onClick={() => go("latest")}>
+                Show the latest event
+              </Button>
+            </Alert>
+          ) : !ev ? (
+            <Skeleton width="60%" />
+          ) : (
+            <KeyValueList
+              items={[
+                { key: "Event ID", value: ev.eventId, mono: true },
+                { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
+                ...(ev.environment ? [{ key: "Environment", value: ev.environment }] : []),
+                ...(ev.release ? [{ key: "Release", value: ev.release, mono: true }] : []),
+                ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
+                ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
+              ]}
+            />
+          )}
+        </div>
+      </Panel>
+      {ev && <EventSections key={ev.eventId} event={ev} />}
+    </>
+  );
+}
