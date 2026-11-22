@@ -59,7 +59,7 @@ describe("source maps page", () => {
     expect(await screen.findByText("shop@1.0.0")).toBeTruthy();
     expect(screen.getByText("2.5 MiB")).toBeTruthy();
     expect(screen.getByText("3.0 MiB of 1.0 GiB")).toBeTruthy();
-    expect(screen.getByText(/SENTRY_URL=http:\/\/localhost(:\d+)?\/ingest\/errors\/sentry/)).toBeTruthy();
+    expect(screen.getByText(/SENTRY_URL=http:\/\/localhost(:\d+)?\s/)).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: /Delete bundle uploaded/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Delete bundle" }));
