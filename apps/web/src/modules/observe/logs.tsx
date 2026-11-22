@@ -12,8 +12,8 @@ import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { logMarkdown, logsMarkdown } from "./ai";
-import { CopyForAI } from "./copy-button";
-import { Copyable } from "./copyable";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { Copyable } from "@/kernel/copy";
 import {
   AttrList,
   capitalize,
@@ -76,7 +76,7 @@ export function LogsPage() {
       <PageHeader
         icon={<ScrollText />}
         title="Logs"
-        actions={<CopyForAI getText={() => logsMarkdown(list.rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />}
+        actions={<CopyForAI size="sm" getText={() => logsMarkdown(list.rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />}
       />
       <div className="flex flex-col gap-3">
         <TimeRangePicker range={o.range} />
@@ -179,9 +179,9 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
                 View trace
               </Link>
             )}
-            <CopyForAI getText={() => logMarkdown(l, o.aiContext())} />
+            <CopyForAI size="sm" getText={() => logMarkdown(l, o.aiContext())} />
           </div>
-          <ClientSummary attrs={l.attributes} resource={l.resource} filterHref={filterHref} />
+          <ClientSummary attrs={l.attributes} resource={l.resource} info={l.client} filterHref={filterHref} />
           {l.bodyJson != null && <CodeBlock title="Body" language="json" code={JSON.stringify(l.bodyJson, null, 2)} wrap />}
           <KeyValueList
             className="break-all"
@@ -189,15 +189,15 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
               { key: "Time", value: l.timestamp, mono: true },
               { key: "Observed", value: l.observedAt, mono: true },
               { key: "Severity", value: `${l.severityText || "-"} (${l.severityNumber})` },
-              { key: "Service", value: <Copyable value={l.service} display={<FilterLink to={o.href("/logs", { service: l.service })}>{l.service}</FilterLink>} /> },
+              { key: "Service", value: <Copyable value={l.service} what="service name" display={<FilterLink to={o.href("/logs", { service: l.service })}>{l.service}</FilterLink>} /> },
               { key: "Environment", value: l.environment || "-" },
               { key: "Scope", value: l.scope || "-" },
               {
                 key: "Trace ID",
                 mono: true,
-                value: l.traceId ? <Copyable value={l.traceId} display={<FilterLink to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})}>{l.traceId}</FilterLink>} /> : "-",
+                value: l.traceId ? <Copyable value={l.traceId} what="trace ID" mono display={<FilterLink to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})}>{l.traceId}</FilterLink>} /> : "-",
               },
-              { key: "Span ID", mono: true, value: l.spanId ? <Copyable value={l.spanId} /> : "-" },
+              { key: "Span ID", mono: true, value: l.spanId ? <Copyable value={l.spanId} what="span ID" mono /> : "-" },
             ]}
           />
           <section className="flex flex-col gap-2">

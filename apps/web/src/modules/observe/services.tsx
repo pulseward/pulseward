@@ -4,8 +4,8 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { servicesMarkdown } from "./ai";
-import { CopyForAI } from "./copy-button";
-import { Copyable } from "./copyable";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { Copyable } from "@/kernel/copy";
 import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart } from "./lib";
 import type { Operation, ServiceDetail, ServiceSummary } from "./types";
 
@@ -51,7 +51,7 @@ export function ServicesPage() {
   const rows = res.stale?.services ?? [];
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI getText={() => servicesMarkdown(rows, o.aiContext())} />} />
+      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI size="sm" getText={() => servicesMarkdown(rows, o.aiContext())} />} />
       <TimeRangePicker range={o.range} />
       <DataTable
         label="Services"
@@ -98,7 +98,7 @@ export function ServicePage() {
         breadcrumbs={[{ label: "Services", href: o.href("/services") }, { label: name }]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Copyable value={name} display="" />
+            <Copyable value={name} what="service name" display="" />
             <Link to={o.href("/traces", { service: name })} className="rax-btn rax-btn--secondary rax-btn--sm">
               <Waypoints aria-hidden className="size-4" /> Traces
             </Link>

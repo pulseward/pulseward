@@ -14,9 +14,9 @@ import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "rec
 import { api, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { clientFields } from "./client";
-import { Copyable } from "./copyable";
+import { Copyable } from "@/kernel/copy";
 import type { Context } from "./ai";
-import type { Attributes, VolumeBucket } from "./types";
+import type { Attributes, ClientInfo, VolumeBucket } from "./types";
 
 // Time range: a preset (`range`, default 1h) or an absolute `from`/`to` (ISO) in the URL, so every
 // view can be shared and reloaded. A preset is anchored at the time it was chosen (or refreshed),
@@ -296,7 +296,7 @@ export function AttrList({ attrs, empty = "None", filterHref }: { attrs: Attribu
         return {
           key: k,
           mono: true,
-          value: <Copyable value={v} display={filterHref && scalar ? <FilterLink to={filterHref(k, v)} label={`Filter by ${k}`}>{v}</FilterLink> : v} />,
+          value: <Copyable value={v} what={k} display={filterHref && scalar ? <FilterLink to={filterHref(k, v)} label={`Filter by ${k}`}>{v}</FilterLink> : v} />,
         };
       })}
     />
@@ -400,8 +400,18 @@ export function LinesChart({
 }
 
 /** Client/request fields of a record as a compact list; values can be copied and link to the logs filtered by them. */
-export function ClientSummary({ attrs, resource, filterHref }: { attrs: Attributes; resource?: Attributes; filterHref: (key: string, value: string) => string }) {
-  const fields = clientFields(attrs, resource);
+export function ClientSummary({
+  attrs,
+  resource,
+  info,
+  filterHref,
+}: {
+  attrs: Attributes;
+  resource?: Attributes;
+  info?: ClientInfo;
+  filterHref: (key: string, value: string) => string;
+}) {
+  const fields = clientFields(attrs, resource, info);
   if (fields.length === 0) return null;
   return (
     <section className="flex flex-col gap-2">
@@ -411,13 +421,14 @@ export function ClientSummary({ attrs, resource, filterHref }: { attrs: Attribut
         items={fields.map((f) => ({
           key: f.label,
           value:
-            f.label === "Browser" ? (
+            f.key === "" ? (
               f.value
             ) : (
-              <Copyable value={f.value} display={<FilterLink to={filterHref(f.key, f.value)} label={`Filter by ${f.key}`}>{f.value}</FilterLink>} />
+              <Copyable value={f.value} what={f.label.toLowerCase()} display={<FilterLink to={filterHref(f.key, f.value)} label={`Filter by ${f.key}`}>{f.value}</FilterLink>} />
             ),
         }))}
       />
+      {info?.country && <p className="m-0 text-sm text-ink-2">IP Geolocation by DB-IP</p>}
     </section>
   );
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/a31labs/pulseward/apps/server/internal/clientinfo"
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
@@ -95,6 +97,10 @@ type LogRecord struct {
 	Scope          string          `json:"scope"`
 	Resource       json.RawMessage `json:"resource"`
 	Attributes     json.RawMessage `json:"attributes"`
+	ClientIP       string          `json:"-"`
+	UserAgent      string          `json:"-"`
+	// Client is derived at query time from client.address and user_agent.original (geo, browser).
+	Client *clientinfo.Info `json:"client,omitempty" db:"-"`
 }
 
 type TraceSummary struct {
@@ -109,23 +115,26 @@ type TraceSummary struct {
 }
 
 type Span struct {
-	TraceID       string          `json:"traceId"`
-	SpanID        string          `json:"spanId"`
-	ParentSpanID  string          `json:"parentSpanId"`
-	Name          string          `json:"name"`
-	Kind          int16           `json:"kind"`
-	Start         time.Time       `json:"start"`
-	End           time.Time       `json:"end"`
-	DurationMs    float64         `json:"durationMs"`
-	StatusCode    int16           `json:"statusCode"`
-	StatusMessage string          `json:"statusMessage"`
-	Service       string          `json:"service"`
-	Environment   string          `json:"environment"`
-	Scope         string          `json:"scope"`
-	Resource      json.RawMessage `json:"resource"`
-	Attributes    json.RawMessage `json:"attributes"`
-	Events        json.RawMessage `json:"events"`
-	Links         json.RawMessage `json:"links"`
+	TraceID       string           `json:"traceId"`
+	SpanID        string           `json:"spanId"`
+	ParentSpanID  string           `json:"parentSpanId"`
+	Name          string           `json:"name"`
+	Kind          int16            `json:"kind"`
+	Start         time.Time        `json:"start"`
+	End           time.Time        `json:"end"`
+	DurationMs    float64          `json:"durationMs"`
+	StatusCode    int16            `json:"statusCode"`
+	StatusMessage string           `json:"statusMessage"`
+	Service       string           `json:"service"`
+	Environment   string           `json:"environment"`
+	Scope         string           `json:"scope"`
+	Resource      json.RawMessage  `json:"resource"`
+	Attributes    json.RawMessage  `json:"attributes"`
+	Events        json.RawMessage  `json:"events"`
+	Links         json.RawMessage  `json:"links"`
+	ClientIP      string           `json:"-"`
+	UserAgent     string           `json:"-"`
+	Client        *clientinfo.Info `json:"client,omitempty" db:"-"`
 }
 
 type MetricInfo struct {
@@ -422,7 +431,7 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 	}
 	sql := `SELECT t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
 		COALESCE(encode(t.trace_id, 'hex'), ''), COALESCE(encode(t.span_id, 'hex'), ''), t.service, t.environment, t.scope,
-		t.resource, t.attributes FROM observe.logs t WHERE ` + cond + " ORDER BY t.timestamp DESC, t.id DESC LIMIT " + a.add(limit+1)
+		t.resource, t.attributes, ` + clientSQL + ` FROM observe.logs t WHERE ` + cond + " ORDER BY t.timestamp DESC, t.id DESC LIMIT " + a.add(limit+1)
 	rows, _ := m.deps.Pool.Query(r.Context(), sql, a...)
 	logs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LogRecord])
 	if err != nil {
@@ -433,6 +442,9 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 		logs = logs[:limit]
 		last := logs[limit-1]
 		next = cursor(last.Timestamp, last.ID)
+	}
+	for i := range logs {
+		logs[i].Client = client(logs[i].ClientIP, logs[i].UserAgent)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"logs": logs, "nextCursor": next})
 	return nil
@@ -558,6 +570,26 @@ func (m *Module) traceStats(ctx context.Context, project string, traces []TraceS
 	return nil
 }
 
+// clientSQL selects the client address and user agent of row t (semantic conventions, then
+// their older names) for client().
+const clientSQL = `COALESCE(t.attributes->>'client.address', t.attributes->>'source.address', t.attributes->>'http.client_ip', ''),
+	COALESCE(t.attributes->>'user_agent.original', t.attributes->>'http.user_agent', '')`
+
+// client looks up geolocation and the parsed user agent; nil when neither is known.
+// ponytail: at query time, per listed row (LRU-cached user agents, in-memory geo databases); store
+// it at ingest if lists ever need to filter by country.
+func client(ip, ua string) *clientinfo.Info {
+	if ip == "" && ua == "" {
+		return nil
+	}
+	addr, _ := netip.ParseAddr(ip) // host names and "ip:port" stay without geo
+	info := clientinfo.Lookup(addr, ua)
+	if info == (clientinfo.Info{}) {
+		return nil
+	}
+	return &info
+}
+
 const maxTraceSpans = 10000
 
 var errTraceNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Trace not found.")
@@ -570,8 +602,8 @@ func (m *Module) trace(w http.ResponseWriter, r *http.Request) error {
 	id, _ := hex.DecodeString(s)
 	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT encode(trace_id, 'hex'), encode(span_id, 'hex'), COALESCE(encode(parent_span_id, 'hex'), ''),
 			name, kind, start_time, end_time, duration_ns / 1e6::float8, status_code, status_message, service, environment, scope,
-			resource, attributes, events, links
-		FROM observe.spans WHERE project_id = $1 AND trace_id = $2 ORDER BY start_time, span_id LIMIT $3`,
+			resource, attributes, events, links, `+clientSQL+`
+		FROM observe.spans t WHERE project_id = $1 AND trace_id = $2 ORDER BY start_time, span_id LIMIT $3`,
 		kernel.ProjectFrom(r.Context()).ID, id, maxTraceSpans)
 	spans, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Span])
 	if err != nil {
@@ -579,6 +611,9 @@ func (m *Module) trace(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(spans) == 0 {
 		return errTraceNotFound
+	}
+	for i := range spans {
+		spans[i].Client = client(spans[i].ClientIP, spans[i].UserAgent)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traceId": s, "spans": spans})
 	return nil

@@ -7,7 +7,7 @@ import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Select } from "@a31labs/rax/select";
 import { tracesMarkdown } from "./ai";
-import { CopyForAI } from "./copy-button";
+import { CopyForAI } from "@/kernel/copy-for-ai";
 import { fmt, fmtDuration, LoadMore, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam } from "./lib";
 import type { ServiceSummary, TraceSummary } from "./types";
 
@@ -53,7 +53,7 @@ export function TracesPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Waypoints />} title="Traces" actions={<CopyForAI getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />} />
+      <PageHeader icon={<Waypoints />} title="Traces" actions={<CopyForAI size="sm" getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />} />
       <TimeRangePicker range={o.range} />
       <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names">
         <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems} />

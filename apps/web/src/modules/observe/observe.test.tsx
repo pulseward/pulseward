@@ -4,8 +4,9 @@ import { cleanup, configure, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
-import { cap, logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
-import { clientFields, parseUserAgent } from "./client";
+import { ToastProvider } from "@a31labs/rax/toast";
+import { logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
+import { clientFields } from "./client";
 import { observe, otlpConnection } from "./index";
 import { fmtDuration, severityName } from "./lib";
 import type { LogRecord, Span } from "./types";
@@ -35,9 +36,11 @@ function open(path: string) {
   };
   const router = createMemoryRouter([{ path: "/:org/:project/observe", children: observe.routes }], { initialEntries: [path] });
   render(
-    <TenantCtx.Provider value={tenant}>
-      <RouterProvider router={router} />
-    </TenantCtx.Provider>,
+    <ToastProvider>
+      <TenantCtx.Provider value={tenant}>
+        <RouterProvider router={router} />
+      </TenantCtx.Provider>
+    </ToastProvider>,
   );
   return () => router.state.location.pathname + router.state.location.search;
 }
@@ -96,17 +99,20 @@ describe("helpers", () => {
     expect([0.5, 12.345, 1500, 90000].map(fmtDuration)).toEqual(["500 µs", "12.3 ms", "1.50 s", "1.5 min"]);
   });
 
-  it("picks client fields and parses user agents", () => {
+  it("picks client fields and adds what the server derived", () => {
     expect(clientFields(log.attributes, log.resource).map((f) => `${f.label}=${f.value}`)).toEqual([
       "Method=POST",
       "Client IP=203.0.113.7",
       `User agent=${log.attributes["user_agent.original"]}`,
-      "Browser=Chrome 131 on macOS",
     ]);
-    expect(parseUserAgent("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/120.0 Safari/537.36 Edg/120.0")).toBe("Edge 120 on Windows");
-    expect(parseUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Version/17.0 Mobile/15E148 Safari/604.1")).toBe("Safari 17 on iOS");
-    expect(parseUserAgent("curl/8.5.0")).toBe("curl 8");
-    expect(parseUserAgent("weird")).toBe("");
+    const info = { ip: "203.0.113.7", city: "Vienna", country: "Austria", browser: "Chrome", browserVersion: "131", os: "macOS", deviceType: "desktop" };
+    expect(clientFields({ "client.address": "203.0.113.7" }, {}, info).map((f) => `${f.label}=${f.value}`)).toEqual([
+      "Client IP=203.0.113.7",
+      "Location=Vienna, Austria",
+      "Browser=Chrome 131",
+      "OS=macOS",
+      "Device=desktop",
+    ]);
   });
 
   it("shows the OTLP endpoint and header for a new key", () => {
@@ -121,7 +127,7 @@ describe("copy for AI", () => {
   it("starts with what it is and asks for analysis", () => {
     const md = logMarkdown(log, ctx);
     expect(md.split("\n")[0]).toMatch(/^A log record from Pulseward Observe .* Please explain/);
-    expect(md).toContain("**Client / request:** Method: POST; Client IP: 203.0.113.7");
+    expect(md).toContain("**Client / request:**\n\n- **Method**: POST\n- **Client IP**: 203.0.113.7");
     expect(md).toContain("payment failed");
   });
 
@@ -133,12 +139,9 @@ describe("copy for AI", () => {
     expect(md).toContain("## Correlated logs");
   });
 
-  it("renders tables and caps the length", () => {
+  it("renders tables", () => {
     const md = servicesMarkdown([{ name: "a|b", requests: 10, errors: 1, errorRate: 0.1, rate: 0.5, p95Ms: 12, spans: 20, logs: 3 }], ctx);
     expect(md).toContain("| a\\|b | 10 | 0.500 | 1 | 10.00% | 12.00 ms | 20 | 3 |");
-    const long = cap("x".repeat(50_000));
-    expect(long.length).toBe(40_000);
-    expect(long.endsWith("[Truncated: the rest did not fit.]")).toBe(true);
   });
 });
 

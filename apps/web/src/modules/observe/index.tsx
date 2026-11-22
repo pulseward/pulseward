@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Activity, Boxes, ChartLine, LayoutDashboard, Plug, ScrollText, Waypoints } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
@@ -6,6 +7,10 @@ export const otlpConnection = (key: string, origin: string) => [
   { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: `${origin}/ingest/observe` },
   { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: `Authorization=Bearer ${key}` },
 ];
+
+// The home page renders through React.lazy so landing on /observe commits at once and the charts
+// chunk (recharts) loads while the page suspends.
+const Overview = lazy(() => import("./overview").then((m) => ({ default: m.OverviewPage })));
 
 export const observe: ModuleDef = {
   id: "observe",
@@ -24,7 +29,14 @@ export const observe: ModuleDef = {
   ingest: { connection: otlpConnection },
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
-    { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },
+    {
+      index: true,
+      element: (
+        <Suspense fallback={null}>
+          <Overview />
+        </Suspense>
+      ),
+    },
     { path: "logs", lazy: async () => ({ Component: (await import("./logs")).LogsPage }) },
     { path: "traces", lazy: async () => ({ Component: (await import("./traces")).TracesPage }) },
     { path: "traces/:traceId", lazy: async () => ({ Component: (await import("./trace")).TracePage }) },

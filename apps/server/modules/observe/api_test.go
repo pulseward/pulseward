@@ -322,7 +322,8 @@ func TestQueries(t *testing.T) {
 
 	// Logs: three in prod (one correlated, one error), one in staging; one in the other project.
 	e.export("/v1/logs", key, logsOf("api", "prod",
-		logRecord(t0, 9, "order placed id=1", tr, str("user", "ada")),
+		logRecord(t0, 9, "order placed id=1", tr, str("user", "ada"), str("client.address", "203.0.113.9"),
+			str("user_agent.original", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")),
 		logRecord(t0.Add(time.Second), 17, "payment failed: card declined", tr),
 		logRecord(t0.Add(2*time.Second), 5, "cache miss 100%_ratio", nil),
 	))
@@ -335,6 +336,12 @@ func TestQueries(t *testing.T) {
 			t.Fatalf("all logs %+v", all)
 		}
 		l := all.Logs[3]
+		if c := l.Client; c == nil || c.IP != "203.0.113.9" || c.Browser != "Chrome" || c.OS != "Windows" {
+			t.Errorf("client info %+v", c)
+		}
+		if all.Logs[0].Client != nil {
+			t.Errorf("client info without client fields %+v", all.Logs[0].Client)
+		}
 		if l.TraceID != hex.EncodeToString(tr) || l.Service != "api" || l.Environment != "prod" || !strings.Contains(string(l.Attributes), `"user":"ada"`) {
 			t.Errorf("log %+v %s", l, l.Attributes)
 		}

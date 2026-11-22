@@ -3,6 +3,24 @@
 
 export type Attributes = Record<string, unknown>;
 
+/** Derived at query time from client.address and user_agent.original (server clientinfo). */
+export type ClientInfo = {
+  ip?: string;
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  asn?: number;
+  asOrg?: string;
+  browser?: string;
+  browserVersion?: string;
+  os?: string;
+  osVersion?: string;
+  deviceType?: string;
+  deviceBrand?: string;
+  deviceModel?: string;
+};
+
 export type VolumeBucket = { t: string; count: number; errors: number };
 
 export type Overview = {
@@ -33,6 +51,7 @@ export type LogRecord = {
   scope: string;
   resource: Attributes;
   attributes: Attributes;
+  client?: ClientInfo;
 };
 
 export type LogPage = { logs: LogRecord[]; nextCursor: string | null };
@@ -75,6 +94,7 @@ export type Span = {
   attributes: Attributes;
   events: SpanEvent[];
   links: SpanLink[];
+  client?: ClientInfo;
 };
 
 export type TraceDetail = { traceId: string; spans: Span[] };

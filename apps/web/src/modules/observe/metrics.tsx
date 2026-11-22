@@ -12,7 +12,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { metricMarkdown } from "./ai";
-import { CopyForAI } from "./copy-button";
+import { CopyForAI } from "@/kernel/copy-for-ai";
 import { LinesChart, LoadError, TimeRangePicker, useApi, useObserve, useParam } from "./lib";
 import type { Agg, MetricInfo, MetricSeries } from "./types";
 
@@ -64,7 +64,7 @@ export function MetricsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={<ChartLine />} title="Metrics" actions={s && <CopyForAI getText={() => metricMarkdown(s, o.aiContext({ service: params.get("service") ?? undefined }))} />} />
+      <PageHeader icon={<ChartLine />} title="Metrics" actions={s && <CopyForAI size="sm" getText={() => metricMarkdown(s, o.aiContext({ service: params.get("service") ?? undefined }))} />} />
       {catalog.error && <LoadError title="Could not load the metric catalog" error={catalog.error} retry={catalog.reload} />}
       <div className="flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-end">
         <Field label="Metric" className="min-w-0 lg:w-96">

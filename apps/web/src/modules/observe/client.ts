@@ -1,8 +1,8 @@
-import type { Attributes } from "./types";
+import type { Attributes, ClientInfo } from "./types";
 
 // Client and request fields from the OpenTelemetry semantic conventions, picked from a record's
 // attributes (then its resource). Shown as a compact summary and usable as attr filters.
-// Server-side enrichment (GeoIP, parsed user agents) can later add geo.* attributes at ingest.
+// The server adds geolocation and the parsed user agent (clientinfo) as `client` at query time.
 
 export type Field = { label: string; key: string; value: string };
 
@@ -20,46 +20,28 @@ const FIELDS: { label: string; keys: string[] }[] = [
 
 const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
-/** The client/request fields present in attrs (first) or resource, in a fixed order. */
-export function clientFields(attrs: Attributes, resource: Attributes = {}): Field[] {
+/** The client/request fields present in attrs (first) or resource, in a fixed order, then what the
+ * server derived from them (location, browser, OS, device). */
+export function clientFields(attrs: Attributes, resource: Attributes = {}, info?: ClientInfo): Field[] {
   const out: Field[] = [];
   for (const f of FIELDS) {
     for (const k of f.keys) {
       const v = attrs?.[k] ?? resource?.[k];
       if (v !== undefined && v !== null && v !== "") {
         out.push({ label: f.label, key: k, value: text(v) });
-        if (f.label === "User agent") {
-          const ua = parseUserAgent(text(v));
-          if (ua) out.push({ label: "Browser", key: k, value: ua });
-        }
         break;
       }
     }
   }
+  if (!info) return out;
+  const has = (label: string) => out.some((f) => f.label === label);
+  const join = (...p: (string | undefined)[]) => p.filter(Boolean).join(" ");
+  const place = [info.city, info.region, info.country].filter(Boolean).join(", ");
+  if (place && !has("Country")) out.push({ label: "Location", key: "", value: place });
+  if (info.asOrg) out.push({ label: "Network", key: "", value: info.asn ? `${info.asOrg} (AS${info.asn})` : info.asOrg });
+  if (info.browser) out.push({ label: "Browser", key: "", value: join(info.browser, info.browserVersion) });
+  if (info.os) out.push({ label: "OS", key: "", value: join(info.os, info.osVersion) });
+  const device = join(info.deviceType && info.deviceType !== "unknown" ? info.deviceType : "", info.deviceBrand, info.deviceModel);
+  if (device) out.push({ label: "Device", key: "", value: device });
   return out;
-}
-
-/** "Chrome 131 on macOS" from a user agent string, or "" when nothing is recognized. */
-export function parseUserAgent(ua: string): string {
-  // Order matters: Edge and Opera also say Chrome, Chrome also says Safari.
-  const browsers: [string, RegExp][] = [
-    ["Edge", /Edg(?:e|A|iOS)?\/(\d+)/],
-    ["Opera", /OPR\/(\d+)/],
-    ["Firefox", /(?:Firefox|FxiOS)\/(\d+)/],
-    ["Chrome", /(?:Chrome|CriOS)\/(\d+)/],
-    ["Safari", /Version\/(\d+)[\d.]* (?:Mobile\/\S+ )?Safari/],
-    ["curl", /^curl\/(\d+)/],
-  ];
-  const oses: [string, RegExp][] = [
-    ["iOS", /iPhone|iPad|iPod/],
-    ["Android", /Android/],
-    ["Windows", /Windows/],
-    ["macOS", /Mac OS X|Macintosh/],
-    ["Linux", /Linux/],
-  ];
-  const b = browsers.map(([n, re]) => [n, ua.match(re)] as const).find(([, m]) => m);
-  const os = oses.find(([, re]) => re.test(ua))?.[0];
-  const browser = b ? `${b[0]} ${b[1]![1]}` : "";
-  if (browser && os) return `${browser} on ${os}`;
-  return browser || os || "";
 }

@@ -10,8 +10,8 @@ import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Timeline } from "@a31labs/rax/timeline";
 import { ApiError } from "@/kernel/api";
 import { spanTree, traceMarkdown } from "./ai";
-import { CopyForAI } from "./copy-button";
-import { Copyable } from "./copyable";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { Copyable } from "@/kernel/copy";
 import { AttrList, ClientSummary, FilterLink, fmt, fmtDuration, LoadError, SPAN_KINDS, SpanStatusBadge, timeFmt, useApi, useObserve, useParam } from "./lib";
 import { LogRow } from "./logs";
 import type { LogPage, Span, TraceDetail } from "./types";
@@ -74,7 +74,7 @@ export function TracePage() {
         icon={<Waypoints />}
         title={root?.name ?? "Trace"}
         breadcrumbs={crumbs}
-        actions={<CopyForAI getText={() => traceMarkdown(traceId, spans, logRows, o.aiContext({ trace: traceId }))} />}
+        actions={<CopyForAI size="sm" getText={() => traceMarkdown(traceId, spans, logRows, o.aiContext({ trace: traceId }))} />}
       />
       <StatGrid separate>
         <Stat label="Duration" value={fmtDuration((t1 - t0) || (root?.durationMs ?? 0))} hint={timeFmt.format(new Date(t0))} icon={<Clock />} />
@@ -146,17 +146,17 @@ function SpanDetails({ span: s, filterHref }: { span: Span; filterHref: (k: stri
   return (
     <Panel title={s.name} description={`${SPAN_KINDS[s.kind] ?? "Unspecified"} span of ${s.service}`} actions={<SpanStatusBadge code={s.statusCode} />}>
       <div className="flex flex-col gap-6">
-        <ClientSummary attrs={s.attributes} resource={s.resource} filterHref={filterHref} />
+        <ClientSummary attrs={s.attributes} resource={s.resource} info={s.client} filterHref={filterHref} />
         <KeyValueList
           className="break-all"
           items={[
             { key: "Duration", value: fmtDuration(s.durationMs) },
             { key: "Start", value: s.start, mono: true },
             { key: "Status", value: s.statusMessage ? `${["Unset", "OK", "Error"][s.statusCode]}: ${s.statusMessage}` : ["Unset", "OK", "Error"][s.statusCode] },
-            { key: "Service", value: <Copyable value={s.service} display={<FilterLink to={o.href(`/services/${encodeURIComponent(s.service)}`)}>{s.service}</FilterLink>} /> },
-            { key: "Span ID", value: <Copyable value={s.spanId} />, mono: true },
-            { key: "Parent", value: s.parentSpanId ? <Copyable value={s.parentSpanId} /> : "-", mono: true },
-            { key: "Trace ID", value: <Copyable value={s.traceId} />, mono: true },
+            { key: "Service", value: <Copyable value={s.service} what="service name" display={<FilterLink to={o.href(`/services/${encodeURIComponent(s.service)}`)}>{s.service}</FilterLink>} /> },
+            { key: "Span ID", value: <Copyable value={s.spanId} what="span ID" mono />, mono: true },
+            { key: "Parent", value: s.parentSpanId ? <Copyable value={s.parentSpanId} what="parent span ID" mono /> : "-", mono: true },
+            { key: "Trace ID", value: <Copyable value={s.traceId} what="trace ID" mono />, mono: true },
             { key: "Scope", value: s.scope || "-" },
             { key: "Environment", value: s.environment || "-" },
           ]}
