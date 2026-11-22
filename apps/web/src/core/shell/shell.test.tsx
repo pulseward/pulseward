@@ -74,9 +74,6 @@ describe("navigation", () => {
     mockApi(acme(["observe.overview.view", "uptime.overview.view"]));
     const at = open("/beta/web/observe?env=prod");
     await waitFor(() => expect(at()).toBe("/beta/observe?env=prod&project=web"));
-    cleanup();
-    const at2 = open("/beta/web");
-    await waitFor(() => expect(at2()).toBe("/beta/observe?project=web"));
   });
 
   it("shows only permitted products and keeps the project filter and environment across product switches", async () => {
@@ -120,18 +117,30 @@ describe("navigation", () => {
   it("makes the org overview actionable: products, their figures and projects link to the views", async () => {
     mockApi(acme(["observe.overview.view"], { web: ["errors.overview.view"], api: [] }));
     open("/beta");
-    await screen.findByRole("heading", { name: "Products" });
+    await screen.findByRole("heading", { name: "Beta" });
     const main = within(screen.getByRole("main"));
-    const errorsCard = main.getByRole("link", { name: "Errors" });
-    expect(errorsCard.getAttribute("href")).toBe("/beta/errors");
-    expect(main.getByRole("link", { name: "Observe" }).getAttribute("href")).toBe("/beta/observe");
-    expect(main.queryByRole("link", { name: "Uptime" })).toBeNull();
+    expect((await main.findByRole("link", { name: "Open Errors" })).getAttribute("href")).toBe("/beta/errors");
+    expect(main.getByRole("link", { name: "Open Observe" }).getAttribute("href")).toBe("/beta/observe");
+    expect(main.queryByRole("link", { name: "Open Uptime" })).toBeNull();
     expect((await main.findByRole("link", { name: /12\s*unresolved/ })).getAttribute("href")).toBe("/beta/errors/issues");
-    // A project opens its first product filtered to it; each product of the project is a link too.
-    expect(main.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/errors?project=web");
-    expect(main.getByRole("link", { name: "Api" }).getAttribute("href")).toBe("/beta/observe?project=api");
-    expect(main.getByRole("link", { name: "Errors in Web" }).getAttribute("href")).toBe("/beta/errors?project=web");
-    expect(main.queryByRole("link", { name: "Errors in Api" })).toBeNull();
+    // A project opens its overview.
+    expect(main.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/web");
+    expect(main.getByRole("link", { name: "Api" }).getAttribute("href")).toBe("/beta/api");
+  });
+
+  it("opens a project with its overview: only the project's products, figures filtered to it", async () => {
+    mockApi(acme(["observe.overview.view"], { web: ["errors.overview.view"], api: [] }));
+    open("/beta/web");
+    expect(await screen.findByRole("heading", { name: "Web" })).toBeTruthy();
+    const main = within(screen.getByRole("main"));
+    expect((await main.findByRole("link", { name: "Open Errors" })).getAttribute("href")).toBe("/beta/errors?project=web");
+    expect((await main.findByRole("link", { name: /12\s*unresolved/ })).getAttribute("href")).toBe("/beta/errors/issues?project=web");
+    expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
+    cleanup();
+    open("/beta/api");
+    expect(await screen.findByRole("heading", { name: "Api" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open Errors" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Observe" }).getAttribute("href")).toBe("/beta/observe?project=api");
   });
 
   it("explains a missing org and an org requiring two-factor authentication", async () => {

@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@a31labs/pulseward-security": "workspace:*",
-    "@a31labs/rax": "file:../../third_party/a31labs-rax-a58baad.tgz",
+    "@a31labs/rax": "file:../../third_party/a31labs-rax-9f39dc1.tgz",
     "lucide-react": "^1.77.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

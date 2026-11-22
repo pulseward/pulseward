@@ -209,9 +209,9 @@ func TestSentryKeyPreAuthBound(t *testing.T) {
 }
 
 func TestRateLimit(t *testing.T) {
-	l := newLimiter()
+	l := newLimiter(defaultRate)
 	now := testNow
-	for i := range int(rateBurst) {
+	for i := range int(l.burst) {
 		if ok, _ := l.allow("p", now); !ok {
 			t.Fatalf("denied after %d", i)
 		}

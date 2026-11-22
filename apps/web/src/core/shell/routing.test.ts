@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { modules } from "@/modules";
-import { activeModule, guardRedirect, lastOrgKey, legacyTarget, rootTarget, visibleModules, visibleNav, withEnv, withFilters } from "./routing";
+import { activeModule, guardRedirect, lastOrgKey, legacyTarget, rootTarget, summaryHref, visibleModules, visibleNav, withEnv, withFilters } from "./routing";
 
 describe("guardRedirect", () => {
   const user = { id: "u1" };
@@ -52,14 +52,20 @@ describe("activeModule", () => {
 
 describe("legacyTarget", () => {
   it("moves project-first URLs to the org-wide view filtered to the project, keeping the query", () => {
-    expect(legacyTarget(modules, "/acme/web/errors/issues", "?env=prod&status=all", "acme", "web", "errors")).toBe("/acme/errors/issues?env=prod&status=all&project=web");
-    expect(legacyTarget(modules, "/acme/web/observe/logs/", "", "acme", "web", "errors")).toBe("/acme/observe/logs?project=web");
+    expect(legacyTarget(modules, "/acme/web/errors/issues", "?env=prod&status=all", "acme", "web")).toBe("/acme/errors/issues?env=prod&status=all&project=web");
+    expect(legacyTarget(modules, "/acme/web/observe/logs/", "", "acme", "web")).toBe("/acme/observe/logs?project=web");
   });
-  it("opens the first visible product for the bare project URL", () => {
-    expect(legacyTarget(modules, "/acme/web", "", "acme", "web", "observe")).toBe("/acme/observe?project=web");
-    expect(legacyTarget(modules, "/acme/web", "", "acme", "web", undefined)).toBeNull();
+  it("leaves the project overview and unknown paths alone", () => {
+    expect(legacyTarget(modules, "/acme/web", "", "acme", "web")).toBeNull();
+    expect(legacyTarget(modules, "/acme/web/nope", "", "acme", "web")).toBeNull();
   });
-  it("leaves unknown paths alone", () => expect(legacyTarget(modules, "/acme/web/nope", "", "acme", "web", "errors")).toBeNull());
+});
+
+it("summaryHref filters an overview figure's link to the project, keeping its query", () => {
+  expect(summaryHref("a", "uptime", "?status=down", "web")).toBe("/a/uptime?status=down&project=web");
+  expect(summaryHref("a", "security", "events?outcome=failed", null)).toBe("/a/security/events?outcome=failed");
+  expect(summaryHref("a", "errors", "issues", "web")).toBe("/a/errors/issues?project=web");
+  expect(summaryHref("a", "errors", "", null)).toBe("/a/errors");
 });
 
 it("withFilters keeps the project filter and environment in links", () => {

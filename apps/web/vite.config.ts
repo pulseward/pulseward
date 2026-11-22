@@ -12,5 +12,6 @@ export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   // The Go server embeds this build (apps/server/internal/webui).
   build: { outDir: "../server/internal/webui/dist", emptyOutDir: true },
-  server: { port: Number(process.env.PULSEWARD_DEV_PORT) || 5173, strictPort: true, proxy: { "/api": server, "/ingest": server, "/healthz": server, "/readyz": server } },
+  // host: true listens on IPv4 and IPv6 like the Go server; plain "localhost" binds only ::1 on some systems.
+  server: { host: true, port: Number(process.env.PULSEWARD_DEV_PORT) || 5173, strictPort: true, proxy: { "/api": server, "/ingest": server, "/healthz": server, "/readyz": server } },
 });

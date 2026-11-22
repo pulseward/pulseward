@@ -1,6 +1,8 @@
 import { lazy, Suspense } from "react";
 import { Activity, BellRing, Boxes, ChartLine, LayoutDashboard, Network, Plug, ScrollText, Waypoints } from "lucide-react";
+import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
+import type { Overview as OverviewData } from "./types";
 
 /** OTLP/HTTP exporter settings for a key: the SDKs append /v1/{traces,metrics,logs} to the endpoint. */
 export const otlpConnection = (key: string, origin: string) => [
@@ -34,6 +36,15 @@ export const observe: ModuleDef = {
     { label: "Alerts", path: "alerts", icon: BellRing },
     { label: "Connect", path: "connect", icon: Plug, project: true },
   ],
+  summary: async (org, signal, project) => {
+    const from = new Date(Date.now() - 24 * 3600e3).toISOString();
+    const o = await api<OverviewData>(`${orgPath(org)}/observe/overview?${new URLSearchParams({ from, ...(project ? { project } : {}) })}`, { signal });
+    return [
+      { label: "logs (24 h)", value: o.logCount, path: "logs?range=24h", trend: o.logs.map((b) => b.count) },
+      { label: "spans (24 h)", value: o.spanCount, path: "traces?range=24h", trend: o.spans.map((b) => b.count) },
+      { label: "failed spans (24 h)", value: o.errorSpans, path: "traces?range=24h&status=error", tone: "danger" },
+    ];
+  },
   ingest: { connection: otlpConnection },
   entities: {
     ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },

@@ -20,12 +20,6 @@ const accountNav = [
   { label: "Sessions", path: "sessions", icon: MonitorSmartphone },
 ];
 
-/** The product a project opens with: the first one the user may see there (none: its settings). */
-export function projectHome(scope: Scope, org: string, project: string) {
-  const m = modules.find((m) => scope.permissions.includes(m.viewPermission) || scope.projectPermissions[project]?.includes(m.viewPermission));
-  return m ? withFilters(`/${org}/${m.id}`, { project }) : `/${org}/${project}/settings`;
-}
-
 /** The sidebar of the current level: account, organization (and project settings), or a product. */
 export function navGroups(tenant: TenantContext | null, scope: Scope | null, pathname: string): SidebarGroup[] {
   if (!tenant) {
@@ -68,7 +62,7 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
     {
       label: "Projects",
       collapsible: true,
-      items: (scope?.projects ?? []).map((p) => ({ label: p.name, href: scope ? projectHome(scope, org.slug, p.slug) : `/${org.slug}`, icon: <FolderKanban /> })),
+      items: (scope?.projects ?? []).map((p) => ({ label: p.name, href: `/${org.slug}/${p.slug}`, icon: <FolderKanban />, current: pathname === `/${org.slug}/${p.slug}` })),
     },
     ...projectAdmin,
     ...admin,
@@ -85,7 +79,9 @@ export function TopBar() {
   const env = tenant?.environment ?? null;
   const can = tenant?.can ?? (() => false);
   const active = org ? activeModule(modules, pathname, org.slug) : { module: undefined, entry: undefined };
-  const projectSettings = !!(org && project && pathname.startsWith(`/${org.slug}/${project.slug}/settings`));
+  // The project overview (/:org/:project) and project settings (/:org/:project/settings).
+  const projectPage = !!(org && project && (pathname === `/${org.slug}/${project.slug}` || pathname.startsWith(`/${org.slug}/${project.slug}/`)));
+  const projectSettings = projectPage && pathname.startsWith(`/${org!.slug}/${project!.slug}/settings`);
 
   let page: string | undefined;
   if (!org) page = pathname.startsWith("/account") ? "Account" : undefined;
@@ -142,14 +138,14 @@ export function TopBar() {
         ]}
       />,
     );
-  } else if (org && scope && projectSettings) {
+  } else if (org && scope && projectPage) {
     crumbs.push(
       <Picker
         key="project"
         name="Project"
         icon={<FolderKanban aria-hidden />}
         value={project!.name}
-        items={scope.projects.map((p) => ({ label: p.name, icon: <FolderKanban aria-hidden />, current: p.slug === project!.slug, to: `/${org.slug}/${p.slug}/settings` }))}
+        items={scope.projects.map((p) => ({ label: p.name, icon: <FolderKanban aria-hidden />, current: p.slug === project!.slug, to: `/${org.slug}/${p.slug}${projectSettings ? "/settings" : ""}` }))}
       />,
     );
   }

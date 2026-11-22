@@ -74,14 +74,21 @@ export function activeModule(modules: ModuleDef[], pathname: string, org: string
 /**
  * Where a project-style URL of the old model (/:org/:project/<module>/...) now lives: the org-wide
  * product view with the project as filter (/:org/<module>/...?project=:project), keeping the
- * query. /:org/:project alone opens `home` (the first product the user may see) filtered to the
- * project. null for paths that are not a product view.
+ * query. null for paths that are not a product view (/:org/:project itself is the project overview).
  */
-export function legacyTarget(modules: ModuleDef[], pathname: string, search: string, org: string, project: string, home: string | undefined) {
+export function legacyTarget(modules: ModuleDef[], pathname: string, search: string, org: string, project: string) {
   const rest = pathname.slice(`/${org}/${project}`.length).replace(/^\/+|\/+$/g, "");
-  const id = rest.split("/")[0] || home;
-  if (!id || !modules.some((m) => m.id === id)) return null;
+  if (!modules.some((m) => m.id === rest.split("/")[0])) return null;
   const q = new URLSearchParams(search);
   q.set("project", project);
-  return `/${org}/${rest || id}?${q.toString()}`;
+  return `/${org}/${rest}?${q.toString()}`;
+}
+
+/** The link of an overview figure: its path inside /:org/<module> ("events?outcome=failed"), filtered to `project`. */
+export function summaryHref(org: string, module: string, path: string, project: string | null) {
+  const [p = "", query = ""] = path.split("?");
+  const q = new URLSearchParams(query);
+  if (project) q.set("project", project);
+  const s = q.toString();
+  return `/${org}/${module}${p ? `/${p}` : ""}${s ? `?${s}` : ""}`;
 }

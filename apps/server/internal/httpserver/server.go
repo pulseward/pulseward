@@ -53,6 +53,12 @@ func spa(fsys fs.FS) http.Handler {
 				files.ServeHTTP(w, r)
 				return
 			}
+			// A chunk of an older build (stale tab after a deploy): a real 404, not index.html,
+			// which the browser would reject as a module with a misleading MIME error.
+			if strings.HasPrefix(name, "assets/") {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFileFS(w, r, fsys, "index.html")

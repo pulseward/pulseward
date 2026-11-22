@@ -1,17 +1,19 @@
 import { useContext, useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { Building2 } from "lucide-react";
+import { ArrowRight, Building2, FolderKanban, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Card, CardGrid, type CardLinkProps } from "@a31labs/rax/card";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { Sparkline } from "@a31labs/rax/sparkline";
 import { Spinner } from "@a31labs/rax/spinner";
 import { api } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import type { ModuleDef, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
-import { legacyTarget, rootTarget, store, visibleModules, withFilters } from "./routing";
-import { projectHome } from "./sidebar";
+import { legacyTarget, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
 import { projectsWith, ScopeCtx } from "./tenant";
 
 // rax Button renders a <button>; navigation stays a real link, styled with rax's button classes.
@@ -41,92 +43,92 @@ const cardLink = ({ href, className, children }: CardLinkProps) => (
     {children}
   </Link>
 );
-const chip = "rax-btn rax-btn--secondary rax-btn--sm";
 
-/** A product card's live figures (ModuleDef.summary), each linking to the rows it counts. */
-function ProductSummary({ module, org }: { module: ModuleDef; org: string }) {
-  const [items, setItems] = useState<SummaryItem[]>([]);
+/** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
+function ProductPanel({ module, org, project }: { module: ModuleDef; org: string; project: string | null }) {
+  const [items, setItems] = useState<SummaryItem[] | null>(module.summary ? null : []);
   useEffect(() => {
     if (!module.summary) return;
     const ac = new AbortController();
-    module.summary(org, ac.signal).then(setItems, () => {}); // ponytail: no figures is fine; the product page reports errors
+    module.summary(org, ac.signal, project ?? undefined).then(setItems, () => !ac.signal.aborted && setItems([])); // ponytail: no figures is fine; the product page reports errors
     return () => ac.abort();
-  }, [module, org]);
-  if (!items.length) return null;
+  }, [module, org, project]);
   return (
-    <div className="flex flex-wrap gap-2">
-      {items.map((i) => (
-        <Link key={i.label} to={`/${org}/${module.id}${i.path ? `/${i.path}` : ""}`} className={chip}>
-          <span className={`font-bold tabular-nums ${i.tone === "danger" && i.value > 0 ? "text-danger" : ""}`}>{i.value.toLocaleString()}</span>
-          {i.label}
+    <Panel
+      title={module.label}
+      description={module.description}
+      icon={<module.icon aria-hidden />}
+      actions={
+        <Link to={withFilters(`/${org}/${module.id}`, { project })} className="rax-btn rax-btn--ghost rax-btn--sm" aria-label={`Open ${module.label}`}>
+          Open
+          <ArrowRight aria-hidden />
         </Link>
+      }
+    >
+      {items === null ? (
+        <Skeleton width="100%" className="h-20" />
+      ) : items.length === 0 ? (
+        <p className="m-0 text-sm text-ink-2">No figures yet.</p>
+      ) : (
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2">
+          {items.map((i) => {
+            const alert = i.tone === "danger" && i.value > 0;
+            return (
+              <Link key={i.label} to={summaryHref(org, module.id, i.path, project)} className="flex min-w-0 flex-col gap-1 rounded-ctl p-2 text-ink hover:bg-surface-2">
+                <span className={`text-2xl font-bold tabular-nums ${alert ? "text-danger" : ""}`}>{i.value.toLocaleString()}</span>
+                <span className="text-sm text-ink-2">{i.label}</span>
+                {i.trend && i.trend.length > 1 && (
+                  <Sparkline
+                    data={i.trend}
+                    width={160}
+                    height={36}
+                    area
+                    preserveAspectRatio="none"
+                    className={`mt-1 w-full ${alert ? "text-danger" : "text-chart-1"}`}
+                    label={`${i.label}: from ${i.trend[0]!.toLocaleString()} to ${i.trend.at(-1)!.toLocaleString()}, peak ${Math.max(...i.trend).toLocaleString()}`}
+                  />
+                )}
+              </Link>
+            );
+          })}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function ProductPanels({ org, project }: { org: string; project: string | null }) {
+  const { can } = useTenant();
+  const products = visibleModules(modules, can);
+  if (products.length === 0) {
+    return <EmptyState title="No products available" description="Your role gives you access to none of the products here. Ask an admin for access." />;
+  }
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      {products.map((m) => (
+        <ProductPanel key={m.id} module={m} org={org} project={project} />
       ))}
     </div>
   );
 }
 
-/** /:org: the products (org-wide views with live figures) and the projects (each opening the products filtered to it). */
+/** /:org: the products (org-wide figures and trends) and the projects (each opening its overview). */
 export function OrgOverview() {
-  const { org, can } = useTenant();
+  const { org } = useTenant();
   const scope = useContext(ScopeCtx)!;
-  const products = visibleModules(modules, can);
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={<Building2 />} title={org.name} />
-      <section className="flex flex-col gap-3">
-        <h2 className="text-lg font-bold">Products</h2>
-        {products.length === 0 ? (
-          <EmptyState title="No products available" description="Your role gives you access to none of the products. Ask an admin for access." />
-        ) : (
-          <CardGrid>
-            {products.map((m) => (
-              <Card
-                key={m.id}
-                href={`/${org.slug}/${m.id}`}
-                renderLink={cardLink}
-                title={
-                  <span className="flex items-center gap-2">
-                    <m.icon aria-hidden className="size-5 text-accent" />
-                    {m.label}
-                  </span>
-                }
-                description={m.description}
-                actions={<ProductSummary module={m} org={org.slug} />}
-              />
-            ))}
-          </CardGrid>
-        )}
-      </section>
+      <PageHeader title={org.name} icon={<Building2 />} />
+      <ProductPanels org={org.slug} project={null} />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Projects</h2>
         {scope.projects.length === 0 ? (
           <EmptyState title="No projects yet" description="Projects group the data of one app. An admin creates them in the organization settings." />
         ) : (
           <CardGrid>
-            {scope.projects.map((p) => {
-              const inProject = modules.filter((m) => projectsWith(scope, m.viewPermission).some((x) => x.slug === p.slug));
-              return (
-                <Card
-                  key={p.slug}
-                  title={p.name}
-                  description={p.slug}
-                  href={projectHome(scope, org.slug, p.slug)}
-                  renderLink={cardLink}
-                  actions={
-                    inProject.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {inProject.map((m) => (
-                          <Link key={m.id} to={withFilters(`/${org.slug}/${m.id}`, { project: p.slug })} className={chip} aria-label={`${m.label} in ${p.name}`}>
-                            <m.icon aria-hidden />
-                            {m.label}
-                          </Link>
-                        ))}
-                      </div>
-                    )
-                  }
-                />
-              );
-            })}
+            {scope.projects.map((p) => (
+              <Card key={p.slug} title={p.name} description={p.slug} href={`/${org.slug}/${p.slug}`} renderLink={cardLink} />
+            ))}
           </CardGrid>
         )}
       </section>
@@ -134,17 +136,37 @@ export function OrgOverview() {
   );
 }
 
-/** /:org/:project/...: the URL of the project-first model, redirected to the org-wide view filtered to the project. */
+/** /:org/:project: the products' figures and trends filtered to the project. */
+export function ProjectOverview() {
+  const { org, project, can } = useTenant();
+  if (!project) return <NotFound />; // OrgScope already answers unknown projects; this only narrows the type
+  const settings = can("tenancy.environments.manage") || can("tenancy.keys.manage");
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title={project.name}
+        icon={<FolderKanban />}
+        actions={
+          settings && (
+            <Link to={`/${org.slug}/${project.slug}/settings`} className="rax-btn rax-btn--secondary">
+              <Settings aria-hidden />
+              Project settings
+            </Link>
+          )
+        }
+      />
+      <ProductPanels org={org.slug} project={project.slug} />
+    </div>
+  );
+}
+
+/** /:org/:project/<module>/...: the URL of the project-first model, redirected to the org-wide view filtered to the project. */
 export function LegacyRedirect() {
-  const { org, can } = useTenant();
+  const { org } = useTenant();
   const { project = "" } = useParams();
   const { pathname, search } = useLocation();
-  const to = legacyTarget(modules, pathname, search, org.slug, project, visibleModules(modules, can)[0]?.id);
-  if (to) return <Navigate to={to} replace />;
-  if (pathname.replace(/\/+$/, "") === `/${org.slug}/${project}`) {
-    return <EmptyState title="No products available" description="Your role gives you access to none of the products in this project. Ask an admin for access." />;
-  }
-  return <NotFound />;
+  const to = legacyTarget(modules, pathname, search, org.slug, project);
+  return to ? <Navigate to={to} replace /> : <NotFound />;
 }
 
 /** A page that needs one project, opened without a project filter: pick one. */

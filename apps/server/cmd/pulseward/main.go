@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -35,6 +36,11 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
+	// "pulseward migrate" creates the database if missing, applies all migrations and exits.
+	migrateOnly := len(os.Args) > 1 && os.Args[1] == "migrate"
+	if len(os.Args) > 1 && !migrateOnly {
+		return fmt.Errorf("unknown command %q (usage: pulseward [migrate])", os.Args[1])
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -47,6 +53,15 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if migrateOnly {
+		created, err := db.Create(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return err
+		}
+		if created {
+			log.Info("database created")
+		}
+	}
 	pool, err := db.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -88,6 +103,10 @@ func run(log *slog.Logger) error {
 	ten.SetModules(p.Modules())
 	if err := p.Migrate(ctx); err != nil {
 		return err
+	}
+	if migrateOnly {
+		log.Info("migrations applied")
+		return nil
 	}
 	if err := p.Register(); err != nil {
 		return err

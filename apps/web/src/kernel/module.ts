@@ -10,6 +10,8 @@ export type SummaryItem = {
   path: string;
   /** "danger" for figures that need attention when above 0 (e.g. monitors down). */
   tone?: "danger";
+  /** The figure over the counted period, oldest first (e.g. hourly events): drawn as a small chart. */
+  trend?: number[];
 };
 
 /** Subjects that span modules; each has a core page the shell renders (see ModuleDef.entities). */
@@ -69,10 +71,11 @@ export type ModuleDef = {
    */
   orgWide?: boolean;
   /**
-   * Live figures for the product card on the org overview, across all projects the user may see.
-   * Keep it to one cheap request; errors (e.g. 404 without access) just leave the card without figures.
+   * Live figures for the product card on the org and project overviews: across all projects the
+   * user may see, or only `project` (slug, pass it as `?project=`). Keep it to one cheap request;
+   * errors (e.g. 404 without access) just leave the card without figures.
    */
-  summary?: (org: string, signal: AbortSignal) => Promise<SummaryItem[]>;
+  summary?: (org: string, signal: AbortSignal, project?: string) => Promise<SummaryItem[]>;
   /** Sections on the core entity pages (IP, user), each from the module's own data. */
   entities?: Partial<Record<EntityKind, EntitySection>>;
   /**

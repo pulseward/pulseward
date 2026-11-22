@@ -42,7 +42,7 @@ var (
 	errNoProject   = kernel.Errorf(http.StatusNotFound, "not_found", "Not found.")
 	errRateLimited = kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too many events, retry later.")
 
-	limits = newLimiter()
+	limits = newLimiter(envRate())
 )
 
 // registerIngest mounts the Sentry protocol endpoints under /ingest/errors.

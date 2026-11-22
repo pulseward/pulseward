@@ -18,8 +18,8 @@ export const uptime: ModuleDef = {
     { label: "Maintenance", path: "maintenance", icon: Wrench },
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "uptime.settings.manage", project: true },
   ],
-  summary: async (org, signal) => {
-    const r = await api<{ counts: Counts }>(`${orgPath(org)}/uptime/monitors?status=down`, { signal });
+  summary: async (org, signal, project) => {
+    const r = await api<{ counts: Counts }>(`${orgPath(org)}/uptime/monitors?${new URLSearchParams({ status: "down", ...(project ? { project } : {}) })}`, { signal });
     const c = r.counts;
     return [
       { label: "down", value: c.down, path: "?status=down", tone: "danger" },

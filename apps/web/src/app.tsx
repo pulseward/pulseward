@@ -5,47 +5,54 @@ import { accountRoutes, authRoutes } from "@/core/auth/routes";
 import { onboardingRoutes, orgSettingsRoutes, projectSettingsRoutes } from "@/core/settings/routes";
 import { Frame } from "@/core/shell/frame";
 import { IpPage, UserPage } from "@/core/shell/entities";
-import { LegacyRedirect, OrgOverview, RootRedirect } from "@/core/shell/pages";
+import { LegacyRedirect, OrgOverview, ProjectOverview, RootRedirect } from "@/core/shell/pages";
+import { RouteError } from "@/core/shell/route-error";
 import { RequireUser, SessionRoot } from "@/core/shell/session";
 import { OrgScope } from "@/core/shell/tenant";
 import { modules } from "@/modules";
 
 export const routes: RouteObject[] = [
-  // Public module pages (status pages): no session, no frame.
-  ...modules.flatMap((m) => m.publicRoutes ?? []),
   {
-    element: <SessionRoot />,
+    // Catches every route error, including lazy chunks of an older build (reloads once).
+    errorElement: <RouteError />,
     children: [
-      ...authRoutes, // public, without the frame
+      // Public module pages (status pages): no session, no frame.
+      ...modules.flatMap((m) => m.publicRoutes ?? []),
       {
-        element: <RequireUser />,
+        element: <SessionRoot />,
         children: [
+          ...authRoutes, // public, without the frame
           {
-            element: <Frame />,
+            element: <RequireUser />,
             children: [
-              { index: true, element: <RootRedirect /> },
-              ...onboardingRoutes,
-              { path: "account", children: accountRoutes },
-            ],
-          },
-          {
-            path: ":org",
-            element: <OrgScope />, // provides TenantCtx and renders the frame
-            children: [
-              { index: true, element: <OrgOverview /> },
-              { path: "settings", children: orgSettingsRoutes },
-              // Product views are org-wide; the project filter is the ?project= query parameter.
-              ...modules.map((m) => ({ path: m.id, children: m.routes })),
-              // Entities spanning modules (ModuleDef.entities); "ip" and "user" are reserved project slugs.
-              { path: "ip/:ip", element: <IpPage /> },
-              { path: "user/:user", element: <UserPage /> },
               {
-                path: ":project",
+                element: <Frame />,
                 children: [
-                  { path: "settings", children: projectSettingsRoutes },
-                  // Links of the project-first model (/:org/:project/<module>/...) keep working.
-                  { index: true, element: <LegacyRedirect /> },
-                  { path: "*", element: <LegacyRedirect /> },
+                  { index: true, element: <RootRedirect /> },
+                  ...onboardingRoutes,
+                  { path: "account", children: accountRoutes },
+                ],
+              },
+              {
+                path: ":org",
+                element: <OrgScope />, // provides TenantCtx and renders the frame
+                children: [
+                  { index: true, element: <OrgOverview /> },
+                  { path: "settings", children: orgSettingsRoutes },
+                  // Product views are org-wide; the project filter is the ?project= query parameter.
+                  ...modules.map((m) => ({ path: m.id, children: m.routes })),
+                  // Entities spanning modules (ModuleDef.entities); "ip" and "user" are reserved project slugs.
+                  { path: "ip/:ip", element: <IpPage /> },
+                  { path: "user/:user", element: <UserPage /> },
+                  {
+                    path: ":project",
+                    children: [
+                      { path: "settings", children: projectSettingsRoutes },
+                      { index: true, element: <ProjectOverview /> },
+                      // Links of the project-first model (/:org/:project/<module>/...) keep working.
+                      { path: "*", element: <LegacyRedirect /> },
+                    ],
+                  },
                 ],
               },
             ],

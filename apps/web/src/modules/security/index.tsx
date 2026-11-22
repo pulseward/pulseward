@@ -24,11 +24,12 @@ export const security: ModuleDef = {
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "security.settings.manage", project: true },
     { label: "Connect", path: "connect", icon: Plug },
   ],
-  summary: async (org, signal) => {
-    const o = await api<Overview>(`${orgPath(org)}/security/overview`, { signal });
+  summary: async (org, signal, project) => {
+    const o = await api<Overview>(`${orgPath(org)}/security/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
     return [
       { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
-      { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed" },
+      { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total) },
+      { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed) },
     ];
   },
   entities: {

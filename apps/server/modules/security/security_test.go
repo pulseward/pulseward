@@ -356,6 +356,16 @@ func TestPermissions(t *testing.T) {
 	if code != 200 || !strings.Contains(string(body), `"status":"acknowledged"`) || !strings.Contains(string(body), p.owner) {
 		t.Errorf("triage: %d %s", code, body)
 	}
+	for q, want := range map[string]int{"status=acknowledged,resolved": 1, "status=open,resolved": 0, "status=open,bogus": -1} {
+		code, _, _ := e.do("GET", p.api("/findings?"+q), map[string]string{"X-Test-User": p.owner}, nil)
+		if want < 0 {
+			if code != 422 {
+				t.Errorf("%s: %d, want 422", q, code)
+			}
+		} else if n := len(e.findings(p, q)); n != want {
+			t.Errorf("%s: %d findings, want %d", q, n, want)
+		}
+	}
 	if code, _, _ := e.do("PATCH", p.api("/findings/"+f[0].ID), map[string]string{"X-Test-User": p.owner}, map[string]any{"assignee": e.user()}); code != 422 {
 		t.Errorf("assign non-member: %d", code)
 	}

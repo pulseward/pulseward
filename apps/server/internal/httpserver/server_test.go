@@ -22,9 +22,9 @@ func TestSPA(t *testing.T) {
 		{"/", "index", "no-cache", 200},
 		{"/security/findings/42", "index", "no-cache", 200}, // client route deep link
 		{"/assets/app.js", "js", "public, max-age=31536000, immutable", 200},
-		{"/assets/missing.js", "index", "no-cache", 200},
-		{"/assets", "index", "no-cache", 200},             // directory, never a listing
-		{"/../etc/passwd", "invalid URL path\n", "", 400}, // stdlib rejects traversal outright (and drops cache headers on errors)
+		{"/assets/missing.js", "404 page not found\n", "", 404}, // chunk of an older build
+		{"/assets", "index", "no-cache", 200},                   // directory, never a listing
+		{"/../etc/passwd", "invalid URL path\n", "", 400},       // stdlib rejects traversal outright (and drops cache headers on errors)
 	}
 	for _, c := range cases {
 		rec := httptest.NewRecorder()

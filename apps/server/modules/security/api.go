@@ -461,10 +461,13 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	case "active":
 		where += ` AND status IN ('open', 'acknowledged')`
 	default:
-		if !slices.Contains(findingStatuses, s) {
-			return kernel.Invalid(map[string]string{"status": "is invalid"})
+		list := strings.Split(s, ",")
+		for _, v := range list {
+			if !slices.Contains(findingStatuses, v) {
+				return kernel.Invalid(map[string]string{"status": "is invalid"})
+			}
 		}
-		where += ` AND status = ` + a.add(s)
+		where += ` AND status = ANY(` + a.add(list) + `)`
 	}
 	if s := q.Get("severity"); s != "" {
 		where += ` AND severity = ` + a.add(s)

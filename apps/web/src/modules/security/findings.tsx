@@ -7,7 +7,7 @@ import { FilterBar } from "@a31labs/rax/filter-bar";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { Select } from "@a31labs/rax/select";
+import { MultiSelect, Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
@@ -53,7 +53,9 @@ export function FindingsPage() {
   const s = useSecurity();
   const navigate = useNavigate();
   const { params, set } = useParam();
+  // ponytail: "active" (the default and older links) means open + acknowledged, "all" means no filter.
   const status = params.get("status") ?? "active";
+  const statuses = (status === "active" ? "open,acknowledged" : status === "all" ? "" : status).split(",").filter(Boolean) as FindingStatus[];
   const severity = params.get("severity") ?? "";
   const rule = params.get("rule") ?? "";
   const assignee = params.get("assignee") ?? "";
@@ -74,16 +76,13 @@ export function FindingsPage() {
         }}
         placeholder="IP, user ID or email hash"
       >
-        <Select
+        <MultiSelect
           aria-label="Status"
-          className="w-full sm:w-48"
-          value={status}
-          onValueChange={(v) => set({ status: v === "active" ? null : v })}
-          items={[
-            { value: "active", label: "Open and acknowledged" },
-            ...(Object.keys(STATUS_LABEL) as FindingStatus[]).map((k) => ({ value: k, label: STATUS_LABEL[k] })),
-            { value: "all", label: "All" },
-          ]}
+          className="w-full sm:w-56"
+          value={statuses}
+          onValueChange={(v) => set({ status: v.length ? v.join(",") : "all" })}
+          placeholder="Any status"
+          items={(Object.keys(STATUS_LABEL) as FindingStatus[]).map((k) => ({ value: k, label: STATUS_LABEL[k] }))}
         />
         <Select
           aria-label="Severity"

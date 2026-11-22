@@ -26,9 +26,12 @@ export const errors: ModuleDef = {
     { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true },
     { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage", project: true },
   ],
-  summary: async (org, signal) => {
-    const o = await api<Overview>(`${orgPath(org)}/errors/overview`, { signal });
-    return [{ label: "unresolved", value: o.unresolved, path: "issues" }]; // the issue list defaults to unresolved
+  summary: async (org, signal, project) => {
+    const o = await api<Overview>(`${orgPath(org)}/errors/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
+    return [
+      { label: "unresolved", value: o.unresolved, path: "issues" }, // the issue list defaults to unresolved
+      { label: "events (24 h)", value: o.events24h, path: "events", trend: o.hourly.map((b) => b.count) },
+    ];
   },
   entities: {
     ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
