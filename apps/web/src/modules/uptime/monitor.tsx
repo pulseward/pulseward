@@ -353,7 +353,7 @@ export function ResponseChart({ id, title }: { id: string; title: string }) {
             <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
               <CartesianGrid vertical={false} />
               <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} />
-              <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
               <ChartTooltip content={<ChartTooltipContent formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} labelFormatter={(t) => new Date(String(t)).toLocaleString()} />
               {bucket > 0 && <Area dataKey="band" stroke="none" fill={chartVar("band")} fillOpacity={0.15} isAnimationActive={false} />}
               <Line dataKey="avgMs" stroke={chartVar("avgMs")} strokeWidth={2} dot={!bucket && points.length < 120 ? { r: 2 } : false} isAnimationActive={false} connectNulls={false} />
