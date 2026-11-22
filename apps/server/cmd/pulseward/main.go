@@ -70,7 +70,7 @@ func run(log *slog.Logger) error {
 	if err := p.Add(
 		au, ten, aud,
 		errorsmodule.New(deps),
-		observe.Module{},
+		observe.New(deps),
 		security.Module{},
 		uptime.Module{},
 	); err != nil {

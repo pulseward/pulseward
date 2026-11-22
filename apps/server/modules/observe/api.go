@@ -1,0 +1,926 @@
+package observe
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/a31labs/pulseward/apps/server/internal/clientinfo"
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// registerAPI mounts the dashboard API under /api/v1/orgs/{org}/projects/{project}/observe, all
+// with observe.overview.view. Contract (apps/web/src/modules/observe/types.ts mirrors it):
+//
+// Common parameters: from, to (RFC 3339; default the last hour, at most 31 days, from < to) and
+// env (deployment.environment[.name] of the resource; unknown values match nothing). Charts use
+// buckets of `interval` seconds chosen from the range (about 60 buckets, 10s to 1d), aligned to
+// the Unix epoch, oldest first, zero-filled. Lists use keyset pagination, newest first:
+// ?cursor=<nextCursor>&limit=<1..200, default 50>. attr=key=value (repeatable) matches a record's
+// or its resource's attribute (compared as text). Invalid parameters answer 422.
+// Trace and span ids are lowercase hex (32 and 16 characters). Durations are milliseconds.
+//
+//	GET /overview                     -> Overview (log and span volume, totals)
+//	GET /logs?q=&severity=&service=&traceId=&attr=  -> {logs: LogRecord[], nextCursor}
+//	    q: substring of the body (case-insensitive); severity: minimum level
+//	    (trace|debug|info|warn|error|fatal); traceId: logs of one trace
+//	GET /logs/histogram (same filters) -> {interval, buckets: VolumeBucket[]} (errors = severity >= error)
+//	GET /traces?service=&status=&minDuration=&q=&attr= -> {traces: TraceSummary[], nextCursor}
+//	    Traces are listed by their root span (traces whose root has not arrived are not listed);
+//	    service, status (error|ok) and attr match any span of the trace; minDuration (ms) and q
+//	    (substring of the root span name) the root span.
+//	GET /traces/{traceId}             -> {traceId, spans: Span[]} (start order, at most 10000) or 404
+//	GET /metrics                      -> {metrics: MetricInfo[]} (catalog, by name)
+//	GET /metrics/query?name=&agg=&groupBy=&service=&attr= -> MetricSeries
+//	    agg: avg|sum|min|max (+ count|p50|p95|p99 for histograms); default avg (sum for counters).
+//	    groupBy: one attribute key (or service.name); the 10 groups with most points are returned.
+//	    Values are aggregated as stored: cumulative sums and histograms are not turned into rates.
+//	GET /services                     -> {services: ServiceSummary[]} (RED from server and consumer spans)
+//	GET /services/{name}              -> ServiceDetail (RED per bucket, top 20 operations)
+func (m *Module) registerAPI(r *kernel.Router) {
+	const view = "observe.overview.view"
+	r.Project("GET", "/overview", view, m.overview)
+	r.Project("GET", "/logs", view, m.listLogs)
+	r.Project("GET", "/logs/histogram", view, m.logHistogram)
+	r.Project("GET", "/traces", view, m.listTraces)
+	r.Project("GET", "/traces/{traceId}", view, m.trace)
+	r.Project("GET", "/metrics", view, m.listMetrics)
+	r.Project("GET", "/metrics/query", view, m.queryMetric)
+	r.Project("GET", "/services", view, m.listServices)
+	r.Project("GET", "/services/{name}", view, m.service)
+}
+
+// Response types (types.ts mirrors them).
+
+type VolumeBucket struct {
+	T      time.Time `json:"t"`
+	Count  int64     `json:"count"`
+	Errors int64     `json:"errors"`
+}
+
+type Overview struct {
+	Interval   int64          `json:"interval"`
+	Logs       []VolumeBucket `json:"logs"`
+	Spans      []VolumeBucket `json:"spans"`
+	LogCount   int64          `json:"logCount"`
+	ErrorLogs  int64          `json:"errorLogs"`
+	SpanCount  int64          `json:"spanCount"`
+	ErrorSpans int64          `json:"errorSpans"`
+}
+
+type LogRecord struct {
+	ID             string          `json:"id"`
+	Timestamp      time.Time       `json:"timestamp"`
+	ObservedAt     time.Time       `json:"observedAt"`
+	SeverityNumber int16           `json:"severityNumber"`
+	SeverityText   string          `json:"severityText"`
+	Body           string          `json:"body"`
+	BodyJSON       json.RawMessage `json:"bodyJson"`
+	TraceID        string          `json:"traceId"`
+	SpanID         string          `json:"spanId"`
+	Service        string          `json:"service"`
+	Environment    string          `json:"environment"`
+	Scope          string          `json:"scope"`
+	Resource       json.RawMessage `json:"resource"`
+	Attributes     json.RawMessage `json:"attributes"`
+	ClientIP       string          `json:"-"`
+	UserAgent      string          `json:"-"`
+	// Client is derived at query time from client.address and user_agent.original (geo, browser).
+	Client *clientinfo.Info `json:"client,omitempty" db:"-"`
+}
+
+type TraceSummary struct {
+	TraceID    string    `json:"traceId"`
+	RootName   string    `json:"rootName"`
+	Service    string    `json:"service"`
+	Start      time.Time `json:"start"`
+	DurationMs float64   `json:"durationMs"`
+	SpanCount  int64     `json:"spanCount"`
+	ErrorCount int64     `json:"errorCount"`
+	Services   []string  `json:"services"`
+}
+
+type Span struct {
+	TraceID       string           `json:"traceId"`
+	SpanID        string           `json:"spanId"`
+	ParentSpanID  string           `json:"parentSpanId"`
+	Name          string           `json:"name"`
+	Kind          int16            `json:"kind"`
+	Start         time.Time        `json:"start"`
+	End           time.Time        `json:"end"`
+	DurationMs    float64          `json:"durationMs"`
+	StatusCode    int16            `json:"statusCode"`
+	StatusMessage string           `json:"statusMessage"`
+	Service       string           `json:"service"`
+	Environment   string           `json:"environment"`
+	Scope         string           `json:"scope"`
+	Resource      json.RawMessage  `json:"resource"`
+	Attributes    json.RawMessage  `json:"attributes"`
+	Events        json.RawMessage  `json:"events"`
+	Links         json.RawMessage  `json:"links"`
+	ClientIP      string           `json:"-"`
+	UserAgent     string           `json:"-"`
+	Client        *clientinfo.Info `json:"client,omitempty" db:"-"`
+}
+
+type MetricInfo struct {
+	Name          string    `json:"name"`
+	Type          string    `json:"type"`
+	Unit          string    `json:"unit"`
+	Description   string    `json:"description"`
+	Temporality   string    `json:"temporality"`
+	Monotonic     bool      `json:"monotonic"`
+	Services      []string  `json:"services"`
+	AttributeKeys []string  `json:"attributeKeys"`
+	LastSeen      time.Time `json:"lastSeen"`
+}
+
+type Point struct {
+	T     time.Time `json:"t"`
+	Value *float64  `json:"value"`
+}
+
+type Series struct {
+	Group  *string `json:"group"`
+	Points []Point `json:"points"`
+}
+
+type MetricSeries struct {
+	Metric   MetricInfo `json:"metric"`
+	Agg      string     `json:"agg"`
+	GroupBy  string     `json:"groupBy"`
+	Interval int64      `json:"interval"`
+	Series   []Series   `json:"series"`
+}
+
+type ServiceSummary struct {
+	Name      string  `json:"name"`
+	Requests  int64   `json:"requests"`
+	Errors    int64   `json:"errors"`
+	ErrorRate float64 `json:"errorRate"` // errors / requests, 0..1
+	Rate      float64 `json:"rate"`      // requests per second over the range
+	P95Ms     float64 `json:"p95Ms"`
+	Spans     int64   `json:"spans"`
+	Logs      int64   `json:"logs"`
+}
+
+type REDBucket struct {
+	T        time.Time `json:"t"`
+	Requests int64     `json:"requests"`
+	Errors   int64     `json:"errors"`
+	P95Ms    *float64  `json:"p95Ms"`
+}
+
+type Operation struct {
+	Name     string  `json:"name"`
+	Requests int64   `json:"requests"`
+	Errors   int64   `json:"errors"`
+	P95Ms    float64 `json:"p95Ms"`
+}
+
+type ServiceDetail struct {
+	Name       string      `json:"name"`
+	Interval   int64       `json:"interval"`
+	Buckets    []REDBucket `json:"buckets"`
+	Operations []Operation `json:"operations"`
+}
+
+// Query building.
+
+// args collects query arguments; add returns the placeholder.
+type args []any
+
+func (a *args) add(v any) string {
+	*a = append(*a, v)
+	return "$" + strconv.Itoa(len(*a))
+}
+
+// like is a case-insensitive substring pattern for ILIKE (default escape character \).
+func like(q string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+}
+
+var (
+	hex32Re = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	steps   = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute,
+		30 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 24 * time.Hour}
+	severities = map[string]int{"trace": 1, "debug": 5, "info": 9, "warn": 13, "error": 17, "fatal": 21}
+)
+
+const maxRange = 31 * 24 * time.Hour
+
+// query is the parsed common parameters of a request.
+type query struct {
+	qs       url.Values
+	project  string
+	env      string
+	from, to time.Time
+	step     time.Duration
+	bad      map[string]string
+}
+
+func parseQuery(r *http.Request, now time.Time) *query {
+	q := &query{qs: r.URL.Query(), project: kernel.ProjectFrom(r.Context()).ID, bad: map[string]string{}}
+	q.env = q.qs.Get("env")
+	q.to = now
+	if s := q.qs.Get("to"); s != "" {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			q.bad["to"] = "must be an RFC 3339 time"
+		}
+		q.to = t
+	}
+	q.from = q.to.Add(-time.Hour)
+	if s := q.qs.Get("from"); s != "" {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			q.bad["from"] = "must be an RFC 3339 time"
+		}
+		q.from = t
+	}
+	if len(q.bad) == 0 && (!q.from.Before(q.to) || q.to.Sub(q.from) > maxRange) {
+		q.bad["from"] = "must be before to, at most 31 days"
+	}
+	q.step = stepFor(q.to.Sub(q.from))
+	return q
+}
+
+// stepFor picks the bucket size for about 60 buckets over d.
+func stepFor(d time.Duration) time.Duration {
+	for _, s := range steps {
+		if d/s <= 60 {
+			return s
+		}
+	}
+	return steps[len(steps)-1]
+}
+
+func (q *query) err() error {
+	if len(q.bad) > 0 {
+		return kernel.Invalid(q.bad)
+	}
+	return nil
+}
+
+// attrConds adds attr=key=value filters on columns attributes and resource of alias t.
+func (q *query) attrConds(a *args, t string) string {
+	var sb strings.Builder
+	for _, f := range q.qs["attr"] {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok || k == "" {
+			q.bad["attr"] = "must be key=value"
+			continue
+		}
+		pk, pv := a.add(k), a.add(v)
+		fmt.Fprintf(&sb, " AND (%s.attributes->>%s = %s OR %s.resource->>%s = %s)", t, pk, pv, t, pk, pv)
+	}
+	return sb.String()
+}
+
+// page reads limit and cursor ("<RFC 3339 time>|<id>", base64url).
+func (q *query) page() (limit int, after *time.Time, afterID string) {
+	limit = 50
+	if s := q.qs.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 200 {
+			q.bad["limit"] = "must be between 1 and 200"
+		}
+		limit = n
+	}
+	s := q.qs.Get("cursor")
+	if s == "" {
+		return limit, nil, ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	ts, id, ok := strings.Cut(string(raw), "|")
+	t, terr := time.Parse(time.RFC3339Nano, ts)
+	if err != nil || !ok || terr != nil || id == "" {
+		q.bad["cursor"] = "is invalid"
+		return limit, nil, ""
+	}
+	return limit, &t, id
+}
+
+func cursor(t time.Time, id string) *string {
+	c := base64.RawURLEncoding.EncodeToString([]byte(t.Format(time.RFC3339Nano) + "|" + id))
+	return &c
+}
+
+// buckets returns the zero-filled bucket start times of the query range.
+func (q *query) buckets() []time.Time {
+	var out []time.Time
+	for t := q.from.Truncate(q.step); t.Before(q.to); t = t.Add(q.step) {
+		out = append(out, t.UTC())
+	}
+	return out
+}
+
+// bin is the SQL bucket expression for column col.
+func (q *query) bin(a *args, col string) string {
+	return "date_bin(" + a.add(q.step.String()) + "::interval, " + col + ", 'epoch')"
+}
+
+// volume counts rows of table t (time column col, error condition errCond) per bucket.
+func (m *Module) volume(ctx context.Context, q *query, table, col, errCond, cond string, a args) ([]VolumeBucket, int64, int64, error) {
+	sql := "SELECT " + q.bin(&a, "t."+col) + ", count(*), count(*) FILTER (WHERE " + errCond + ") FROM observe." + table + " t WHERE " + cond +
+		" GROUP BY 1"
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	got := map[int64][2]int64{}
+	var total, errs int64
+	var t time.Time
+	var c, e int64
+	if _, err := pgx.ForEachRow(rows, []any{&t, &c, &e}, func() error {
+		got[t.Unix()] = [2]int64{c, e}
+		total += c
+		errs += e
+		return nil
+	}); err != nil {
+		return nil, 0, 0, fmt.Errorf("volume %s: %w", table, err)
+	}
+	bs := q.buckets()
+	out := make([]VolumeBucket, len(bs))
+	for i, b := range bs {
+		v := got[b.Unix()]
+		out[i] = VolumeBucket{T: b, Count: v[0], Errors: v[1]}
+	}
+	return out, total, errs, nil
+}
+
+// base is the project, time range and environment condition on alias t.
+func (q *query) base(a *args, col string) string {
+	c := "t.project_id = " + a.add(q.project) + " AND t." + col + " >= " + a.add(q.from) + " AND t." + col + " < " + a.add(q.to)
+	if q.env != "" {
+		c += " AND t.environment = " + a.add(q.env)
+	}
+	return c
+}
+
+func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
+	q := parseQuery(r, time.Now())
+	if err := q.err(); err != nil {
+		return err
+	}
+	o := Overview{Interval: int64(q.step.Seconds())}
+	var a args
+	var err error
+	if o.Logs, o.LogCount, o.ErrorLogs, err = m.volume(r.Context(), q, "logs", "timestamp", "t.severity_number >= 17", q.base(&a, "timestamp"), a); err != nil {
+		return err
+	}
+	a = nil
+	if o.Spans, o.SpanCount, o.ErrorSpans, err = m.volume(r.Context(), q, "spans", "start_time", "t.status_code = 2", q.base(&a, "start_time"), a); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, o)
+	return nil
+}
+
+// logFilter is the WHERE condition of a log search.
+func (q *query) logFilter(a *args) string {
+	c := q.base(a, "timestamp")
+	if s := q.qs.Get("q"); s != "" {
+		c += " AND t.body ILIKE " + a.add(like(s))
+	}
+	if s := q.qs.Get("severity"); s != "" {
+		n, ok := severities[s]
+		if !ok {
+			q.bad["severity"] = "must be trace, debug, info, warn, error or fatal"
+		}
+		c += " AND t.severity_number >= " + a.add(n)
+	}
+	if s := q.qs.Get("service"); s != "" {
+		c += " AND t.service = " + a.add(s)
+	}
+	if s := q.qs.Get("traceId"); s != "" {
+		b, err := hex.DecodeString(s)
+		if err != nil || !hex32Re.MatchString(s) {
+			q.bad["traceId"] = "must be 32 lowercase hex characters"
+		}
+		c += " AND t.trace_id = " + a.add(b)
+	}
+	return c + q.attrConds(a, "t")
+}
+
+func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
+	q := parseQuery(r, time.Now())
+	var a args
+	cond := q.logFilter(&a)
+	limit, after, afterID := q.page()
+	if after != nil {
+		n, err := strconv.ParseInt(afterID, 10, 64)
+		if err != nil {
+			q.bad["cursor"] = "is invalid"
+		}
+		cond += " AND (t.timestamp, t.id) < (" + a.add(*after) + ", " + a.add(n) + ")"
+	}
+	if err := q.err(); err != nil {
+		return err
+	}
+	sql := `SELECT t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
+		COALESCE(encode(t.trace_id, 'hex'), ''), COALESCE(encode(t.span_id, 'hex'), ''), t.service, t.environment, t.scope,
+		t.resource, t.attributes, ` + clientSQL + ` FROM observe.logs t WHERE ` + cond + " ORDER BY t.timestamp DESC, t.id DESC LIMIT " + a.add(limit+1)
+	rows, _ := m.deps.Pool.Query(r.Context(), sql, a...)
+	logs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LogRecord])
+	if err != nil {
+		return fmt.Errorf("query logs: %w", err)
+	}
+	var next *string
+	if len(logs) > limit {
+		logs = logs[:limit]
+		last := logs[limit-1]
+		next = cursor(last.Timestamp, last.ID)
+	}
+	for i := range logs {
+		logs[i].Client = client(logs[i].ClientIP, logs[i].UserAgent)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"logs": logs, "nextCursor": next})
+	return nil
+}
+
+func (m *Module) logHistogram(w http.ResponseWriter, r *http.Request) error {
+	q := parseQuery(r, time.Now())
+	var a args
+	cond := q.logFilter(&a)
+	if err := q.err(); err != nil {
+		return err
+	}
+	b, _, _, err := m.volume(r.Context(), q, "logs", "timestamp", "t.severity_number >= 17", cond, a)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"interval": int64(q.step.Seconds()), "buckets": b})
+	return nil
+}
+
+// spansOf matches spans s of trace t near its root's time (the bound lets runtime partition
+// pruning skip other days; spans more than an hour before or after their root are missed).
+const spansOf = "s.project_id = t.project_id AND s.trace_id = t.trace_id AND s.start_time >= t.start_time - interval '1 hour' AND s.start_time <= t.end_time + interval '1 hour'"
+
+func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
+	q := parseQuery(r, time.Now())
+	var a args
+	cond := q.base(&a, "start_time") + " AND t.parent_span_id IS NULL"
+	if s := q.qs.Get("service"); s != "" {
+		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + " AND s.service = " + a.add(s) + ")"
+	}
+	switch q.qs.Get("status") {
+	case "":
+	case "error", "ok":
+		// Driven by the (few) error spans of the range, widened like spansOf: a semi or anti join
+		// instead of one probe per root span.
+		in := " IN "
+		if q.qs.Get("status") == "ok" {
+			in = " NOT IN "
+		}
+		cond += " AND t.trace_id" + in + "(SELECT s.trace_id FROM observe.spans s WHERE s.project_id = " + a.add(q.project) + " AND s.status_code = 2" +
+			" AND s.start_time >= " + a.add(q.from.Add(-time.Hour)) + " AND s.start_time < " + a.add(q.to.Add(time.Hour)) + ")"
+	default:
+		q.bad["status"] = "must be error or ok"
+	}
+	if s := q.qs.Get("minDuration"); s != "" {
+		ms, err := strconv.ParseFloat(s, 64)
+		if err != nil || ms < 0 || math.IsInf(ms, 0) {
+			q.bad["minDuration"] = "must be a number of milliseconds"
+		}
+		cond += " AND t.duration_ns >= " + a.add(int64(ms*1e6))
+	}
+	if s := q.qs.Get("q"); s != "" {
+		cond += " AND t.name ILIKE " + a.add(like(s))
+	}
+	if len(q.qs["attr"]) > 0 {
+		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + q.attrConds(&a, "s") + ")"
+	}
+	limit, after, afterID := q.page()
+	if after != nil {
+		id, err := hex.DecodeString(afterID)
+		if err != nil {
+			q.bad["cursor"] = "is invalid"
+		}
+		cond += " AND (t.start_time, t.trace_id) < (" + a.add(*after) + ", " + a.add(id) + ")"
+	}
+	if err := q.err(); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	sql := `SELECT encode(t.trace_id, 'hex'), t.name, t.service, t.start_time, t.duration_ns / 1e6::float8, 0::bigint, 0::bigint, '{}'::text[]
+		FROM observe.spans t WHERE ` + cond + " ORDER BY t.start_time DESC, t.trace_id DESC LIMIT " + a.add(limit+1)
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	traces, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
+	if err != nil {
+		return fmt.Errorf("query traces: %w", err)
+	}
+	var next *string
+	if len(traces) > limit {
+		traces = traces[:limit]
+		next = cursor(traces[limit-1].Start, traces[limit-1].TraceID)
+	}
+	if err := m.traceStats(ctx, q.project, traces); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traces": traces, "nextCursor": next})
+	return nil
+}
+
+// traceStats fills span and error counts and services of the listed traces.
+func (m *Module) traceStats(ctx context.Context, project string, traces []TraceSummary) error {
+	if len(traces) == 0 {
+		return nil
+	}
+	ids := make([][]byte, len(traces))
+	lo, hi := traces[0].Start, traces[0].Start
+	for i, t := range traces {
+		ids[i], _ = hex.DecodeString(t.TraceID)
+		if t.Start.Before(lo) {
+			lo = t.Start
+		}
+		hi = maxTime(hi, t.Start.Add(time.Duration(t.DurationMs*1e6)))
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT encode(trace_id, 'hex'), count(*), count(*) FILTER (WHERE status_code = 2),
+			array_agg(DISTINCT service ORDER BY service)
+		FROM observe.spans WHERE project_id = $1 AND trace_id = ANY($2) AND start_time >= $3 AND start_time <= $4 GROUP BY 1`,
+		project, ids, lo.Add(-time.Hour), hi.Add(time.Hour))
+	idx := make(map[string]int, len(traces))
+	for i, t := range traces {
+		idx[t.TraceID] = i
+	}
+	var id string
+	var n, e int64
+	var svc []string
+	_, err := pgx.ForEachRow(rows, []any{&id, &n, &e, &svc}, func() error {
+		t := &traces[idx[id]]
+		t.SpanCount, t.ErrorCount, t.Services = n, e, svc
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("trace stats: %w", err)
+	}
+	return nil
+}
+
+// clientSQL selects the client address and user agent of row t (semantic conventions, then
+// their older names) for client().
+const clientSQL = `COALESCE(t.attributes->>'client.address', t.attributes->>'source.address', t.attributes->>'http.client_ip', ''),
+	COALESCE(t.attributes->>'user_agent.original', t.attributes->>'http.user_agent', '')`
+
+// client looks up geolocation and the parsed user agent; nil when neither is known.
+// ponytail: at query time, per listed row (LRU-cached user agents, in-memory geo databases); store
+// it at ingest if lists ever need to filter by country.
+func client(ip, ua string) *clientinfo.Info {
+	if ip == "" && ua == "" {
+		return nil
+	}
+	addr, _ := netip.ParseAddr(ip) // host names and "ip:port" stay without geo
+	info := clientinfo.Lookup(addr, ua)
+	if info == (clientinfo.Info{}) {
+		return nil
+	}
+	return &info
+}
+
+const maxTraceSpans = 10000
+
+var errTraceNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Trace not found.")
+
+func (m *Module) trace(w http.ResponseWriter, r *http.Request) error {
+	s := r.PathValue("traceId")
+	if !hex32Re.MatchString(s) {
+		return errTraceNotFound
+	}
+	id, _ := hex.DecodeString(s)
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT encode(trace_id, 'hex'), encode(span_id, 'hex'), COALESCE(encode(parent_span_id, 'hex'), ''),
+			name, kind, start_time, end_time, duration_ns / 1e6::float8, status_code, status_message, service, environment, scope,
+			resource, attributes, events, links, `+clientSQL+`
+		FROM observe.spans t WHERE project_id = $1 AND trace_id = $2 ORDER BY start_time, span_id LIMIT $3`,
+		kernel.ProjectFrom(r.Context()).ID, id, maxTraceSpans)
+	spans, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Span])
+	if err != nil {
+		return fmt.Errorf("query trace: %w", err)
+	}
+	if len(spans) == 0 {
+		return errTraceNotFound
+	}
+	for i := range spans {
+		spans[i].Client = client(spans[i].ClientIP, spans[i].UserAgent)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traceId": s, "spans": spans})
+	return nil
+}
+
+const metricColumnsSQL = "name, type, unit, description, temporality, monotonic, services, attribute_keys, last_seen"
+
+func (m *Module) listMetrics(w http.ResponseWriter, r *http.Request) error {
+	rows, _ := m.deps.Pool.Query(r.Context(), "SELECT "+metricColumnsSQL+" FROM observe.metrics WHERE project_id = $1 ORDER BY name LIMIT 5000",
+		kernel.ProjectFrom(r.Context()).ID)
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[MetricInfo])
+	if err != nil {
+		return fmt.Errorf("query metrics: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"metrics": list})
+	return nil
+}
+
+var (
+	errMetricNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Metric not found.")
+	numberAggs        = []string{"avg", "sum", "min", "max"}
+	histogramAggs     = []string{"avg", "sum", "min", "max", "count", "p50", "p95", "p99"}
+)
+
+const maxGroups = 10
+
+func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	q := parseQuery(r, time.Now())
+	name := q.qs.Get("name")
+	if name == "" {
+		q.bad["name"] = "is required"
+	}
+	if err := q.err(); err != nil {
+		return err
+	}
+	rows, _ := m.deps.Pool.Query(ctx, "SELECT "+metricColumnsSQL+" FROM observe.metrics WHERE project_id = $1 AND name = $2", q.project, name)
+	info, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[MetricInfo])
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errMetricNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("query metric: %w", err)
+	}
+	hist := info.Type == "histogram" || info.Type == "exponential_histogram"
+	agg := q.qs.Get("agg")
+	if agg == "" {
+		agg = "avg"
+		if info.Type == "sum" && info.Temporality == "delta" {
+			agg = "sum"
+		}
+	}
+	if !slices.Contains(numberAggs, agg) && !(hist && slices.Contains(histogramAggs, agg)) {
+		q.bad["agg"] = "is not available for this metric"
+	}
+	groupBy := q.qs.Get("groupBy")
+	var a args
+	cond := q.base(&a, "time") + " AND t.name = " + a.add(name)
+	if s := q.qs.Get("service"); s != "" {
+		cond += " AND t.service = " + a.add(s)
+	}
+	for _, f := range q.qs["attr"] {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok || k == "" {
+			q.bad["attr"] = "must be key=value"
+			continue
+		}
+		cond += " AND t.attributes->>" + a.add(k) + " = " + a.add(v)
+	}
+	group := "NULL::text"
+	switch groupBy {
+	case "":
+	case "service.name":
+		group = "t.service"
+	default:
+		group = "t.attributes->>" + a.add(groupBy)
+	}
+	if err := q.err(); err != nil {
+		return err
+	}
+	bin := q.bin(&a, "t.time")
+	var sql string
+	switch {
+	case strings.HasPrefix(agg, "p"):
+		sql = "SELECT " + bin + ", " + group + ", u.i, sum(u.c)::float8 FROM observe.metric_points t, unnest(t.bucket_counts) WITH ORDINALITY u(c, i) WHERE " +
+			cond + " GROUP BY 1, 2, 3"
+	case hist:
+		expr := map[string]string{"avg": "sum(t.sum) / NULLIF(sum(t.count), 0)", "sum": "sum(t.sum)", "count": "sum(t.count)::float8", "min": "min(t.min)", "max": "max(t.max)"}[agg]
+		sql = "SELECT " + bin + ", " + group + ", 0::bigint, " + expr + " FROM observe.metric_points t WHERE " + cond + " GROUP BY 1, 2"
+	default:
+		sql = "SELECT " + bin + ", " + group + ", 0::bigint, " + agg + "(t.value) FROM observe.metric_points t WHERE " + cond + " GROUP BY 1, 2"
+	}
+	sql += " LIMIT 200000" // ponytail: bounded result; 60 buckets x groups x buckets stays far below
+	type key struct {
+		t int64
+		g string
+	}
+	vals := map[key]float64{}
+	hists := map[key][]float64{}
+	weight := map[string]int{}
+	isNull := map[string]bool{}
+	var t time.Time
+	var g *string
+	var i int64
+	var v *float64
+	rows, _ = m.deps.Pool.Query(ctx, sql, a...)
+	if _, err := pgx.ForEachRow(rows, []any{&t, &g, &i, &v}, func() error {
+		gs := ""
+		if g != nil {
+			gs = *g
+		} else {
+			isNull[gs] = true
+		}
+		weight[gs]++
+		k := key{t.Unix(), gs}
+		if i > 0 { // histogram bucket i (1-based) count
+			h := hists[k]
+			for int64(len(h)) < i {
+				h = append(h, 0)
+			}
+			if v != nil {
+				h[i-1] = *v
+			}
+			hists[k] = h
+			return nil
+		}
+		if v != nil {
+			vals[k] = *v
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("query metric points: %w", err)
+	}
+	if strings.HasPrefix(agg, "p") {
+		var bounds []float64
+		err := m.deps.Pool.QueryRow(ctx, `SELECT explicit_bounds FROM observe.metric_points WHERE project_id = $1 AND name = $2
+			AND time >= $3 AND time < $4 AND explicit_bounds IS NOT NULL ORDER BY time DESC LIMIT 1`, q.project, name, q.from, q.to).Scan(&bounds)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("query bounds: %w", err)
+		}
+		pct := map[string]float64{"p50": 0.5, "p95": 0.95, "p99": 0.99}[agg]
+		for k, h := range hists {
+			if p, ok := percentile(h, bounds, pct); ok {
+				vals[k] = p
+			}
+		}
+	}
+	groups := make([]string, 0, len(weight))
+	for g := range weight {
+		groups = append(groups, g)
+	}
+	slices.SortFunc(groups, func(x, y string) int {
+		if weight[x] != weight[y] {
+			return weight[y] - weight[x]
+		}
+		return strings.Compare(x, y)
+	})
+	groups = groups[:min(len(groups), maxGroups)]
+	bs := q.buckets()
+	out := MetricSeries{Metric: info, Agg: agg, GroupBy: groupBy, Interval: int64(q.step.Seconds()), Series: []Series{}}
+	for _, g := range groups {
+		s := Series{Points: make([]Point, len(bs))}
+		if groupBy != "" && !(g == "" && isNull[g]) { // no group: the attribute is missing
+			s.Group = &g
+		}
+		for j, b := range bs {
+			s.Points[j].T = b
+			if v, ok := vals[key{b.Unix(), g}]; ok && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				s.Points[j].Value = &v
+			}
+		}
+		out.Series = append(out.Series, s)
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// percentile estimates the p quantile (0..1) from explicit histogram bucket counts, interpolating
+// linearly inside the bucket (like Prometheus histogram_quantile). Bucket i covers
+// (bounds[i-1], bounds[i]]; the first starts at 0 (or its upper bound if that is negative), the
+// last (above the top bound) answers the top bound.
+func percentile(counts, bounds []float64, p float64) (float64, bool) {
+	var total float64
+	for _, c := range counts {
+		total += c
+	}
+	if total == 0 || len(bounds) == 0 {
+		return 0, false
+	}
+	rank := p * total
+	var cum float64
+	for i, c := range counts {
+		if cum+c >= rank && c > 0 {
+			if i >= len(bounds) {
+				return bounds[len(bounds)-1], true
+			}
+			lo := 0.0
+			if i > 0 {
+				lo = bounds[i-1]
+			} else if bounds[0] < 0 {
+				lo = bounds[0]
+			}
+			return lo + (bounds[i]-lo)*(rank-cum)/c, true
+		}
+		cum += c
+	}
+	return bounds[len(bounds)-1], true
+}
+
+// redSpans is the request condition: server and consumer spans (OTLP kinds 2 and 5).
+const redSpans = " AND t.kind IN (2, 5)"
+
+func (m *Module) listServices(w http.ResponseWriter, r *http.Request) error {
+	q := parseQuery(r, time.Now())
+	if err := q.err(); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	byName := map[string]*ServiceSummary{}
+	get := func(n string) *ServiceSummary {
+		if byName[n] == nil {
+			byName[n] = &ServiceSummary{Name: n}
+		}
+		return byName[n]
+	}
+	// ponytail: aggregates raw spans per request (fine for millions of rows per range); add
+	// per-minute rollups if ranges of many millions of spans get slow.
+	var a args
+	sql := `SELECT t.service, count(*) FILTER (WHERE t.kind IN (2, 5)), count(*) FILTER (WHERE t.kind IN (2, 5) AND t.status_code = 2),
+			COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) FILTER (WHERE t.kind IN (2, 5)), 0) / 1e6, count(*)
+		FROM observe.spans t WHERE ` + q.base(&a, "start_time") + " GROUP BY 1 LIMIT 1000"
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	var name string
+	var req, errs, n int64
+	var p95 float64
+	if _, err := pgx.ForEachRow(rows, []any{&name, &req, &errs, &p95, &n}, func() error {
+		s := get(name)
+		s.Requests, s.Errors, s.P95Ms, s.Spans = req, errs, p95, n
+		if req > 0 {
+			s.ErrorRate = float64(errs) / float64(req)
+		}
+		s.Rate = float64(req) / q.to.Sub(q.from).Seconds()
+		return nil
+	}); err != nil {
+		return fmt.Errorf("query services: %w", err)
+	}
+	a = nil
+	rows, _ = m.deps.Pool.Query(ctx, "SELECT t.service, count(*) FROM observe.logs t WHERE "+q.base(&a, "timestamp")+" GROUP BY 1 LIMIT 1000", a...)
+	if _, err := pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+		get(name).Logs = n
+		return nil
+	}); err != nil {
+		return fmt.Errorf("query service logs: %w", err)
+	}
+	out := make([]ServiceSummary, 0, len(byName))
+	for _, s := range byName {
+		out = append(out, *s)
+	}
+	slices.SortFunc(out, func(x, y ServiceSummary) int {
+		if x.Requests != y.Requests {
+			return int(y.Requests - x.Requests)
+		}
+		if x.Spans+x.Logs != y.Spans+y.Logs {
+			return int((y.Spans + y.Logs) - (x.Spans + x.Logs))
+		}
+		return strings.Compare(x.Name, y.Name)
+	})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"services": out})
+	return nil
+}
+
+func (m *Module) service(w http.ResponseWriter, r *http.Request) error {
+	q := parseQuery(r, time.Now())
+	if err := q.err(); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	name := r.PathValue("name")
+	var a args
+	cond := q.base(&a, "start_time") + redSpans + " AND t.service = " + a.add(name)
+	condArgs := slices.Clone(a)
+	sql := "SELECT " + q.bin(&a, "t.start_time") + `, count(*), count(*) FILTER (WHERE t.status_code = 2),
+		percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) / 1e6 FROM observe.spans t WHERE ` + cond + " GROUP BY 1"
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	got := map[int64]REDBucket{}
+	var b REDBucket
+	if _, err := pgx.ForEachRow(rows, []any{&b.T, &b.Requests, &b.Errors, &b.P95Ms}, func() error {
+		got[b.T.Unix()] = b
+		b.P95Ms = nil
+		return nil
+	}); err != nil {
+		return fmt.Errorf("query service buckets: %w", err)
+	}
+	d := ServiceDetail{Name: name, Interval: int64(q.step.Seconds())}
+	for _, t := range q.buckets() {
+		x := got[t.Unix()]
+		x.T = t
+		d.Buckets = append(d.Buckets, x)
+	}
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT t.name, count(*), count(*) FILTER (WHERE t.status_code = 2),
+		percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) / 1e6 FROM observe.spans t WHERE `+cond+
+		" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20", condArgs...)
+	ops, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Operation])
+	if err != nil {
+		return fmt.Errorf("query operations: %w", err)
+	}
+	d.Operations = ops
+	kernel.WriteJSON(w, http.StatusOK, d)
+	return nil
+}

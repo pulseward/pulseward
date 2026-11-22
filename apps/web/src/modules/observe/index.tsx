@@ -1,13 +1,16 @@
-import { Activity, Boxes, ChartLine, LayoutDashboard, LayoutGrid, ScrollText, Waypoints } from "lucide-react";
+import { lazy, Suspense } from "react";
+import { Activity, Boxes, ChartLine, LayoutDashboard, Plug, ScrollText, Waypoints } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
-// Pages load on first visit, so a module adds nothing to the initial bundle.
-const placeholder = (title: string) => ({
-  lazy: async () => {
-    const { Placeholder } = await import("./pages");
-    return { element: <Placeholder title={title} /> };
-  },
-});
+/** OTLP/HTTP exporter settings for a key: the SDKs append /v1/{traces,metrics,logs} to the endpoint. */
+export const otlpConnection = (key: string, origin: string) => [
+  { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: `${origin}/ingest/observe` },
+  { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: `Authorization=Bearer ${key}` },
+];
+
+// The home page renders through React.lazy so landing on /observe commits at once and the charts
+// chunk (recharts) loads while the page suspends.
+const Overview = lazy(() => import("./overview").then((m) => ({ default: m.OverviewPage })));
 
 export const observe: ModuleDef = {
   id: "observe",
@@ -20,15 +23,26 @@ export const observe: ModuleDef = {
     { label: "Logs", path: "logs", icon: ScrollText },
     { label: "Traces", path: "traces", icon: Waypoints },
     { label: "Metrics", path: "metrics", icon: ChartLine },
-    { label: "Dashboards", path: "dashboards", icon: LayoutGrid },
     { label: "Services", path: "services", icon: Boxes },
+    { label: "Connect", path: "connect", icon: Plug },
   ],
+  ingest: { connection: otlpConnection },
+  // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
-    { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },
-    { path: "logs", ...placeholder("Logs") },
-    { path: "traces", ...placeholder("Traces") },
-    { path: "metrics", ...placeholder("Metrics") },
-    { path: "dashboards", ...placeholder("Dashboards") },
-    { path: "services", ...placeholder("Services") },
+    {
+      index: true,
+      element: (
+        <Suspense fallback={null}>
+          <Overview />
+        </Suspense>
+      ),
+    },
+    { path: "logs", lazy: async () => ({ Component: (await import("./logs")).LogsPage }) },
+    { path: "traces", lazy: async () => ({ Component: (await import("./traces")).TracesPage }) },
+    { path: "traces/:traceId", lazy: async () => ({ Component: (await import("./trace")).TracePage }) },
+    { path: "metrics", lazy: async () => ({ Component: (await import("./metrics")).MetricsPage }) },
+    { path: "services", lazy: async () => ({ Component: (await import("./services")).ServicesPage }) },
+    { path: "services/:name", lazy: async () => ({ Component: (await import("./services")).ServicePage }) },
+    { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
   ],
 };

@@ -1,0 +1,152 @@
+import { Link, useNavigate, useParams } from "react-router";
+import { Boxes, Gauge, ListTree, ScrollText, Timer, Waypoints } from "lucide-react";
+import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { servicesMarkdown } from "./ai";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { Copyable } from "@/kernel/copy";
+import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart } from "./lib";
+import type { Operation, ServiceDetail, ServiceSummary } from "./types";
+
+type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined>) => string };
+
+/** RED columns; counts link to the traces or logs they count. */
+export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => [
+  { id: "name", header: "Service", sortValue: (s) => s.name, cell: (s) => <span className="block max-w-56 truncate">{s.name}</span> },
+  { id: "rate", header: "Req/s", numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
+  {
+    id: "requests",
+    header: "Requests",
+    numeric: true,
+    sortValue: (s) => s.requests,
+    firstSort: "desc",
+    cell: (s) => <FilterLink to={o.href("/traces", { service: s.name })}>{fmt(s.requests)}</FilterLink>,
+  },
+  {
+    id: "errors",
+    header: "Errors",
+    numeric: true,
+    sortValue: (s) => s.errorRate,
+    firstSort: "desc",
+    cell: (s) =>
+      s.errors ? (
+        <FilterLink to={o.href("/traces", { service: s.name, status: "error" })} label={`${s.errors} failed requests`}>
+          {fmtPercent(s.errorRate)}
+        </FilterLink>
+      ) : s.requests ? (
+        "0%"
+      ) : (
+        "–"
+      ),
+  },
+  { id: "p95", header: "p95", numeric: true, sortValue: (s) => s.p95Ms, firstSort: "desc", cell: (s) => (s.requests ? fmtDuration(s.p95Ms) : "–") },
+  { id: "logs", header: "Logs", numeric: true, sortValue: (s) => s.logs, firstSort: "desc", cell: (s) => <FilterLink to={o.href("/logs", { service: s.name })}>{fmt(s.logs)}</FilterLink> },
+];
+
+export function ServicesPage() {
+  const o = useObserve();
+  const navigate = useNavigate();
+  const res = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
+  const rows = res.stale?.services ?? [];
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI size="sm" getText={() => servicesMarkdown(rows, o.aiContext())} />} />
+      <TimeRangePicker range={o.range} />
+      <DataTable
+        label="Services"
+        description="Rate, errors and p95 duration of requests (server and consumer spans)."
+        rows={rows}
+        columns={serviceColumns(o)}
+        getRowId={(s) => s.name}
+        state={res.stale ? "ready" : res.state}
+        error={res.error?.message}
+        onRetry={res.reload}
+        pageSize={100}
+        rowHref={(s) => o.href(`/services/${encodeURIComponent(s.name)}`)}
+        onRowNavigate={(h) => navigate(h)}
+        empty={{ title: "No services in this range", description: "Services appear once they send spans or logs." }}
+      />
+    </div>
+  );
+}
+
+export function ServicePage() {
+  const o = useObserve();
+  const navigate = useNavigate();
+  const name = useParams().name ?? "";
+  const res = useApi<ServiceDetail>(o.api(`/services/${encodeURIComponent(name)}`));
+  const d = res.stale;
+  const opColumns: Column<Operation>[] = [
+    { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate">{x.name}</span> },
+    { id: "requests", header: "Requests", numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => fmt(x.requests) },
+    {
+      id: "errors",
+      header: "Errors",
+      numeric: true,
+      sortValue: (x) => x.errors,
+      firstSort: "desc",
+      cell: (x) => (x.errors ? <FilterLink to={o.href("/traces", { service: name, q: x.name, status: "error" })}>{fmt(x.errors)}</FilterLink> : "0"),
+    },
+    { id: "p95", header: "p95", numeric: true, sortValue: (x) => x.p95Ms, firstSort: "desc", cell: (x) => fmtDuration(x.p95Ms) },
+  ];
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        icon={<Boxes />}
+        title={name}
+        breadcrumbs={[{ label: "Services", href: o.href("/services") }, { label: name }]}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Copyable value={name} what="service name" display="" />
+            <Link to={o.href("/traces", { service: name })} className="rax-btn rax-btn--secondary rax-btn--sm">
+              <Waypoints aria-hidden className="size-4" /> Traces
+            </Link>
+            <Link to={o.href("/logs", { service: name })} className="rax-btn rax-btn--secondary rax-btn--sm">
+              <ScrollText aria-hidden className="size-4" /> Logs
+            </Link>
+          </div>
+        }
+      />
+      <TimeRangePicker range={o.range} />
+      {res.error && <LoadError title="Could not load the service" error={res.error} retry={res.reload} />}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <Panel icon={<Gauge />} title="Requests and errors">
+          <VolumeChart
+            buckets={d?.buckets.map((b) => ({ t: b.t, count: b.requests, errors: b.errors }))}
+            interval={d?.interval ?? 60}
+            label={`Requests of ${name}`}
+            noun="requests"
+            onZoom={o.range.setAbsolute}
+          />
+        </Panel>
+        <Panel icon={<Timer />} title="p95 duration">
+          {d && (
+            <LinesChart
+              rows={d.buckets.map((b) => ({ t: b.t, p95: b.p95Ms }))}
+              config={{ p95: { label: "p95", color: 1 } }}
+              interval={d.interval}
+              label={`p95 duration of ${name}`}
+              format={fmtDuration}
+              height={180}
+            />
+          )}
+        </Panel>
+      </div>
+      <DataTable
+        label="Operations"
+        icon={<ListTree />}
+        title="Operations"
+        description="The 20 busiest request span names."
+        rows={d?.operations ?? []}
+        columns={opColumns}
+        getRowId={(x) => x.name}
+        state={d ? "ready" : res.state}
+        pageSize={100}
+        rowHref={(x) => o.href("/traces", { service: name, q: x.name })}
+        onRowNavigate={(h) => navigate(h)}
+        empty={{ title: "No requests in this range", description: "This service sent no server or consumer spans here." }}
+      />
+    </div>
+  );
+}

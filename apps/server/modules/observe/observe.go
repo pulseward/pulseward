@@ -1,14 +1,22 @@
-// Package observe is the Observe product module: the OpenTelemetry backend and UI (logs, traces, metrics, dashboards).
+// Package observe is the Observe product module: the OpenTelemetry backend and UI. Apps keep the
+// official OpenTelemetry SDKs (or Collector) and point their OTLP/HTTP exporter at
+// /ingest/observe; logs, traces and metrics land in day-partitioned Postgres tables.
 //
-// Skeleton: it owns its schema, declares its permissions and serves one overview route that
-// proves the round trip (router, tenant resolution, permission check, dashboard). Phase 2 builds
-// it out. Copy this layout for every new module.
+// Files: otlp.go receives exports, convert.go turns them into rows, store.go writes them,
+// partitions.go creates and drops partitions (retention), api.go serves the dashboard.
 package observe
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"net/http"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -16,38 +24,121 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Module struct{}
+const (
+	defaultRetention   = 14
+	defaultRate        = 20000 // items (log records, spans, data points) per second and project
+	maxWriters         = 8     // concurrent database writes of export requests
+	maxInflight        = 64    // export requests being received, decoded or written (memory bound: x maxBody)
+	maxProjectInflight = 4     // of those, per project
+	writerWait         = 5 * time.Second
+)
 
-func (Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }
+// readTimeout bounds receiving one request body (a variable for tests).
+var readTimeout = 10 * time.Second
 
-func (Module) Migrations() fs.FS {
+type Module struct {
+	deps      kernel.Deps
+	retention int // days
+	limits    *limiter
+	writers   chan struct{}
+	mem       *semaphore.Weighted // bytes, see memBudget
+
+	mu         sync.Mutex
+	inflight   map[string]int   // requests per project
+	projectMem map[string]int64 // memory charge per project, see projectMemBudget
+	total      int
+}
+
+// New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1) and
+// PULSEWARD_OBSERVE_RATE_LIMIT (items per second and project, default 20000; bursts up to 10x).
+func New(deps kernel.Deps) *Module {
+	return &Module{
+		deps:       deps,
+		retention:  envInt("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention),
+		limits:     newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
+		writers:    make(chan struct{}, maxWriters),
+		inflight:   map[string]int{},
+		projectMem: map[string]int64{},
+		mem:        semaphore.NewWeighted(memBudget),
+	}
+}
+
+func envInt(key string, def int) int {
+	n, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return max(1, n)
+}
+
+func (*Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }
+
+func (*Module) Migrations() fs.FS {
 	sub, _ := fs.Sub(migrations, "migrations")
 	return sub
 }
 
-func (Module) Permissions() []kernel.Permission {
+func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "observe.overview.view", Label: "View Observe", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
+		// Declared by the skeleton and kept (permission keys are persisted); no route needs it yet.
 		{Key: "observe.settings.manage", Label: "Manage Observe settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"observe.overview.view"}},
 	}
 }
 
-func (Module) Register(r *kernel.Router) error {
-	r.Project("GET", "/overview", "observe.overview.view", overview)
+func (m *Module) Register(r *kernel.Router) error {
+	m.registerIngest(r)
+	m.registerAPI(r)
 	return nil
 }
 
-// overview answers GET /api/v1/orgs/{org}/projects/{project}/observe/overview. The router has already
-// authenticated the user, resolved the project and checked the permission.
-func overview(w http.ResponseWriter, r *http.Request) error {
-	var env *string // null = all environments
-	if e := r.URL.Query().Get("env"); e != "" {
-		env = &e
+// Run keeps partitions created ahead and drops the ones past retention.
+func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
+
+// admit counts a request of project in flight. It answers a non-zero HTTP status instead when
+// the project (429) or the server (503) is at its limit; done must be called when finished.
+func (m *Module) admit(project string) (done func(), code int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.inflight[project] >= maxProjectInflight:
+		return nil, http.StatusTooManyRequests
+	case m.total >= maxInflight:
+		return nil, http.StatusServiceUnavailable
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{
-		"module":      "observe",
-		"project":     kernel.ProjectFrom(r.Context()).Slug,
-		"environment": env,
-	})
-	return nil
+	m.inflight[project]++
+	m.total++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.inflight[project]--; m.inflight[project] == 0 {
+			delete(m.inflight, project)
+		}
+		m.total--
+	}, 0
+}
+
+// acquire takes a writer slot, waiting up to writerWait.
+func (m *Module) acquire(ctx context.Context) (func(), bool) {
+	t := time.NewTimer(writerWait)
+	defer t.Stop()
+	select {
+	case m.writers <- struct{}{}:
+		return func() { <-m.writers }, true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return nil, false
+}
+
+// window is the range of timestamps that can be stored now (see convert.go).
+func (m *Module) window(now time.Time) window {
+	now = now.UTC()
+	return window{now: now, cutoff: day(now).AddDate(0, 0, -m.retention)}
+}
+
+// day truncates t to its UTC day.
+func day(t time.Time) time.Time {
+	y, mo, d := t.UTC().Date()
+	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 }

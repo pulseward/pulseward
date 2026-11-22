@@ -1,0 +1,395 @@
+package observe
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/hex"
+	"math"
+	"net/http/httptest"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+)
+
+var testNow = time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+
+func testWindow() window { return window{now: testNow, cutoff: day(testNow).AddDate(0, 0, -14)} }
+
+func str(k, v string) *commonpb.KeyValue {
+	return &commonpb.KeyValue{Key: k, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v}}}
+}
+
+func testResource(service, env string) *resourcepb.Resource {
+	return &resourcepb.Resource{Attributes: []*commonpb.KeyValue{str("service.name", service), str("deployment.environment.name", env)}}
+}
+
+func ns(t time.Time) uint64 { return uint64(t.UnixNano()) }
+
+func mustHex(s string) []byte {
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+const (
+	tid = "5b8efff798038103d269b633813fc60c"
+	sid = "eee19b7ec3c1b174"
+)
+
+// The OTLP JSON example from the spec (hex ids, int64 as strings, enum ints) decodes like protobuf.
+const logsJSON = `{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"api"}},
+ {"key":"deployment.environment","value":{"stringValue":"prod"}}]},
+ "scopeLogs":[{"scope":{"name":"my.library","version":"1.0.0"},"logRecords":[
+  {"timeUnixNano":"1795348800000000000","observedTimeUnixNano":"1795348800000000001","severityNumber":17,"severityText":"ERROR",
+   "traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b174","body":{"stringValue":"boom \u0000 here"},
+   "attributes":[{"key":"http.status","value":{"intValue":"500"}},{"key":"ok","value":{"boolValue":false}},
+    {"key":"big","value":{"intValue":"9007199254740993"}},
+    {"key":"map","value":{"kvlistValue":{"values":[{"key":"a","value":{"doubleValue":1.5}}]}}},
+    {"key":"arr","value":{"arrayValue":{"values":[{"stringValue":"x"},{"intValue":"2"}]}}}]},
+  {"timeUnixNano":"1000","body":{"kvlistValue":{"values":[{"key":"msg","value":{"stringValue":"old"}}]}}}
+ ]}]}]}`
+
+func TestDecodeLogsJSON(t *testing.T) {
+	b, err := decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows)([]byte(logsJSON), true, testWindow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.rows) != 1 || b.rejected != 1 || b.reason != errTooOld {
+		t.Fatalf("rows %d rejected %d %q", len(b.rows), b.rejected, b.reason)
+	}
+	r := b.rows[0]
+	if ts := r[0].(time.Time); !ts.Equal(time.Unix(0, 1795348800000000000)) {
+		t.Errorf("timestamp %v", ts)
+	}
+	if r[2].(int16) != 17 || r[3] != "ERROR" || r[4] != "boom  here" || r[5] != nil {
+		t.Errorf("severity/body %v %v %q %v", r[2], r[3], r[4], r[5])
+	}
+	if hex.EncodeToString(r[6].([]byte)) != tid || hex.EncodeToString(r[7].([]byte)) != sid {
+		t.Errorf("ids %x %x", r[6], r[7])
+	}
+	if r[8] != "api" || r[9] != "prod" || r[10] != "my.library" {
+		t.Errorf("service/env/scope %v %v %v", r[8], r[9], r[10])
+	}
+	a := r[12].(map[string]any)
+	if a["http.status"] != int64(500) || a["ok"] != false || a["big"] != int64(9007199254740993) ||
+		a["map"].(map[string]any)["a"] != 1.5 || len(a["arr"].([]any)) != 2 {
+		t.Errorf("attributes %#v", a)
+	}
+}
+
+func TestDecodeLogsProtobuf(t *testing.T) {
+	msg := &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		Resource: &resourcepb.Resource{}, // no service.name
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{
+			{ObservedTimeUnixNano: ns(testNow.Add(-time.Minute)), SeverityNumber: 9, TraceId: []byte{1, 2}, // bad id length
+				Body:      &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: []*commonpb.KeyValue{str("msg", "hi")}}}},
+				EventName: "user.login"},
+			{TimeUnixNano: ns(testNow.Add(48 * time.Hour)), Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: math.NaN()}}},
+		}}},
+	}}}
+	body, _ := proto.Marshal(msg)
+	b, err := decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows)(body, false, testWindow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.rows) != 2 || b.rejected != 0 {
+		t.Fatalf("rows %d rejected %d", len(b.rows), b.rejected)
+	}
+	r := b.rows[0]
+	if !r[0].(time.Time).Equal(testNow.Add(-time.Minute)) { // no time: observed time
+		t.Errorf("timestamp %v", r[0])
+	}
+	if r[4] != `{"msg":"hi"}` || r[5].(map[string]any)["msg"] != "hi" || r[6].([]byte) != nil || r[8] != unknownService {
+		t.Errorf("row %#v", r)
+	}
+	if r[12].(map[string]any)["event.name"] != "user.login" {
+		t.Errorf("event name %v", r[12])
+	}
+	if !b.rows[1][0].(time.Time).Equal(testNow) || b.rows[1][4] != "NaN" { // future clamped, NaN as text
+		t.Errorf("row 2 %v %q", b.rows[1][0], b.rows[1][4])
+	}
+	if _, err := decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows)([]byte("\xff\xff\xff"), false, testWindow()); err == nil {
+		t.Error("garbage decoded")
+	}
+	if _, err := decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows)([]byte(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"traceId":"zz"}]}]}]}`), true, testWindow()); err == nil {
+		t.Error("non-hex trace id decoded")
+	}
+}
+
+func TestDecodeSpans(t *testing.T) {
+	start := testNow.Add(-time.Second)
+	msg := &tracepb.TracesData{ResourceSpans: []*tracepb.ResourceSpans{{
+		Resource: testResource("checkout", "staging"),
+		ScopeSpans: []*tracepb.ScopeSpans{{Scope: &commonpb.InstrumentationScope{Name: "http"}, Spans: []*tracepb.Span{
+			{TraceId: mustHex(tid), SpanId: mustHex(sid), Name: "GET /cart", Kind: tracepb.Span_SPAN_KIND_SERVER,
+				StartTimeUnixNano: ns(start), EndTimeUnixNano: ns(start.Add(250 * time.Millisecond)),
+				Status:     &tracepb.Status{Code: tracepb.Status_STATUS_CODE_ERROR, Message: "bad"},
+				Attributes: []*commonpb.KeyValue{str("http.route", "/cart")},
+				Events:     []*tracepb.Span_Event{{TimeUnixNano: ns(start), Name: "exception", Attributes: []*commonpb.KeyValue{str("exception.message", "x")}}},
+				Links:      []*tracepb.Span_Link{{TraceId: mustHex(tid), SpanId: mustHex(sid)}}},
+			{TraceId: mustHex(tid), Name: "no span id"},
+		}}},
+	}}}
+	body, _ := proto.Marshal(msg)
+	b, err := decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows)(body, false, testWindow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.rows) != 1 || b.rejected != 1 {
+		t.Fatalf("rows %d rejected %d", len(b.rows), b.rejected)
+	}
+	r := b.rows[0]
+	if r[2].([]byte) != nil || r[3] != "GET /cart" || r[4].(int16) != 2 || r[7].(int64) != int64(250*time.Millisecond) || r[8].(int16) != 2 || r[9] != "bad" {
+		t.Errorf("row %#v", r)
+	}
+	if r[10] != "checkout" || r[11] != "staging" || r[12] != "http" {
+		t.Errorf("resource %v %v %v", r[10], r[11], r[12])
+	}
+	if ev := r[15].([]spanEvent); len(ev) != 1 || ev[0].Name != "exception" {
+		t.Errorf("events %v", ev)
+	}
+	if l := r[16].([]spanLink); len(l) != 1 || l[0].TraceID != tid {
+		t.Errorf("links %v", l)
+	}
+
+	// JSON: parentSpanId in hex, kind and status code as ints.
+	js := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"` + tid + `","spanId":"` + sid + `","parentSpanId":"0102030405060708",
+		"name":"child","kind":3,"startTimeUnixNano":"` + strconv.FormatUint(ns(start), 10) + `","endTimeUnixNano":"` + strconv.FormatUint(ns(start)+5e6, 10) + `","status":{"code":1}}]}]}]}`
+	b, err = decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows)([]byte(js), true, testWindow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := b.rows[0]; hex.EncodeToString(r[2].([]byte)) != "0102030405060708" || r[4].(int16) != 3 || r[7].(int64) != 5e6 || r[8].(int16) != 1 {
+		t.Errorf("json span %#v", r)
+	}
+}
+
+func TestDecodeMetrics(t *testing.T) {
+	ts := ns(testNow.Add(-time.Minute))
+	sum := 12.5
+	msg := &metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{{
+		Resource: testResource("api", "prod"),
+		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
+			{Name: "cpu", Unit: "1", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{
+				{TimeUnixNano: ts, Value: &metricspb.NumberDataPoint_AsDouble{AsDouble: 0.5}, Attributes: []*commonpb.KeyValue{str("core", "0")}},
+				{TimeUnixNano: ts, Flags: noValue}, // staleness marker: skipped
+			}}}},
+			{Name: "requests", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+				DataPoints:             []*metricspb.NumberDataPoint{{TimeUnixNano: ts, StartTimeUnixNano: ts - 1e9, Value: &metricspb.NumberDataPoint_AsInt{AsInt: 7}}}}}},
+			{Name: "latency", Unit: "ms", Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
+				DataPoints: []*metricspb.HistogramDataPoint{{TimeUnixNano: ts, Count: 4, Sum: &sum,
+					BucketCounts: []uint64{1, 2, 1}, ExplicitBounds: []float64{1, 10}}}}}},
+			{Name: "sizes", Data: &metricspb.Metric_ExponentialHistogram{ExponentialHistogram: &metricspb.ExponentialHistogram{
+				DataPoints: []*metricspb.ExponentialHistogramDataPoint{{TimeUnixNano: ts, Count: 3, Scale: 0, ZeroCount: 1,
+					Positive: &metricspb.ExponentialHistogramDataPoint_Buckets{Offset: 1, BucketCounts: []uint64{2}}}}}}},
+			{Name: "quantiles", Data: &metricspb.Metric_Summary{Summary: &metricspb.Summary{DataPoints: []*metricspb.SummaryDataPoint{{TimeUnixNano: ts}}}}},
+		}}},
+	}}}
+	body, _ := proto.Marshal(msg)
+	b, err := decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows)(body, false, testWindow())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.rows) != 4 || b.rejected != 1 || !strings.Contains(b.reason, "summary") {
+		t.Fatalf("rows %d rejected %d %q", len(b.rows), b.rejected, b.reason)
+	}
+	if r := b.rows[0]; r[0] != "cpu" || r[6] != 0.5 || r[5].(map[string]any)["core"] != "0" {
+		t.Errorf("gauge %#v", r)
+	}
+	if r := b.rows[1]; r[6] != 7.0 || r[4] == nil {
+		t.Errorf("sum %#v", r)
+	}
+	if r := b.rows[2]; r[7].(int64) != 4 || r[8] != 12.5 || len(r[11].([]int64)) != 3 || len(r[12].([]float64)) != 2 {
+		t.Errorf("histogram %#v", r)
+	}
+	// scale 0: base 2, offset 1 -> bucket (2, 4]; zero count in the first bucket (-inf, 2].
+	if r := b.rows[3]; !slices.Equal(r[11].([]int64), []int64{1, 2, 0}) || !equalF(r[12].([]float64), []float64{2, 4}) {
+		t.Errorf("exponential %v %v", r[11], r[12])
+	}
+	if mi := b.metrics["requests"]; mi.typ != "sum" || mi.temporality != "cumulative" || !mi.monotonic || !mi.services["api"] {
+		t.Errorf("catalog %+v", mi)
+	}
+	if mi := b.metrics["cpu"]; !mi.keys["core"] || mi.unit != "1" {
+		t.Errorf("catalog %+v", mi)
+	}
+}
+
+func equalF(a, b []float64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if math.Abs(a[i]-b[i]) > 1e-9 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestPercentile(t *testing.T) {
+	bounds := []float64{10, 20, 40}
+	cases := []struct {
+		counts  []float64
+		p, want float64
+	}{
+		{[]float64{10, 0, 0, 0}, 0.5, 5},     // inside the first bucket, from 0
+		{[]float64{0, 10, 0, 0}, 0.5, 15},    // (10, 20]
+		{[]float64{5, 5, 0, 0}, 0.95, 19},    // rank 9.5: 4.5 into the second bucket
+		{[]float64{0, 0, 0, 3}, 0.99, 40},    // above the top bound: the top bound
+		{[]float64{25, 25, 25, 25}, 0.5, 20}, // rank 50 ends the second bucket
+	}
+	for _, c := range cases {
+		if got, ok := percentile(c.counts, bounds, c.p); !ok || math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("percentile(%v, %v) = %v, want %v", c.counts, c.p, got, c.want)
+		}
+	}
+	if _, ok := percentile([]float64{0, 0}, []float64{1}, 0.5); ok {
+		t.Error("empty histogram has a percentile")
+	}
+}
+
+func TestReadBody(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	_, _ = zw.Write([]byte("hello"))
+	_ = zw.Close()
+	r := httptest.NewRequest("POST", "/", bytes.NewReader(gz.Bytes()))
+	r.Header.Set("Content-Encoding", "gzip")
+	if b, err := readBody(r, maxBody, nil); err != nil || string(b) != "hello" {
+		t.Errorf("gzip: %q %v", b, err)
+	}
+	r = httptest.NewRequest("POST", "/", strings.NewReader("nope"))
+	r.Header.Set("Content-Encoding", "gzip")
+	if _, err := readBody(r, maxBody, nil); err != errBadGzip {
+		t.Errorf("bad gzip: %v", err)
+	}
+	r = httptest.NewRequest("POST", "/", strings.NewReader("x"))
+	r.Header.Set("Content-Encoding", "br")
+	if _, err := readBody(r, maxBody, nil); err != errBadEncoding {
+		t.Errorf("br: %v", err)
+	}
+	gz.Reset()
+	zw = gzip.NewWriter(&gz)
+	_, _ = zw.Write(make([]byte, maxBody+1)) // a zip bomb stops at the decompressed limit
+	_ = zw.Close()
+	r = httptest.NewRequest("POST", "/", bytes.NewReader(gz.Bytes()))
+	r.Header.Set("Content-Encoding", "gzip")
+	if _, err := readBody(r, maxBody, nil); err != errTooLarge {
+		t.Errorf("bomb: %v", err)
+	}
+}
+
+func TestExportResponse(t *testing.T) {
+	rec := httptest.NewRecorder()
+	_ = exportResponse(rec, false, "rejectedSpans", 3, "why")
+	// ExportTraceServiceResponse{partial_success{rejected_spans: 3, error_message: "why"}}
+	var ps []byte
+	ps = protowire.AppendTag(ps, 1, protowire.VarintType)
+	ps = protowire.AppendVarint(ps, 3)
+	ps = protowire.AppendTag(ps, 2, protowire.BytesType)
+	ps = protowire.AppendString(ps, "why")
+	want := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), ps)
+	if !bytes.Equal(rec.Body.Bytes(), want) || rec.Code != 200 {
+		t.Errorf("protobuf %d %x", rec.Code, rec.Body.Bytes())
+	}
+	rec = httptest.NewRecorder()
+	_ = exportResponse(rec, true, "rejectedSpans", 3, "why")
+	if rec.Body.String() != `{"partialSuccess":{"errorMessage":"why","rejectedSpans":"3"}}`+"\n" {
+		t.Errorf("json %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	_ = exportResponse(rec, false, "rejectedSpans", 0, "")
+	if rec.Body.Len() != 0 {
+		t.Errorf("full success %x", rec.Body.Bytes())
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	l := newLimiter(10) // burst 100
+	if ok, _ := l.allow("p", 100, testNow); !ok {
+		t.Fatal("burst refused")
+	}
+	if ok, wait := l.allow("p", 20, testNow); ok || wait != 2*time.Second {
+		t.Fatalf("over burst: %v %v", ok, wait)
+	}
+	if ok, _ := l.allow("other", 50, testNow); !ok {
+		t.Fatal("projects share a bucket")
+	}
+	if ok, _ := l.allow("p", 20, testNow.Add(2*time.Second)); !ok {
+		t.Fatal("refill")
+	}
+	if ok, _ := l.allow("q", 1000, testNow); !ok { // larger than the burst: admitted on a full bucket
+		t.Fatal("huge request starves")
+	}
+}
+
+func TestStepFor(t *testing.T) {
+	for d, want := range map[time.Duration]time.Duration{
+		5 * time.Minute: 10 * time.Second, time.Hour: time.Minute, 24 * time.Hour: 30 * time.Minute, 7 * 24 * time.Hour: 3 * time.Hour, 31 * 24 * time.Hour: 24 * time.Hour,
+	} {
+		if got := stepFor(d); got != want {
+			t.Errorf("stepFor(%v) = %v, want %v", d, got, want)
+		}
+	}
+}
+
+// TestAmplification checks the memory factors charged per body byte: reading plus decoding a
+// realistic log export allocates at most protoFactor (protobuf) or jsonFactor (JSON) times its size.
+func TestAmplification(t *testing.T) {
+	var recs []*logspb.LogRecord
+	for i := range 5000 {
+		recs = append(recs, &logspb.LogRecord{TimeUnixNano: ns(testNow), SeverityNumber: 9, SeverityText: "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "GET /api/products/" + strconv.Itoa(i) + " 200 in 12ms"}},
+			Attributes: []*commonpb.KeyValue{str("http.route", "/api/products/:id"), str("http.method", "GET"), str("user.id", "u-"+strconv.Itoa(i)),
+				{Key: "http.status_code", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 200}}}}})
+	}
+	res := testResource("api", "prod")
+	for _, k := range []string{"host.name", "os.type", "process.runtime.name", "service.version", "service.instance.id"} {
+		res.Attributes = append(res.Attributes, str(k, "value-of-"+k))
+	}
+	msg := &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{Resource: res, ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}}}}}
+	pb, _ := proto.Marshal(msg)
+	js, _ := protojson.Marshal(msg)
+	for _, c := range []struct {
+		name   string
+		body   []byte
+		json   bool
+		factor float64
+	}{{"protobuf", pb, false, protoFactor}, {"json", js, true, jsonFactor}} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(c.body))
+		body, err := readBody(r, maxBody, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows)(body, c.json, testWindow())
+		if err != nil || len(b.rows) != 5000 {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&after)
+		got := float64(after.TotalAlloc-before.TotalAlloc) / float64(len(c.body))
+		t.Logf("%s: %d bytes, allocated %.1fx", c.name, len(c.body), got)
+		if got > c.factor {
+			t.Errorf("%s allocates %.1fx its size, charged %.0fx", c.name, got, c.factor)
+		}
+	}
+}

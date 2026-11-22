@@ -1,0 +1,143 @@
+// Mirrors the contract in apps/server/modules/observe/api.go. Keep both in sync.
+// Times are RFC 3339 strings, ids lowercase hex, durations milliseconds.
+
+export type Attributes = Record<string, unknown>;
+
+/** Derived at query time from client.address and user_agent.original (server clientinfo). */
+export type ClientInfo = {
+  ip?: string;
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  asn?: number;
+  asOrg?: string;
+  browser?: string;
+  browserVersion?: string;
+  os?: string;
+  osVersion?: string;
+  deviceType?: string;
+  deviceBrand?: string;
+  deviceModel?: string;
+};
+
+export type VolumeBucket = { t: string; count: number; errors: number };
+
+export type Overview = {
+  /** Bucket size in seconds. */
+  interval: number;
+  logs: VolumeBucket[];
+  spans: VolumeBucket[];
+  logCount: number;
+  errorLogs: number;
+  spanCount: number;
+  errorSpans: number;
+};
+
+export type LogRecord = {
+  id: string;
+  timestamp: string;
+  observedAt: string;
+  /** OTLP SeverityNumber, 0 (unset) to 24. */
+  severityNumber: number;
+  severityText: string;
+  /** Strings as is, structured bodies as JSON text (and in bodyJson). */
+  body: string;
+  bodyJson: unknown;
+  traceId: string;
+  spanId: string;
+  service: string;
+  environment: string;
+  scope: string;
+  resource: Attributes;
+  attributes: Attributes;
+  client?: ClientInfo;
+};
+
+export type LogPage = { logs: LogRecord[]; nextCursor: string | null };
+export type Histogram = { interval: number; buckets: VolumeBucket[] };
+
+export type TraceSummary = {
+  traceId: string;
+  rootName: string;
+  service: string;
+  start: string;
+  durationMs: number;
+  spanCount: number;
+  errorCount: number;
+  services: string[];
+};
+
+export type TracePage = { traces: TraceSummary[]; nextCursor: string | null };
+
+export type SpanEvent = { time: string; name: string; attributes: Attributes };
+export type SpanLink = { traceId: string; spanId: string; attributes: Attributes };
+
+export type Span = {
+  traceId: string;
+  spanId: string;
+  /** "" for root spans. */
+  parentSpanId: string;
+  name: string;
+  /** 0 unspecified, 1 internal, 2 server, 3 client, 4 producer, 5 consumer. */
+  kind: number;
+  start: string;
+  end: string;
+  durationMs: number;
+  /** 0 unset, 1 ok, 2 error. */
+  statusCode: number;
+  statusMessage: string;
+  service: string;
+  environment: string;
+  scope: string;
+  resource: Attributes;
+  attributes: Attributes;
+  events: SpanEvent[];
+  links: SpanLink[];
+  client?: ClientInfo;
+};
+
+export type TraceDetail = { traceId: string; spans: Span[] };
+
+export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram";
+
+export type MetricInfo = {
+  name: string;
+  type: MetricType;
+  unit: string;
+  description: string;
+  temporality: "" | "delta" | "cumulative";
+  monotonic: boolean;
+  services: string[];
+  attributeKeys: string[];
+  lastSeen: string;
+};
+
+export type Agg = "avg" | "sum" | "min" | "max" | "count" | "p50" | "p95" | "p99";
+
+export type MetricSeries = {
+  metric: MetricInfo;
+  agg: Agg;
+  groupBy: string;
+  interval: number;
+  /** At most 10 groups; group is null without groupBy (or where the attribute is missing). */
+  series: { group: string | null; points: { t: string; value: number | null }[] }[];
+};
+
+export type ServiceSummary = {
+  name: string;
+  /** Server and consumer spans. */
+  requests: number;
+  errors: number;
+  /** 0..1 */
+  errorRate: number;
+  /** Requests per second over the range. */
+  rate: number;
+  p95Ms: number;
+  spans: number;
+  logs: number;
+};
+
+export type REDBucket = { t: string; requests: number; errors: number; p95Ms: number | null };
+export type Operation = { name: string; requests: number; errors: number; p95Ms: number };
+export type ServiceDetail = { name: string; interval: number; buckets: REDBucket[]; operations: Operation[] };

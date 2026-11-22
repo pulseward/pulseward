@@ -1,0 +1,136 @@
+import { md } from "@/kernel/copy-for-ai";
+import { clientFields } from "./client";
+import type { Attributes, ClientInfo, LogRecord, MetricSeries, ServiceSummary, Span, TraceSummary } from "./types";
+
+// Markdown for "Copy for AI": self-contained texts to paste into an AI assistant. Each starts with
+// one line saying what it is and asking for analysis; the kernel CopyForAI caps the length.
+// Pure functions (tested in observe.test.tsx).
+
+export type Context = { project: string; from: string; to: string; environment?: string | null; filters?: Record<string, string | string[] | undefined> };
+
+function header(title: string, ask: string, c: Context) {
+  return md.join(
+    `${title} from Pulseward Observe (OpenTelemetry data). ${ask}`,
+    md.kv([
+      ["Project", c.project],
+      ["Time range (UTC)", `${c.from} to ${c.to}`],
+      ["Environment", c.environment],
+      ...Object.entries(c.filters ?? {}).map(([k, v]): [string, string | undefined] => [`Filter ${k}`, Array.isArray(v) ? v.join(", ") : v]),
+    ]),
+  );
+}
+
+const json = (v: unknown) => JSON.stringify(v, null, 2);
+const severity = (l: LogRecord) => l.severityText || `severity ${l.severityNumber}`;
+const ms = (n: number) => `${n.toFixed(2)} ms`;
+const line = (s: string) => s.replace(/\s*\n\s*/g, " ");
+
+const attrsBlock = (title: string, a: Attributes) => (Object.keys(a ?? {}).length ? md.join(`**${title}:**`, md.code(json(a), "json")) : "");
+
+function clientBlock(a: Attributes, r: Attributes, info?: ClientInfo) {
+  const f = clientFields(a, r, info);
+  return f.length ? md.join("**Client / request:**", md.kv(f.map((x) => [x.label, x.value]))) : "";
+}
+
+const logLine = (l: LogRecord) => `${l.timestamp} [${severity(l)}] ${l.service}: ${line(l.body)}${l.traceId ? ` (trace ${l.traceId})` : ""}`;
+
+export function logMarkdown(l: LogRecord, c: Context) {
+  return md.join(
+    header("A log record", "Please explain what it means and what likely caused it.", c),
+    md.kv([
+      ["Time", l.timestamp],
+      ["Severity", severity(l)],
+      ["Service", l.service],
+      ["Environment", l.environment],
+      ["Trace", l.traceId],
+      ["Span", l.spanId],
+    ]),
+    clientBlock(l.attributes, l.resource, l.client),
+    md.join("**Body:**", md.code(l.bodyJson ? json(l.bodyJson) : l.body)),
+    attrsBlock("Attributes", l.attributes),
+    attrsBlock("Resource", l.resource),
+  );
+}
+
+export function logsMarkdown(logs: LogRecord[], c: Context) {
+  return md.join(
+    header(`${logs.length} log records, newest first,`, "Please summarize what is happening and point out errors, patterns and likely causes.", c),
+    md.code(logs.map(logLine).join("\n")),
+  );
+}
+
+/** Spans in tree order with depth. */
+export function spanTree(spans: Span[]) {
+  const ids = new Set(spans.map((s) => s.spanId));
+  const children = new Map<string, Span[]>();
+  for (const s of spans) {
+    const p = s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : "";
+    children.set(p, [...(children.get(p) ?? []), s]);
+  }
+  const out: { span: Span; depth: number }[] = [];
+  const walk = (parent: string, depth: number) => {
+    for (const s of (children.get(parent) ?? []).sort((a, b) => a.start.localeCompare(b.start))) {
+      out.push({ span: s, depth });
+      if (depth < 64) walk(s.spanId, depth + 1);
+    }
+  };
+  walk("", 0);
+  return out;
+}
+
+export function traceMarkdown(traceId: string, spans: Span[], logs: LogRecord[], c: Context) {
+  const tree = spanTree(spans);
+  const root = tree[0]?.span;
+  const errors = spans.filter((s) => s.statusCode === 2);
+  const slowest = [...spans].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5).filter((s) => !errors.includes(s));
+  const detail = (s: Span) =>
+    md.join(
+      md.heading(3, `${s.name} (${s.service}, ${ms(s.durationMs)}${s.statusCode === 2 ? `, ERROR${s.statusMessage ? `: ${s.statusMessage}` : ""}` : ""})`),
+      clientBlock(s.attributes, s.resource, s.client),
+      attrsBlock("Attributes", s.attributes),
+      s.events.length > 0 && md.join("**Events:**", md.code(json(s.events), "json")),
+    );
+  return md.join(
+    header(`A distributed trace (${traceId})`, "Please analyze where the time goes and why it failed or was slow.", c),
+    root && `Root: **${root.name}** in \`${root.service}\`, ${ms(root.durationMs)}, started ${root.start}. ${spans.length} spans, ${errors.length} with errors.`,
+    md.heading(2, "Waterfall"),
+    md.code(tree.map(({ span: s, depth }) => `${"  ".repeat(depth)}${s.name} [${s.service}] ${ms(s.durationMs)}${s.statusCode === 2 ? " ERROR" : ""}`).join("\n")),
+    errors.length > 0 && md.join(md.heading(2, "Spans with errors"), ...errors.slice(0, 10).map(detail)),
+    slowest.length > 0 && md.join(md.heading(2, "Slowest spans"), ...slowest.map(detail)),
+    logs.length > 0 && md.join(md.heading(2, "Correlated logs"), md.code(logs.map(logLine).join("\n"))),
+  );
+}
+
+export function tracesMarkdown(traces: TraceSummary[], c: Context) {
+  return md.join(
+    header(`${traces.length} traces, newest first,`, "Please point out slow or failing requests and patterns.", c),
+    md.table(
+      ["Start", "Root span", "Service", "Duration", "Spans", "Errors", "Trace ID"],
+      traces.map((t) => [t.start, t.rootName, t.service, ms(t.durationMs), t.spanCount, t.errorCount, t.traceId]),
+    ),
+  );
+}
+
+export function servicesMarkdown(services: ServiceSummary[], c: Context) {
+  return md.join(
+    header("Service health (RED: rate, errors, duration from server and consumer spans)", "Please assess which services need attention and why.", c),
+    md.table(
+      ["Service", "Requests", "Req/s", "Errors", "Error rate", "p95", "Spans", "Logs"],
+      services.map((s) => [s.name, s.requests, s.rate.toFixed(3), s.errors, `${(s.errorRate * 100).toFixed(2)}%`, ms(s.p95Ms), s.spans, s.logs]),
+    ),
+  );
+}
+
+export function metricMarkdown(m: MetricSeries, c: Context) {
+  const groups = m.series.map((s) => s.group ?? "(all)");
+  const times = m.series[0]?.points.map((p) => p.t) ?? [];
+  const rows = times
+    .map((t, i) => [t, ...m.series.map((s) => (s.points[i]?.value == null ? "" : Number(s.points[i]!.value!.toPrecision(6))))])
+    .filter((r) => r.slice(1).some((v) => v !== ""));
+  const what = `${m.metric.type}${m.metric.unit ? `, unit ${m.metric.unit}` : ""}${m.metric.temporality ? `, ${m.metric.temporality}` : ""}`;
+  return md.join(
+    header(`Metric \`${m.metric.name}\` (${what}), ${m.agg} per ${m.interval}s${m.groupBy ? ` grouped by ${m.groupBy}` : ""},`, "Please describe the trend and any anomalies.", c),
+    m.metric.description && `Description: ${m.metric.description}`,
+    md.table(["Time", ...groups], rows),
+  );
+}
