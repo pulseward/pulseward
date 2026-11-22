@@ -1,0 +1,86 @@
+import { useState } from "react";
+import { Alert } from "@a31labs/rax/alert";
+import { Button } from "@a31labs/rax/button";
+import { Dialog } from "@a31labs/rax/dialog";
+import { Field } from "@a31labs/rax/field";
+import { FileDrop } from "@a31labs/rax/file-drop";
+import { Textarea } from "@a31labs/rax/textarea";
+import { api, ApiError } from "@/kernel/api";
+import { ProjectField, useDefaultProject, useUptime } from "./lib";
+
+type Result = { created: number; skipped: { name: string; reason: string }[] };
+
+/** Imports a Pulseward export or an Uptime Kuma backup (Settings > Backup > Export in Kuma 1.x). */
+export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const u = useUptime();
+  const [project, setProject] = useState(useDefaultProject("uptime.monitors.manage"));
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const f = error instanceof ApiError ? error.fields : {};
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      let data: unknown;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new ApiError(422, "invalid", "Not JSON", { data: "is not valid JSON" });
+      }
+      const r = await api<Result>(`${u.apiBase}/monitors/import`, { method: "POST", body: { project, data } });
+      setResult(r);
+      onDone();
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Import monitors"
+      description="A Pulseward export or an Uptime Kuma backup JSON. Secrets are not part of exports: monitors that need one are skipped and listed."
+      footer={
+        result ? (
+          <Button variant="primary" onClick={onClose}>
+            Done
+          </Button>
+        ) : (
+          <Button variant="primary" onClick={() => void run()} loading={busy} disabled={!text.trim()}>
+            Import
+          </Button>
+        )
+      }
+    >
+      {result ? (
+        <div className="flex flex-col gap-3">
+          <Alert tone={result.skipped.length ? "warn" : "ok"} title={`${result.created} monitors imported`}>
+            {result.skipped.length ? `${result.skipped.length} skipped:` : "Nothing was skipped."}
+          </Alert>
+          {result.skipped.length > 0 && (
+            <ul className="m-0 flex max-h-64 flex-col gap-1 overflow-auto pl-5 text-sm">
+              {result.skipped.map((s, i) => (
+                <li key={i}>
+                  <span className="font-semibold">{s.name}</span>: {s.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <ProjectField value={project} onChange={setProject} permission="uptime.monitors.manage" error={f.project} />
+          <FileDrop accept=".json,application/json" maxSize={5 << 20} label="Choose a JSON file" hint="or drop it here (at most 5 MB)" onFiles={(files) => void files[0]?.text().then(setText)} />
+          <Field label="JSON" error={f.data}>
+            <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} className="font-mono" placeholder='{"format": "pulseward-uptime", ...} or an Uptime Kuma backup' />
+          </Field>
+          {error && Object.keys(f).length === 0 && <Alert tone="danger">{error.message}</Alert>}
+        </div>
+      )}
+    </Dialog>
+  );
+}

@@ -55,7 +55,7 @@ func (m *Module) dispatch(ctx context.Context) error {
 		return nil
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `UPDATE uptime.monitors m SET lease_until = now() + make_interval(secs => m.timeout_s + 30)
-		FROM (SELECT id FROM uptime.monitors WHERE NOT paused AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())
+		FROM (SELECT id FROM uptime.monitors WHERE NOT paused AND type <> 'group' AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())
 			ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED) c
 		WHERE m.id = c.id RETURNING `+monitorCols, free)
 	mons, err := pgx.CollectRows(rows, pgx.RowToStructByPos[monitor])
@@ -123,6 +123,8 @@ func nextDelay(mon monitor, status string, streak int) time.Duration {
 	switch {
 	case status == "down":
 		d = min(iv<<min(max(streak-mon.Retries-1, 0), 3), max(iv, maxBackoff))
+	case streak > 0 && mon.RetryInterval > 0:
+		d = time.Duration(mon.RetryInterval) * time.Second
 	case streak > 0:
 		d = min(iv, retryDelay)
 	}
@@ -152,6 +154,11 @@ func heartbeatDeadline(mon monitor, t time.Time) time.Time {
 
 var statusCode = map[int]string{resDown: "down", resUp: "up", resDegraded: "degraded"}
 
+// inMaintenance is true for the monitor aliased m while a maintenance window covers it (directly,
+// through its group, or as one of all the project's monitors).
+const inMaintenance = `EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE w.project_id = m.project_id AND w.occ_start <= now()
+	AND w.occ_end > now() AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY (w.monitor_ids) OR m.parent_id = ANY (w.monitor_ids)))`
+
 // record stores a result and applies the state machine, incidents and alerts in one transaction.
 func (m *Module) record(ctx context.Context, mon monitor, r result, src string) error {
 	var alerts []pendingAlert
@@ -162,6 +169,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			paused, maint bool
 			due           time.Time
 			lastStart     *time.Time
+			oldPrint      string
 			now           = time.Now()
 			releaseOnly   = func() error {
 				_, err := tx.Exec(ctx, `UPDATE uptime.monitors SET lease_until = NULL WHERE id = $1`, mon.ID)
@@ -170,10 +178,9 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			scheduled      = src == srcCheck || src == srcMissed
 			openID, openKn string
 		)
-		err := tx.QueryRow(ctx, `SELECT m.status, m.fail_streak, m.paused, m.next_check_at, m.last_start_at,
-				EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE w.project_id = m.project_id AND w.starts_at <= now()
-					AND w.ends_at > now() AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY (w.monitor_ids)))
-			FROM uptime.monitors m WHERE m.id = $1 FOR UPDATE OF m`, mon.ID).Scan(&status, &streak, &paused, &due, &lastStart, &maint)
+		err := tx.QueryRow(ctx, `SELECT m.status, m.fail_streak, m.paused, m.next_check_at, m.last_start_at, coalesce(m.tls_info->>'fingerprint', ''),
+				`+inMaintenance+`
+			FROM uptime.monitors m WHERE m.id = $1 FOR UPDATE OF m`, mon.ID).Scan(&status, &streak, &paused, &due, &lastStart, &oldPrint, &maint)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted meanwhile
 		}
@@ -183,7 +190,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		if paused && scheduled || src == srcMissed && due.After(now) {
 			return releaseOnly() // paused during the check, or a ping arrived meanwhile
 		}
-		if src == srcPing && lastStart != nil && now.Sub(*lastStart) < 24*time.Hour {
+		if src == srcPing && r.Ms == nil && lastStart != nil && now.Sub(*lastStart) < 24*time.Hour {
 			ms := int(now.Sub(*lastStart).Milliseconds())
 			r.Ms = &ms
 		}
@@ -201,11 +208,12 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		if r.Ms != nil {
 			timed, ms = 1, *r.Ms
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO uptime.daily_stats AS d (monitor_id, day, up, down, degraded, sum_ms, timed)
-			VALUES ($1, ($2::timestamptz AT TIME ZONE 'UTC')::date, $3, $4, $5, $6, $7)
+		if _, err := tx.Exec(ctx, `INSERT INTO uptime.daily_stats AS d (monitor_id, day, up, down, degraded, sum_ms, timed, min_ms, max_ms)
+			VALUES ($1, ($2::timestamptz AT TIME ZONE 'UTC')::date, $3, $4, $5, $6, $7, $8, $8)
 			ON CONFLICT (monitor_id, day) DO UPDATE SET up = d.up + EXCLUDED.up, down = d.down + EXCLUDED.down,
-				degraded = d.degraded + EXCLUDED.degraded, sum_ms = d.sum_ms + EXCLUDED.sum_ms, timed = d.timed + EXCLUDED.timed`,
-			mon.ID, now, b2i(r.Status == resUp), b2i(r.Status == resDown), b2i(r.Status == resDegraded), ms, timed); err != nil {
+				degraded = d.degraded + EXCLUDED.degraded, sum_ms = d.sum_ms + EXCLUDED.sum_ms, timed = d.timed + EXCLUDED.timed,
+				min_ms = LEAST(d.min_ms, EXCLUDED.min_ms), max_ms = GREATEST(d.max_ms, EXCLUDED.max_ms)`,
+			mon.ID, now, b2i(r.Status == resUp), b2i(r.Status == resDown), b2i(r.Status == resDegraded), ms, timed, r.Ms); err != nil {
 			return fmt.Errorf("daily stats: %w", err)
 		}
 
@@ -235,22 +243,45 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 					alerts = append(alerts, pendingAlert{newStatus, inc})
 				}
 			}
+		} else if k := newStreak - mon.Retries - 1; status == "down" && r.Status == resDown && mon.ResendEvery > 0 && k > 0 && k%mon.ResendEvery == 0 && !maint {
+			// Still down: repeat the alert every ResendEvery down checks (if the incident was alerted).
+			inc := incidentInfo{Kind: "down"}
+			var notified bool
+			err := tx.QueryRow(ctx, `SELECT id::text, cause, started_at, notified_at IS NOT NULL FROM uptime.incidents WHERE monitor_id = $1 AND resolved_at IS NULL`,
+				mon.ID).Scan(&inc.ID, &inc.Cause, &inc.StartedAt, &notified)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("open incident: %w", err)
+			}
+			if notified {
+				alerts = append(alerts, pendingAlert{"reminder", inc})
+			}
+		}
+		if r.TLS != nil && oldPrint != "" && r.TLS.Fingerprint != oldPrint && scheduled && !maint {
+			alerts = append(alerts, pendingAlert{"cert_changed", incidentInfo{Cause: fmt.Sprintf("New certificate for %s issued by %s, valid until %s",
+				cmp(r.TLS.Subject, tlsHost(mon)), r.TLS.Issuer, r.TLS.NotAfter.UTC().Format(time.DateOnly)), StartedAt: now}})
 		}
 
 		next := now.Add(nextDelay(mon, newStatus, newStreak))
 		if mon.Type == "heartbeat" {
 			next = heartbeatDeadline(mon, now)
 		}
+		var expires *time.Time
+		if r.TLS != nil {
+			expires = &r.TLS.NotAfter
+		}
 		isPing := src == srcPing || src == srcFail
 		if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET status = $2,
 				status_since = CASE WHEN status <> $2 THEN $3 ELSE status_since END,
 				fail_streak = $4, last_check_at = $3, last_response_ms = $5, last_message = $6,
-				tls_expires_at = COALESCE($7, tls_expires_at), next_check_at = $8,
+				tls_expires_at = COALESCE($7, tls_expires_at), tls_info = COALESCE($11, tls_info), next_check_at = $8,
 				lease_until = CASE WHEN $9 THEN NULL ELSE lease_until END,
 				last_ping_at = CASE WHEN $10 THEN $3 ELSE last_ping_at END,
 				last_start_at = CASE WHEN $10 THEN NULL ELSE last_start_at END
-			WHERE id = $1`, mon.ID, newStatus, now, newStreak, r.Ms, r.Msg, r.TLSExpires, next, scheduled, isPing); err != nil {
+			WHERE id = $1`, mon.ID, newStatus, now, newStreak, r.Ms, r.Msg, expires, next, scheduled, isPing, r.TLS); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
+		}
+		if newStatus != status && mon.ParentID != nil {
+			return rollup(ctx, tx, *mon.ParentID)
 		}
 		return nil
 	})
@@ -275,18 +306,26 @@ type incidentInfo struct {
 	ResolvedAt *time.Time `json:"resolvedAt"`
 }
 
-// target describes what a monitor checks, e.g. its URL or host:port.
+// target describes what a monitor checks, e.g. its URL or host:port (never secrets).
 func target(mon monitor) string {
 	c := mon.Config
 	switch mon.Type {
-	case "http":
+	case "http", "websocket":
 		return c.URL
-	case "tcp":
+	case "tcp", "grpc", "smtp", "postgres", "mysql", "redis":
 		return fmt.Sprintf("%s:%d", c.Host, c.Port)
 	case "tls":
 		return fmt.Sprintf("%s:%d", c.Host, cmpInt(c.Port, 443))
+	case "ping":
+		return c.Host
 	case "dns":
-		return c.RecordType + " " + c.Host
+		t := c.RecordType + " " + c.Host
+		if c.Resolver != "" {
+			t += " @" + c.Resolver
+		}
+		return t
+	case "group":
+		return "group"
 	}
 	if c.Cron != "" {
 		return "cron " + c.Cron

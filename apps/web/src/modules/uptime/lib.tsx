@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
+import { Field } from "@a31labs/rax/field";
+import { Select } from "@a31labs/rax/select";
 import { api, ApiError, orgPath, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
-import type { Day, Monitor, MonitorType, PublicStatus } from "./types";
+import type { Beat, Day, Monitor, MonitorType, PublicStatus, Tag } from "./types";
 
 type Params = Record<string, string | number | null | undefined | false>;
 
@@ -69,7 +71,22 @@ export function usePoll(reload: () => void, ms = 15000) {
   });
 }
 
-export const TYPE_LABEL: Record<MonitorType, string> = { http: "HTTP(S)", tcp: "TCP port", dns: "DNS", tls: "TLS certificate", heartbeat: "Heartbeat" };
+export const TYPE_LABEL: Record<MonitorType, string> = {
+  http: "HTTP(S)",
+  tcp: "TCP port",
+  ping: "Ping",
+  dns: "DNS",
+  tls: "TLS certificate",
+  grpc: "gRPC health",
+  websocket: "WebSocket",
+  smtp: "SMTP",
+  postgres: "PostgreSQL",
+  mysql: "MySQL / MariaDB",
+  redis: "Redis",
+  heartbeat: "Push",
+  group: "Group",
+};
+export const TYPES = Object.keys(TYPE_LABEL) as MonitorType[];
 
 type Tone = "ok" | "danger" | "warn" | "idle" | "info";
 const STATUS: Record<string, { tone: Tone; label: string }> = {
@@ -132,3 +149,86 @@ export const errorText = (err: Error | undefined | null, field?: string) => (fie
 
 // URL values go into API paths: accept only their real shape.
 export const validId = (s: string | undefined) => (s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : null);
+
+const beatClass = (s: Beat["s"] | null) => (s === "up" ? "bg-ok" : s === "degraded" ? "bg-warn" : s === "down" ? "bg-danger" : "bg-surface-3");
+const fmtTime = (t: string) => new Date(t).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" });
+
+/**
+ * The last checks as small bars (oldest left, Uptime Kuma's heartbeat bar), padded on the left to
+ * `slots`. Each bar has a title with time, latency and message; the whole bar a text summary.
+ */
+export function HeartbeatBar({ beats, slots = 50, label, height = 24, onSelect }: { beats: Beat[]; slots?: number; label: string; height?: number; onSelect?: (b: Beat) => void }) {
+  const shown = beats.slice(-slots);
+  const pad = Math.max(0, slots - shown.length);
+  const down = shown.filter((b) => b.s === "down").length;
+  const degraded = shown.filter((b) => b.s === "degraded").length;
+  const summary = `${label}: last ${shown.length} checks, ${down} down, ${degraded} degraded`;
+  return (
+    <div role="img" aria-label={summary} className="flex w-full min-w-0 items-stretch gap-[2px]" style={{ height }}>
+      {Array.from({ length: pad }, (_, i) => (
+        <span key={`p${i}`} className="min-w-0 flex-1 rounded-[2px] bg-surface-3 opacity-50" />
+      ))}
+      {shown.map((b) => (
+        <span
+          key={b.t}
+          data-status={b.s}
+          title={`${fmtTime(b.t)} · ${b.s}${b.ms !== null ? ` · ${b.ms} ms` : ""}${b.msg ? ` · ${b.msg}` : ""}`}
+          onClick={onSelect && (() => onSelect(b))}
+          className={`min-w-0 flex-1 rounded-[2px] ${beatClass(b.s)}${onSelect ? " cursor-pointer" : ""}`}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** A tag as a small coloured pill; the colour is decoration next to the name (never alone). */
+export function TagPill({ tag, onClick }: { tag: Tag; onClick?: () => void }) {
+  const cls = "inline-flex max-w-40 items-center gap-1 rounded-badge border border-line-strong px-1.5 text-sm leading-5 text-ink-2";
+  const inner = (
+    <>
+      <span aria-hidden className="inline-block size-2 shrink-0 rounded-full" style={{ background: tag.color }} />
+      <span className="truncate">{tag.name}</span>
+    </>
+  );
+  return onClick ? (
+    <button type="button" className={`${cls} hover:bg-surface-2`} onClick={onClick} title={`Filter by tag ${tag.name}`}>
+      {inner}
+    </button>
+  ) : (
+    <span className={cls}>{inner}</span>
+  );
+}
+
+/** Days until a certificate expires, as a badge (warn under 14 days, danger when expired). */
+export function CertBadge({ expires }: { expires: string | null }) {
+  const [now] = useState(Date.now);
+  if (!expires) return null;
+  const days = Math.floor((new Date(expires).getTime() - now) / 86400000);
+  return (
+    <Badge tone={days < 0 ? "danger" : days < 14 ? "warn" : "neutral"}>
+      {days < 0 ? "Cert expired" : `Cert ${days}d`}
+    </Badge>
+  );
+}
+
+/**
+ * The project a new entity goes to: a select of the projects where the user holds `permission`
+ * (the shell's list), or nothing when the project filter already decides it.
+ */
+export function ProjectField({ value, onChange, permission, error }: { value: string; onChange: (slug: string) => void; permission: string; error?: string }) {
+  const { project, projectsWith } = useTenant();
+  if (project) return error ? <p className="m-0 text-sm text-danger-ink">Project: {error}</p> : null;
+  const items = (projectsWith?.(permission) ?? []).map((p) => ({ value: p.slug, label: p.name }));
+  return (
+    <Field label="Project" hint="Where it belongs; who can see and manage it follows the project's permissions." error={error}>
+      <Select value={value} onValueChange={(v) => onChange(v ?? "")} items={items} placeholder="Choose a project" />
+    </Field>
+  );
+}
+
+/** The single project the user can pick from, as the default for ProjectField. */
+export function useDefaultProject(permission: string) {
+  const { project, projectsWith } = useTenant();
+  const list = projectsWith?.(permission) ?? [];
+  return project?.slug ?? (list.length === 1 ? list[0]!.slug : "");
+}

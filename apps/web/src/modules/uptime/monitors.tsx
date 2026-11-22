@@ -1,183 +1,439 @@
-import { Link, useNavigate, useSearchParams } from "react-router";
-import { HeartPulse, Plus, Radio } from "lucide-react";
-import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
+import { ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { Button } from "@a31labs/rax/button";
+import { Checkbox } from "@a31labs/rax/checkbox";
+import { ChipGroup } from "@a31labs/rax/chip-group";
+import { Combobox } from "@a31labs/rax/combobox";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { EmptyState } from "@a31labs/rax/empty-state";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
-import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
+import { SelectionBar } from "@a31labs/rax/selection-bar";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
+import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { monitorsMarkdown } from "./ai";
-import { fmtInterval, fmtMs, fmtPct, linkButton, shownStatus, StatusBadge, TYPE_LABEL, UptimeBars, useApi, usePoll, useUptime } from "./lib";
-import type { Counts, Monitor } from "./types";
+import { ImportDialog } from "./import";
+import { CertBadge, fmtMs, fmtPct, HeartbeatBar, linkButton, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
+import type { Monitor } from "./types";
 
+/** Status chips: what a person filters by (paused wins, maintenance is shown on its own). */
+export const STATUS_CHIPS = ["down", "degraded", "up", "pending", "paused", "maintenance"] as const;
+type Chip = (typeof STATUS_CHIPS)[number];
+const CHIP_LABEL: Record<Chip, string> = { down: "Down", degraded: "Degraded", up: "Up", pending: "Pending", paused: "Paused", maintenance: "Maintenance" };
+const ORDER = ["down", "degraded", "pending", "up", "paused"];
 const ALL = "*";
-const STATUSES = ["down", "degraded", "up", "pending", "paused", "maintenance"] as const;
-const STATUS_LABEL: Record<(typeof STATUSES)[number], string> = {
-  down: "down",
-  degraded: "degraded",
-  up: "up",
-  pending: "pending",
-  paused: "paused",
-  maintenance: "in maintenance",
+
+export const chipOf = (m: Monitor): Chip => (m.inMaintenance && !m.paused ? "maintenance" : (shownStatus(m) as Chip));
+const splitList = (v: string | null) => (v ? v.split(",").filter(Boolean) : []);
+
+export type ListFilters = { q: string; status: string[]; type: string; tags: string[]; group: string; sort: string };
+
+/** The filter state of the monitor list, kept in the URL (shareable, back button works). */
+export function useListFilters() {
+  const [params, setParams] = useSearchParams();
+  const f: ListFilters = {
+    q: params.get("q") ?? "",
+    status: splitList(params.get("status")),
+    type: params.get("type") ?? "",
+    tags: splitList(params.get("tag")),
+    group: params.get("group") ?? "group",
+    sort: params.get("sort") ?? "status",
+  };
+  const set = (key: string, value: string | string[]) =>
+    setParams(
+      (p) => {
+        const v = Array.isArray(value) ? value.join(",") : value;
+        const def = ({ group: "group", sort: "status" } as Record<string, string>)[key];
+        if (v && v !== def) p.set(key, v);
+        else p.delete(key);
+        return p;
+      },
+      { replace: key === "q" },
+    );
+  return [f, set] as const;
+}
+
+/** Applies search, status, type and tag filters (search covers name, target, description and tags). */
+export function filterMonitors(all: Monitor[], f: ListFilters) {
+  const q = f.q.trim().toLowerCase();
+  return all.filter(
+    (m) =>
+      (!q || [m.name, m.target, m.description, ...m.tags.map((t) => t.name)].some((s) => s.toLowerCase().includes(q))) &&
+      (f.status.length === 0 || f.status.includes(chipOf(m)) || (f.status.includes("maintenance") && m.inMaintenance)) &&
+      (!f.type || m.type === f.type) &&
+      f.tags.every((t) => m.tags.some((x) => x.name === t)),
+  );
+}
+
+const sorters: Record<string, (a: Monitor, b: Monitor) => number> = {
+  status: (a, b) => ORDER.indexOf(shownStatus(a)) - ORDER.indexOf(shownStatus(b)) || a.name.localeCompare(b.name),
+  name: (a, b) => a.name.localeCompare(b.name),
+  uptime: (a, b) => (a.uptime24h ?? 101) - (b.uptime24h ?? 101),
+  response: (a, b) => (b.lastResponseMs ?? -1) - (a.lastResponseMs ?? -1),
+  recent: (a, b) => b.statusSince.localeCompare(a.statusSince),
 };
 
-/** Monitors (kind "checks") or heartbeats. Filters live in the URL; counts link to the filtered list. */
-export function MonitorsPage({ kind = "checks" }: { kind?: "checks" | "heartbeats" }) {
+type Section = { key: string; title: string; group?: Monitor; rows: Monitor[] };
+
+/** Splits the filtered rows into sections for "group by". */
+export function sections(all: Monitor[], shown: Monitor[], f: ListFilters): Section[] {
+  const sorted = [...shown].sort(sorters[f.sort] ?? sorters.status);
+  if (f.group === "project" || f.group === "tag") {
+    const by = new Map<string, Monitor[]>();
+    for (const m of sorted) {
+      const keys = f.group === "project" ? [m.project] : m.tags.length ? m.tags.map((t) => t.name) : ["(no tag)"];
+      for (const k of keys) by.set(k, [...(by.get(k) ?? []), m]);
+    }
+    return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, rows]) => ({ key: k, title: k, rows }));
+  }
+  if (f.group === "group") {
+    const out: Section[] = [];
+    const inGroup = new Set<string>();
+    for (const g of all.filter((m) => m.type === "group").sort((a, b) => a.name.localeCompare(b.name))) {
+      const rows = sorted.filter((m) => m.parentId === g.id);
+      rows.forEach((m) => inGroup.add(m.id));
+      if (rows.length || shown.includes(g)) out.push({ key: g.id, title: g.name, group: g, rows });
+    }
+    const rest = sorted.filter((m) => m.type !== "group" && !inGroup.has(m.id));
+    if (rest.length) out.push({ key: "", title: out.length ? "Not in a group" : "", rows: rest });
+    return out;
+  }
+  return [{ key: "", title: "", rows: sorted }];
+}
+
+/** The monitor list: Uptime Kuma's list with a filter bar, status chips, groups and bulk actions. */
+export function MonitorsPage() {
   const u = useUptime();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const status = params.get("status") ?? "";
-  const type = kind === "heartbeats" ? "heartbeat" : (params.get("type") ?? "");
-  const q = params.get("q") ?? "";
-  const res = useApi<{ monitors: Monitor[]; counts: Counts }>(u.api("/monitors", { status, type, q, kind: !type && kind === "checks" && "checks" }));
+  const [f, set] = useListFilters();
+  const res = useApi<{ monitors: Monitor[] }>(u.api("/monitors"));
   usePoll(res.reload);
-  const set = (key: string, value: string) =>
-    setParams((p) => {
-      if (value) p.set(key, value);
-      else p.delete(key);
-      return p;
-    }, { replace: key === "q" });
+  const all = useMemo(() => res.data?.monitors ?? [], [res.data]);
+  const shown = filterMonitors(all, f);
+  const secs = sections(all, shown, f);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+  const [confirm, setConfirm] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
   const canManage = u.can("uptime.monitors.manage");
-  const heartbeats = kind === "heartbeats";
-  const title = heartbeats ? "Heartbeats" : "Monitors";
-  const listPath = heartbeats ? "/heartbeats" : "";
 
-  const columns: Column<Monitor>[] = [
-    {
-      id: "name",
-      header: heartbeats ? "Heartbeat" : "Monitor",
-      sortValue: (m) => m.name,
-      cell: (m) => (
-        <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
-          <span className="truncate" title={m.name}>
-            {m.name}
-          </span>
-          <span className="truncate text-sm font-normal text-ink-2" title={m.target}>
-            {TYPE_LABEL[m.type]} · {m.target}
-            {!u.project && ` · ${m.project}`}
-          </span>
-        </span>
-      ),
-    },
-    {
-      id: "status",
-      header: "Status",
-      sortValue: (m) => ["down", "degraded", "pending", "up", "paused"].indexOf(shownStatus(m)),
-      cell: (m) => (
-        <span className="flex flex-col items-start gap-1">
-          <StatusBadge status={shownStatus(m)} />
-          {m.inMaintenance && <StatusBadge status="maintenance" />}
-        </span>
-      ),
-    },
-    {
-      id: "bars",
-      header: "Last 30 days",
-      cell: (m) => (
-        <span className="block w-40">
-          <UptimeBars days={m.days ?? []} label={`${m.name}, last 30 days`} height={20} />
-        </span>
-      ),
-    },
-    { id: "uptime", header: "24h", numeric: true, sortValue: (m) => m.uptime24h ?? -1, cell: (m) => fmtPct(m.uptime24h) },
-    {
-      id: "response",
-      header: heartbeats ? "Run time" : "Response",
-      numeric: true,
-      sortValue: (m) => m.lastResponseMs ?? -1,
-      cell: (m) => (
-        <span className="inline-flex items-center gap-2">
-          {(m.spark?.length ?? 0) > 1 && (
-            <Sparkline data={m.spark!} width={64} height={20} label={`${m.name} response times: latest ${fmtMs(m.lastResponseMs)}`} />
-          )}
-          {fmtMs(m.lastResponseMs)}
-        </span>
-      ),
-    },
-    {
-      id: "last",
-      header: heartbeats ? "Last ping" : "Last check",
-      firstSort: "desc",
-      sortValue: (m) => m.lastCheckAt ?? "",
-      cell: (m) => {
-        const t = heartbeats ? m.lastPingAt : m.lastCheckAt;
-        return t ? <RelativeTime date={t} /> : null;
-      },
-    },
-    { id: "interval", header: "Every", cell: (m) => (m.config.cron ? <span className="font-mono text-sm">{m.config.cron}</span> : fmtInterval(m.interval)), defaultHidden: true, hideable: true },
-  ];
+  const statusCounts = Object.fromEntries(STATUS_CHIPS.map((c) => [c, filterMonitors(all, { ...f, status: [c] }).length])) as Record<Chip, number>;
+  const tagOptions = [...new Map(all.flatMap((m) => m.tags).map((t) => [t.name, t])).values()].sort((a, b) => a.name.localeCompare(b.name));
+  const visibleIds = [...new Set(secs.flatMap((s) => (collapsed.has(s.key) ? [] : s.rows.map((m) => m.id))))];
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
 
-  const counts = res.data?.counts;
-  const total = counts ? Object.entries(counts).reduce((s, [k, n]) => (k === "maintenance" ? s : s + n), 0) : 0;
+  const bulk = async (action: "pause" | "resume" | "check" | "delete") => {
+    setBusy(action);
+    setError(undefined);
+    try {
+      await api(`${u.apiBase}/monitors/bulk`, { method: "POST", body: { ids: [...selected], action } });
+      if (action === "delete") setSelected(new Set());
+      res.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const exportJSON = async () => {
+    const data = await api<unknown>(u.api("/monitors/export"));
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: `uptime-monitors-${new Date().toISOString().slice(0, 10)}.json` });
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Keyboard: arrow keys move between rows, x toggles the focused row's selection.
+  const onKey = (ev: KeyboardEvent<HTMLDivElement>) => {
+    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-row-link]") ?? [])];
+    const i = rows.indexOf(document.activeElement as HTMLElement);
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      rows[Math.max(0, Math.min(rows.length - 1, i + (ev.key === "ArrowDown" ? 1 : -1)))]?.focus();
+    } else if (ev.key === "x" && i >= 0 && canManage) {
+      ev.preventDefault();
+      toggle(rows[i]!.dataset.rowLink!);
+    }
+  };
+
+  const filtered = !!(f.q || f.status.length || f.type || f.tags.length);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
-        icon={heartbeats ? <HeartPulse /> : <Radio />}
-        title={title}
+        icon={<Radio />}
+        title="Monitors"
         actions={
           <div className="flex flex-wrap gap-2">
-            <CopyForAI getText={() => monitorsMarkdown(title, res.data?.monitors ?? [], { status, type, q, project: u.project?.slug })} />
+            <CopyForAI getText={() => monitorsMarkdown("Monitors", shown, { status: f.status.join(","), type: f.type, q: f.q, project: u.project?.slug })} />
+            <Button onClick={() => void exportJSON()}>
+              <Download aria-hidden size={16} /> Export
+            </Button>
             {canManage && (
-              <Link to={u.href("/monitors/new", heartbeats ? { type: "heartbeat" } : undefined)} className={linkButton.primary}>
-                <Plus aria-hidden size={16} /> {heartbeats ? "New heartbeat" : "New monitor"}
+              <Button onClick={() => setImporting(true)}>
+                <Upload aria-hidden size={16} /> Import
+              </Button>
+            )}
+            {canManage && (
+              <Link to={u.href("/monitors/new")} className={linkButton.primary}>
+                <Plus aria-hidden size={16} /> New monitor
               </Link>
             )}
           </div>
         }
       />
-      {counts && total > 0 && (
-        <nav aria-label="Status counts" className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          <Link to={u.href(listPath, { type: !heartbeats && type, q })} className={status ? "text-ink-2 underline" : "font-semibold"}>
-            {total} total
-          </Link>
-          {STATUSES.filter((s) => counts[s] > 0).map((s) => (
-            <Link key={s} to={u.href(listPath, { status: s, type: !heartbeats && type, q })} className={status === s ? "font-semibold" : "text-ink-2 underline"}>
-              {counts[s]} {STATUS_LABEL[s]}
-            </Link>
-          ))}
-        </nav>
-      )}
-      <FilterBar query={q} onQueryChange={(v) => set("q", v)} placeholder="Search name, URL or host">
+      <FilterBar query={f.q} onQueryChange={(v) => set("q", v)} placeholder="Search name, target, description or tag">
         <Select
-          aria-label="Status"
+          aria-label="Type"
           className="w-full sm:w-44"
-          value={status || ALL}
-          onValueChange={(v) => set("status", v === ALL ? "" : (v ?? ""))}
-          items={[{ value: ALL, label: "Any status" }, ...STATUSES.map((s) => ({ value: s, label: STATUS_LABEL[s].replace(/^./, (c) => c.toUpperCase()) }))]}
+          value={f.type || ALL}
+          onValueChange={(v) => set("type", v === ALL ? "" : (v ?? ""))}
+          items={[{ value: ALL, label: "All types" }, ...TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
         />
-        {!heartbeats && (
-          <Select
-            aria-label="Type"
-            className="w-full sm:w-44"
-            value={type || ALL}
-            onValueChange={(v) => set("type", v === ALL ? "" : (v ?? ""))}
-            items={[{ value: ALL, label: "All types" }, ...(["http", "tcp", "dns", "tls"] as const).map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
+        {tagOptions.length > 0 && (
+          <Combobox
+            aria-label="Tags"
+            className="w-full sm:w-56"
+            multiple
+            value={f.tags}
+            onValueChange={(v) => set("tag", v as string[])}
+            items={tagOptions.map((t) => ({ value: t.name, label: t.name }))}
+            placeholder="Any tag"
           />
         )}
+        <Select
+          aria-label="Group by"
+          className="w-full sm:w-44"
+          value={f.group}
+          onValueChange={(v) => set("group", v ?? "group")}
+          items={[
+            { value: "group", label: "Group by group" },
+            { value: "project", label: "Group by project" },
+            { value: "tag", label: "Group by tag" },
+            { value: "none", label: "No grouping" },
+          ]}
+        />
+        <Select
+          aria-label="Sort"
+          className="w-full sm:w-48"
+          value={f.sort}
+          onValueChange={(v) => set("sort", v ?? "status")}
+          items={[
+            { value: "status", label: "Sort: status" },
+            { value: "name", label: "Sort: name" },
+            { value: "uptime", label: "Sort: lowest uptime" },
+            { value: "response", label: "Sort: slowest" },
+            { value: "recent", label: "Sort: latest change" },
+          ]}
+        />
       </FilterBar>
-      <DataTable
-        label={title}
-        rows={res.data?.monitors ?? []}
-        columns={columns}
-        getRowId={(m) => m.id}
-        state={res.state}
-        error={res.error?.message}
-        onRetry={res.reload}
-        pageSize={100}
-        rowHref={(m) => u.href(`/monitors/${m.id}`)}
-        onRowNavigate={(h) => navigate(h)}
-        empty={
-          status || q || type !== (heartbeats ? "heartbeat" : "")
-            ? { title: "No matching monitors", description: "Try a different filter." }
-            : heartbeats
-              ? { title: "No heartbeats yet", description: "A heartbeat expects your cron job or worker to ping a URL; a missed ping raises an incident." }
-              : { title: "No monitors yet", description: "Check a website, API, TCP port, DNS record or TLS certificate on a schedule." }
-        }
+      <ChipGroup
+        label="Status"
+        value={f.status as Chip[]}
+        onValueChange={(v) => set("status", v)}
+        items={STATUS_CHIPS.map((c) => ({ value: c, label: CHIP_LABEL[c], count: statusCounts[c] }))}
       />
+      {error && <Alert tone="danger">{error}</Alert>}
+      {canManage && (
+        <SelectionBar count={selected.size} onClear={() => setSelected(new Set())} label="selected">
+          <Button size="sm" onClick={() => void bulk("pause")} loading={busy === "pause"}>
+            <Pause aria-hidden size={16} /> Pause
+          </Button>
+          <Button size="sm" onClick={() => void bulk("resume")} loading={busy === "resume"}>
+            <Play aria-hidden size={16} /> Resume
+          </Button>
+          <Button size="sm" onClick={() => void bulk("check")} loading={busy === "check"}>
+            <RefreshCw aria-hidden size={16} /> Check now
+          </Button>
+          <Button size="sm" variant="danger" onClick={() => setConfirm(true)}>
+            <Trash2 aria-hidden size={16} /> Delete
+          </Button>
+        </SelectionBar>
+      )}
+      <Panel flush>
+        {res.state === "error" ? (
+          <div className="p-4">
+            <Alert tone="danger" title="Could not load monitors">
+              {res.error?.message}
+            </Alert>
+          </div>
+        ) : res.state === "loading" ? (
+          <div className="flex flex-col gap-3 p-4" aria-label="Loading monitors">
+            {[1, 2, 3].map((i) => (
+              <Skeleton key={i} />
+            ))}
+          </div>
+        ) : secs.length === 0 ? (
+          <EmptyState
+            title={filtered ? "No matching monitors" : "No monitors yet"}
+            description={filtered ? "Try a different filter or clear the search." : "Check a website, API, port, DNS record, certificate, database or a cron job's pushes."}
+            action={
+              !filtered && canManage ? (
+                <Link to={u.href("/monitors/new")} className={linkButton.primary}>
+                  <Plus aria-hidden size={16} /> New monitor
+                </Link>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div ref={listRef} onKeyDown={onKey}>
+            {canManage && (
+              <div className="flex items-center gap-3 border-b border-line bg-surface-2 px-4 py-2 text-sm text-ink-2">
+                <Checkbox
+                  label={`Select all ${visibleIds.length} shown`}
+                  checked={visibleIds.length > 0 && visibleIds.every((id) => selected.has(id))}
+                  onCheckedChange={(v) => setSelected(v ? new Set(visibleIds) : new Set())}
+                />
+                <span className="ml-auto hidden sm:inline">↑ ↓ move between monitors, x selects</span>
+              </div>
+            )}
+            {secs.map((s) => {
+              const closed = collapsed.has(s.key);
+              return (
+                <section key={s.key || "rest"} aria-label={s.title || "Monitors"}>
+                  {s.title && (
+                    <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2">
+                      <button
+                        type="button"
+                        aria-expanded={!closed}
+                        onClick={() =>
+                          setCollapsed((c) => {
+                            const n = new Set(c);
+                            if (n.has(s.key)) n.delete(s.key);
+                            else n.add(s.key);
+                            return n;
+                          })
+                        }
+                        className="inline-flex min-w-0 items-center gap-1 font-semibold"
+                      >
+                        {closed ? <ChevronRight aria-hidden size={16} /> : <ChevronDown aria-hidden size={16} />}
+                        <span className="truncate">{s.title}</span>
+                        <span className="text-sm font-normal text-ink-2">({s.rows.length})</span>
+                      </button>
+                      {s.group && <StatusBadge status={shownStatus(s.group)} />}
+                      {s.group && (
+                        <Link to={u.href(`/monitors/${s.group.id}`)} className="ml-auto text-sm text-accent-text underline underline-offset-2">
+                          Open group
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                  {!closed && (
+                    <ul className="m-0 list-none p-0">
+                      {s.rows.map((m) => (
+                        <MonitorRow
+                          key={m.id}
+                          m={m}
+                          href={u.href(`/monitors/${m.id}`)}
+                          showProject={!u.project}
+                          selectable={canManage}
+                          selected={selected.has(m.id)}
+                          onToggle={() => toggle(m.id)}
+                          onTag={(t) => set("tag", [...new Set([...f.tags, t])])}
+                          onOpen={(h) => navigate(h)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
+      <p className="m-0 text-sm text-ink-2">
+        {shown.length} of {all.length} monitors shown.{" "}
+        {filtered && (
+          <Link to={u.href("")} className="text-accent-text underline underline-offset-2">
+            Clear filters
+          </Link>
+        )}
+      </p>
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={`Delete ${selected.size} monitors?`}
+        description="Their checks stop, and their incidents, statistics and status page entries are deleted."
+        confirmLabel="Delete monitors"
+        onConfirm={() => bulk("delete")}
+      />
+      {importing && <ImportDialog onClose={() => setImporting(false)} onDone={res.reload} />}
     </div>
   );
 }
 
-export const HeartbeatsPage = () => <MonitorsPage kind="heartbeats" />;
+function MonitorRow(p: {
+  m: Monitor;
+  href: string;
+  showProject: boolean;
+  selectable: boolean;
+  selected: boolean;
+  onToggle: () => void;
+  onTag: (t: string) => void;
+  onOpen: (href: string) => void;
+}) {
+  const { m, href } = p;
+  const beats = m.beats ?? [];
+  const spark = beats.map((b) => b.ms).filter((x): x is number => x !== null);
+  return (
+    <li
+      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 hover:bg-surface-2 lg:grid-cols-[auto_minmax(0,1.4fr)_4.5rem_minmax(0,1fr)_11rem] ${p.selected ? "bg-accent-soft" : ""}`}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest("a,button,input,label,[role=checkbox]") || window.getSelection()?.toString()) return;
+        p.onOpen(href);
+      }}
+    >
+      <span className="flex w-5 items-center">{p.selectable && <Checkbox aria-label={`Select ${m.name}`} checked={p.selected} onCheckedChange={p.onToggle} />}</span>
+      <span className="flex min-w-0 flex-col gap-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <StatusBadge status={shownStatus(m)} />
+          {m.inMaintenance && <StatusBadge status="maintenance" />}
+          <Link to={href} data-row-link={m.id} className="min-w-0 truncate font-semibold hover:underline">
+            {m.name}
+          </Link>
+          {m.tags.map((t) => (
+            <TagPill key={t.name} tag={t} onClick={() => p.onTag(t.name)} />
+          ))}
+        </span>
+        <span className="truncate text-sm text-ink-2" title={m.target}>
+          {TYPE_LABEL[m.type]} · {m.target}
+          {p.showProject && ` · ${m.project}`}
+        </span>
+      </span>
+      <span className="col-start-2 text-sm tabular-nums lg:col-start-auto lg:text-right" title="Uptime, last 24 hours">
+        <span className="text-ink-2 lg:hidden">Uptime 24h </span>
+        {m.type === "group" ? "–" : fmtPct(m.uptime24h)}
+      </span>
+      <span className="col-start-2 min-w-0 lg:col-start-auto">
+        {m.type !== "group" && <HeartbeatBar beats={beats} label={`${m.name}, recent checks`} slots={40} height={22} />}
+      </span>
+      <span className="col-start-2 flex items-center gap-2 lg:col-start-auto lg:justify-end">
+        {spark.length > 1 && <Sparkline data={spark} width={64} height={20} label={`${m.name} response times, latest ${fmtMs(m.lastResponseMs)}`} />}
+        <span className="text-sm whitespace-nowrap tabular-nums text-ink-2">{fmtMs(m.lastResponseMs)}</span>
+        <CertBadge expires={m.tlsExpiresAt} />
+      </span>
+    </li>
+  );
+}
+
+/** Old /heartbeats links: the list filtered to push monitors. */
+export function HeartbeatsPage() {
+  const u = useUptime();
+  return <Navigate to={u.href("", { type: "heartbeat" })} replace />;
+}

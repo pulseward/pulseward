@@ -2,6 +2,7 @@ package uptime
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -22,16 +23,20 @@ import (
 
 // Monitor API, org-wide (/api/v1/orgs/{org}/uptime/..., narrowed by ?project=). types.ts mirrors it.
 //
-//	GET    /monitors?type=&status=&q=        -> {monitors: Monitor[], counts}       uptime.monitors.view
+//	GET    /monitors?type=&status=&q=&tag=   -> {monitors: Monitor[], counts}       uptime.monitors.view
 //	POST   /monitors          MonitorInput    -> 201 {monitor}                       uptime.monitors.manage, audit uptime.monitor.created
+//	       (MonitorInput.cloneFrom = a monitor ID: empty secrets and header values are taken from it)
 //	POST   /monitors/test     MonitorInput+id -> {result}  (dry run, nothing stored)  uptime.monitors.manage
 //	GET    /monitors/{id}                     -> {monitor, stats}                    uptime.monitors.view
 //	PUT    /monitors/{id}     MonitorInput    -> {monitor}                           audit uptime.monitor.updated
 //	DELETE /monitors/{id}                     -> 204                                 audit uptime.monitor.deleted
 //	POST   /monitors/{id}/pause|resume        -> {monitor}                           audit uptime.monitor.paused|resumed
 //	POST   /monitors/{id}/check               -> 202 (the scheduler runs it within a second)
-//	GET    /monitors/{id}/results?status=down&before= -> {results, nextCursor}
-//	GET    /monitors/{id}/chart?range=24h|7d|30d     -> {bucketSeconds, points}
+//	GET    /monitors/{id}/results?status=&before=&from=&to= -> {results, nextCursor}  (keyset pagination, newest first)
+//	GET    /monitors/{id}/chart?range=|from=&to=&max= -> {from, to, bucketSeconds, points}  (single checks or downsampled; see chart)
+//	POST   /monitors/{id}/badge {enabled}     -> {monitor}                           audit uptime.monitor.badge_enabled|badge_disabled
+//	GET    /monitors/{id}/pings?before=       -> {pings, nextCursor}  (heartbeats)
+//	more in api_org.go (bulk, import/export, tags)
 //
 // Writes need uptime.monitors.manage on the monitor's project; MonitorInput.project names it on create.
 func (m *Module) registerAPI(r *kernel.Router) {
@@ -47,6 +52,8 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("POST", "/monitors/{id}/check", manage, m.checkNow)
 	r.OrgWide("GET", "/monitors/{id}/results", view, m.listResults)
 	r.OrgWide("GET", "/monitors/{id}/chart", view, m.chart)
+	r.OrgWide("POST", "/monitors/{id}/badge", manage, m.setBadge)
+	r.OrgWide("GET", "/monitors/{id}/pings", view, m.listPings)
 }
 
 var (
@@ -95,58 +102,95 @@ type headerJSON struct {
 	Set  bool   `json:"set"` // values are write-only
 }
 
+type tagJSON struct {
+	Name  string `json:"name"`
+	Color string `json:"color"` // #rrggbb
+}
+
+// beatJSON is one recent check for the list's heartbeat bar.
+type beatJSON struct {
+	T   time.Time `json:"t"`
+	S   string    `json:"s"` // up | down | degraded
+	Ms  *int      `json:"ms"`
+	Msg string    `json:"msg,omitempty"`
+}
+
 type monitorJSON struct {
-	ID             string       `json:"id"`
-	Project        string       `json:"project"`
-	Name           string       `json:"name"`
-	Type           string       `json:"type"`
-	Target         string       `json:"target"`
-	Config         config       `json:"config"` // headers without values
-	Headers        []headerJSON `json:"headers"`
-	Interval       int          `json:"interval"`
-	Timeout        int          `json:"timeout"`
-	Retries        int          `json:"retries"`
-	Paused         bool         `json:"paused"`
-	Status         string       `json:"status"` // pending | up | down | degraded
-	StatusSince    time.Time    `json:"statusSince"`
-	InMaintenance  bool         `json:"inMaintenance"`
-	LastCheckAt    *time.Time   `json:"lastCheckAt"`
-	LastResponseMs *int         `json:"lastResponseMs"`
-	LastMessage    string       `json:"lastMessage"`
-	TLSExpiresAt   *time.Time   `json:"tlsExpiresAt"`
-	PushPath       string       `json:"pushPath,omitempty"` // heartbeat: path of the push URL
-	LastPingAt     *time.Time   `json:"lastPingAt"`
-	NextCheckAt    time.Time    `json:"nextCheckAt"`
-	CreatedAt      time.Time    `json:"createdAt"`
-	UpdatedAt      time.Time    `json:"updatedAt"`
+	ID             string          `json:"id"`
+	Project        string          `json:"project"`
+	Name           string          `json:"name"`
+	Description    string          `json:"description"`
+	Type           string          `json:"type"`
+	Target         string          `json:"target"`
+	Config         config          `json:"config"` // secrets and header values blanked
+	Headers        []headerJSON    `json:"headers"`
+	Secrets        map[string]bool `json:"secrets"` // which secret config fields are stored
+	ParentID       *string         `json:"parentId"`
+	Tags           []tagJSON       `json:"tags"`
+	Interval       int             `json:"interval"`
+	Timeout        int             `json:"timeout"`
+	Retries        int             `json:"retries"`
+	RetryInterval  int             `json:"retryInterval"`
+	ResendEvery    int             `json:"resendEvery"`
+	UpsideDown     bool            `json:"upsideDown"`
+	NotifyMode     string          `json:"notifyMode"`                  // default | add | only | none
+	ChannelIDs     []string        `json:"channelIds"`                  // the monitor's own channels (add, only)
+	Effective      *effectiveJSON  `json:"effectiveChannels,omitempty"` // detail: who gets the alerts
+	Paused         bool            `json:"paused"`
+	Status         string          `json:"status"` // pending | up | down | degraded
+	StatusSince    time.Time       `json:"statusSince"`
+	InMaintenance  bool            `json:"inMaintenance"`
+	LastCheckAt    *time.Time      `json:"lastCheckAt"`
+	LastResponseMs *int            `json:"lastResponseMs"`
+	LastMessage    string          `json:"lastMessage"`
+	TLSExpiresAt   *time.Time      `json:"tlsExpiresAt"`
+	TLS            *tlsInfo        `json:"tlsInfo"`
+	PushPath       string          `json:"pushPath,omitempty"` // heartbeat: path of the push URL
+	PushToken      string          `json:"pushToken,omitempty"`
+	BadgeToken     string          `json:"badgeToken,omitempty"` // public badges at /api/v1/uptime/badge/{token}/...
+	LastPingAt     *time.Time      `json:"lastPingAt"`
+	NextCheckAt    time.Time       `json:"nextCheckAt"`
+	CreatedAt      time.Time       `json:"createdAt"`
+	UpdatedAt      time.Time       `json:"updatedAt"`
 	// List and detail extras.
-	Uptime24h *float64  `json:"uptime24h"`
-	Days      []dayJSON `json:"days,omitempty"`  // oldest first: 30 in the list, 90 in the detail
-	Spark     []int     `json:"spark,omitempty"` // recent response times, oldest first (list)
+	Uptime24h *float64   `json:"uptime24h"`
+	Beats     []beatJSON `json:"beats,omitempty"` // list: the last 50 checks, oldest first
+	Days      []dayJSON  `json:"days,omitempty"`  // detail: 90 days, oldest first
 }
 
 const monitorJSONCols = monitorCols + `, m.paused, m.status, m.status_since, m.last_check_at, m.last_response_ms, m.last_message,
-	m.tls_expires_at, m.heartbeat_token, m.last_ping_at, m.next_check_at, m.created_at, m.updated_at,
-	EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE w.project_id = m.project_id AND w.starts_at <= now()
-		AND w.ends_at > now() AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY (w.monitor_ids)))`
+	m.tls_expires_at, m.heartbeat_token, m.last_ping_at, m.next_check_at, m.created_at, m.updated_at, m.description, m.tags,
+	coalesce(m.badge_token, ''), m.tls_info, ` + inMaintenance
 
 func scanMonitor(row pgx.CollectableRow) (monitorJSON, error) {
 	var mon monitor
 	var j monitorJSON
 	var token *string
-	err := row.Scan(&mon.ID, &mon.ProjectID, &mon.OrgID, &mon.OrgSlug, &mon.ProjectSlug, &mon.Name, &mon.Type, &mon.Config, &mon.Interval,
-		&mon.Timeout, &mon.Retries, &j.Paused, &j.Status, &j.StatusSince, &j.LastCheckAt, &j.LastResponseMs, &j.LastMessage,
-		&j.TLSExpiresAt, &token, &j.LastPingAt, &j.NextCheckAt, &j.CreatedAt, &j.UpdatedAt, &j.InMaintenance)
+	var tags []string
+	err := row.Scan(append(monitorPtrs(&mon), &j.Paused, &j.Status, &j.StatusSince, &j.LastCheckAt, &j.LastResponseMs, &j.LastMessage,
+		&j.TLSExpiresAt, &token, &j.LastPingAt, &j.NextCheckAt, &j.CreatedAt, &j.UpdatedAt, &j.Description, &tags, &j.BadgeToken, &j.TLS, &j.InMaintenance)...)
 	j.ID, j.Project, j.Name, j.Type, j.Interval, j.Timeout, j.Retries = mon.ID, mon.ProjectID, mon.Name, mon.Type, mon.Interval, mon.Timeout, mon.Retries
+	j.RetryInterval, j.ResendEvery, j.UpsideDown, j.ParentID, j.ChannelIDs, j.NotifyMode = mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ParentID, nonNil(mon.ChannelIDs), mon.NotifyMode
 	j.Target = target(mon)
 	j.Headers = []headerJSON{}
 	for _, h := range mon.Config.Headers {
 		j.Headers = append(j.Headers, headerJSON{Name: h.Name, Set: true})
 	}
 	mon.Config.Headers = nil
+	j.Secrets = map[string]bool{}
+	for name, v := range secretFields(&mon.Config) {
+		if *v != "" {
+			j.Secrets[name] = true
+		}
+		*v = ""
+	}
 	j.Config = mon.Config
+	j.Tags = make([]tagJSON, len(tags))
+	for i, t := range tags {
+		j.Tags[i] = tagJSON{Name: t}
+	}
 	if token != nil {
-		j.PushPath = "/api/v1/uptime/heartbeat/" + *token
+		j.PushPath, j.PushToken = "/api/v1/uptime/heartbeat/"+*token, *token
 	}
 	return j, err
 }
@@ -159,9 +203,16 @@ func (m *Module) loadMonitors(ctx context.Context, where string, args ...any) ([
 	if err != nil {
 		return nil, fmt.Errorf("load monitors: %w", err)
 	}
+	colors, err := m.tagColors(ctx)
+	if err != nil {
+		return nil, err
+	}
 	slugs := projectSlugs(ctx)
 	for i := range list {
 		list[i].Project = slugs[list[i].Project]
+		for j := range list[i].Tags {
+			list[i].Tags[j].Color = colorOf(colors, list[i].Tags[j].Name)
+		}
 	}
 	return list, nil
 }
@@ -236,9 +287,14 @@ func (m *Module) listMonitors(w http.ResponseWriter, r *http.Request) error {
 	} else if q.Get("kind") == "checks" {
 		where += " AND m.type <> 'heartbeat'"
 	}
+	for _, t := range q["tag"] {
+		args = append(args, t)
+		where += fmt.Sprintf(" AND $%d = ANY (m.tags)", len(args)+1)
+	}
 	if s := strings.TrimSpace(q.Get("q")); s != "" {
 		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(s)+"%")
-		where += fmt.Sprintf(" AND (m.name ILIKE $%[1]d OR m.config->>'url' ILIKE $%[1]d OR m.config->>'host' ILIKE $%[1]d)", len(args)+1)
+		where += fmt.Sprintf(` AND (m.name ILIKE $%[1]d OR m.description ILIKE $%[1]d OR m.config->>'url' ILIKE $%[1]d OR m.config->>'host' ILIKE $%[1]d
+			OR array_to_string(m.tags, ' ') ILIKE $%[1]d)`, len(args)+1)
 	}
 	all, err := m.loadMonitors(ctx, where, args...)
 	if err != nil {
@@ -267,7 +323,9 @@ func (m *Module) listMonitors(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// addListExtras adds the 24h uptime, 30 days and a response time sparkline to each monitor.
+const beatsInList = 50
+
+// addListExtras adds the 24h uptime and the last checks (heartbeat bar) to each monitor.
 func (m *Module) addListExtras(ctx context.Context, list []monitorJSON) error {
 	if len(list) == 0 {
 		return nil
@@ -276,26 +334,18 @@ func (m *Module) addListExtras(ctx context.Context, list []monitorJSON) error {
 	for i, mo := range list {
 		ids[i] = mo.ID
 	}
-	days, err := m.days(ctx, ids, 30)
-	if err != nil {
-		return err
-	}
 	type agg struct {
 		ok, total int
-		spark     []int
+		beats     []beatJSON
 	}
-	stats := map[string]agg{}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT x.id::text, s.ok, s.total, coalesce(sp.ms, '{}')
-		FROM unnest($1::uuid[]) AS x(id)
+	stats := map[string]*agg{}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT x.id::text, s.ok, s.total FROM unnest($1::uuid[]) AS x(id)
 		CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE status <> 0)::int AS ok, count(*)::int AS total FROM uptime.check_results
-			WHERE monitor_id = x.id AND checked_at > now() - interval '24 hours') s
-		CROSS JOIN LATERAL (SELECT array_agg(response_ms ORDER BY checked_at) AS ms FROM (SELECT checked_at, response_ms FROM uptime.check_results
-			WHERE monitor_id = x.id AND checked_at > now() - interval '24 hours' AND response_ms IS NOT NULL
-			ORDER BY checked_at DESC LIMIT 30) t) sp`, ids)
+			WHERE monitor_id = x.id AND checked_at > now() - interval '24 hours') s`, ids)
 	for rows.Next() {
 		var id string
-		var a agg
-		if err := rows.Scan(&id, &a.ok, &a.total, &a.spark); err != nil {
+		a := &agg{}
+		if err := rows.Scan(&id, &a.ok, &a.total); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan list stats: %w", err)
 		}
@@ -304,16 +354,40 @@ func (m *Module) addListExtras(ctx context.Context, list []monitorJSON) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("list stats: %w", err)
 	}
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT x.id::text, b.checked_at, b.status, b.response_ms, left(coalesce(b.message, ''), 160)
+		FROM unnest($1::uuid[]) AS x(id)
+		CROSS JOIN LATERAL (SELECT checked_at, status, response_ms, message FROM uptime.check_results
+			WHERE monitor_id = x.id AND checked_at > now() - make_interval(days => $2) ORDER BY checked_at DESC LIMIT `+strconv.Itoa(beatsInList)+`) b
+		ORDER BY 1, 2`, ids, m.retention+1)
+	for rows.Next() {
+		var id string
+		var b beatJSON
+		var st int
+		if err := rows.Scan(&id, &b.T, &st, &b.Ms, &b.Msg); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan beats: %w", err)
+		}
+		b.S = statusCode[st]
+		if a := stats[id]; a != nil {
+			a.beats = append(a.beats, b)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("list beats: %w", err)
+	}
 	for i := range list {
-		a := stats[list[i].ID]
-		list[i].Uptime24h, list[i].Days, list[i].Spark = pct(a.ok, a.total), days[list[i].ID], a.spark
+		if a := stats[list[i].ID]; a != nil {
+			list[i].Uptime24h, list[i].Beats = pct(a.ok, a.total), nonNil(a.beats)
+		}
 	}
 	return nil
 }
 
 type statsJSON struct {
-	Uptime map[string]*float64 `json:"uptime"` // "24h", "7d", "30d", "90d": percent or null
+	Uptime map[string]*float64 `json:"uptime"` // "24h", "7d", "30d", "90d", "1y": percent or null
 	AvgMs  *int                `json:"avgMs"`  // last 24h
+	MinMs  *int                `json:"minMs"`
+	MaxMs  *int                `json:"maxMs"`
 	P50Ms  *int                `json:"p50Ms"`
 	P95Ms  *int                `json:"p95Ms"`
 	P99Ms  *int                `json:"p99Ms"`
@@ -326,29 +400,38 @@ func (m *Module) getMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	days, err := m.days(ctx, []string{mo.ID}, 90)
+	days, err := m.days(ctx, []string{mo.ID}, 365)
 	if err != nil {
 		return err
 	}
-	mo.Days = days[mo.ID]
+	year := days[mo.ID]
+	mo.Days = year[365-90:]
 	st := statsJSON{Uptime: map[string]*float64{}}
 	var ok, total int
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status <> 0)::int, count(*)::int, avg(response_ms)::int,
+			min(response_ms), max(response_ms),
 			percentile_disc(0.5) WITHIN GROUP (ORDER BY response_ms), percentile_disc(0.95) WITHIN GROUP (ORDER BY response_ms),
 			percentile_disc(0.99) WITHIN GROUP (ORDER BY response_ms)
 		FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > now() - interval '24 hours'`, mo.ID).
-		Scan(&ok, &total, &st.AvgMs, &st.P50Ms, &st.P95Ms, &st.P99Ms); err != nil {
+		Scan(&ok, &total, &st.AvgMs, &st.MinMs, &st.MaxMs, &st.P50Ms, &st.P95Ms, &st.P99Ms); err != nil {
 		return fmt.Errorf("monitor stats: %w", err)
 	}
 	st.Checks = total
 	st.Uptime["24h"] = pct(ok, total)
 	mo.Uptime24h = st.Uptime["24h"]
-	for _, n := range []int{7, 30, 90} {
+	var mon monitor
+	mon.ChannelIDs, mon.NotifyMode = mo.ChannelIDs, mo.NotifyMode
+	rule, source, err := m.defaultRule(ctx, kernel.OrgFrom(ctx).ID, projectIDOf(ctx, mo.Project))
+	if err != nil {
+		return err
+	}
+	mo.Effective = &effectiveJSON{Source: source, Defaults: rule.ChannelIDs, Channels: effectiveChannels(rule.ChannelIDs, mon)}
+	for key, n := range map[string]int{"7d": 7, "30d": 30, "90d": 90, "1y": 365} {
 		var good, all int
-		for _, d := range mo.Days[90-n:] {
+		for _, d := range year[365-n:] {
 			good, all = good+d.Up+d.Degraded, all+d.Up+d.Down+d.Degraded
 		}
-		st.Uptime[strconv.Itoa(n)+"d"] = pct(good, all)
+		st.Uptime[key] = pct(good, all)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"monitor": mo, "stats": st})
 	return nil
@@ -356,23 +439,34 @@ func (m *Module) getMonitor(w http.ResponseWriter, r *http.Request) error {
 
 // monitorInput is the body of POST/PUT /monitors (and /monitors/test with id).
 type monitorInput struct {
-	ID       string `json:"id"`      // /monitors/test only: reuse this monitor's stored header values
-	Project  string `json:"project"` // create: the project's slug
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Config   config `json:"config"` // a header with an empty value keeps the stored value of that name
-	Interval int    `json:"interval"`
-	Timeout  int    `json:"timeout"`
-	Retries  int    `json:"retries"`
+	ID            string    `json:"id"`        // /monitors/test only: reuse this monitor's stored secrets
+	CloneFrom     string    `json:"cloneFrom"` // create only: reuse this monitor's stored secrets
+	Project       string    `json:"project"`   // create: the project's slug
+	Name          string    `json:"name"`
+	Description   string    `json:"description"`
+	Type          string    `json:"type"`
+	Config        config    `json:"config"` // an empty secret or header value keeps the stored one
+	ParentID      *string   `json:"parentId"`
+	Tags          []tagJSON `json:"tags"`
+	Interval      int       `json:"interval"`
+	Timeout       int       `json:"timeout"`
+	Retries       int       `json:"retries"`
+	RetryInterval int       `json:"retryInterval"`
+	ResendEvery   int       `json:"resendEvery"`
+	UpsideDown    bool      `json:"upsideDown"`
+	NotifyMode    string    `json:"notifyMode"` // "" = default
+	ChannelIDs    []string  `json:"channelIds"` // the monitor's own channels (add, only)
 }
 
 var (
-	types       = []string{"http", "tcp", "dns", "tls", "heartbeat"}
+	types       = []string{"http", "tcp", "dns", "tls", "heartbeat", "ping", "grpc", "websocket", "postgres", "mysql", "redis", "smtp", "group"}
 	methods     = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
-	recordTypes = []string{"A", "AAAA", "CNAME", "MX", "TXT", "NS"}
+	recordTypes = []string{"A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"}
+	jsonOps     = []string{"", "==", "!=", "<", "<=", ">", ">=", "contains"}
 	headerRe    = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$")
 	codeRe      = regexp.MustCompile(`^([1-5]\d\d)(?:-([1-5]\d\d))?$`)
-	hostRe      = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	hostRe      = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$`)
+	colorRe     = regexp.MustCompile(`^#[0-9a-f]{6}$`)
 )
 
 const maxMonitors = 1000 // per project
@@ -392,27 +486,95 @@ func (m *Module) checkHost(bad map[string]string, field, host string) {
 	}
 }
 
-// validate checks in and returns the monitor to store; cur is the stored monitor on update (header
-// values are taken from it when left empty). Header values come back sealed.
-func (m *Module) validate(in monitorInput, cur *monitor) (monitor, map[string]string, error) {
+func checkPort(bad map[string]string, port int) {
+	if port < 1 || port > 65535 {
+		bad["config.port"] = "must be between 1 and 65535"
+	}
+}
+
+func checkRange(bad map[string]string, field string, v, lo, hi int, msg string) {
+	if v < lo || v > hi {
+		bad[field] = msg
+	}
+}
+
+func oneLine(bad map[string]string, field, v string, n int) {
+	if strings.ContainsAny(v, "\r\n") || len(v) > n {
+		bad[field] = fmt.Sprintf("must be one line of at most %d characters", n)
+	}
+}
+
+// validate checks in and returns the monitor to store; cur is the stored monitor on update (or the
+// clone source / test subject): empty secret and header values are taken from it. Secret values
+// come back sealed.
+func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (monitor, map[string]string, error) {
 	bad := map[string]string{}
-	out := monitor{Name: strings.TrimSpace(in.Name), Type: in.Type, Interval: in.Interval, Timeout: in.Timeout, Retries: in.Retries}
+	out := monitor{Name: strings.TrimSpace(in.Name), Type: in.Type, Interval: in.Interval, Timeout: in.Timeout, Retries: in.Retries,
+		RetryInterval: in.RetryInterval, ResendEvery: in.ResendEvery, UpsideDown: in.UpsideDown, ParentID: in.ParentID, NotifyMode: cmp(in.NotifyMode, "default")}
 	checkName(bad, "name", out.Name, 100)
 	if cur != nil && in.Type != cur.Type {
 		bad["type"] = "cannot change; create a new monitor"
 	} else if !slices.Contains(types, in.Type) {
-		bad["type"] = "must be http, tcp, dns, tls or heartbeat"
+		bad["type"] = "must be one of " + strings.Join(types, ", ")
 	}
-	if out.Retries < 0 || out.Retries > 10 {
-		bad["retries"] = "must be between 0 and 10"
+	checkRange(bad, "retries", out.Retries, 0, 10, "must be between 0 and 10")
+	if out.RetryInterval != 0 {
+		checkRange(bad, "retryInterval", out.RetryInterval, 20, 86400, "must be 0 (automatic) or between 20 and 86400 seconds")
+	}
+	checkRange(bad, "resendEvery", out.ResendEvery, 0, 1000, "must be between 0 (off) and 1000 checks")
+	if len(in.Description) > 2000 {
+		bad["description"] = "must be at most 2000 characters"
+	}
+	if !slices.Contains([]string{"default", "add", "only", "none"}, out.NotifyMode) {
+		bad["notifyMode"] = "must be default, add, only or none"
+	}
+	if out.NotifyMode == "add" || out.NotifyMode == "only" {
+		out.ChannelIDs = slices.Compact(slices.Sorted(slices.Values(nonNil(in.ChannelIDs))))
+		if len(out.ChannelIDs) == 0 {
+			bad["channelIds"] = "choose at least one channel"
+		}
+		if err := m.checkChannels(ctx, out.ChannelIDs, bad); err != nil {
+			return out, bad, err
+		}
 	}
 	c, cfg := in.Config, config{}
-	if in.Type == "heartbeat" {
+	// Stored secrets and header values are only reused for the same destination: pointing a monitor
+	// (or a copy or a test run) elsewhere must not send them to a new server.
+	reuse := cur != nil && (originOf(cur.Type, cur.Config) == originOf(in.Type, c) || slices.Contains([]string{"postgres", "mysql", "redis"}, in.Type) && c.ConnectionString == "")
+	// keep returns the stored sealed value of a secret field (update, clone, test) or "".
+	keep := func(name string) string {
+		if !reuse {
+			return ""
+		}
+		cc := cur.Config
+		return *secretFields(&cc)[name]
+	}
+	// secret seals a new value or keeps the stored one; required fails when neither exists.
+	secret := func(name, v string, required bool) (string, error) {
+		if v == "" {
+			if cur != nil && !reuse {
+				if cc := cur.Config; *secretFields(&cc)[name] != "" {
+					bad["config."+name] = "enter it again: the destination changed"
+					return "", nil
+				}
+			}
+			if k := keep(name); k != "" || !required {
+				return k, nil
+			}
+			bad["config."+name] = "is required"
+			return "", nil
+		}
+		if len(v) > 20000 {
+			bad["config."+name] = "is too long"
+			return "", nil
+		}
+		return m.sealer.Seal(v)
+	}
+	switch in.Type {
+	case "heartbeat":
 		out.Timeout = 1
 		cfg.GraceS = c.GraceS
-		if c.GraceS < 0 || c.GraceS > 86400 {
-			bad["config.graceSeconds"] = "must be between 0 and 86400"
-		}
+		checkRange(bad, "config.graceSeconds", c.GraceS, 0, 86400, "must be between 0 and 86400")
 		if c.Cron = strings.TrimSpace(c.Cron); c.Cron != "" {
 			out.Interval = 0
 			if _, err := parseCron(c.Cron); err != nil {
@@ -425,27 +587,58 @@ func (m *Module) validate(in monitorInput, cur *monitor) (monitor, map[string]st
 		} else if out.Interval < 60 || out.Interval > 30*86400 {
 			bad["interval"] = "must be between 60 seconds and 30 days, or set a cron schedule"
 		}
-	} else {
+	case "group":
+		out.Interval, out.Timeout, out.Retries, out.UpsideDown = 60, 1, 0, false
+	default:
 		if out.Interval == 0 {
 			out.Interval = 60
 		}
 		if out.Timeout == 0 {
-			out.Timeout = 10
+			out.Timeout = min(10, out.Interval)
 		}
-		if out.Interval < 20 || out.Interval > 86400 {
-			bad["interval"] = "must be between 20 and 86400 seconds"
-		}
+		checkRange(bad, "interval", out.Interval, 20, 86400, "must be between 20 and 86400 seconds")
 		if out.Timeout < 1 || out.Timeout > int(maxTimeout.Seconds()) {
 			bad["timeout"] = fmt.Sprintf("must be between 1 and %d seconds", int(maxTimeout.Seconds()))
 		} else if out.Timeout > out.Interval {
 			bad["timeout"] = "must not be longer than the interval"
 		}
+		cfg.MaxResponseMs = c.MaxResponseMs
+		checkRange(bad, "config.maxResponseMs", c.MaxResponseMs, 0, 60000, "must be between 0 (off) and 60000")
+		if !slices.Contains([]string{"", "4", "6"}, c.IPFamily) {
+			bad["config.ipFamily"] = "must be empty (any), 4 or 6"
+		}
+		cfg.IPFamily = c.IPFamily
 	}
+	// Certificate options of the types that speak TLS.
+	tlsTypes := []string{"http", "websocket", "tls", "grpc", "smtp", "redis"}
+	if slices.Contains(tlsTypes, in.Type) {
+		cfg.IgnoreTLS, cfg.WarnDays = c.IgnoreTLS, c.WarnDays
+		if in.Type == "tls" {
+			cfg.WarnDays = cmpInt(c.WarnDays, 14)
+		}
+		checkRange(bad, "config.warnDays", cfg.WarnDays, 0, 365, "must be between 0 (off) and 365")
+	}
+	var err error
 	switch in.Type {
-	case "http":
+	case "http", "websocket":
 		cfg.URL = strings.TrimSpace(c.URL)
-		if err := m.checkURL(cfg.URL); err != "" {
-			bad["config.url"] = err
+		check := cfg.URL
+		if in.Type == "websocket" {
+			if !strings.HasPrefix(check, "ws://") && !strings.HasPrefix(check, "wss://") {
+				bad["config.url"] = "must be a ws:// or wss:// URL"
+			}
+			check = strings.Replace(strings.Replace(check, "wss://", "https://", 1), "ws://", "http://", 1)
+		}
+		if e := m.checkURL(check); e != "" && bad["config.url"] == "" {
+			bad["config.url"] = e
+		}
+		oneLine(bad, "config.userAgent", c.UserAgent, 200)
+		cfg.UserAgent = strings.TrimSpace(c.UserAgent)
+		if cfg.Headers, err = m.validHeaders(c.Headers, map[bool]*monitor{true: cur}[reuse], bad); err != nil {
+			return out, bad, err
+		}
+		if in.Type == "websocket" {
+			break
 		}
 		cfg.Method = cmp(strings.ToUpper(c.Method), "GET")
 		if !slices.Contains(methods, cfg.Method) {
@@ -457,39 +650,6 @@ func (m *Module) validate(in monitorInput, cur *monitor) (monitor, map[string]st
 			bad["config.body"] = "is only sent with POST, PUT, PATCH, DELETE or OPTIONS"
 		}
 		cfg.Body = c.Body
-		if len(c.Headers) > 20 {
-			bad["config.headers"] = "at most 20 headers"
-		}
-		for i, h := range c.Headers {
-			f := fmt.Sprintf("config.headers.%d.", i)
-			h.Name = strings.TrimSpace(h.Name)
-			if !headerRe.MatchString(h.Name) {
-				bad[f+"name"] = "must be a header name such as Authorization"
-				continue
-			}
-			switch {
-			case strings.ContainsAny(h.Value, "\r\n") || len(h.Value) > 2000:
-				bad[f+"value"] = "must be one line of at most 2000 characters"
-			case h.Value == "":
-				var keep *header
-				if cur != nil {
-					if j := slices.IndexFunc(cur.Config.Headers, func(x header) bool { return strings.EqualFold(x.Name, h.Name) }); j >= 0 {
-						keep = &cur.Config.Headers[j]
-					}
-				}
-				if keep == nil {
-					bad[f+"value"] = "is required"
-				} else {
-					cfg.Headers = append(cfg.Headers, header{Name: h.Name, Value: keep.Value})
-				}
-			default:
-				sealed, err := m.sealer.Seal(h.Value)
-				if err != nil {
-					return out, bad, errNoKey
-				}
-				cfg.Headers = append(cfg.Headers, header{Name: h.Name, Value: sealed})
-			}
-		}
 		if len(c.StatusCodes) > 10 {
 			bad["config.statusCodes"] = "at most 10 entries"
 		}
@@ -502,40 +662,88 @@ func (m *Module) validate(in monitorInput, cur *monitor) (monitor, map[string]st
 			}
 			cfg.StatusCodes = append(cfg.StatusCodes, s)
 		}
-		cfg.Keyword, cfg.KeywordAbsent = c.Keyword, c.KeywordAbsent && c.Keyword != ""
+		cfg.Keyword, cfg.KeywordAbsent, cfg.KeywordIgnoreCase = c.Keyword, c.KeywordAbsent && c.Keyword != "", c.KeywordIgnoreCase && c.Keyword != ""
 		if len(c.Keyword) > 500 {
 			bad["config.keyword"] = "must be at most 500 characters"
 		}
-		cfg.JSONPath, cfg.JSONExpected = strings.TrimSpace(c.JSONPath), c.JSONExpected
+		cfg.JSONPath, cfg.JSONExpected, cfg.JSONOp = strings.TrimSpace(c.JSONPath), c.JSONExpected, c.JSONOp
 		if len(cfg.JSONPath) > 200 {
 			bad["config.jsonPath"] = "must be at most 200 characters"
+		}
+		if !slices.Contains(jsonOps, c.JSONOp) {
+			bad["config.jsonOp"] = "must be ==, !=, <, <=, >, >= or contains"
 		}
 		if len(cfg.JSONExpected) > 500 {
 			bad["config.jsonExpected"] = "must be at most 500 characters"
 		} else if cfg.JSONExpected != "" && cfg.JSONPath == "" {
 			bad["config.jsonPath"] = "is required with an expected value"
 		}
-		cfg.MaxResponseMs, cfg.FollowRedirects = c.MaxResponseMs, c.FollowRedirects
-		if c.MaxResponseMs < 0 || c.MaxResponseMs > 60000 {
-			bad["config.maxResponseMs"] = "must be between 0 (off) and 60000"
+		if slices.Contains([]string{"<", "<=", ">", ">="}, c.JSONOp) {
+			if _, err := strconv.ParseFloat(c.JSONExpected, 64); err != nil {
+				bad["config.jsonExpected"] = "must be a number for " + c.JSONOp
+			}
 		}
-	case "tcp", "tls":
+		cfg.FollowRedirects, cfg.MaxRedirects = c.FollowRedirects, c.MaxRedirects
+		if c.FollowRedirects {
+			cfg.MaxRedirects = cmpInt(c.MaxRedirects, 10)
+		}
+		checkRange(bad, "config.maxRedirects", cfg.MaxRedirects, 0, 20, "must be between 0 and 20")
+		cfg.AuthMethod = c.AuthMethod
+		switch c.AuthMethod {
+		case "":
+		case "basic":
+			cfg.BasicUser = strings.TrimSpace(c.BasicUser)
+			oneLine(bad, "config.basicUser", cfg.BasicUser, 200)
+			if cfg.BasicUser == "" {
+				bad["config.basicUser"] = "is required"
+			}
+			if cfg.BasicPass, err = secret("basicPass", c.BasicPass, false); err != nil {
+				return out, bad, errNoKey
+			}
+		case "bearer":
+			oneLine(bad, "config.bearerToken", c.BearerToken, 4000)
+			if cfg.BearerToken, err = secret("bearerToken", c.BearerToken, true); err != nil {
+				return out, bad, errNoKey
+			}
+		default:
+			bad["config.authMethod"] = "must be empty, basic or bearer"
+		}
+		if cfg.ClientCert = strings.TrimSpace(c.ClientCert); cfg.ClientCert != "" {
+			if len(cfg.ClientCert) > 20000 {
+				bad["config.clientCert"] = "is too long"
+			}
+			if c.ClientKey != "" {
+				if _, err := tls.X509KeyPair([]byte(cfg.ClientCert), []byte(c.ClientKey)); err != nil {
+					bad["config.clientKey"] = "does not match the certificate (PEM certificate and private key expected)"
+				}
+			}
+			if cfg.ClientKey, err = secret("clientKey", c.ClientKey, true); err != nil {
+				return out, bad, errNoKey
+			}
+		}
+	case "tcp", "tls", "ping", "grpc", "smtp":
 		cfg.Host = strings.TrimSpace(c.Host)
 		m.checkHost(bad, "config.host", cfg.Host)
 		cfg.Port = c.Port
-		if in.Type == "tls" {
+		switch in.Type {
+		case "tls":
 			cfg.Port = cmpInt(c.Port, 443)
-			cfg.WarnDays = cmpInt(c.WarnDays, 14)
-			if cfg.WarnDays < 1 || cfg.WarnDays > 365 {
-				bad["config.warnDays"] = "must be between 1 and 365"
+		case "smtp":
+			cfg.Security = cmp(c.Security, "starttls")
+			if !slices.Contains([]string{"starttls", "tls", "none"}, cfg.Security) {
+				bad["config.security"] = "must be starttls, tls or none"
 			}
+			cfg.Port = cmpInt(c.Port, map[string]int{"tls": 465, "starttls": 587, "none": 25}[cfg.Security])
+		case "grpc":
+			cfg.Service, cfg.UseTLS = strings.TrimSpace(c.Service), c.UseTLS
+			oneLine(bad, "config.service", cfg.Service, 200)
+		case "ping":
+			cfg.Port = 0
+			cfg.Count = cmpInt(c.Count, 3)
+			checkRange(bad, "config.count", cfg.Count, 1, 10, "must be between 1 and 10")
 		}
-		if cfg.Port < 1 || cfg.Port > 65535 {
-			bad["config.port"] = "must be between 1 and 65535"
-		}
-		cfg.MaxResponseMs = c.MaxResponseMs
-		if c.MaxResponseMs < 0 || c.MaxResponseMs > 60000 {
-			bad["config.maxResponseMs"] = "must be between 0 (off) and 60000"
+		if in.Type != "ping" {
+			checkPort(bad, cfg.Port)
 		}
 	case "dns":
 		cfg.Host = strings.TrimSpace(c.Host)
@@ -550,9 +758,132 @@ func (m *Module) validate(in monitorInput, cur *monitor) (monitor, map[string]st
 		if len(cfg.Expected) > 500 {
 			bad["config.expected"] = "must be at most 500 characters"
 		}
+		if cfg.Resolver = strings.TrimSpace(c.Resolver); cfg.Resolver != "" {
+			host := cfg.Resolver
+			if ap, err := netip.ParseAddrPort(host); err == nil {
+				host = ap.Addr().String()
+			}
+			if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil {
+				bad["config.resolver"] = "must be an IP address, optionally with a port (1.1.1.1 or 1.1.1.1:53)"
+			} else {
+				m.checkHost(bad, "config.resolver", host)
+			}
+		}
+	case "postgres", "mysql", "redis":
+		if c.ConnectionString != "" {
+			_, host, port, err := parseConn(in.Type, c.ConnectionString)
+			if err != nil {
+				bad["config.connectionString"] = err.Error()
+			} else {
+				cfg.Host, cfg.Port = host, port
+				m.checkHost(bad, "config.connectionString", host)
+			}
+		} else if cur != nil {
+			cfg.Host, cfg.Port = cur.Config.Host, cur.Config.Port
+		}
+		cfg.AllowInsecureAuth = in.Type == "mysql" && c.AllowInsecureAuth
+		if bad["config.connectionString"] == "" {
+			if cfg.ConnectionString, err = secret("connectionString", c.ConnectionString, true); err != nil {
+				return out, bad, errNoKey
+			}
+		}
 	}
 	out.Config = cfg
 	return out, bad, nil
+}
+
+// validHeaders validates request headers; an empty value keeps the stored value of that name.
+func (m *Module) validHeaders(in []header, cur *monitor, bad map[string]string) ([]header, error) {
+	if len(in) > 20 {
+		bad["config.headers"] = "at most 20 headers"
+	}
+	var out []header
+	for i, h := range in {
+		f := fmt.Sprintf("config.headers.%d.", i)
+		h.Name = strings.TrimSpace(h.Name)
+		if !headerRe.MatchString(h.Name) {
+			bad[f+"name"] = "must be a header name such as Authorization"
+			continue
+		}
+		switch {
+		case strings.ContainsAny(h.Value, "\r\n") || len(h.Value) > 2000:
+			bad[f+"value"] = "must be one line of at most 2000 characters"
+		case h.Value == "":
+			var keep *header
+			if cur != nil {
+				if j := slices.IndexFunc(cur.Config.Headers, func(x header) bool { return strings.EqualFold(x.Name, h.Name) }); j >= 0 {
+					keep = &cur.Config.Headers[j]
+				}
+			}
+			if keep == nil {
+				bad[f+"value"] = "is required (stored values are only kept for the same destination)"
+			} else {
+				out = append(out, header{Name: h.Name, Value: keep.Value})
+			}
+		default:
+			sealed, err := m.sealer.Seal(h.Value)
+			if err != nil {
+				return nil, errNoKey
+			}
+			out = append(out, header{Name: h.Name, Value: sealed})
+		}
+	}
+	return out, nil
+}
+
+// validTags normalises tags (trimmed, unique ignoring case, at most 20) and their colours.
+func validTags(in []tagJSON, bad map[string]string) []tagJSON {
+	if len(in) > 20 {
+		bad["tags"] = "at most 20 tags"
+	}
+	var out []tagJSON
+	for _, t := range in {
+		t.Name = strings.TrimSpace(t.Name)
+		if t.Name == "" || len(t.Name) > 50 || strings.ContainsAny(t.Name, ",\r\n") {
+			bad["tags"] = "tags need 1 to 50 characters and no commas"
+			continue
+		}
+		if t.Color != "" && !colorRe.MatchString(t.Color) {
+			bad["tags"] = "colours must be #rrggbb"
+		}
+		if !slices.ContainsFunc(out, func(x tagJSON) bool { return strings.EqualFold(x.Name, t.Name) }) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// checkParent validates a parent group: a group monitor of the same project, no cycles, at most
+// maxDepth levels.
+func (m *Module) checkParent(ctx context.Context, bad map[string]string, parent *string, projectID, selfID string) error {
+	if parent == nil {
+		return nil
+	}
+	if !uuidRe.MatchString(*parent) || *parent == selfID {
+		bad["parentId"] = "must be another group monitor"
+		return nil
+	}
+	id := *parent
+	for depth := 1; ; depth++ {
+		var typ, proj string
+		var next *string
+		err := m.deps.Pool.QueryRow(ctx, `SELECT type, project_id::text, parent_id::text FROM uptime.monitors WHERE id = $1`, id).Scan(&typ, &proj, &next)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (typ != "group" || proj != projectID) {
+			bad["parentId"] = "must be a group monitor of the same project"
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check parent: %w", err)
+		}
+		if next == nil {
+			return nil
+		}
+		if *next == selfID || depth >= maxDepth {
+			bad["parentId"] = fmt.Sprintf("groups cannot contain themselves or nest deeper than %d levels", maxDepth)
+			return nil
+		}
+		id = *next
+	}
 }
 
 func (m *Module) checkURL(raw string) string {
@@ -594,41 +925,83 @@ func (m *Module) createMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	mon, bad, err := m.validate(in, nil)
+	var src *monitor
+	if in.CloneFrom != "" {
+		c, err := m.storedMonitor(ctx, in.CloneFrom)
+		if err != nil {
+			return err
+		}
+		src = &c
+	}
+	out, status, err := m.create(ctx, in, src, "")
 	if err != nil {
 		return err
 	}
+	kernel.WriteJSON(w, status, map[string]any{"monitor": out})
+	return nil
+}
+
+// create validates and stores a new monitor (API, import). pushToken "" = a new random token.
+func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, pushToken string) (monitorJSON, int, error) {
+	mon, bad, err := m.validate(ctx, in, src)
+	if err != nil {
+		return monitorJSON{}, 0, err
+	}
+	tags := validTags(in.Tags, bad)
 	p := pickProject(ctx, in.Project, bad)
+	if p.ID != "" {
+		if err := m.checkParent(ctx, bad, in.ParentID, p.ID, ""); err != nil {
+			return monitorJSON{}, 0, err
+		}
+	}
+	if src != nil && src.ProjectID != p.ID && p.ID != "" {
+		bad["project"] = "a copy stays in the project of its original"
+	}
 	if len(bad) > 0 {
-		return kernel.Invalid(bad)
+		return monitorJSON{}, 0, kernel.Invalid(bad)
 	}
 	var n int
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM uptime.monitors WHERE project_id = $1`, p.ID).Scan(&n); err != nil {
-		return fmt.Errorf("count monitors: %w", err)
+		return monitorJSON{}, 0, fmt.Errorf("count monitors: %w", err)
 	}
 	if n >= maxMonitors {
-		return kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
+		return monitorJSON{}, 0, kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
 	}
 	now := time.Now()
 	next := now.Add(time.Duration(rand.Int64N(int64(min(time.Duration(mon.Interval)*time.Second, 10*time.Second)) + 1))) // spread a burst of new monitors
 	var token *string
 	if mon.Type == "heartbeat" {
-		t := newToken()
+		t := cmp(pushToken, newToken())
 		token, next = &t, heartbeatDeadline(mon, now)
+	}
+	if err := m.saveTagColors(ctx, tags); err != nil {
+		return monitorJSON{}, 0, err
 	}
 	var id string
 	if err := m.deps.Pool.QueryRow(ctx, `INSERT INTO uptime.monitors (project_id, org_slug, project_slug, name, type, config, interval_s, timeout_s,
-			retries, heartbeat_token, next_check_at, org_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id::text`,
-		p.ID, kernel.OrgFrom(ctx).Slug, p.Slug, mon.Name, mon.Type, mon.Config, mon.Interval, mon.Timeout, mon.Retries, token, next, kernel.OrgFrom(ctx).ID).Scan(&id); err != nil {
-		return fmt.Errorf("insert monitor: %w", err)
+			retries, heartbeat_token, next_check_at, org_id, description, parent_id, tags, retry_interval_s, resend_every, upside_down, channel_ids, notify_mode)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $5 = 'group' THEN '9999-12-31' ELSE $11::timestamptz END, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+		RETURNING id::text`,
+		p.ID, kernel.OrgFrom(ctx).Slug, p.Slug, mon.Name, mon.Type, mon.Config, mon.Interval, mon.Timeout, mon.Retries, token, next, kernel.OrgFrom(ctx).ID,
+		strings.TrimSpace(in.Description), mon.ParentID, tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode).Scan(&id); err != nil {
+		return monitorJSON{}, 0, fmt.Errorf("insert monitor: %w", err)
+	}
+	if mon.ParentID != nil {
+		if err := rollup(ctx, m.deps.Pool, *mon.ParentID); err != nil {
+			return monitorJSON{}, 0, err
+		}
 	}
 	m.audit(ctx, "uptime.monitor.created", p.ID, id, mon)
 	out, err := m.findMonitor(ctx, id)
-	if err != nil {
-		return err
+	return out, http.StatusCreated, err
+}
+
+func tagNames(tags []tagJSON) []string {
+	out := make([]string, len(tags))
+	for i, t := range tags {
+		out[i] = t.Name
 	}
-	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"monitor": out})
-	return nil
+	return out
 }
 
 func (m *Module) audit(ctx context.Context, action, projectID, id string, mon monitor) {
@@ -646,21 +1019,43 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	mon, bad, err := m.validate(in, &cur)
+	mon, bad, err := m.validate(ctx, in, &cur)
 	if err != nil {
+		return err
+	}
+	tags := validTags(in.Tags, bad)
+	if err := m.checkParent(ctx, bad, in.ParentID, cur.ProjectID, cur.ID); err != nil {
 		return err
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
 	mon.ID, mon.ProjectID = cur.ID, cur.ProjectID
+	if err := m.saveTagColors(ctx, tags); err != nil {
+		return err
+	}
 	// Checks run again right away; a heartbeat's deadline follows its new schedule from the last ping.
-	if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET name = $3, config = $4, interval_s = $5, timeout_s = $6, retries = $7,
-			org_slug = $8, project_slug = $9, updated_at = now(),
-			next_check_at = CASE WHEN type = 'heartbeat' THEN $10 ELSE now() END
-		WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
-		kernel.OrgFrom(ctx).Slug, projectSlugs(ctx)[cur.ProjectID], m.heartbeatDue(ctx, mon)); err != nil {
-		return fmt.Errorf("update monitor: %w", err)
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET name = $3, config = $4, interval_s = $5, timeout_s = $6, retries = $7,
+				org_slug = $8, project_slug = $9, updated_at = now(), description = $11, parent_id = $12, tags = $13, retry_interval_s = $14,
+				resend_every = $15, upside_down = $16, channel_ids = $17, notify_mode = $18,
+				next_check_at = CASE WHEN type = 'heartbeat' THEN $10 WHEN type = 'group' THEN '9999-12-31' ELSE now() END
+			WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
+			kernel.OrgFrom(ctx).Slug, projectSlugs(ctx)[cur.ProjectID], m.heartbeatDue(ctx, mon), strings.TrimSpace(in.Description), mon.ParentID,
+			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode); err != nil {
+			return fmt.Errorf("update monitor: %w", err)
+		}
+		for _, g := range []*string{cur.ParentID, mon.ParentID} {
+			if g != nil {
+				if err := rollup(ctx, tx, *g); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	m.audit(ctx, "uptime.monitor.updated", cur.ProjectID, cur.ID, mon)
 	out, err := m.findMonitor(ctx, cur.ID)
@@ -690,11 +1085,24 @@ func (m *Module) deleteMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := m.deleteOne(ctx, cur); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// deleteOne deletes a monitor (children of a group stay, without a group) and updates its group.
+func (m *Module) deleteOne(ctx context.Context, cur monitor) error {
 	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM uptime.monitors WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID); err != nil {
 		return fmt.Errorf("delete monitor: %w", err)
 	}
+	if cur.ParentID != nil {
+		if err := rollup(ctx, m.deps.Pool, *cur.ParentID); err != nil {
+			return err
+		}
+	}
 	m.audit(ctx, "uptime.monitor.deleted", cur.ProjectID, cur.ID, cur)
-	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -704,23 +1112,52 @@ func (m *Module) pauseMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	pause := strings.HasSuffix(r.URL.Path, "/pause")
-	// Resuming checks right away; a heartbeat gets a full period from now.
-	if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET paused = $2, updated_at = now(),
-			next_check_at = CASE WHEN $2 THEN next_check_at WHEN type = 'heartbeat' THEN $3 ELSE now() END
-		WHERE id = $1`, cur.ID, pause, heartbeatDeadline(cur, time.Now())); err != nil {
-		return fmt.Errorf("pause monitor: %w", err)
+	if err := m.setPaused(ctx, cur, strings.HasSuffix(r.URL.Path, "/pause")); err != nil {
+		return err
+	}
+	out, err := m.findMonitor(ctx, cur.ID)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"monitor": out})
+	return nil
+}
+
+// setPaused pauses or resumes a monitor (a group with its children). Resuming checks right away;
+// a heartbeat gets a full period from now.
+func (m *Module) setPaused(ctx context.Context, cur monitor, pause bool) error {
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `UPDATE uptime.monitors m SET paused = $2, updated_at = now(),
+				next_check_at = CASE WHEN $2 OR type = 'group' THEN next_check_at WHEN type = 'heartbeat' THEN $3 ELSE now() END
+			WHERE (id = $1 OR parent_id = $1) AND project_id = $4 RETURNING `+monitorCols, cur.ID, pause, heartbeatDeadline(cur, time.Now()), cur.ProjectID)
+		changed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[monitor])
+		if err != nil {
+			return fmt.Errorf("pause monitor: %w", err)
+		}
+		for _, c := range changed {
+			if c.ID != cur.ID { // children of a paused group: their deadline from now, too
+				if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET next_check_at = $2 WHERE id = $1 AND type = 'heartbeat' AND NOT $3`,
+					c.ID, heartbeatDeadline(c, time.Now()), pause); err != nil {
+					return err
+				}
+			}
+		}
+		if cur.Type == "group" {
+			return rollup(ctx, tx, cur.ID)
+		}
+		if cur.ParentID != nil {
+			return rollup(ctx, tx, *cur.ParentID)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	action := "uptime.monitor.resumed"
 	if pause {
 		action = "uptime.monitor.paused"
 	}
 	m.audit(ctx, action, cur.ProjectID, cur.ID, cur)
-	out, err := m.findMonitor(ctx, cur.ID)
-	if err != nil {
-		return err
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"monitor": out})
 	return nil
 }
 
@@ -730,8 +1167,11 @@ func (m *Module) checkNow(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if cur.Type == "heartbeat" {
-		return kernel.Errorf(http.StatusConflict, "heartbeat", "Heartbeat monitors wait for pings; they cannot be checked.")
+	switch cur.Type {
+	case "heartbeat":
+		return kernel.Errorf(http.StatusConflict, "heartbeat", "Push monitors wait for pings; they cannot be checked.")
+	case "group":
+		return kernel.Errorf(http.StatusConflict, "group", "Groups show their monitors' status; they run no checks.")
 	}
 	if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET next_check_at = now() WHERE id = $1 AND NOT paused`, cur.ID); err != nil {
 		return fmt.Errorf("check now: %w", err)
@@ -745,6 +1185,7 @@ type resultJSON struct {
 	Status     string    `json:"status"` // up | down | degraded
 	ResponseMs *int      `json:"responseMs"`
 	Message    string    `json:"message"`
+	TLS        *tlsInfo  `json:"tlsInfo,omitempty"` // /monitors/test only
 }
 
 // testMonitor runs a check of the submitted settings once without storing anything.
@@ -755,14 +1196,14 @@ func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var cur *monitor
-	if in.ID != "" {
-		c, err := m.storedMonitor(ctx, in.ID)
+	if id := cmp(in.ID, in.CloneFrom); id != "" {
+		c, err := m.storedMonitor(ctx, id)
 		if err != nil {
 			return err
 		}
 		cur = &c
 	}
-	mon, bad, err := m.validate(in, cur)
+	mon, bad, err := m.validate(ctx, in, cur)
 	if err != nil {
 		return err
 	}
@@ -770,11 +1211,18 @@ func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-	if mon.Type == "heartbeat" {
-		return kernel.Errorf(http.StatusConflict, "heartbeat", "Heartbeat monitors wait for pings; send one to the push URL instead.")
+	switch mon.Type {
+	case "heartbeat":
+		return kernel.Errorf(http.StatusConflict, "heartbeat", "Push monitors wait for pings; send one to the push URL instead.")
+	case "group":
+		return kernel.Errorf(http.StatusConflict, "group", "Groups run no checks.")
+	}
+	if cur != nil { // the run may use the monitor's stored secrets
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.monitor.tested", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: cur.ProjectID,
+			TargetType: "uptime_monitor", TargetID: cur.ID, Meta: map[string]any{"name": mon.Name, "target": target(mon)}})
 	}
 	res := m.checks.run(ctx, mon)
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"result": resultJSON{CheckedAt: time.Now(), Status: statusCode[res.Status], ResponseMs: res.Ms, Message: res.Msg}})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"result": resultJSON{CheckedAt: time.Now(), Status: statusCode[res.Status], ResponseMs: res.Ms, Message: res.Msg, TLS: res.TLS}})
 	return nil
 }
 
@@ -791,6 +1239,21 @@ func (m *Module) listResults(w http.ResponseWriter, r *http.Request) error {
 			return kernel.Invalid(map[string]string{"before": "must be a cursor from nextCursor"})
 		}
 	}
+	if t := q.Get("to"); t != "" {
+		to, err := time.Parse(time.RFC3339Nano, t)
+		if err != nil {
+			return kernel.Invalid(map[string]string{"to": "must be an RFC 3339 time"})
+		}
+		if to.Before(before) {
+			before = to.Add(time.Nanosecond)
+		}
+	}
+	from := time.Now().AddDate(0, 0, -m.retention-1)
+	if f := q.Get("from"); f != "" {
+		if from, err = time.Parse(time.RFC3339Nano, f); err != nil {
+			return kernel.Invalid(map[string]string{"from": "must be an RFC 3339 time"})
+		}
+	}
 	filter := ""
 	switch q.Get("status") {
 	case "":
@@ -803,8 +1266,8 @@ func (m *Module) listResults(w http.ResponseWriter, r *http.Request) error {
 	}
 	const limit = 50
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT checked_at, status, response_ms, coalesce(message, '') FROM uptime.check_results
-		WHERE monitor_id = $1 AND checked_at < $2 AND checked_at > now() - make_interval(days => $3)`+filter+`
-		ORDER BY checked_at DESC LIMIT `+strconv.Itoa(limit), mo.ID, before, m.retention+1)
+		WHERE monitor_id = $1 AND checked_at < $2 AND checked_at >= $3`+filter+`
+		ORDER BY checked_at DESC LIMIT `+strconv.Itoa(limit), mo.ID, before, from)
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (resultJSON, error) {
 		var x resultJSON
 		var s int
@@ -824,36 +1287,122 @@ func (m *Module) listResults(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-var chartRanges = map[string][2]time.Duration{ // range -> span, bucket
-	"24h": {24 * time.Hour, 15 * time.Minute}, "7d": {7 * 24 * time.Hour, 2 * time.Hour}, "30d": {30 * 24 * time.Hour, 6 * time.Hour},
-}
+var chartRanges = map[string]time.Duration{"1h": time.Hour, "3h": 3 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
+	"30d": 30 * 24 * time.Hour, "90d": 90 * 24 * time.Hour, "1y": 365 * 24 * time.Hour}
 
+// chartBuckets are the bucket sizes a chart may use, smallest first.
+var chartBuckets = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour}
+
+// pointJSON is one chart point: a single check (bucketSeconds 0: t, status, avgMs = minMs = maxMs
+// = its response time, message) or a bucket (min/avg/max response time, counts, worst status).
 type pointJSON struct {
 	T        time.Time `json:"t"`
 	AvgMs    *int      `json:"avgMs"`
+	MinMs    *int      `json:"minMs"`
 	MaxMs    *int      `json:"maxMs"`
 	Up       int       `json:"up"`
 	Down     int       `json:"down"`
 	Degraded int       `json:"degraded"`
+	Status   string    `json:"status"` // the check's, or the worst in the bucket: down > degraded > up
+	Message  string    `json:"message,omitempty"`
 }
 
+// chart serves the checks of a range with a bounded point count:
+//
+//	?range=1h|3h|24h|7d|30d|90d|1y or ?from=&to= (RFC 3339), &max= (points, 50-2000, default 600)
+//
+// When the range holds at most max checks they come back one by one (bucketSeconds 0); otherwise
+// they are downsampled into the smallest bucket (1m, 5m, 15m, 1h, 6h, 1d) that fits, with min/avg/
+// max and the worst status per bucket. Ranges reaching beyond raw retention use the daily rollups.
 func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	mo, err := m.findMonitor(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	rg, ok := chartRanges[cmp(r.URL.Query().Get("range"), "24h")]
-	if !ok {
-		return kernel.Invalid(map[string]string{"range": "must be 24h, 7d or 30d"})
+	q := r.URL.Query()
+	to := time.Now()
+	from := to.Add(-24 * time.Hour)
+	if q.Get("from") != "" || q.Get("to") != "" {
+		f, err1 := time.Parse(time.RFC3339, q.Get("from"))
+		t, err2 := time.Parse(time.RFC3339, cmp(q.Get("to"), to.Format(time.RFC3339)))
+		if err1 != nil || err2 != nil || !t.After(f) {
+			return kernel.Invalid(map[string]string{"from": "from and to must be RFC 3339 times, from before to"})
+		}
+		from, to = f, t
+	} else if rg := q.Get("range"); rg != "" {
+		span, ok := chartRanges[rg]
+		if !ok {
+			return kernel.Invalid(map[string]string{"range": "must be 1h, 3h, 24h, 7d, 30d, 90d or 1y"})
+		}
+		from = to.Add(-span)
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT date_bin($2::interval, checked_at, '2000-01-01') AS t, avg(response_ms)::int, max(response_ms),
-			count(*) FILTER (WHERE status = 1)::int, count(*) FILTER (WHERE status = 0)::int, count(*) FILTER (WHERE status = 2)::int
-		FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > now() - $3::interval GROUP BY 1 ORDER BY 1`, mo.ID, rg[1], rg[0])
-	points, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pointJSON])
+	maxPoints := 600
+	if v := q.Get("max"); v != "" {
+		if maxPoints, err = strconv.Atoi(v); err != nil || maxPoints < 50 || maxPoints > 2000 {
+			return kernel.Invalid(map[string]string{"max": "must be between 50 and 2000"})
+		}
+	}
+	const worst = `CASE WHEN bool_or(status = 0) THEN 'down' WHEN bool_or(status = 2) THEN 'degraded' ELSE 'up' END`
+	var points []pointJSON
+	bucket := time.Duration(0)
+	if from.Before(time.Now().AddDate(0, 0, -m.retention)) { // raw results are gone: daily rollups
+		bucket = 24 * time.Hour
+		rows, _ := m.deps.Pool.Query(ctx, `SELECT day::timestamptz, CASE WHEN timed > 0 THEN (sum_ms / timed)::int END, min_ms, max_ms, up, down, degraded,
+				CASE WHEN down > 0 THEN 'down' WHEN degraded > 0 THEN 'degraded' ELSE 'up' END, ''
+			FROM uptime.daily_stats WHERE monitor_id = $1 AND day >= $2::date AND day <= $3::date ORDER BY day`, mo.ID, from.UTC(), to.UTC())
+		points, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pointJSON])
+	} else {
+		var n int
+		if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > $2 AND checked_at <= $3 LIMIT $4) x`,
+			mo.ID, from, to, maxPoints+1).Scan(&n); err != nil {
+			return fmt.Errorf("count checks: %w", err)
+		}
+		if n <= maxPoints {
+			rows, _ := m.deps.Pool.Query(ctx, `SELECT checked_at, response_ms, response_ms, response_ms, (status = 1)::int, (status = 0)::int, (status = 2)::int,
+					CASE status WHEN 0 THEN 'down' WHEN 2 THEN 'degraded' ELSE 'up' END, coalesce(left(message, 300), '')
+				FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > $2 AND checked_at <= $3 ORDER BY checked_at`, mo.ID, from, to)
+			points, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pointJSON])
+		} else {
+			bucket = chartBuckets[len(chartBuckets)-1]
+			for _, b := range chartBuckets {
+				if int(to.Sub(from)/b) <= maxPoints {
+					bucket = b
+					break
+				}
+			}
+			rows, _ := m.deps.Pool.Query(ctx, `SELECT date_bin($2::interval, checked_at, '2000-01-01') AS t, avg(response_ms)::int, min(response_ms), max(response_ms),
+					count(*) FILTER (WHERE status = 1)::int, count(*) FILTER (WHERE status = 0)::int, count(*) FILTER (WHERE status = 2)::int, `+worst+`, ''
+				FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > $3 AND checked_at <= $4 GROUP BY 1 ORDER BY 1`, mo.ID, bucket, from, to)
+			points, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pointJSON])
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("chart: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"bucketSeconds": int(rg[1].Seconds()), "points": nonNil(points)})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "bucketSeconds": int(bucket.Seconds()), "points": nonNil(points)})
 	return nil
+}
+
+// originOf is where a monitor's secrets go: scheme, host and port of a URL, or host and port.
+func originOf(typ string, c config) string {
+	switch typ {
+	case "http", "websocket":
+		u, err := url.Parse(strings.TrimSpace(c.URL))
+		if err != nil {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "ws": "80", "https": "443", "wss": "443"}[u.Scheme]
+		}
+		return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
+	case "postgres", "mysql", "redis":
+		if c.ConnectionString != "" {
+			if _, host, port, err := parseConn(typ, c.ConnectionString); err == nil {
+				return fmt.Sprintf("%s:%d", strings.ToLower(host), port)
+			}
+		}
+	}
+	return fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(c.Host)), c.Port)
 }

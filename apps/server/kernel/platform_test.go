@@ -111,6 +111,7 @@ func TestRouter(t *testing.T) {
 		r.Upload("POST", "/upload", BearerKey, ok)
 		r.UploadAt("POST", "/api/0/demo-upload", BearerKey, ok)
 		r.IngestAt("POST", "/demo.Service/Export", BearerKey, ok)
+		r.PublicAt("GET", "/api/demo-push/{token}", ok)
 		r.IngestWith("POST", "/custom", func(r *http.Request) string { return r.URL.Query().Get("key") }, ok)
 	})
 	cases := []struct {
@@ -119,6 +120,7 @@ func TestRouter(t *testing.T) {
 		body                                  string
 	}{
 		{"public", "GET", "/api/v1/demo/ping", "", "", "", 200, ""},
+		{"public at root", "GET", "/api/demo-push/abc", "", "", "", 200, ""},
 		{"user without session", "POST", "/api/v1/demo/things", "", "", "pulseward", 401, "unauthenticated"},
 		{"user without csrf header", "POST", "/api/v1/demo/things", "u1", "", "", 403, "csrf"},
 		{"user ok", "POST", "/api/v1/demo/things", "u1", "", "pulseward", 200, ""},
@@ -187,6 +189,8 @@ func TestRouterRejectsMistakes(t *testing.T) {
 		"IngestAt under /api/v1":       func(r *Router) { r.IngestAt("POST", "/api/v1/x", BearerKey, ok) },
 		"IngestAt under /ingest":       func(r *Router) { r.IngestAt("POST", "/ingest/x", BearerKey, ok) },
 		"IngestAt relative":            func(r *Router) { r.IngestAt("POST", "x", BearerKey, ok) },
+		"PublicAt under /api/v1":       func(r *Router) { r.PublicAt("GET", "/api/v1/x", ok) },
+		"PublicAt under /ingest":       func(r *Router) { r.PublicAt("GET", "/ingest/x", ok) },
 		"conflicting route (ServeMux)": func(r *Router) { r.Public("GET", "/a", ok); r.Public("GET", "/a", ok) },
 	} {
 		t.Run(name, func(t *testing.T) {

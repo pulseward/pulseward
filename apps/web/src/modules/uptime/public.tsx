@@ -65,8 +65,8 @@ export function StatusPageView({ page }: { page: PublicPage }) {
         Updated <RelativeTime date={page.generatedAt} />
       </Alert>
       {page.maintenance.map((m, i) => (
-        <Alert key={i} tone="info" title="Scheduled maintenance">
-          {when(m.startsAt)} – {when(m.endsAt)}
+        <Alert key={i} tone="info" title={m.title || "Scheduled maintenance"}>
+          {when(m.startsAt)} – {m.endsAt ? when(m.endsAt) : "until further notice"}
           {m.monitors.length > 0 && `: ${m.monitors.join(", ")}`}
         </Alert>
       ))}
@@ -86,7 +86,10 @@ export function StatusPageView({ page }: { page: PublicPage }) {
             {g.monitors.map((m, mi) => (
               <li key={mi} className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="min-w-0 flex-1 font-semibold break-words">{m.name}</span>
+                  <span className="min-w-0 basis-full font-semibold break-words sm:basis-0 sm:flex-1">{m.name}</span>
+                  {m.certDays !== undefined && (
+                    <span className="text-sm text-ink-2 tabular-nums">{m.certDays < 0 ? "certificate expired" : `certificate ${m.certDays} days`}</span>
+                  )}
                   <span className="text-sm text-ink-2 tabular-nums">{fmtPct(m.uptime90)} uptime</span>
                   <StatusBadge status={m.status} />
                 </div>
@@ -109,6 +112,7 @@ export function StatusPageView({ page }: { page: PublicPage }) {
           </div>
         </Panel>
       )}
+      {page.footer && <footer className="border-t border-line pt-4 text-sm whitespace-pre-wrap text-ink-2">{page.footer}</footer>}
     </div>
   );
 }

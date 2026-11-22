@@ -73,6 +73,8 @@ type pageJSON struct {
 	Title       string            `json:"title"`
 	Description string            `json:"description"`
 	LogoURL     string            `json:"logoUrl"`
+	Footer      string            `json:"footer"`
+	ShowCert    bool              `json:"showCertExpiry"`
 	Published   bool              `json:"published"`
 	CreatedAt   time.Time         `json:"createdAt"`
 	UpdatedAt   time.Time         `json:"updatedAt"`
@@ -83,7 +85,7 @@ type pageJSON struct {
 var errPageMissing = kernel.Errorf(http.StatusNotFound, "not_found", "Status page not found.")
 
 func (m *Module) loadPages(ctx context.Context, where string, args ...any) ([]pageJSON, error) {
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.project_id::text, p.slug, p.title, p.description, p.logo_url, p.published,
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.project_id::text, p.slug, p.title, p.description, p.logo_url, p.footer, p.show_cert_expiry, p.published,
 			p.created_at, p.updated_at, coalesce((SELECT json_agg(json_build_object('monitorId', s.monitor_id, 'displayName', s.display_name,
 				'group', s.group_name) ORDER BY s.position) FROM uptime.status_page_monitors s WHERE s.page_id = p.id), '[]')
 		FROM uptime.status_pages p WHERE p.project_id = ANY($1)`+where+` ORDER BY lower(p.title), p.id`, append([]any{kernel.ProjectIDs(ctx)}, args...)...)
@@ -152,6 +154,8 @@ type pageInput struct {
 	Title       string            `json:"title"`
 	Description string            `json:"description"`
 	LogoURL     string            `json:"logoUrl"`
+	Footer      string            `json:"footer"`
+	ShowCert    bool              `json:"showCertExpiry"`
 	Published   bool              `json:"published"`
 	Monitors    []pageMonitorJSON `json:"monitors"`
 }
@@ -180,6 +184,9 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(in.Description) > 2000 {
 		bad["description"] = "must be at most 2000 characters"
+	}
+	if len(in.Footer) > 1000 {
+		bad["footer"] = "must be at most 1000 characters"
 	}
 	if in.LogoURL != "" {
 		if u, err := url.Parse(in.LogoURL); err != nil || u.Scheme != "https" || u.Host == "" || len(in.LogoURL) > 2048 {
@@ -228,12 +235,14 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var err error
 		if cur == nil {
-			err = tx.QueryRow(ctx, `INSERT INTO uptime.status_pages (project_id, slug, title, description, logo_url, published)
-				VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`, projectID, in.Slug, in.Title, in.Description, in.LogoURL, in.Published).Scan(&id)
+			err = tx.QueryRow(ctx, `INSERT INTO uptime.status_pages (project_id, slug, title, description, logo_url, published, footer, show_cert_expiry)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`, projectID, in.Slug, in.Title, in.Description, in.LogoURL, in.Published,
+				in.Footer, in.ShowCert).Scan(&id)
 		} else {
 			id = cur.ID
 			_, err = tx.Exec(ctx, `UPDATE uptime.status_pages SET slug = $2, title = $3, description = $4, logo_url = $5, published = $6,
-				updated_at = now() WHERE id = $1`, id, in.Slug, in.Title, in.Description, in.LogoURL, in.Published)
+				footer = $7, show_cert_expiry = $8, updated_at = now() WHERE id = $1`, id, in.Slug, in.Title, in.Description, in.LogoURL, in.Published,
+				in.Footer, in.ShowCert)
 		}
 		if err != nil {
 			return err
@@ -442,7 +451,8 @@ type publicMonitor struct {
 	Name     string      `json:"name"`
 	Status   string      `json:"status"` // up | down | degraded | maintenance | pending | paused
 	Uptime90 *float64    `json:"uptime90"`
-	Days     []publicDay `json:"days"` // 90, oldest first
+	Days     []publicDay `json:"days"`               // 90, oldest first
+	CertDays *int        `json:"certDays,omitempty"` // only with the page's showCertExpiry
 }
 
 type publicGroup struct {
@@ -451,15 +461,17 @@ type publicGroup struct {
 }
 
 type publicMaintenance struct {
-	StartsAt time.Time `json:"startsAt"`
-	EndsAt   time.Time `json:"endsAt"`
-	Monitors []string  `json:"monitors"` // display names
+	Title    string     `json:"title"`
+	StartsAt time.Time  `json:"startsAt"`
+	EndsAt   *time.Time `json:"endsAt"`   // null = until further notice
+	Monitors []string   `json:"monitors"` // display names
 }
 
 type publicPageJSON struct {
 	Title       string              `json:"title"`
 	Description string              `json:"description"`
 	LogoURL     string              `json:"logoUrl"`
+	Footer      string              `json:"footer"`
 	Status      string              `json:"status"` // operational | degraded | partial_outage | major_outage | maintenance
 	Groups      []publicGroup       `json:"groups"`
 	Posts       []postJSON          `json:"posts"` // open ones and those resolved in the last 14 days
@@ -470,20 +482,21 @@ type publicPageJSON struct {
 // buildPublic assembles the public view of page {id} (no tenant check: callers scope it).
 func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, error) {
 	out := publicPageJSON{Groups: []publicGroup{}, Maintenance: []publicMaintenance{}, GeneratedAt: time.Now()}
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, description, logo_url FROM uptime.status_pages WHERE id = $1`, id).
-		Scan(&out.Title, &out.Description, &out.LogoURL); err != nil {
+	var showCert bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, description, logo_url, footer, show_cert_expiry FROM uptime.status_pages WHERE id = $1`, id).
+		Scan(&out.Title, &out.Description, &out.LogoURL, &out.Footer, &showCert); err != nil {
 		return out, fmt.Errorf("load page: %w", err)
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT s.monitor_id::text, s.display_name, s.group_name,
-			CASE WHEN m.paused THEN 'paused'
-				WHEN EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE w.project_id = m.project_id AND w.starts_at <= now()
-					AND w.ends_at > now() AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY (w.monitor_ids))) THEN 'maintenance'
-				ELSE m.status END
+			CASE WHEN m.paused THEN 'paused' WHEN `+inMaintenance+` THEN 'maintenance' ELSE m.status END, m.tls_expires_at
 		FROM uptime.status_page_monitors s JOIN uptime.monitors m ON m.id = s.monitor_id WHERE s.page_id = $1 ORDER BY s.position`, id)
-	type row struct{ id, name, group, status string }
+	type row struct {
+		id, name, group, status string
+		expires                 *time.Time
+	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var x row
-		return x, r.Scan(&x.id, &x.name, &x.group, &x.status)
+		return x, r.Scan(&x.id, &x.name, &x.group, &x.status, &x.expires)
 	})
 	if err != nil {
 		return out, fmt.Errorf("page monitors: %w", err)
@@ -501,6 +514,10 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 	var down, degraded, maint int
 	for _, x := range list {
 		pm := publicMonitor{Name: x.name, Status: x.status, Days: make([]publicDay, 0, 90)}
+		if showCert && x.expires != nil {
+			d := int(time.Until(*x.expires).Hours() / 24)
+			pm.CertDays = &d
+		}
 		var good, all int
 		for _, d := range days[x.id] {
 			pm.Days = append(pm.Days, publicDay{Day: d.Day, Uptime: d.Uptime})
@@ -537,14 +554,14 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 		return out, err
 	}
 	if len(ids) > 0 {
-		rows, _ = m.deps.Pool.Query(ctx, `SELECT w.starts_at, w.ends_at, w.monitor_ids::text[] FROM uptime.maintenance_windows w
-			WHERE w.project_id = (SELECT project_id FROM uptime.status_pages WHERE id = $1) AND w.ends_at > now()
-				AND w.starts_at < now() + interval '14 days' AND (cardinality(w.monitor_ids) = 0 OR w.monitor_ids && $2::uuid[])
-			ORDER BY w.starts_at LIMIT 20`, id, ids)
+		rows, _ = m.deps.Pool.Query(ctx, `SELECT w.title, w.occ_start, CASE WHEN w.occ_end < '9999-01-01' THEN w.occ_end END, w.monitor_ids::text[] FROM uptime.maintenance_windows w
+			WHERE w.project_id = (SELECT project_id FROM uptime.status_pages WHERE id = $1) AND w.occ_end > now()
+				AND w.occ_start < now() + interval '14 days' AND (cardinality(w.monitor_ids) = 0 OR w.monitor_ids && $2::uuid[])
+			ORDER BY w.occ_start LIMIT 20`, id, ids)
 		for rows.Next() {
 			var pm publicMaintenance
 			var mids []string
-			if err := rows.Scan(&pm.StartsAt, &pm.EndsAt, &mids); err != nil {
+			if err := rows.Scan(&pm.Title, &pm.StartsAt, &pm.EndsAt, &mids); err != nil {
 				rows.Close()
 				return out, fmt.Errorf("scan maintenance: %w", err)
 			}

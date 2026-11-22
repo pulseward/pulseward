@@ -17,7 +17,7 @@ import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
 import { api, ApiError } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
-import { linkButton, textLink, useApi, useUptime, validId } from "./lib";
+import { linkButton, textLink, useApi, useUptime, validId , ProjectField, useDefaultProject } from "./lib";
 import { PostView, StatusPageView } from "./public";
 import type { Monitor, PageMonitor, Post, PublicPage, StatusPage } from "./types";
 
@@ -115,11 +115,13 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
   const navigate = useNavigate();
   const can = u.can(MANAGE_PAGES);
   const monitors = useApi<{ monitors: Monitor[] }>(u.api("/monitors"));
-  const [project, setProject] = useState(u.project?.slug ?? "");
+  const [project, setProject] = useState(useDefaultProject("uptime.statuspages.manage"));
   const [title, setTitle] = useState(page?.title ?? "");
   const [slug, setSlug] = useState(page?.slug ?? "");
   const [description, setDescription] = useState(page?.description ?? "");
   const [logoUrl, setLogoUrl] = useState(page?.logoUrl ?? "");
+  const [footer, setFooter] = useState(page?.footer ?? "");
+  const [showCert, setShowCert] = useState(page?.showCertExpiry ?? false);
   const [published, setPublished] = useState(page?.published ?? false);
   const [picked, setPicked] = useState<PageMonitor[]>(page?.monitors ?? []);
   const [busy, setBusy] = useState(false);
@@ -141,7 +143,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
     setBusy(true);
     setError(null);
     try {
-      const body = { ...(!page && { project }), title, slug, description, logoUrl, published, monitors: picked };
+      const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, monitors: picked };
       const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
       if (page) reload();
       else navigate(u.href(`/status-pages/${r.page.id}`));
@@ -183,11 +185,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
         <fieldset disabled={!can} className="m-0 flex flex-col gap-6 border-0 p-0">
           <Panel title="Page">
             <div className="flex flex-col gap-5">
-              {!page && !u.project && (
-                <Field label="Project" hint="Project slug; the page lists monitors of this project." error={f.project}>
-                  <Input mono value={project} onChange={(e) => setProject(e.target.value)} />
-                </Field>
-              )}
+              {!page && <ProjectField value={project} onChange={setProject} permission="uptime.statuspages.manage" error={f.project} />}
               <Field label="Title" error={f.title}>
                 <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={100} placeholder="Acme status" />
               </Field>
@@ -200,6 +198,10 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
               <Field label="Logo URL" hint="https:// image, loaded by visitors' browsers (no referrer)." error={f.logoUrl}>
                 <Input type="url" mono value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://acme.example/logo.svg" />
               </Field>
+              <Field label="Footer" hint="Shown at the bottom, e.g. a contact or support link." error={f.footer}>
+                <Textarea value={footer} onChange={(e) => setFooter(e.target.value)} rows={2} maxLength={1000} />
+              </Field>
+              <Checkbox label="Show certificate expiry (days) next to monitors that use TLS" checked={showCert} onCheckedChange={(v) => setShowCert(v)} />
               <Checkbox label="Published: anyone with the link can see the page" checked={published} onCheckedChange={(v) => setPublished(v)} />
             </div>
           </Panel>
