@@ -157,3 +157,14 @@ export type ServiceSummary = {
 export type REDBucket = { t: string; requests: number; errors: number; p95Ms: number | null };
 export type Operation = { name: string; requests: number; errors: number; p95Ms: number };
 export type ServiceDetail = { name: string; interval: number; buckets: REDBucket[]; operations: Operation[] };
+
+/** A saved search: a page's URL query string, shared within the organization. */
+export type SavedView = { id: string; page: "logs" | "traces" | "metrics" | "services" | "servicemap"; name: string; query: string; createdAt: string };
+
+/** Attribute and resource keys of the newest (at most 2000) matching records, with top values. */
+export type FieldList = { sampled: number; fields: { key: string; count: number; values: { value: string; count: number }[] }[] };
+
+export type MapNode = { name: string; requests: number; errors: number; p95Ms: number };
+/** Calls from source to target: spans of target whose parent span belongs to source. */
+export type MapEdge = { source: string; target: string; calls: number; errors: number; p95Ms: number };
+export type ServiceMap = { nodes: MapNode[]; edges: MapEdge[] };

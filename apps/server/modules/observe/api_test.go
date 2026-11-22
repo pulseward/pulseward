@@ -507,6 +507,33 @@ func TestQueries(t *testing.T) {
 		}
 	})
 
+	t.Run("fields and service map", func(t *testing.T) {
+		f := get[FieldList](e, p, "/logs/fields?env=prod")
+		byKey := map[string]Field{}
+		for _, x := range f.Fields {
+			byKey[x.Key] = x
+		}
+		if f.Sampled != 3 || byKey["service.name"].Count != 3 || byKey["user"].Count != 1 || byKey["user"].Values[0] != (FieldValue{"ada", 1}) {
+			t.Errorf("log fields %+v", f)
+		}
+		if f := get[FieldList](e, other, "/logs/fields"); f.Sampled != 1 {
+			t.Errorf("other project fields %+v", f)
+		}
+		if f := get[FieldList](e, p, "/spans/fields?service=api"); f.Sampled != 1 || f.Fields[0].Key == "" {
+			t.Errorf("span fields %+v", f)
+		}
+		sm := get[struct {
+			Nodes []MapNode
+			Edges []MapEdge
+		}](e, p, "/servicemap")
+		if len(sm.Edges) != 1 || sm.Edges[0] != (MapEdge{Source: "api", Target: "db", Calls: 1, P95Ms: 50}) || len(sm.Nodes) != 3 {
+			t.Errorf("service map %+v", sm)
+		}
+		if sm := get[struct{ Edges []MapEdge }](e, other, "/servicemap"); len(sm.Edges) != 0 {
+			t.Errorf("other project map %+v", sm)
+		}
+	})
+
 	t.Run("overview", func(t *testing.T) {
 		o := get[Overview](e, p, "/overview")
 		if o.LogCount != 4 || o.ErrorLogs != 1 || o.SpanCount != 102 || o.ErrorSpans != 6 || o.Interval != 60 {
@@ -927,5 +954,46 @@ func TestOrgWide(t *testing.T) {
 	}
 	if l := get[logPage](e, stranger, "/logs").Logs; len(l) != 1 || l[0].Body != "from stranger" {
 		t.Errorf("stranger sees %+v", l)
+	}
+}
+
+func TestSavedViews(t *testing.T) {
+	e := newEnv(t)
+	p, other := e.project(), e.project()
+	viewer, member := e.member(p, "viewer"), e.member(p, "member")
+	path := "/api/v1/orgs/" + p.org + "/observe/views"
+	send := func(method, path, user string, body any) (int, []byte) {
+		b, _ := json.Marshal(body)
+		code, _, out := e.do(method, path, map[string]string{"X-Test-User": user, "Content-Type": "application/json"}, b)
+		return code, out
+	}
+	code, b := send("POST", path, member, map[string]string{"page": "logs", "name": " Errors in api ", "query": "?severity=error&service=api"})
+	var created struct{ View SavedView }
+	_ = json.Unmarshal(b, &created)
+	if code != 201 || created.View.Name != "Errors in api" || created.View.Query != "severity=error&service=api" {
+		t.Fatalf("create: %d %s", code, b)
+	}
+	if code, b := send("POST", path, viewer, map[string]string{"page": "logs", "name": "x"}); code != 404 {
+		t.Errorf("viewer saves: %d %s", code, b)
+	}
+	if code, b := send("POST", path, member, map[string]string{"page": "nope", "name": ""}); code != 422 || !strings.Contains(string(b), "page") || !strings.Contains(string(b), "name") {
+		t.Errorf("invalid: %d %s", code, b)
+	}
+	code, b = send("GET", path+"?page=logs", viewer, nil)
+	if code != 200 || !strings.Contains(string(b), "Errors in api") {
+		t.Errorf("viewer lists: %d %s", code, b)
+	}
+	// Another organization neither sees nor deletes it.
+	if code, b := send("GET", "/api/v1/orgs/"+other.org+"/observe/views", other.owner, nil); code != 200 || strings.Contains(string(b), "Errors") {
+		t.Errorf("other org lists: %d %s", code, b)
+	}
+	if code, _ := send("DELETE", "/api/v1/orgs/"+other.org+"/observe/views/"+created.View.ID, other.owner, nil); code != 404 {
+		t.Errorf("other org deletes: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID, viewer, nil); code != 404 {
+		t.Errorf("viewer deletes: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID, p.owner, nil); code != 204 {
+		t.Errorf("owner deletes: %d", code)
 	}
 }

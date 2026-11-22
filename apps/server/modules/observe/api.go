@@ -67,6 +67,12 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/metrics/query", view, m.queryMetric)
 	r.OrgWide("GET", "/services", view, m.listServices)
 	r.OrgWide("GET", "/services/{name}", view, m.service)
+	r.OrgWide("GET", "/logs/fields", view, m.logFields)
+	r.OrgWide("GET", "/spans/fields", view, m.spanFields)
+	r.OrgWide("GET", "/servicemap", view, m.serviceMap)
+	r.OrgWide("GET", "/views", view, m.listViews)
+	r.OrgWide("POST", "/views", "observe.views.manage", m.createView)
+	r.OrgWide("DELETE", "/views/{id}", "observe.views.manage", m.deleteView)
 }
 
 // Response types (types.ts mirrors them).

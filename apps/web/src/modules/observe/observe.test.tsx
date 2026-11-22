@@ -10,6 +10,7 @@ import { clientFields } from "./client";
 import { observe, otlpConnection } from "./index";
 import { fmtDuration, severityName } from "./lib";
 import { aggsFor } from "./metrics";
+import { layout } from "./servicemap";
 import type { LogRecord, MetricInfo, Span } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -18,8 +19,9 @@ const API = "/api/v1/orgs/acme/observe";
 
 function mockApi(replies: Record<string, unknown>) {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", async (url: string) => {
-    calls.push(url);
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    calls.push(init?.method && init.method !== "GET" ? `${init.method} ${url} ${String(init.body)}` : url);
+    if (init?.method === "POST") return new Response(JSON.stringify({}), { status: 201, headers: { "Content-Type": "application/json" } });
     const body = replies[url.split("?")[0]!];
     if (body === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 });
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -32,7 +34,7 @@ function open(path: string, project: TenantContext["project"] = { id: "p1", slug
     org: { id: "o1", slug: "acme", name: "Acme", role: "viewer" },
     project,
     environment: "prod",
-    can: () => false,
+    can: (p) => p === "observe.views.manage",
     refresh: () => {},
   };
   const router = createMemoryRouter(
@@ -255,5 +257,47 @@ describe("metrics page", () => {
     const link = await screen.findByRole("link", { name: /trace 5b8efff7/ });
     expect(link.getAttribute("href")).toContain(`/observe/traces/${log.traceId}?`);
     expect(link.getAttribute("href")).toContain("span=eee19b7ec3c1b174");
+  });
+});
+
+describe("service map", () => {
+  it("lays services out in call order and links them", async () => {
+    const edges = [
+      { source: "web", target: "api", calls: 10, errors: 1, p95Ms: 5 },
+      { source: "api", target: "db", calls: 7, errors: 0, p95Ms: 2 },
+      { source: "db", target: "api", calls: 1, errors: 0, p95Ms: 1 }, // a cycle does not loop
+    ];
+    const { pos } = layout([], edges);
+    expect([pos.get("web")!.x < pos.get("api")!.x, pos.get("api")!.x < pos.get("db")!.x]).toEqual([true, true]);
+    mockApi({ [`${API}/servicemap`]: { nodes: [{ name: "api", requests: 10, errors: 1, p95Ms: 5 }], edges }, [`${API}/views`]: { views: [] } });
+    open("/acme/web/observe/servicemap");
+    const node = await screen.findByRole("link", { name: "Service api" });
+    expect(node.getAttribute("href")).toContain("/acme/web/observe/services/api");
+    expect(screen.getAllByRole("link", { name: "web" }).some((a) => a.getAttribute("href")!.includes("/observe/services/web"))).toBe(true);
+  });
+});
+
+describe("saved views and live tail", () => {
+  it("saves the current query and polls for new logs", async () => {
+    const calls = mockApi({
+      [`${API}/logs`]: { logs: [log], nextCursor: null },
+      [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
+      [`${API}/logs/fields`]: { sampled: 1, fields: [{ key: "user", count: 1, values: [{ value: "ada", count: 1 }] }] },
+      [`${API}/services`]: { services: [] },
+      [`${API}/views`]: { views: [{ id: "v1", page: "logs", name: "Errors", query: "severity=error", createdAt: "2026-11-22T10:00:00Z" }] },
+    });
+    const at = open("/acme/web/observe/logs?severity=error");
+    // Fields: a value adds an attribute filter.
+    await userEvent.click(await screen.findByRole("button", { name: "Filter by user=ada" }));
+    await waitFor(() => expect(at()).toContain("attr=user%3Dada"));
+    await userEvent.click(screen.getByRole("button", { name: /Saved views/ }));
+    expect((await screen.findByRole("link", { name: "Errors" })).getAttribute("href")).toBe("/acme/web/observe/logs?severity=error");
+    await userEvent.type(screen.getByPlaceholderText("e.g. Checkout errors"), "Mine");
+    await userEvent.click(screen.getByRole("button", { name: "Save view" }));
+    await waitFor(() => expect(calls.some((c) => c.startsWith("POST") && c.includes('"name":"Mine"') && c.includes("attr=user%3Dada"))).toBe(true));
+    // Live tail asks for the records since a moment ago, without a cursor list.
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("switch", { name: "Live tail" }));
+    await waitFor(() => expect(screen.getByText(/Live: 1 newest records/)).toBeTruthy());
   });
 });

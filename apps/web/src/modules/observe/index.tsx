@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Activity, Boxes, ChartLine, LayoutDashboard, Plug, ScrollText, Waypoints } from "lucide-react";
+import { Activity, Boxes, ChartLine, LayoutDashboard, Network, Plug, ScrollText, Waypoints } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 /** OTLP/HTTP exporter settings for a key: the SDKs append /v1/{traces,metrics,logs} to the endpoint. */
@@ -24,6 +24,7 @@ export const observe: ModuleDef = {
     { label: "Traces", path: "traces", icon: Waypoints },
     { label: "Metrics", path: "metrics", icon: ChartLine },
     { label: "Services", path: "services", icon: Boxes },
+    { label: "Service map", path: "servicemap", icon: Network },
     { label: "Connect", path: "connect", icon: Plug },
   ],
   ingest: { connection: otlpConnection },
@@ -43,6 +44,7 @@ export const observe: ModuleDef = {
     { path: "metrics", lazy: async () => ({ Component: (await import("./metrics")).MetricsPage }) },
     { path: "services", lazy: async () => ({ Component: (await import("./services")).ServicesPage }) },
     { path: "services/:name", lazy: async () => ({ Component: (await import("./services")).ServicePage }) },
+    { path: "servicemap", lazy: async () => ({ Component: (await import("./servicemap")).ServiceMapPage }) },
     { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
   ],
 };

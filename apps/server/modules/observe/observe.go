@@ -81,6 +81,7 @@ func (*Module) Migrations() fs.FS {
 func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "observe.overview.view", Label: "View Observe", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
+		{Key: "observe.views.manage", Label: "Save and delete saved Observe searches", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"observe.overview.view"}},
 		// Declared by the skeleton and kept (permission keys are persisted); no route needs it yet.
 		{Key: "observe.settings.manage", Label: "Manage Observe settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"observe.overview.view"}},
 	}
