@@ -14,8 +14,12 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError } from "@/kernel/api";
+import { Copyable } from "@/kernel/copy";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { eventOnlyMarkdown, issueMarkdown } from "./ai";
+import { ClientPanel } from "./client";
 import { EventSections } from "./event";
-import { EventsChart, fmt, LevelBadge, linkButton, StatusBadge, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LevelBadge, linkButton, StatusBadge, textLink, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -26,6 +30,7 @@ const validEvent = (s: string | null) => (s === null ? "latest" : /^([0-9a-f]{32
 export function IssuePage() {
   const e = useErrors();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const valid = validNumber(useParams().number);
   const number = valid ?? "0";
   const res = useApi<IssueDetail>(valid && e.api(`/issues/${number}`));
@@ -68,6 +73,16 @@ export function IssuePage() {
     );
 
   const { issue, environments, tags, daily } = res.data;
+  const detail = res.data;
+  // The event shown below (?event=, default latest), loaded again so the copy needs no lifted state.
+  const copyIssue = async () => {
+    const which = validEvent(params.get("event"));
+    const ev = which ? await api<EventDetail>(e.api(`/issues/${number}/events/${which}`)).then((d) => d.event, () => undefined) : undefined;
+    return issueMarkdown(e.project.name, shortId, detail, ev);
+  };
+  const releaseLink = (v: string) => (
+    <Copyable value={v} what="release" mono display={<Link to={e.href("/events", { release: v })} className={textLink} title="Events of this release">{v}</Link>} />
+  );
   const setStatus = async (status: IssueStatus) => {
     setBusy(status);
     setActionError(undefined);
@@ -93,6 +108,7 @@ export function IssuePage() {
         title={shortId}
         actions={
           <div className="flex flex-wrap gap-2">
+            <CopyForAI getText={copyIssue} />
             {e.can("errors.issues.manage") &&
               (issue.status === "unresolved" ? (
                 <>
@@ -133,14 +149,14 @@ export function IssuePage() {
           <Panel icon={<Activity />} title="Events, last 30 days">
             <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
           </Panel>
-          <EventViewer number={number} />
+          <EventViewer number={number} shortId={shortId} title={issue.title} />
         </div>
         <div className="flex min-w-0 flex-col gap-6">
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
-                { key: "First seen in", value: issue.firstRelease || "–", mono: !!issue.firstRelease },
-                { key: "Last seen in", value: issue.lastRelease || "–", mono: !!issue.lastRelease },
+                { key: "First seen in", value: issue.firstRelease ? releaseLink(issue.firstRelease) : "–" },
+                { key: "Last seen in", value: issue.lastRelease ? releaseLink(issue.lastRelease) : "–" },
               ]}
             />
           </Panel>
@@ -190,7 +206,7 @@ export function IssuePage() {
 }
 
 /** One event of the issue, chosen by ?event=<id> (default: the latest), with oldest/older/newer/latest navigation. */
-export function EventViewer({ number }: { number: string }) {
+export function EventViewer({ number, shortId, title }: { number: string; shortId: string; title: string }) {
   const e = useErrors();
   const [params, setParams] = useSearchParams();
   const selected = validEvent(params.get("event"));
@@ -206,7 +222,7 @@ export function EventViewer({ number }: { number: string }) {
 
   return (
     <>
-      <Panel icon={<FileText />} title="Event">
+      <Panel icon={<FileText />} title="Event" actions={ev && <CopyForAI size="sm" label="Copy event for AI" getText={() => eventOnlyMarkdown(e.project.name, shortId, title, ev)} />}>
         <div className="flex flex-col gap-4">
           <nav aria-label="Events" className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!d?.prevEventId} onClick={() => go("oldest")}>
@@ -234,10 +250,12 @@ export function EventViewer({ number }: { number: string }) {
           ) : (
             <KeyValueList
               items={[
-                { key: "Event ID", value: ev.eventId, mono: true },
+                { key: "Event ID", value: <Copyable value={ev.eventId} what="event ID" mono /> },
                 { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
                 ...(ev.environment ? [{ key: "Environment", value: ev.environment }] : []),
-                ...(ev.release ? [{ key: "Release", value: ev.release, mono: true }] : []),
+                ...(ev.release
+                  ? [{ key: "Release", value: <Copyable value={ev.release} what="release" mono display={<Link to={e.href("/events", { release: ev.release })} className={textLink}>{ev.release}</Link>} /> }]
+                  : []),
                 ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
                 ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
               ]}
@@ -245,6 +263,7 @@ export function EventViewer({ number }: { number: string }) {
           )}
         </div>
       </Panel>
+      {ev && <ClientPanel event={ev} />}
       {ev && <EventSections key={ev.eventId} event={ev} />}
     </>
   );

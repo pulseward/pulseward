@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
+import { ToastProvider } from "@a31labs/rax/toast";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { EventSections } from "./event";
 import { errors } from "./index";
@@ -38,9 +39,11 @@ function open(path: string, permissions: string[] = []) {
   };
   const router = createMemoryRouter([{ path: "/:org/:project/errors", children: errors.routes }], { initialEntries: [path] });
   render(
-    <TenantCtx.Provider value={tenant}>
-      <RouterProvider router={router} />
-    </TenantCtx.Provider>,
+    <ToastProvider>
+      <TenantCtx.Provider value={tenant}>
+        <RouterProvider router={router} />
+      </TenantCtx.Provider>
+    </ToastProvider>,
   );
   return () => router.state.location.pathname + router.state.location.search;
 }
@@ -215,6 +218,30 @@ describe("issue detail", () => {
     open(`/acme/web/errors/issues/42?event=${id("b")}`);
     expect(await screen.findByText(`message ${id("b")}`)).toBeTruthy();
     expect(calls.some((c) => c.url.startsWith(`${API}/issues/42/events/${id("b")}`))).toBe(true);
+  });
+
+  it("shows the client fields as links to the matching events, and a safe URL", async () => {
+    const withClient: EventDetail = {
+      ...latest,
+      event: {
+        ...latest.event,
+        user: { id: "42", email: "a@example.com" },
+        client: { ip: "203.0.113.9", country: "Austria", countryCode: "AT", city: "Vienna", browser: "Chrome 131", os: "iOS 18.1" },
+        request: { url: "javascript:alert(1)" },
+        tags: [["browser", "Chrome 131"], ["country", "AT"], ["os", "iOS 18.1"], ["user", "id:42"]],
+      },
+    };
+    mockApi({ ...replies, [`${API}/issues/42/events/latest`]: withClient });
+    open("/acme/web/errors/issues/42");
+    const ip = await screen.findByRole("link", { name: "203.0.113.9" });
+    expect(ip.getAttribute("href")).toBe("/acme/web/errors/events?env=prod&ip=203.0.113.9");
+    expect(screen.getByRole("link", { name: "a@example.com" }).getAttribute("href")).toBe("/acme/web/errors/events?env=prod&tag=user%3Aid%3A42");
+    expect(screen.getByRole("link", { name: "Vienna, Austria" }).getAttribute("href")).toBe("/acme/web/errors/events?env=prod&tag=country%3AAT");
+    expect(screen.getByRole("link", { name: "Chrome 131" }).getAttribute("href")).toBe("/acme/web/errors/events?env=prod&tag=browser%3AChrome+131");
+    expect(screen.getByRole("button", { name: "Copy IP address" })).toBeTruthy();
+    // A non-http URL is shown and copyable, never a link.
+    expect(screen.getAllByText("javascript:alert(1)").every((el) => !el.closest("a"))).toBe(true);
+    expect(screen.getByRole("button", { name: /Copy for AI/ })).toBeTruthy();
   });
 
   it("never puts crafted URL values into API paths", async () => {
