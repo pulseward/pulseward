@@ -34,6 +34,11 @@ export type ModuleDef = {
   /** Child routes of /:org/<id>. Use lazy imports for anything heavy. */
   routes: RouteObject[];
   /**
+   * Top-level routes outside the dashboard, without sign-in and without TenantCtx (e.g. Uptime's
+   * public status pages at /status/:slug). Their first segment must be a reserved org slug.
+   */
+  publicRoutes?: RouteObject[];
+  /**
    * The module's views are org-wide: they work without a project filter (useTenant().project null
    * = all projects) and call OrgWide API routes. Until a module sets it, the shell asks for a
    * project before rendering its pages (migration flag; every module ends up setting it).

@@ -10,6 +10,8 @@ import { OrgScope } from "@/core/shell/tenant";
 import { modules } from "@/modules";
 
 export const routes: RouteObject[] = [
+  // Public module pages (status pages): no session, no frame.
+  ...modules.flatMap((m) => m.publicRoutes ?? []),
   {
     element: <SessionRoot />,
     children: [
