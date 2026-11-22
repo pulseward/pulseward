@@ -19,13 +19,15 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const canManage = o.can("observe.views.manage");
+  const canModerate = o.can("observe.settings.manage");
   const views = list.data?.views ?? [];
 
   const save = async () => {
     setBusy(true);
     setError(undefined);
     try {
-      await api(o.api("/views", { from: null, to: null, project: null }), {
+      // Saved for the selected project (or all projects): listed only to users who see them.
+      await api(o.api("/views", { from: null, to: null }), {
         method: "POST",
         body: { page, name, query: params.toString() },
       });
@@ -37,8 +39,8 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
       setBusy(false);
     }
   };
-  const remove = async (id: string) => {
-    await api(o.api(`/views/${id}`, { from: null, to: null, project: null }), {
+  const remove = async (v: SavedView) => {
+    await api(o.api(`/views/${v.id}${v.mine ? "" : "/any"}`, { from: null, to: null, project: null }), {
       method: "DELETE",
     }).catch(() => {});
     list.reload();
@@ -64,7 +66,7 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
                 <Link to={`${o.href(`/${page}`).split("?")[0]}?${v.query}`} className="min-w-0 flex-1 truncate text-accent-text hover:underline">
                   {v.name}
                 </Link>
-                {canManage && <IconButton label={`Delete ${v.name}`} icon={<Trash2 aria-hidden />} onClick={() => void remove(v.id)} />}
+                {(v.mine ? canManage : canModerate) && <IconButton label={`Delete ${v.name}`} icon={<Trash2 aria-hidden />} onClick={() => void remove(v)} />}
               </li>
             ))}
           </ul>

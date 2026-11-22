@@ -73,6 +73,7 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/views", view, m.listViews)
 	r.OrgWide("POST", "/views", "observe.views.manage", m.createView)
 	r.OrgWide("DELETE", "/views/{id}", "observe.views.manage", m.deleteView)
+	r.OrgWide("DELETE", "/views/{id}/any", "observe.settings.manage", m.deleteAnyView)
 }
 
 // Response types (types.ts mirrors them).
@@ -253,6 +254,7 @@ type query struct {
 	env      string
 	from, to time.Time
 	step     time.Duration
+	origin   time.Time // bucket origin; zero = the Unix epoch (alerts use one bucket starting at from)
 	bad      map[string]string
 }
 
@@ -354,7 +356,11 @@ func cursor(t time.Time, id string) *string {
 // buckets returns the zero-filled bucket start times of the query range.
 func (q *query) buckets() []time.Time {
 	var out []time.Time
-	for t := q.from.Truncate(q.step); t.Before(q.to); t = t.Add(q.step) {
+	start := q.from.Truncate(q.step)
+	if !q.origin.IsZero() {
+		start = q.origin
+	}
+	for t := start; t.Before(q.to); t = t.Add(q.step) {
 		out = append(out, t.UTC())
 	}
 	return out
@@ -362,7 +368,11 @@ func (q *query) buckets() []time.Time {
 
 // bin is the SQL bucket expression for column col.
 func (q *query) bin(a *args, col string) string {
-	return "date_bin(" + a.add(q.step.String()) + "::interval, " + col + ", 'epoch')"
+	origin := "'epoch'"
+	if !q.origin.IsZero() {
+		origin = a.add(q.origin) + "::timestamptz"
+	}
+	return "date_bin(" + a.add(q.step.String()) + "::interval, " + col + ", " + origin + ")"
 }
 
 // volume counts rows of table t (time column col, error condition errCond) per bucket.

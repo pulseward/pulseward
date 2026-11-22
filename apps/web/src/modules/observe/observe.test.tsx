@@ -284,7 +284,7 @@ describe("saved views and live tail", () => {
       [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
       [`${API}/logs/fields`]: { sampled: 1, fields: [{ key: "user", count: 1, values: [{ value: "ada", count: 1 }] }] },
       [`${API}/services`]: { services: [] },
-      [`${API}/views`]: { views: [{ id: "v1", page: "logs", name: "Errors", query: "severity=error", createdAt: "2026-11-22T10:00:00Z" }] },
+      [`${API}/views`]: { views: [{ id: "v1", mine: true, page: "logs", name: "Errors", query: "severity=error", createdAt: "2026-11-22T10:00:00Z" }] },
     });
     const at = open("/acme/web/observe/logs?severity=error");
     // Fields: a value adds an attribute filter.

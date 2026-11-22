@@ -993,7 +993,39 @@ func TestSavedViews(t *testing.T) {
 	if code, _ := send("DELETE", path+"/"+created.View.ID, viewer, nil); code != 404 {
 		t.Errorf("viewer deletes: %d", code)
 	}
-	if code, _ := send("DELETE", path+"/"+created.View.ID, p.owner, nil); code != 204 {
-		t.Errorf("owner deletes: %d", code)
+	// Only the creator deletes through the plain route; others need settings.manage (moderation).
+	other2 := e.member(p, "member")
+	if code, _ := send("DELETE", path+"/"+created.View.ID, other2, nil); code != 404 {
+		t.Errorf("another member deletes: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID+"/any", other2, nil); code != 404 {
+		t.Errorf("member moderates: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID+"/any", p.owner, nil); code != 204 {
+		t.Errorf("owner moderates: %d", code)
+	}
+	// A view saved with ?project=api is listed only to users who see that project; one saved
+	// across all projects only to users who see all of them.
+	api := e.sibling(p, "api")
+	if code, b := send("POST", path+"?project=api", member, map[string]string{"page": "logs", "name": "api only"}); code != 201 {
+		t.Fatalf("scoped: %d %s", code, b)
+	}
+	if code, b := send("POST", path, member, map[string]string{"page": "logs", "name": "everything"}); code != 201 {
+		t.Fatalf("all: %d %s", code, b)
+	}
+	// Roles see every project, so the narrowing (?project=) stands in for a user limited to web.
+	grantee := e.user()
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.memberships (org_id, user_id, role) SELECT id, $2, 'viewer' FROM tenancy.organizations WHERE slug = $1`, p.org, grantee); err != nil {
+		t.Fatal(err)
+	}
+	_ = api
+	code, b = send("GET", path+"?project=web", grantee, nil) // narrowed: sees neither the api view nor the all-projects one
+	if code != 200 || strings.Contains(string(b), "api only") || strings.Contains(string(b), "everything") {
+		t.Errorf("narrowed list: %d %s", code, b)
+	}
+	code, b = send("GET", path, grantee, nil)
+	if code != 200 || !strings.Contains(string(b), "api only") || !strings.Contains(string(b), "everything") {
+		t.Errorf("full list: %d %s", code, b)
 	}
 }

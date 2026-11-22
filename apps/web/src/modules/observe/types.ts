@@ -159,7 +159,7 @@ export type Operation = { name: string; requests: number; errors: number; p95Ms:
 export type ServiceDetail = { name: string; interval: number; buckets: REDBucket[]; operations: Operation[] };
 
 /** A saved search: a page's URL query string, shared within the organization. */
-export type SavedView = { id: string; page: "logs" | "traces" | "metrics" | "services" | "servicemap"; name: string; query: string; createdAt: string };
+export type SavedView = { id: string; /** Created by the current user. */ mine: boolean; page: "logs" | "traces" | "metrics" | "services" | "servicemap"; name: string; query: string; createdAt: string };
 
 /** Attribute and resource keys of the newest (at most 2000) matching records, with top values. */
 export type FieldList = { sampled: number; fields: { key: string; count: number; values: { value: string; count: number }[] }[] };
