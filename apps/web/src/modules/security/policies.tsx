@@ -152,8 +152,9 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           {
             id: "rule",
             header: "Rule",
+            wrap: true,
             cell: (r) => (
-              <span className="flex max-w-80 min-w-0 flex-col py-2 whitespace-normal">
+              <span className="flex max-w-80 min-w-0 flex-col">
                 <span>{r.title}</span>
                 <span className="text-sm text-ink-2">{r.description}</span>
               </span>
