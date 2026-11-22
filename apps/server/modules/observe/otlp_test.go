@@ -315,7 +315,7 @@ func TestReadBody(t *testing.T) {
 
 func TestExportResponse(t *testing.T) {
 	rec := httptest.NewRecorder()
-	_ = exportResponse(rec, false, "rejectedSpans", 3, "why")
+	_ = exportResponse(rec, wireProto, "rejectedSpans", 3, "why")
 	// ExportTraceServiceResponse{partial_success{rejected_spans: 3, error_message: "why"}}
 	var ps []byte
 	ps = protowire.AppendTag(ps, 1, protowire.VarintType)
@@ -327,12 +327,12 @@ func TestExportResponse(t *testing.T) {
 		t.Errorf("protobuf %d %x", rec.Code, rec.Body.Bytes())
 	}
 	rec = httptest.NewRecorder()
-	_ = exportResponse(rec, true, "rejectedSpans", 3, "why")
+	_ = exportResponse(rec, wireJSON, "rejectedSpans", 3, "why")
 	if rec.Body.String() != `{"partialSuccess":{"errorMessage":"why","rejectedSpans":"3"}}`+"\n" {
 		t.Errorf("json %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
-	_ = exportResponse(rec, false, "rejectedSpans", 0, "")
+	_ = exportResponse(rec, wireProto, "rejectedSpans", 0, "")
 	if rec.Body.Len() != 0 {
 		t.Errorf("full success %x", rec.Body.Bytes())
 	}

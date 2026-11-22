@@ -113,7 +113,7 @@ export function ConnectPage() {
       <Panel
         icon={<KeyRound />}
         title="OTLP endpoint"
-        description="Apps keep the official OpenTelemetry SDKs or Collector; only the OTLP/HTTP exporter points here. Protobuf and JSON, gzip optional. gRPC is not served: use a Collector in between for gRPC-only senders."
+        description="Apps keep the official OpenTelemetry SDKs or Collector; only the OTLP/HTTP exporter points here. Protobuf and JSON, gzip optional. OTLP/gRPC is served behind an HTTP/2 reverse proxy that maps /opentelemetry.proto.collector.* to /ingest/observe/opentelemetry.proto.collector.*; otherwise use OTLP/HTTP or a Collector in between."
       >
         <div className="flex flex-col gap-4">
           {!o.project ? (

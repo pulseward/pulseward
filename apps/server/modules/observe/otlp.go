@@ -67,7 +67,9 @@ func (m *Module) registerIngest(r *kernel.Router) {
 		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints"},
 	}
 	for _, s := range signals {
-		r.Ingest("POST", s.path, func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) })
+		h := func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) }
+		r.Ingest("POST", s.path, h)
+		r.Ingest("POST", grpcServices[s.path], h)
 	}
 }
 
@@ -89,16 +91,17 @@ func decodeAs[T proto.Message](newMsg func() T, rows func(T, window) *batch) fun
 
 // export handles one OTLP export request of signal s.
 func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error {
-	isJSON, err := contentType(r)
+	enc, err := contentType(r)
 	if err != nil {
 		return err
 	}
+	isJSON := enc == wireJSON
 	// Admission before the body is read: at most maxProjectInflight requests per project and
 	// maxInflight overall, so neither memory nor slow senders of one tenant can starve others.
 	proj := kernel.ProjectFrom(r.Context())
 	done, code := m.admit(proj.ID)
 	if code != 0 {
-		return status(w, isJSON, code, "Too many concurrent requests, retry later.", time.Second)
+		return status(w, enc, code, "Too many concurrent requests, retry later.", time.Second)
 	}
 	defer done()
 	// A slow sender holds only its own project's slot, and only until the read deadline.
@@ -113,32 +116,37 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	}
 	mem := m.charge(r.Context(), proj.ID, factor)
 	defer mem.release()
-	body, err := readBody(r, limit, mem)
+	var body []byte
+	if enc == wireGRPC {
+		body, err = readGRPC(r, mem)
+	} else {
+		body, err = readBody(r, limit, mem)
+	}
 	if errors.Is(err, errBusy) {
-		return status(w, isJSON, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+		return status(w, enc, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
 	}
 	if errors.Is(err, errProjectMem) {
-		return status(w, isJSON, http.StatusTooManyRequests, "Too much data in flight for this project, retry later.", time.Second)
+		return status(w, enc, http.StatusTooManyRequests, "Too much data in flight for this project, retry later.", time.Second)
 	}
 	if err != nil {
 		var ae *kernel.APIError
 		if errors.As(err, &ae) {
-			return status(w, isJSON, ae.Status, ae.Message, 0)
+			return status(w, enc, ae.Status, ae.Message, 0)
 		}
 		return err
 	}
 	b, err := s.decode(body, isJSON, m.window(time.Now()))
 	if err != nil {
-		return status(w, isJSON, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
+		return status(w, enc, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
 	}
 	if len(b.rows) > 0 {
 		if ok, wait := m.limits.allow(proj.ID, len(b.rows), time.Now()); !ok {
-			return status(w, isJSON, http.StatusTooManyRequests, "Rate limit exceeded, retry later.", wait)
+			return status(w, enc, http.StatusTooManyRequests, "Rate limit exceeded, retry later.", wait)
 		}
 		// Only fully read and decoded requests wait for one of the maxWriters database slots.
 		release, ok := m.acquire(r.Context())
 		if !ok {
-			return status(w, isJSON, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+			return status(w, enc, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
 		}
 		err := s.store(m, r, proj.ID, b)
 		release()
@@ -146,18 +154,29 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 			return err
 		}
 	}
-	return exportResponse(w, isJSON, s.rejectedName, b.rejected, b.reason)
+	return exportResponse(w, enc, s.rejectedName, b.rejected, b.reason)
 }
 
-func contentType(r *http.Request) (isJSON bool, err error) {
+// wire is the request's (and response's) encoding.
+type wire int
+
+const (
+	wireProto wire = iota // OTLP/HTTP binary protobuf
+	wireJSON              // OTLP/HTTP JSON
+	wireGRPC              // OTLP/gRPC (grpc.go)
+)
+
+func contentType(r *http.Request) (wire, error) {
 	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	switch mt {
 	case "application/x-protobuf", "application/protobuf":
-		return false, nil
+		return wireProto, nil
 	case "application/json":
-		return true, nil
+		return wireJSON, nil
+	case "application/grpc", "application/grpc+proto":
+		return wireGRPC, nil
 	}
-	return false, errBadType
+	return wireProto, errBadType
 }
 
 // capped fails with errTooLarge once more than limit bytes were read.
@@ -265,8 +284,8 @@ func hexIDs(v any) error {
 
 // exportResponse writes Export<Signal>ServiceResponse. Its only field is partial_success (1),
 // whose fields are rejected_<items> (1, int64) and error_message (2): the same for every signal.
-func exportResponse(w http.ResponseWriter, isJSON bool, rejectedName string, rejected int64, reason string) error {
-	if isJSON {
+func exportResponse(w http.ResponseWriter, enc wire, rejectedName string, rejected int64, reason string) error {
+	if enc == wireJSON {
 		resp := map[string]any{}
 		if rejected > 0 {
 			resp["partialSuccess"] = map[string]any{rejectedName: strconv.FormatInt(rejected, 10), "errorMessage": reason}
@@ -284,6 +303,10 @@ func exportResponse(w http.ResponseWriter, isJSON bool, rejectedName string, rej
 		b = protowire.AppendTag(b, 1, protowire.BytesType)
 		b = protowire.AppendBytes(b, ps)
 	}
+	if enc == wireGRPC {
+		grpcReply(w, b, 0, "")
+		return nil
+	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(b)
@@ -292,12 +315,23 @@ func exportResponse(w http.ResponseWriter, isJSON bool, rejectedName string, rej
 
 // status writes an OTLP error response: a google.rpc.Status (code 1, message 2) in the request's
 // encoding, with Retry-After when retry > 0.
-func status(w http.ResponseWriter, isJSON bool, httpStatus int, msg string, retry time.Duration) error {
+func status(w http.ResponseWriter, enc wire, httpStatus int, msg string, retry time.Duration) error {
+	code := map[int]int32{400: 3, 408: 4, 413: 3, 415: 3, 429: 8, 503: 14}[httpStatus] // gRPC codes
+	if enc == wireGRPC {
+		if code == 0 {
+			code = 13 // INTERNAL
+		}
+		if retry > 0 {
+			// OTLP exporters honour RetryInfo; the pushback trailer is the plain-header equivalent.
+			w.Header().Set("Trailer:Grpc-Retry-Pushback-Ms", strconv.FormatInt(retry.Milliseconds(), 10))
+		}
+		grpcReply(w, nil, code, msg)
+		return nil
+	}
 	if retry > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
 	}
-	code := map[int]int32{400: 3, 413: 3, 415: 3, 429: 8, 503: 14}[httpStatus] // gRPC codes
-	if isJSON {
+	if enc == wireJSON {
 		kernel.WriteJSON(w, httpStatus, map[string]any{"code": code, "message": msg})
 		return nil
 	}
