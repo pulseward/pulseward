@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
+import { Code, Plug, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -106,8 +107,9 @@ export function SettingsPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Settings" />
+      <PageHeader icon={<Settings />} title="Settings" />
       <Panel
+        icon={<Plug />}
         title="Connect your app"
         description="Pulseward speaks the Sentry protocol: keep the official Sentry SDK in your app and only point its DSN at Pulseward."
       >
@@ -143,7 +145,7 @@ export function SettingsPage() {
           )}
         </div>
       </Panel>
-      <Panel title="Set up the SDK" description={dsn ? "Your DSN is filled in." : "Replace the placeholder with your DSN."}>
+      <Panel icon={<Code />} title="Set up the SDK" description={dsn ? "Your DSN is filled in." : "Replace the placeholder with your DSN."}>
         <Tabs value={tab} onValueChange={setTab} items={SNIPPETS.map(({ value, label }) => ({ value, label }))}>
           {SNIPPETS.map((s) => (
             <TabPanel key={s.value} value={s.value} className="pt-4">

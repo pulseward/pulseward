@@ -182,7 +182,8 @@ export function EventsChart({ buckets, unit, label }: { buckets: Bucket[] | unde
         height={96}
         area
         preserveAspectRatio="none"
-        className="h-24 w-full"
+        // With the pale yellow accent, light mode draws the line in chart slot 1 (rax DESIGN.md, Chart).
+        className="h-24 w-full [[data-mode=light]_&]:text-chart-1 [[data-mode=light]_&_polygon]:fill-current [[data-mode=light]_&_polygon]:opacity-15"
         label={`${label}: ${fmt(total)} events, peak ${fmt(peak)} per ${unit}`}
       />
       <div className="flex justify-between gap-2 text-sm text-ink-2">

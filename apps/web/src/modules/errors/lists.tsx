@@ -1,4 +1,5 @@
 import { useNavigate } from "react-router";
+import { List, Tag } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -38,7 +39,7 @@ export function EventsPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Events" />
+      <PageHeader icon={<List />} title="Events" />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events" />
       <DataTable
         label="Events"
@@ -70,7 +71,7 @@ export function ReleasesPage() {
   ];
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Releases" />
+      <PageHeader icon={<Tag />} title="Releases" />
       <DataTable
         label="Releases"
         rows={res.data?.releases ?? []}

@@ -1,4 +1,5 @@
 import { useNavigate, useSearchParams } from "react-router";
+import { CircleAlert } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -61,7 +62,7 @@ export function IssuesPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Issues" />
+      <PageHeader icon={<CircleAlert />} title="Issues" />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search title or culprit">
         <SegmentedControl
           label="Status"

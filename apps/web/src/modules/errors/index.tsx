@@ -1,4 +1,4 @@
-import { Bug } from "lucide-react";
+import { Bug, CircleAlert, LayoutDashboard, List, Settings, Tag } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 export const errors: ModuleDef = {
@@ -8,11 +8,11 @@ export const errors: ModuleDef = {
   icon: Bug,
   viewPermission: "errors.overview.view",
   nav: [
-    { label: "Overview", path: "" },
-    { label: "Issues", path: "issues" },
-    { label: "Events", path: "events" },
-    { label: "Releases", path: "releases" },
-    { label: "Settings", path: "settings", permission: "errors.settings.manage" },
+    { label: "Overview", path: "", icon: LayoutDashboard },
+    { label: "Issues", path: "issues", icon: CircleAlert },
+    { label: "Events", path: "events", icon: List },
+    { label: "Releases", path: "releases", icon: Tag },
+    { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage" },
   ],
   // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
   // The key alone identifies the project; the trailing project ID only has to be numeric.

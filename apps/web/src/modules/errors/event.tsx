@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Braces, Bug, Footprints, Globe, ListTree, Monitor, MessageSquare, Package, Tag, User } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { Badge } from "@a31labs/rax/badge";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -191,29 +192,29 @@ export function EventSections({ event }: { event: ErrorEvent }) {
   const toggle = anyInApp && <Switch label="Only in-app frames" checked={inAppOnly} onCheckedChange={setInAppOnly} />;
   const hasThreads = (event.threads ?? []).some((t) => t.stacktrace?.frames.length);
 
-  const sections: { title: string; description?: string; actions?: ReactNode; body: ReactNode; show: boolean }[] = [
-    { title: "Message", body: <p className="m-0 break-words whitespace-pre-wrap">{event.message}</p>, show: !!event.message },
+  const sections: { title: string; icon: ReactNode; tone?: "danger"; description?: string; actions?: ReactNode; body: ReactNode; show: boolean }[] = [
+    { title: "Message", icon: <MessageSquare />, body: <p className="m-0 break-words whitespace-pre-wrap">{event.message}</p>, show: !!event.message },
     {
-      title: "Exception",
+      title: "Exception", icon: <Bug />, tone: "danger",
       description: "The raised exception first, frames newest call first.",
       actions: toggle,
       body: <Exceptions event={event} inAppOnly={inAppOnly} />,
       show: nonEmpty(event.exceptions),
     },
     {
-      title: "Threads",
+      title: "Threads", icon: <ListTree />,
       actions: !nonEmpty(event.exceptions) && toggle,
       body: <Threads event={event} inAppOnly={inAppOnly} />,
       show: hasThreads,
     },
-    { title: "Breadcrumbs", description: "Newest first.", body: <Breadcrumbs event={event} />, show: nonEmpty(event.breadcrumbs) },
-    { title: "Request", body: event.request && <Request r={event.request} />, show: nonEmpty(event.request) },
-    { title: "User", body: event.user && <KeyValueList items={kv(event.user)} />, show: nonEmpty(event.user) },
-    { title: "Tags", body: event.tags && <KeyValueList items={kv(event.tags)} />, show: nonEmpty(event.tags) },
-    { title: "Contexts", body: event.contexts && <Contexts contexts={event.contexts} />, show: nonEmpty(event.contexts) },
-    { title: "Additional data", body: event.extra && <KeyValueList items={kv(event.extra)} />, show: nonEmpty(event.extra) },
+    { title: "Breadcrumbs", icon: <Footprints />, description: "Newest first.", body: <Breadcrumbs event={event} />, show: nonEmpty(event.breadcrumbs) },
+    { title: "Request", icon: <Globe />, body: event.request && <Request r={event.request} />, show: nonEmpty(event.request) },
+    { title: "User", icon: <User />, body: event.user && <KeyValueList items={kv(event.user)} />, show: nonEmpty(event.user) },
+    { title: "Tags", icon: <Tag />, body: event.tags && <KeyValueList items={kv(event.tags)} />, show: nonEmpty(event.tags) },
+    { title: "Contexts", icon: <Monitor />, body: event.contexts && <Contexts contexts={event.contexts} />, show: nonEmpty(event.contexts) },
+    { title: "Additional data", icon: <Braces />, body: event.extra && <KeyValueList items={kv(event.extra)} />, show: nonEmpty(event.extra) },
     {
-      title: "SDK",
+      title: "SDK", icon: <Package />,
       body: event.sdk && (
         <KeyValueList
           items={[
@@ -231,7 +232,7 @@ export function EventSections({ event }: { event: ErrorEvent }) {
       {sections
         .filter((s) => s.show)
         .map((s) => (
-          <Panel key={s.title} title={s.title} description={s.description} actions={s.actions || undefined}>
+          <Panel key={s.title} icon={s.icon} iconTone={s.tone} title={s.title} description={s.description} actions={s.actions || undefined}>
             {s.body}
           </Panel>
         ))}

@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "react-router";
+import { Activity, Bug, CircleAlert, Flame, Sparkles } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { DataTable } from "@a31labs/rax/data-table";
@@ -19,7 +20,7 @@ export function OverviewPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Overview" />
+      <PageHeader icon={<Bug />} title="Overview" />
       {res.error && (
         <Alert tone="danger" title="Could not load the overview">
           {res.error.message}{" "}
@@ -49,16 +50,18 @@ export function OverviewPage() {
       ) : (
         !res.error && (
           <>
-            <StatGrid>
-              <Stat label="Unresolved issues" value={d ? fmt(d.unresolved) : "–"} />
-              <Stat label="New issues, last 24 hours" value={d ? fmt(d.newIssues24h) : "–"} />
-              <Stat label="Events, last 24 hours" value={d ? fmt(d.events24h) : "–"} />
+            <StatGrid separate>
+              <Stat label="Unresolved issues" value={d ? fmt(d.unresolved) : "–"} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
+              <Stat label="New issues" value={d ? fmt(d.newIssues24h) : "–"} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
+              <Stat label="Events" value={d ? fmt(d.events24h) : "–"} hint="last 24 hours" icon={<Activity />} />
             </StatGrid>
-            <Panel title="Events, last 24 hours">
+            <Panel icon={<Activity />} title="Events, last 24 hours">
               <EventsChart buckets={d?.hourly} unit="hour" label="Events, last 24 hours" />
             </Panel>
             <DataTable
               label="Top issues"
+              icon={<Flame />}
+              iconTone="danger"
               title="Top issues"
               description="Unresolved issues with the most events in the last 24 hours."
               actions={

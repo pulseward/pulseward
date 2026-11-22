@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button } from "@a31labs/rax/button";
@@ -37,7 +37,7 @@ export function IssuePage() {
   if (!valid || (res.error instanceof ApiError && res.error.status === 404))
     return (
       <div className="flex flex-col gap-6">
-        <PageHeader title={shortId} />
+        <PageHeader icon={<CircleAlert />} title={shortId} />
         <Panel>
           <EmptyState
             title="Issue not found"
@@ -89,6 +89,7 @@ export function IssuePage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
+        icon={<CircleAlert />}
         title={shortId}
         actions={
           <div className="flex flex-wrap gap-2">
@@ -121,21 +122,21 @@ export function IssuePage() {
       </div>
       {actionError && <Alert tone="danger">{actionError}</Alert>}
 
-      <StatGrid>
-        <Stat label="Events" value={fmt(issue.eventCount)} />
-        <Stat label="First seen" value={<RelativeTime date={issue.firstSeen} />} />
-        <Stat label="Last seen" value={<RelativeTime date={issue.lastSeen} />} />
+      <StatGrid separate>
+        <Stat label="Events" value={fmt(issue.eventCount)} icon={<Activity />} />
+        <Stat label="First seen" value={<RelativeTime date={issue.firstSeen} />} icon={<History />} iconTone="neutral" />
+        <Stat label="Last seen" value={<RelativeTime date={issue.lastSeen} />} icon={<Clock />} iconTone="neutral" />
       </StatGrid>
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-3">
         <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
-          <Panel title="Events, last 30 days">
+          <Panel icon={<Activity />} title="Events, last 30 days">
             <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
           </Panel>
           <EventViewer number={number} />
         </div>
         <div className="flex min-w-0 flex-col gap-6">
-          <Panel title="Releases">
+          <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
                 { key: "First seen in", value: issue.firstRelease || "–", mono: !!issue.firstRelease },
@@ -143,14 +144,14 @@ export function IssuePage() {
               ]}
             />
           </Panel>
-          <Panel title="Environments">
+          <Panel icon={<Layers />} title="Environments">
             {environments.length ? (
               <BarList label="Events per environment" items={environments.map((env) => ({ label: env.name, value: env.eventCount }))} />
             ) : (
               <p className="m-0 text-ink-2">No environment reported.</p>
             )}
           </Panel>
-          <Panel title="Tags" description="Top values over the most recent events.">
+          <Panel icon={<Tags />} title="Tags" description="Top values over the most recent events.">
             {tags.length ? (
               <div className="flex flex-col gap-5">
                 {tags.map((t) => (
@@ -205,7 +206,7 @@ export function EventViewer({ number }: { number: string }) {
 
   return (
     <>
-      <Panel title="Event">
+      <Panel icon={<FileText />} title="Event">
         <div className="flex flex-col gap-4">
           <nav aria-label="Events" className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!d?.prevEventId} onClick={() => go("oldest")}>
