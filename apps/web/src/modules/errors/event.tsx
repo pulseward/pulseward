@@ -128,7 +128,8 @@ function Threads({ event, inAppOnly, showRaw }: { event: ErrorEvent; inAppOnly: 
   );
 }
 
-const crumbTone = (level?: string) => (level === "error" || level === "fatal" ? "danger" : level === "warning" ? "warn" : "neutral");
+const crumbTone = (level?: string) =>
+  level === "error" || level === "fatal" ? "danger" : level === "warning" ? "warn" : level === "info" ? "info" : "neutral";
 
 function Breadcrumbs({ event }: { event: ErrorEvent }) {
   const crumbs = [...(event.breadcrumbs ?? [])].reverse();
