@@ -1,0 +1,6 @@
+@import "@a31labs/rax/styles.css";
+@import "tailwindcss";
+@import "@a31labs/rax/tailwind.css";
+
+/* Accent: rax "teal" preset (contrast-verified in rax). */
+:root { --rax-h: 175; --rax-c: 0.13; --rax-al: 0.5; --rax-al-dark: 0.72; }

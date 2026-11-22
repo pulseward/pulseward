@@ -1,0 +1,16 @@
+node_modules/
+/dist/
+.env
+*.log
+# Dashboard build embedded by the Go server; .gitkeep stays tracked so go:embed works on a fresh clone.
+apps/server/internal/webui/dist/*
+!apps/server/internal/webui/dist/.gitkeep
+# Plans, specs and design docs stay local
+docs/spec.md
+docs/decisions.md
+docs/plans/
+docs/superpowers/
+.superpowers/
+# Claude Code local state
+.claude/settings.local.json
+.claude/worktrees/

@@ -1,0 +1,20 @@
+# Local development database. The app itself runs on the host (pnpm run dev).
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: pulseward
+      POSTGRES_PASSWORD: pulseward
+      POSTGRES_DB: pulseward
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      # Postgres 18 images keep data under /var/lib/postgresql/<major>/, so mount the parent, not .../data.
+      - pgdata:/var/lib/postgresql
+      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pulseward"]
+      interval: 2s
+      retries: 15
+volumes:
+  pgdata:

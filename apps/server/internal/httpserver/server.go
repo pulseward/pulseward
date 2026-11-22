@@ -1,0 +1,60 @@
+// Package httpserver wraps the platform mux (module routes) with health probes, JSON 404s for
+// unknown API paths, and the dashboard.
+package httpserver
+
+import (
+	"context"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/a31labs/pulseward/apps/server/internal/webui"
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// mux already holds every module route (kernel.Platform.Register).
+func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux) http.Handler {
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := pool.Ping(ctx); err != nil {
+			log.Warn("readiness: database unreachable", "err", err)
+			http.Error(w, "database unreachable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	notFound := func(w http.ResponseWriter, _ *http.Request) {
+		kernel.WriteError(w, kernel.Errorf(http.StatusNotFound, "not_found", "No such endpoint."))
+	}
+	mux.HandleFunc("/api/", notFound)
+	mux.HandleFunc("/ingest/", notFound)
+	// No method in the pattern: "GET /" would conflict with the method-less "/api/" above.
+	mux.Handle("/", spa(webui.FS))
+	return mux
+}
+
+// spa serves the dashboard build; any path that is not a file gets index.html so client routes deep-link.
+func spa(fsys fs.FS) http.Handler {
+	files := http.FileServerFS(fsys)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name != "" {
+			if st, err := fs.Stat(fsys, name); err == nil && !st.IsDir() {
+				if strings.HasPrefix(name, "assets/") { // Vite content-hashes these
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, fsys, "index.html")
+	})
+}

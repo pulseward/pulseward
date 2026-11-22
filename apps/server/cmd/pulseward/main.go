@@ -1,0 +1,98 @@
+// Command pulseward runs the whole platform in one process: API, dashboard, ingestion,
+// background work and every module.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/a31labs/pulseward/apps/server/core/audit"
+	"github.com/a31labs/pulseward/apps/server/core/auth"
+	"github.com/a31labs/pulseward/apps/server/core/tenancy"
+	"github.com/a31labs/pulseward/apps/server/internal/config"
+	"github.com/a31labs/pulseward/apps/server/internal/db"
+	"github.com/a31labs/pulseward/apps/server/internal/httpserver"
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	mux := http.NewServeMux()
+	deps := kernel.Deps{Pool: pool, Log: log}
+	aud := audit.New(deps)
+	deps.Audit = aud
+	p := kernel.NewPlatform(deps, mux)
+	p.TrustProxy = cfg.TrustProxy
+
+	ten := tenancy.New(deps, p.Perms)
+	au := auth.New(deps, ten)
+	p.SetCore(au, ten, ten)
+
+	// Core modules first (product migrations may reference their tables), then product modules
+	// in build order. Adding a module is one line here.
+	if err := p.Add(
+		au, ten, aud,
+	); err != nil {
+		return err
+	}
+	if err := p.Migrate(ctx); err != nil {
+		return err
+	}
+	if err := p.Register(); err != nil {
+		return err
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           httpserver.New(log, pool, mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errc := make(chan error, 2)
+	go func() { errc <- srv.ListenAndServe() }()
+	go func() {
+		if err := p.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			errc <- err
+		}
+	}()
+	log.Info("listening", "addr", cfg.Addr)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

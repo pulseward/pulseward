@@ -1,0 +1,17 @@
+{
+  "name": "pulseward-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter web build && go build -o dist/pulseward ./apps/server/cmd/pulseward",
+    "start": "./dist/pulseward",
+    "clean": "rm -rf dist apps/web/node_modules/.vite && find apps/server/internal/webui/dist -mindepth 1 ! -name .gitkeep -delete",
+    "lint": "pnpm -r lint && go vet ./...",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test && go test ./...",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",
+    "server:dev": "go run ./apps/server/cmd/pulseward"
+  }
+}

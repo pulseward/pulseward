@@ -1,0 +1,53 @@
+import { createContext, useContext } from "react";
+
+/** GET /api/v1/auth/session (auth module). */
+export type SessionUser = {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  instanceAdmin: boolean;
+  twoFactorEnabled: boolean;
+};
+
+export type Session = {
+  user: SessionUser | null;
+  /** True while no user exists yet: the dashboard shows first-run setup instead of sign-in. */
+  needsSetup: boolean;
+  /** Re-fetches the session (after sign-in, sign-out, profile changes). */
+  refresh: () => Promise<void>;
+};
+
+export type Tenant = { id: string; slug: string; name: string };
+export type Role = "viewer" | "member" | "admin" | "owner";
+
+/** The org/project/environment the user is looking at, resolved by the shell from the URL. */
+export type TenantContext = {
+  org: Tenant & { role: Role };
+  /** null on org-level pages (org overview, org settings). */
+  project: Tenant | null;
+  /** Selected environment slug, null = all environments. Kept in the `env` query parameter. */
+  environment: string | null;
+  /**
+   * THE client-side permission check, mirroring the server's Tenancy.Can for the current org and
+   * project. Only for hiding UI: the server checks every request anyway.
+   */
+  can: (permission: string) => boolean;
+};
+
+// Provided by the shell (src/core/shell). Modules only read them.
+export const SessionCtx = createContext<Session | null>(null);
+export const TenantCtx = createContext<TenantContext | null>(null);
+
+export function useSession(): Session {
+  const s = useContext(SessionCtx);
+  if (!s) throw new Error("useSession outside SessionCtx provider");
+  return s;
+}
+
+/** Only inside /:org routes. */
+export function useTenant(): TenantContext {
+  const t = useContext(TenantCtx);
+  if (!t) throw new Error("useTenant outside an /:org route");
+  return t;
+}

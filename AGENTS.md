@@ -1,0 +1,156 @@
+# Pulseward
+
+Self-hosted developer operations platform: error tracking (Sentry protocol), observability (an OTLP backend and UI, like OpenObserve), application security detection and response, and uptime monitoring in one Go binary on Postgres. First consumers: the team1 member portal and ecosystem hub (Next.js).
+
+## Stack
+
+- **Backend**: Go 1.27, one module (`github.com/a31labs/pulseward`) at the repo root. Stdlib `net/http` `ServeMux` behind `kernel.Router`, no router library. Logging with stdlib `log/slog` (JSON).
+- **Database**: PostgreSQL 18 via `pgx/v5` (`pgxpool`). No ORM, no query builder. No Redis, Kafka, ClickHouse or other infrastructure in the core.
+- **Jobs**: River (Postgres-backed) when the first job arrives. Uptime checks get their own Go scheduler; ingestion never becomes one job per event.
+- **Frontend**: React 19 + TypeScript 6 + Vite 8 + React Router 7 (library mode), SPA embedded into the Go binary. pnpm only, do not use npm or yarn.
+- **UI**: `@a31labs/rax` design system (rules: `node_modules/@a31labs/rax/DESIGN.md`, read it before building UI) + Tailwind CSS v4 for layout. Icons: `lucide-react` only.
+- **Testing**: `go test` (tests needing Postgres read `TEST_DATABASE_URL` and skip when unset), Vitest, Playwright for e2e.
+
+## Design Principles
+
+- **Modules are independent**: several people and agents build modules in parallel. A module is self-contained (Go package, schema, migrations, permissions, routes, UI) and talks to others only through `apps/server/kernel` and `apps/web/src/kernel`. If a change needs another module's internals, the kernel is missing something: raise it, do not reach across.
+- **Open protocols in, our UI out**: apps keep the official Sentry SDK (only the DSN points at Pulseward) and the official OpenTelemetry SDKs (OTLP). Never build our own error or telemetry SDK. The only own SDK is the security SDK, which detects and blocks locally in the app and reports to the platform.
+- **One binary, one database**: everything runs in one process on one Postgres. Split out only when measured load requires it.
+- **Bounded everything**: buffers, queues and in-memory windows have hard caps. Acknowledge ingestion only after the promised persistence.
+- **Secure by default**: deny unless allowed, security actions opt-in and audited, a detection alone never justifies an irreversible action.
+
+## Architecture
+
+- `apps/server/kernel` - the contract. `Module` interface, `Router` (mounts routes and enforces authentication, CSRF, tenant resolution and the permission check), `Permission`/`Registry`/`Role`, `Auditor`, `Principal`/`Org`/`Project` context helpers, the JSON error format. Changing it touches every module: keep changes additive and small.
+- `apps/server/core/auth` - users, sessions, passwords, OAuth/OIDC, 2FA. Implements `kernel.Authenticator`. Schema `auth`.
+- `apps/server/core/tenancy` - organizations, projects, environments, memberships, roles, permission grants, invitations, project API keys. Implements `kernel.Tenancy` (incl. `Can`, the single permission check) and `kernel.KeyAuthenticator`. Schema `tenancy`.
+- `apps/server/core/audit` - audit log storage and API. Implements `kernel.Auditor`. Schema `audit`.
+- `apps/server/modules/<id>` - product modules (`errors`, `observe`, `security`, `uptime`).
+- `apps/server/cmd/pulseward` - wiring: core first, then product modules, one `p.Add(...)` line each.
+- `apps/server/internal/{config,db,httpserver,webui}` - env config, pool + per-module migration runner, health probes and JSON 404s, embedded dashboard (`webui/dist/.gitkeep` must stay or `go:embed` fails on a fresh clone).
+- `apps/web/src/kernel` - frontend contract: `api()` client (sends the CSRF header, throws `ApiError` with per-field messages), `ModuleDef`, `useSession()`, `useTenant()` (current org/project/environment and `can()`).
+- `apps/web/src/core/shell` - layout, product switcher, org/project/environment switchers, router assembly (`src/app.tsx`).
+- `apps/web/src/core/auth`, `apps/web/src/core/settings` - auth/account pages and org/project settings, exposed only through their `routes.tsx`.
+- `apps/web/src/modules/<id>` - product module UI, one `ModuleDef` in `index.tsx`, listed in `src/modules/index.ts`.
+
+### Module contract
+
+- **Server**: implement `kernel.Module` (`Info`, `Migrations`, `Permissions`, `Register`), optionally `kernel.Runner` for background work.
+- **Schema**: the first migration runs `CREATE SCHEMA <id>`; every table is schema-qualified. Never read or write another module's schema. Only foreign keys to `auth.users`, `tenancy.organizations`, `tenancy.projects`, `tenancy.environments` may cross schemas.
+- **Routes**: only through `kernel.Router`: `Project(...)` for project data, `Org(...)` for org-wide, `User(...)` for signed-in, `Public(...)`, `Ingest(...)` for API-key ingestion. Every `Org`/`Project` route names a permission; the router rejects unregistered ones at startup.
+- **Permissions**: keys `<id>.<area>.<verb>` (`security.findings.view`), declared with scope, label and `MinRole`. Persisted: only ever add, never rename. Every module declares `<id>.overview.view` (`MinRole: viewer`), the permission to see the product.
+- **Audit**: every state change by a user (config, permissions, keys, security actions) calls `Deps.Audit.Record` with `Action: "<id>.<entity>.<verb_past>"`.
+- **UI**: `ModuleDef` with `viewPermission`, sidebar `nav` and `routes`; read tenant data via `useTenant()`, call the API via `api()` and `projectPath()`.
+- **URLs**: dashboard `/:org/:project/<id>/...`, API `/api/v1/orgs/{org}/projects/{project}/<id>/...`, ingestion `/ingest/<id>/...`. Selected environment travels as the `env` query parameter.
+
+### Access model
+
+Every org member holds one predefined role (`viewer` < `member` < `admin` < `owner`); a permission's `MinRole` decides which roles hold it by default, `owner` holds everything. On top, individual permissions can be granted org-wide or for one project. Grants only add, never remove. `Tenancy.Can` is the one check; the client mirrors it in `useTenant().can` for hiding UI only. Non-members and missing permissions both get 404.
+
+## Conventions
+
+- **Use rax components** via subpath imports (`@a31labs/rax/button`). Never hand-roll a component rax has. No raw colours or font families: use rax roles (`--rax-*`, Tailwind bridge classes like `bg-surface`, `text-ink-2`).
+- **Styling**: Tailwind for layout only. `src/app.css` imports `@a31labs/rax/styles.css` first, then `tailwindcss`, then `@a31labs/rax/tailwind.css`. Do not reorder. No CSS-in-JS, no other component libraries.
+- **Dark mode**: rax `data-mode` on `<html>`, toggled by rax `ThemeToggle`.
+- **State**: React state and hooks plus router loaders. No Redux, Zustand or React Query unless agreed.
+- **Forms**: validation errors from the server (`ApiError.fields`) show next to the field via rax `Field`.
+- **Path alias**: `@/*` maps to `apps/web/src/*`.
+- **Go errors**: return `*kernel.APIError` (`kernel.Errorf`, `kernel.Invalid`) for client errors; wrap others with `fmt.Errorf("context: %w", err)`; the router logs nothing for you, log unexpected errors once.
+- **Logging**: `slog` only. Never log secrets, API keys, session tokens, passwords, TOTP secrets, OAuth codes, raw IPs, emails or payload bodies. Log identifiers.
+- **Validation**: at the HTTP boundary (size limit first, then shape, `kernel.DecodeJSON`); trust types inside.
+- **Multi-tenancy**: every query on tenant data filters by the org/project from `kernel.OrgFrom`/`ProjectFrom`, never by IDs from the request body. Each tenant-scoped endpoint gets a test proving another tenant's data is not reachable.
+- **Secrets at rest**: hash tokens (sessions, API keys, invitations, recovery codes) with SHA-256, store passwords with argon2id, encrypt reversible secrets (TOTP, OAuth client secrets) with AES-GCM under `PULSEWARD_SECRET_KEY`.
+- **SSRF**: outbound requests built from user input go through one shared guard rejecting private, loopback and link-local targets.
+- **i18n**: English only. All docs and code in English.
+- **Environment variables**: `.env.example` lists every variable; update it with each new one.
+- **Dependencies**: ask before adding any Go module or npm package.
+- **Schema changes**: new migration files only; never edit a shipped migration.
+- **Git**: never commit plans, specs or design docs. They stay local (see `.gitignore`).
+
+### Commands
+
+- `pnpm run server:dev` - Go server on `:8080` (export `.env` first: `set -a; . ./.env; set +a`).
+- `pnpm run dev` - Vite on `:5173`, proxies `/api`, `/ingest`, `/healthz`, `/readyz` to `:8080`.
+- `pnpm run build` - web build into the embed dir, then `dist/pulseward`.
+- `pnpm run check` - lint (eslint + `go vet`), typecheck, tests, build. Run before reporting work as done.
+- `gofmt -l .` must print nothing.
+- `docker compose up -d` - optional dev Postgres on `localhost:5433` if you have none.
+
+# Basic Behaviour
+
+## 1. Think Before Coding
+
+**Don't assume. Don't hide confusion. Surface tradeoffs.**
+
+Before implementing:
+
+- State your assumptions explicitly. If uncertain, ask.
+- If multiple interpretations exist, present them - don't pick silently.
+- If a simpler approach exists, say so. Push back when warranted.
+- If something is unclear, stop. Name what's confusing. Ask.
+
+## 2. Simplicity First
+
+**Minimum code that solves the problem. Nothing speculative.**
+
+- No features beyond what was asked.
+- No abstractions for single-use code.
+- No "flexibility" or "configurability" that wasn't requested.
+- No error handling for impossible scenarios.
+- If you write 200 lines and it could be 50, rewrite it.
+
+Ask yourself: "Would a senior engineer say this is overcomplicated?" If yes, simplify.
+
+## 3. Surgical Changes
+
+**Touch only what you must. Clean up only your own mess.**
+
+When editing existing code:
+
+- Don't "improve" adjacent code, comments, or formatting.
+- Don't refactor things that aren't broken.
+- Match existing style, even if you'd do it differently.
+- If you notice unrelated dead code, mention it - don't delete it.
+
+When your changes create orphans:
+
+- Remove imports/variables/functions that YOUR changes made unused.
+- Don't remove pre-existing dead code unless asked.
+
+The test: Every changed line should trace directly to the user's request.
+
+## 4. Goal-Driven Execution
+
+**Define success criteria. Loop until verified.**
+
+Transform tasks into verifiable goals:
+
+- "Add validation" → "Write tests for invalid inputs, then make them pass"
+- "Fix the bug" → "Write a test that reproduces it, then make it pass"
+- "Refactor X" → "Ensure tests pass before and after"
+
+For multi-step tasks, state a brief plan:
+```
+1. [Step] → verify: [check]
+2. [Step] → verify: [check]
+3. [Step] → verify: [check]
+```
+
+Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
+
+## 5. Don'ts
+
+- No em dashes (—) in anything you write. Use a hyphen (-), comma, colon, or parentheses instead.
+- No filler or pleasantries ("Great question!", "You're absolutely right"). Keep answers short and precise.
+- No git commands or commits unless explicitly asked. The user handles git.
+
+# Stack notes
+
+- **Go `ServeMux`**: a method pattern (`GET /`) conflicts with a method-less one (`/api/`) and panics at registration; two modules registering the same pattern panic too. Startup tests build the real mux to catch this.
+- **`http.ServeFileFS`** answers paths containing `..` with 400 and drops cache headers on error responses. Intended.
+- **Postgres 18**: `uuidv7()` is built in (use it for primary keys). Docker images store data in `/var/lib/postgresql/18/docker`; mount `/var/lib/postgresql`.
+- **Tailwind v4** is CSS-first: no `tailwind.config.js`.
+- **React 19**: `ref` is a regular prop, no `forwardRef`. **React Router 7**: import from `react-router` (not `react-router-dom`).
+- **rax is linked, not installed** (`link:../../../rax/packages/rax`): the rax repo must sit next to this one with `dist` built. Switch to the npm version once published.
+
+When unsure about an API, verify against the installed version rather than assuming.

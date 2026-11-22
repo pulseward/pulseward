@@ -1,0 +1,281 @@
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/a31labs/pulseward/apps/server/internal/db"
+)
+
+// Platform holds the modules and wires their routes with the core's authentication,
+// tenancy and permission checks. Modules never see the ServeMux directly.
+type Platform struct {
+	Deps  Deps
+	Perms *Registry
+	// TrustProxy takes the client IP from X-Forwarded-For (set when running behind a reverse proxy).
+	TrustProxy bool
+
+	mux     *http.ServeMux
+	modules []Module
+	authn   Authenticator
+	keys    KeyAuthenticator
+	tenancy Tenancy
+}
+
+func NewPlatform(deps Deps, mux *http.ServeMux) *Platform {
+	return &Platform{Deps: deps, Perms: NewRegistry(), mux: mux}
+}
+
+// SetCore wires the core implementations. Must be called before Register.
+func (p *Platform) SetCore(authn Authenticator, keys KeyAuthenticator, tenancy Tenancy) {
+	p.authn, p.keys, p.tenancy = authn, keys, tenancy
+}
+
+var idRe = regexp.MustCompile(`^[a-z]+$`)
+
+// Add registers modules and their permissions. Order matters for migrations: a module's
+// migrations may reference tables of modules added before it (core first).
+func (p *Platform) Add(mods ...Module) error {
+	for _, m := range mods {
+		id := m.Info().ID
+		if !idRe.MatchString(id) {
+			return fmt.Errorf("module ID %q: lowercase letters only", id)
+		}
+		for _, x := range p.modules {
+			if x.Info().ID == id {
+				return fmt.Errorf("module %q added twice", id)
+			}
+		}
+		if err := p.Perms.Add(id, m.Permissions()); err != nil {
+			return err
+		}
+		p.modules = append(p.modules, m)
+	}
+	return nil
+}
+
+// Modules returns the added modules in order.
+func (p *Platform) Modules() []Module { return p.modules }
+
+// Migrate runs every module's migrations in the order the modules were added.
+func (p *Platform) Migrate(ctx context.Context) error {
+	for _, m := range p.modules {
+		if fs := m.Migrations(); fs != nil {
+			if err := db.Migrate(ctx, p.Deps.Pool, m.Info().ID, fs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Register mounts every module's routes.
+func (p *Platform) Register() error {
+	if p.authn == nil || p.keys == nil || p.tenancy == nil {
+		return errors.New("kernel: SetCore must be called before Register")
+	}
+	for _, m := range p.modules {
+		if err := m.Register(&Router{p: p, info: m.Info()}); err != nil {
+			return fmt.Errorf("register %s: %w", m.Info().ID, err)
+		}
+	}
+	return nil
+}
+
+// Run runs every module implementing Runner until ctx is done or one fails.
+func (p *Platform) Run(ctx context.Context) error {
+	g, ctx := errgroup.WithContext(ctx)
+	for _, m := range p.modules {
+		if r, ok := m.(Runner); ok {
+			g.Go(func() error { return r.Run(ctx) })
+		}
+	}
+	return g.Wait()
+}
+
+// Router mounts one module's routes. Paths start with "/" or are empty.
+//
+//	Public   /api/v1[/<id>]<path>                                   no authentication
+//	User     /api/v1[/<id>]<path>                                   signed-in user
+//	Org      /api/v1/orgs/{org}[/<id>]<path>                        perm checked org-wide
+//	Project  /api/v1/orgs/{org}/projects/{project}[/<id>]<path>     perm checked in the project
+//	Ingest   /ingest/<id><path>                                     project API key
+//
+// [/<id>] is omitted for core modules. Unsafe methods on session routes require the header
+// X-Requested-With: pulseward (CSRF: a cross-site form cannot set it, and CORS is never enabled).
+type Router struct {
+	p    *Platform
+	info Info
+}
+
+func (r *Router) Deps() Deps { return r.p.Deps }
+
+func (r *Router) base() string {
+	if r.info.Core {
+		return ""
+	}
+	return "/" + r.info.ID
+}
+
+// handle mounts h at prefix+path; path is the module-supplied part.
+func (r *Router) handle(method, prefix, path string, h http.Handler) {
+	if path != "" && !strings.HasPrefix(path, "/") {
+		panic(fmt.Sprintf("%s: route path %q must start with /", r.info.ID, path))
+	}
+	r.p.mux.Handle(method+" "+prefix+path, r.p.meta(h))
+}
+
+func (r *Router) mustPerm(perm string) {
+	if _, ok := r.p.Perms.Get(perm); !ok {
+		panic(fmt.Sprintf("%s: route uses unregistered permission %q", r.info.ID, perm))
+	}
+}
+
+func (r *Router) Public(method, path string, h HandlerFunc) {
+	r.handle(method, "/api/v1"+r.base(), path, run(h))
+}
+
+func (r *Router) User(method, path string, h HandlerFunc) {
+	r.handle(method, "/api/v1"+r.base(), path, r.p.session(run(h)))
+}
+
+func (r *Router) Org(method, path, perm string, h HandlerFunc) {
+	r.mustPerm(perm)
+	r.handle(method, "/api/v1/orgs/{org}"+r.base(), path, r.p.session(r.p.org(perm, false, run(h))))
+}
+
+func (r *Router) Project(method, path, perm string, h HandlerFunc) {
+	r.mustPerm(perm)
+	if p, _ := r.p.Perms.Get(perm); p.Scope != ScopeProject {
+		panic(fmt.Sprintf("%s: project route uses org-scoped permission %q", r.info.ID, perm))
+	}
+	r.handle(method, "/api/v1/orgs/{org}/projects/{project}"+r.base(), path, r.p.session(r.p.org(perm, true, run(h))))
+}
+
+func (r *Router) Ingest(method, path string, h HandlerFunc) {
+	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(run(h)))
+}
+
+func run(h HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := h(w, r); err != nil {
+			WriteError(w, err)
+		}
+	})
+}
+
+var (
+	errUnauth   = Errorf(http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
+	errCSRF     = Errorf(http.StatusForbidden, "csrf", "Missing X-Requested-With header.")
+	errNotFound = Errorf(http.StatusNotFound, "not_found", "Not found, or you have no access.")
+)
+
+func (p *Platform) meta(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			ip = r.RemoteAddr
+		}
+		if p.TrustProxy {
+			if f, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); strings.TrimSpace(f) != "" {
+				ip = strings.TrimSpace(f)
+			}
+		}
+		m := RequestMeta{IP: ip, UserAgent: r.UserAgent(), RequestID: r.Header.Get("X-Request-Id")}
+		next.ServeHTTP(w, r.WithContext(WithMeta(r.Context(), m)))
+	})
+}
+
+func unsafe(method string) bool {
+	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
+}
+
+func (p *Platform) session(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unsafe(r.Method) && r.Header.Get("X-Requested-With") != "pulseward" {
+			WriteError(w, errCSRF)
+			return
+		}
+		pr, err := p.authn.Authenticate(r)
+		if errors.Is(err, ErrUnauthenticated) {
+			WriteError(w, errUnauth)
+			return
+		}
+		if err != nil {
+			p.Deps.Log.Error("authenticate", "err", err)
+			WriteError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), pr)))
+	})
+}
+
+// org resolves {org} (and {project}) and runs THE permission check. Missing tenants and
+// missing permissions both answer 404, so non-members cannot probe which slugs exist.
+func (p *Platform) org(perm string, project bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		pr, _ := PrincipalFrom(ctx)
+		org, err := p.tenancy.Org(ctx, r.PathValue("org"))
+		if err != nil {
+			p.tenantErr(w, err)
+			return
+		}
+		ctx = context.WithValue(ctx, keyOrg, org)
+		var proj *Project
+		if project {
+			pj, err := p.tenancy.Project(ctx, org, r.PathValue("project"))
+			if err != nil {
+				p.tenantErr(w, err)
+				return
+			}
+			proj = &pj
+			ctx = context.WithValue(ctx, keyProject, pj)
+		}
+		ok, err := p.tenancy.Can(ctx, pr, perm, org, proj)
+		if err != nil {
+			p.tenantErr(w, err)
+			return
+		}
+		if !ok {
+			WriteError(w, errNotFound)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrNotFound) {
+		WriteError(w, errNotFound)
+		return
+	}
+	p.Deps.Log.Error("tenancy", "err", err)
+	WriteError(w, err)
+}
+
+func (p *Platform) key(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pr, org, proj, err := p.keys.AuthenticateKey(r)
+		if errors.Is(err, ErrUnauthenticated) {
+			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
+			return
+		}
+		if err != nil {
+			p.Deps.Log.Error("authenticate key", "err", err)
+			WriteError(w, err)
+			return
+		}
+		ctx := WithPrincipal(r.Context(), pr)
+		ctx = context.WithValue(ctx, keyOrg, org)
+		ctx = context.WithValue(ctx, keyProject, proj)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}

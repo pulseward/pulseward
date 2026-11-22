@@ -1,0 +1,181 @@
+package kernel
+
+import (
+	"context"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// fakeCore: user "u1" (cookie "s=u1") is a member of org "acme" with permission "demo.items.view"
+// in project "web" only. Bearer "k1" is a key of acme/web.
+type fakeCore struct{}
+
+func (fakeCore) Authenticate(r *http.Request) (Principal, error) {
+	if c, err := r.Cookie("s"); err == nil && c.Value == "u1" {
+		return Principal{Kind: PrincipalUser, UserID: "u1"}, nil
+	}
+	return Principal{}, ErrUnauthenticated
+}
+
+func (fakeCore) AuthenticateKey(r *http.Request) (Principal, Org, Project, error) {
+	if r.Header.Get("Authorization") == "Bearer k1" {
+		return Principal{Kind: PrincipalKey, KeyID: "k1"}, Org{ID: "o1", Slug: "acme"}, Project{ID: "p1", OrgID: "o1", Slug: "web"}, nil
+	}
+	return Principal{}, Org{}, Project{}, ErrUnauthenticated
+}
+
+func (fakeCore) Org(_ context.Context, slug string) (Org, error) {
+	if slug == "acme" {
+		return Org{ID: "o1", Slug: "acme"}, nil
+	}
+	return Org{}, ErrNotFound
+}
+
+func (fakeCore) Project(_ context.Context, org Org, slug string) (Project, error) {
+	if slug == "web" || slug == "api" {
+		return Project{ID: "p-" + slug, OrgID: org.ID, Slug: slug}, nil
+	}
+	return Project{}, ErrNotFound
+}
+
+func (fakeCore) Can(_ context.Context, p Principal, perm string, _ Org, project *Project) (bool, error) {
+	return p.UserID == "u1" && perm == "demo.items.view" && project != nil && project.Slug == "web", nil
+}
+
+func (fakeCore) InvitationEmail(context.Context, string) (string, error) { return "", ErrNotFound }
+
+type demo struct{ register func(r *Router) }
+
+func (demo) Info() Info        { return Info{ID: "demo", Label: "Demo"} }
+func (demo) Migrations() fs.FS { return nil }
+func (demo) Permissions() []Permission {
+	return []Permission{
+		{Key: "demo.items.view", Label: "View items", Scope: ScopeProject, MinRole: RoleViewer},
+		{Key: "demo.settings.manage", Label: "Manage settings", Scope: ScopeOrg, MinRole: RoleAdmin},
+	}
+}
+func (d demo) Register(r *Router) error { d.register(r); return nil }
+
+func newTestPlatform(t *testing.T, register func(r *Router)) http.Handler {
+	t.Helper()
+	mux := http.NewServeMux()
+	p := NewPlatform(Deps{Log: slog.New(slog.DiscardHandler)}, mux)
+	p.SetCore(fakeCore{}, fakeCore{}, fakeCore{})
+	if err := p.Add(demo{register}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register(); err != nil {
+		t.Fatal(err)
+	}
+	return mux
+}
+
+func ok(w http.ResponseWriter, r *http.Request) error {
+	WriteJSON(w, 200, map[string]string{"org": OrgFrom(r.Context()).Slug, "project": ProjectFrom(r.Context()).Slug})
+	return nil
+}
+
+func TestRouter(t *testing.T) {
+	h := newTestPlatform(t, func(r *Router) {
+		r.Public("GET", "/ping", ok)
+		r.User("POST", "/things", ok)
+		r.Org("GET", "/settings", "demo.settings.manage", ok)
+		r.Project("GET", "/items", "demo.items.view", ok)
+		r.Ingest("POST", "/events", ok)
+	})
+	cases := []struct {
+		name, method, path, cookie, auth, xrw string
+		want                                  int
+		body                                  string
+	}{
+		{"public", "GET", "/api/v1/demo/ping", "", "", "", 200, ""},
+		{"user without session", "POST", "/api/v1/demo/things", "", "", "pulseward", 401, "unauthenticated"},
+		{"user without csrf header", "POST", "/api/v1/demo/things", "u1", "", "", 403, "csrf"},
+		{"user ok", "POST", "/api/v1/demo/things", "u1", "", "pulseward", 200, ""},
+		{"project with permission", "GET", "/api/v1/orgs/acme/projects/web/demo/items", "u1", "", "", 200, `"project":"web"`},
+		{"project without permission", "GET", "/api/v1/orgs/acme/projects/api/demo/items", "u1", "", "", 404, "not_found"},
+		{"unknown project", "GET", "/api/v1/orgs/acme/projects/nope/demo/items", "u1", "", "", 404, "not_found"},
+		{"unknown org", "GET", "/api/v1/orgs/nope/projects/web/demo/items", "u1", "", "", 404, "not_found"},
+		{"org permission missing", "GET", "/api/v1/orgs/acme/demo/settings", "u1", "", "", 404, "not_found"},
+		{"project route signed out", "GET", "/api/v1/orgs/acme/projects/web/demo/items", "", "", "", 401, ""},
+		{"ingest without key", "POST", "/ingest/demo/events", "", "", "", 401, "invalid_key"},
+		{"ingest with key", "POST", "/ingest/demo/events", "", "Bearer k1", "", 200, `"project":"web"`},
+		{"ingest ignores session", "POST", "/ingest/demo/events", "u1", "", "pulseward", 401, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(c.method, c.path, nil)
+			if c.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: "s", Value: c.cookie})
+			}
+			if c.auth != "" {
+				req.Header.Set("Authorization", c.auth)
+			}
+			if c.xrw != "" {
+				req.Header.Set("X-Requested-With", c.xrw)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != c.want || !strings.Contains(rec.Body.String(), c.body) {
+				t.Errorf("got %d %s, want %d containing %q", rec.Code, rec.Body.String(), c.want, c.body)
+			}
+		})
+	}
+}
+
+func TestRouterRejectsMistakes(t *testing.T) {
+	for name, reg := range map[string]func(r *Router){
+		"unregistered permission":      func(r *Router) { r.Project("GET", "/x", "demo.nope.view", ok) },
+		"org permission on project":    func(r *Router) { r.Project("GET", "/x", "demo.settings.manage", ok) },
+		"path without leading slash":   func(r *Router) { r.Public("GET", "x", ok) },
+		"conflicting route (ServeMux)": func(r *Router) { r.Public("GET", "/a", ok); r.Public("GET", "/a", ok) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("expected a panic at registration")
+				}
+			}()
+			newTestPlatform(t, reg)
+		})
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	r := NewRegistry()
+	if err := r.Add("demo", demo{}.Permissions()); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []Permission{
+		{Key: "other.items.view", Scope: ScopeProject}, // wrong module prefix
+		{Key: "demo", Scope: ScopeProject},             // no area
+		{Key: "demo.items.view", Scope: ScopeProject},  // duplicate
+		{Key: "demo.x.view", Scope: "galaxy"},          // bad scope
+		{Key: "demo.y.view", Scope: ScopeOrg, MinRole: "boss"},
+		{Key: "demox.items.view", Scope: ScopeProject}, // prefix must end at a dot
+	} {
+		if err := r.Add("demo", []Permission{bad}); err == nil {
+			t.Errorf("%+v accepted", bad)
+		}
+	}
+	checks := []struct {
+		role Role
+		perm string
+		want bool
+	}{
+		{RoleViewer, "demo.items.view", true},
+		{RoleViewer, "demo.settings.manage", false},
+		{RoleAdmin, "demo.settings.manage", true},
+		{RoleOwner, "demo.anything", true},
+		{RoleAdmin, "demo.unknown", false},
+	}
+	for _, c := range checks {
+		if got := r.RoleHas(c.role, c.perm); got != c.want {
+			t.Errorf("RoleHas(%s, %s) = %v, want %v", c.role, c.perm, got, c.want)
+		}
+	}
+}
