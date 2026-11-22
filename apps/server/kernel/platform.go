@@ -111,6 +111,7 @@ func (p *Platform) Run(ctx context.Context) error {
 //	Project  /api/v1/orgs/{org}/projects/{project}[/<id>]<path>     perm checked in the project
 //	Ingest   /ingest/<id><path>                                     project API key
 //	IngestAt <absolute path>                                        project API key (ingest)
+//	PublicAt <absolute path>                                        no authentication
 //
 // [/<id>] is omitted for core modules. Unsafe methods on session routes require the header
 // X-Requested-With: pulseward (CSRF: a cross-site form cannot set it, and CORS is never enabled).
@@ -263,6 +264,17 @@ func (r *Router) IngestAt(method, path string, extract func(*http.Request) strin
 		panic(fmt.Sprintf("%s: IngestAt path %q must be absolute and outside /api/v1 and /ingest", r.info.ID, path))
 	}
 	r.handle(method, "", path, r.p.key(r.info.ID, KeyIngest, extract, r.run(h)))
+}
+
+// PublicAt is Public at an absolute path outside /api/v1 and /ingest, for third-party clients with
+// a fixed URL layout (Uptime Kuma push URLs: /api/push/{token}). No authentication, no CORS; the
+// handler authorizes the request itself (e.g. a capability token in the path). ServeMux panics on
+// overlapping routes.
+func (r *Router) PublicAt(method, path string, h HandlerFunc) {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/ingest/") {
+		panic(fmt.Sprintf("%s: PublicAt path %q must be absolute and outside /api/v1 and /ingest", r.info.ID, path))
+	}
+	r.handle(method, "", path, r.run(h))
 }
 
 func cors(next http.Handler) http.Handler {

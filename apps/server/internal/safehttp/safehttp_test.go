@@ -2,6 +2,7 @@ package safehttp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -137,5 +138,21 @@ func TestAllowPrivateOptIn(t *testing.T) {
 	}
 	if _, err := Dialer(nil, false)(t.Context(), "tcp", srv.Listener.Addr().String()); !errors.Is(err, ErrBlocked) {
 		t.Fatalf("dialer: err = %v, want ErrBlocked", err)
+	}
+}
+
+func TestTLSOption(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	defer srv.Close()
+	if _, err := New(Options{AllowPrivate: true}).Get(srv.URL); err == nil {
+		t.Fatal("self-signed certificate accepted without TLS option")
+	}
+	res, err := New(Options{AllowPrivate: true, TLS: &tls.Config{InsecureSkipVerify: true}, DisableKeepAlives: true}).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.TLS == nil || res.StatusCode != 200 {
+		t.Fatalf("unexpected response %+v", res)
 	}
 }

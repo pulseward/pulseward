@@ -7,6 +7,7 @@ package safehttp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -112,15 +113,23 @@ type Options struct {
 	// MaxRedirects > 0 follows up to that many redirects; every hop goes through the same scheme
 	// and address checks. 0 never follows.
 	MaxRedirects int
+	// TLS replaces the transport's TLS client config (custom roots, client certificates, skipping
+	// verification on request); nil = defaults.
+	TLS *tls.Config
+	// DisableKeepAlives opens a fresh connection per request (uptime checks measure DNS, connect
+	// and TLS every time and see a changed certificate at once).
+	DisableKeepAlives bool
 }
 
 // New returns a guarded client configured by o.
 func New(o Options) *http.Client {
 	c := newClient(o.Lookup, blockedFunc(o.AllowPrivate))
+	tr := c.Transport.(guard).next.(*http.Transport)
 	if o.Timeout > 0 {
 		c.Timeout = o.Timeout
-		c.Transport.(guard).next.(*http.Transport).ResponseHeaderTimeout = o.Timeout
+		tr.ResponseHeaderTimeout = o.Timeout
 	}
+	tr.TLSClientConfig, tr.DisableKeepAlives = o.TLS, o.DisableKeepAlives
 	if o.MaxRedirects > 0 {
 		c.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
 			if len(via) > o.MaxRedirects {
