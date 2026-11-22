@@ -23,9 +23,12 @@ import (
 //	POST /alerts/test {channelIds} -> 202          (a test notification)
 //
 // Events: monitor.down, heartbeat.missed (a heartbeat's deadline passed), monitor.degraded,
-// certificate.expiring (a TLS monitor's certificate is within its warning days), monitor.up
+// certificate.expiring (a certificate is within the monitor's warning days or expired),
+// certificate.changed (another certificate than at the last check; no incident), monitor.up
 // (recovery, only for incidents that were alerted) and test. Reminders repeat monitor.down every
-// remind_minutes while an incident stays open (Data.reminder = true). Monitors in a maintenance
+// remind_minutes while an incident stays open, and every resend_every down checks of a monitor
+// (Data.reminder = true). A monitor with its own channel_ids alerts those instead of the rule's
+// channels (the rule's degraded/recovery/remind settings still apply). Monitors in a maintenance
 // window send nothing.
 func (m *Module) registerAlertAPI(r *kernel.Router) {
 	const perm = "uptime.settings.manage"
@@ -136,13 +139,14 @@ func (m *Module) testRule(w http.ResponseWriter, r *http.Request) error {
 
 // pendingAlert is an alert decided inside record's transaction, sent after the commit.
 type pendingAlert struct {
-	event string // down | degraded | up
+	event string // down | degraded | up | reminder | cert_changed
 	inc   incidentInfo
 }
 
 const missedMsg = "No ping received in time"
 
-// alert sends decided alerts to the project's rule channels and notes them on the incidents.
+// alert sends decided alerts to the monitor's channels (its own selection, else the project's
+// rule) and notes them on the incidents.
 func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) {
 	if len(alerts) == 0 {
 		return
@@ -152,7 +156,11 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 		m.deps.Log.Error("load alert rule", "project", mon.ProjectID, "err", err)
 		return
 	}
-	if len(rule.ChannelIDs) == 0 {
+	channels := rule.ChannelIDs
+	if mon.ChannelIDs != nil {
+		channels = mon.ChannelIDs
+	}
+	if len(channels) == 0 {
 		return
 	}
 	for _, a := range alerts {
@@ -166,13 +174,20 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 				continue
 			}
 		}
-		if err := m.deps.Notify.Notify(ctx, kernel.Org{ID: mon.OrgID, Slug: mon.OrgSlug}, rule.ChannelIDs, m.notification(mon, a.event, a.inc)); err != nil {
+		if err := m.deps.Notify.Notify(ctx, kernel.Org{ID: mon.OrgID, Slug: mon.OrgSlug}, channels, m.notification(mon, a.event, a.inc)); err != nil {
 			m.deps.Log.Error("notify", "monitor", mon.ID, "err", err)
 			continue
 		}
-		q := `UPDATE uptime.incidents SET notified_at = coalesce(notified_at, now()), last_notified_at = now() WHERE id = $1`
-		if a.event == "up" {
+		var q string
+		switch a.event {
+		case "up":
 			q = `UPDATE uptime.incidents SET recovery_notified = true WHERE id = $1`
+		case "reminder":
+			q = `UPDATE uptime.incidents SET last_notified_at = now(), reminders = reminders + 1 WHERE id = $1`
+		case "down", "degraded":
+			q = `UPDATE uptime.incidents SET notified_at = coalesce(notified_at, now()), last_notified_at = now() WHERE id = $1`
+		default:
+			continue
 		}
 		if _, err := m.deps.Pool.Exec(ctx, q, a.inc.ID); err != nil {
 			m.deps.Log.Error("note alert", "incident", a.inc.ID, "err", err)
@@ -186,22 +201,17 @@ func (m *Module) remind(ctx context.Context) error {
 	rows, _ := m.deps.Pool.Query(ctx, `UPDATE uptime.incidents i SET last_notified_at = now(), reminders = i.reminders + 1
 		FROM uptime.monitors m, uptime.alert_rules r
 		WHERE m.id = i.monitor_id AND r.project_id = i.project_id AND i.resolved_at IS NULL AND i.kind = 'down' AND NOT m.paused
-			AND r.remind_minutes > 0 AND cardinality(r.channel_ids) > 0 AND i.notified_at IS NOT NULL
-			AND i.last_notified_at < now() - make_interval(mins => r.remind_minutes)
-			AND NOT EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE w.project_id = m.project_id AND w.starts_at <= now()
-				AND w.ends_at > now() AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY (w.monitor_ids)))
-		RETURNING `+monitorCols+`, i.id::text, i.cause, i.started_at, r.channel_ids`)
+			AND r.remind_minutes > 0 AND cardinality(coalesce(m.channel_ids, r.channel_ids)) > 0 AND i.notified_at IS NOT NULL
+			AND i.last_notified_at < now() - make_interval(mins => r.remind_minutes) AND NOT `+inMaintenance+`
+		RETURNING `+monitorCols+`, i.id::text, i.cause, i.started_at`)
 	type due struct {
-		mon      monitor
-		inc      incidentInfo
-		channels []string
+		mon monitor
+		inc incidentInfo
 	}
 	var list []due
 	for rows.Next() {
 		var d due
-		mo := &d.mon
-		if err := rows.Scan(&mo.ID, &mo.ProjectID, &mo.OrgID, &mo.OrgSlug, &mo.ProjectSlug, &mo.Name, &mo.Type, &mo.Config, &mo.Interval,
-			&mo.Timeout, &mo.Retries, &d.inc.ID, &d.inc.Cause, &d.inc.StartedAt, &d.channels); err != nil {
+		if err := rows.Scan(append(monitorPtrs(&d.mon), &d.inc.ID, &d.inc.Cause, &d.inc.StartedAt)...); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan reminder: %w", err)
 		}
@@ -212,7 +222,16 @@ func (m *Module) remind(ctx context.Context) error {
 		return fmt.Errorf("claim reminders: %w", err)
 	}
 	for _, d := range list {
-		if err := m.deps.Notify.Notify(ctx, kernel.Org{ID: d.mon.OrgID, Slug: d.mon.OrgSlug}, d.channels, m.notification(d.mon, "reminder", d.inc)); err != nil {
+		rule, err := m.loadRule(ctx, d.mon.ProjectID)
+		if err != nil {
+			m.deps.Log.Error("load alert rule", "project", d.mon.ProjectID, "err", err)
+			continue
+		}
+		channels := rule.ChannelIDs
+		if d.mon.ChannelIDs != nil {
+			channels = d.mon.ChannelIDs
+		}
+		if err := m.deps.Notify.Notify(ctx, kernel.Org{ID: d.mon.OrgID, Slug: d.mon.OrgSlug}, channels, m.notification(d.mon, "reminder", d.inc)); err != nil {
 			m.deps.Log.Error("notify reminder", "monitor", d.mon.ID, "err", err)
 		}
 	}
@@ -246,10 +265,13 @@ func (m *Module) notification(mon monitor, event string, inc incidentInfo) kerne
 		n.Fields = append(n.Fields, since)
 	case "degraded":
 		n.Event, n.Severity, n.Body, n.Title = "monitor.degraded", kernel.SeverityWarning, inc.Cause, "Degraded: "+mon.Name
-		if strings.HasPrefix(inc.Cause, "Certificate expires") {
+		if strings.HasPrefix(inc.Cause, "Certificate expires") || strings.HasPrefix(inc.Cause, "Certificate expired") {
 			n.Event, n.Title = "certificate.expiring", "Certificate expiring: "+mon.Name
 		}
 		n.Fields = append(n.Fields, since)
+	case "cert_changed":
+		n.Event, n.Severity, n.Body, n.Title = "certificate.changed", kernel.SeverityInfo, inc.Cause, "Certificate changed: "+mon.Name
+		delete(n.Data, "incident")
 	case "up":
 		n.Event, n.Severity, n.Title = "monitor.up", kernel.SeverityResolved, "Recovered: "+mon.Name
 		if inc.ResolvedAt != nil {

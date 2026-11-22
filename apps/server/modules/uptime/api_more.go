@@ -169,20 +169,31 @@ func (m *Module) getIncident(w http.ResponseWriter, r *http.Request) error {
 }
 
 type windowJSON struct {
-	ID         string    `json:"id"`
-	Project    string    `json:"project"`
-	Title      string    `json:"title"`
-	StartsAt   time.Time `json:"startsAt"`
-	EndsAt     time.Time `json:"endsAt"`
-	MonitorIDs []string  `json:"monitorIds"` // empty = every monitor of the project
-	Active     bool      `json:"active"`
+	ID              string     `json:"id"`
+	Project         string     `json:"project"`
+	Title           string     `json:"title"`
+	Description     string     `json:"description"`
+	Mode            string     `json:"mode"` // once | recurring | manual
+	StartsAt        time.Time  `json:"startsAt"`
+	EndsAt          *time.Time `json:"endsAt"` // null = no end (recurring, manual)
+	Cron            string     `json:"cron"`   // recurring
+	Timezone        string     `json:"timezone"`
+	DurationMinutes int        `json:"durationMinutes"`
+	MonitorIDs      []string   `json:"monitorIds"` // empty = every monitor of the project
+	Active          bool       `json:"active"`
+	NextStart       *time.Time `json:"nextStart"` // the current or next occurrence; null = none left
+	NextEnd         *time.Time `json:"nextEnd"`
 }
 
-const windowCols = `id::text, project_id::text, title, starts_at, ends_at, monitor_ids::text[], starts_at <= now() AND ends_at > now()`
+// noEnd is stored as ends_at of windows without an end.
+var noEnd = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+const windowCols = `id::text, project_id::text, title, description, mode, starts_at, ends_at, cron, timezone, duration_minutes, monitor_ids::text[],
+	coalesce(occ_start <= now() AND occ_end > now(), false), occ_start, CASE WHEN occ_end < '9999-01-01' THEN occ_end END`
 
 func (m *Module) loadWindows(ctx context.Context, where string, args ...any) ([]windowJSON, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+windowCols+` FROM uptime.maintenance_windows WHERE project_id = ANY($1)`+where+
-		` ORDER BY ends_at < now(), starts_at DESC LIMIT 200`, append([]any{kernel.ProjectIDs(ctx)}, args...)...)
+		` ORDER BY coalesce(occ_end < now(), true), occ_start, starts_at DESC LIMIT 200`, append([]any{kernel.ProjectIDs(ctx)}, args...)...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[windowJSON])
 	if err != nil {
 		return nil, fmt.Errorf("list windows: %w", err)
@@ -190,6 +201,9 @@ func (m *Module) loadWindows(ctx context.Context, where string, args ...any) ([]
 	slugs := projectSlugs(ctx)
 	for i := range list {
 		list[i].Project = slugs[list[i].Project]
+		if list[i].EndsAt != nil && list[i].EndsAt.Year() == 9999 {
+			list[i].EndsAt = nil
+		}
 	}
 	return list, nil
 }
@@ -204,14 +218,88 @@ func (m *Module) listWindows(w http.ResponseWriter, r *http.Request) error {
 }
 
 type windowInput struct {
-	Project    string    `json:"project"` // create only
-	Title      string    `json:"title"`
-	StartsAt   time.Time `json:"startsAt"`
-	EndsAt     time.Time `json:"endsAt"`
-	MonitorIDs []string  `json:"monitorIds"`
+	Project         string     `json:"project"` // create only
+	Title           string     `json:"title"`
+	Description     string     `json:"description"`
+	Mode            string     `json:"mode"` // "" = once
+	StartsAt        time.Time  `json:"startsAt"`
+	EndsAt          *time.Time `json:"endsAt"`
+	Cron            string     `json:"cron"`
+	Timezone        string     `json:"timezone"`
+	DurationMinutes int        `json:"durationMinutes"`
+	Active          bool       `json:"active"` // manual: switched on
+	MonitorIDs      []string   `json:"monitorIds"`
 }
 
 var errWindowMissing = kernel.Errorf(http.StatusNotFound, "not_found", "Maintenance window not found.")
+
+// occurrence returns the occurrence of a recurring window that is active at t, else the next one,
+// or zero times when none starts before until. Occurrences start at the cron times in tz (a time
+// skipped by a DST change is skipped) and last dur.
+func occurrence(expr, tz string, dur time.Duration, from, until, t time.Time) (time.Time, time.Time) {
+	c, err := parseCron(expr)
+	loc, lerr := time.LoadLocation(tz)
+	if err != nil || lerr != nil {
+		return time.Time{}, time.Time{}
+	}
+	after := t.Add(-dur)
+	if after.Before(from) {
+		after = from.Add(-time.Minute)
+	}
+	n := c.next(after.In(loc))
+	if n.IsZero() || !n.Before(until) {
+		return time.Time{}, time.Time{}
+	}
+	return n, n.Add(dur)
+}
+
+// windowOccurrence is the occ_start/occ_end to store for a window (nil = none).
+func windowOccurrence(in windowInput, now time.Time) (*time.Time, *time.Time) {
+	switch in.Mode {
+	case "manual":
+		if !in.Active {
+			return nil, nil
+		}
+		end := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+		return &now, &end
+	case "recurring":
+		s, e := occurrence(in.Cron, in.Timezone, time.Duration(in.DurationMinutes)*time.Minute, in.StartsAt, *in.EndsAt, now)
+		if s.IsZero() {
+			return nil, nil
+		}
+		return &s, &e
+	}
+	return &in.StartsAt, in.EndsAt
+}
+
+// refreshOccurrences moves recurring windows whose occurrence ended to their next one (housekeeping,
+// every minute: a back-to-back next occurrence may start up to a minute late).
+func (m *Module) refreshOccurrences(ctx context.Context, tx pgx.Tx, now time.Time) error {
+	rows, _ := tx.Query(ctx, `SELECT id::text, cron, timezone, duration_minutes, starts_at, ends_at FROM uptime.maintenance_windows
+		WHERE mode = 'recurring' AND ends_at > $1 AND (occ_end IS NULL OR occ_end <= $1)`, now)
+	type due struct {
+		id, cron, tz string
+		dur          int
+		from, until  time.Time
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (due, error) {
+		var d due
+		return d, r.Scan(&d.id, &d.cron, &d.tz, &d.dur, &d.from, &d.until)
+	})
+	if err != nil {
+		return fmt.Errorf("due windows: %w", err)
+	}
+	for _, d := range list {
+		var s, e *time.Time
+		if a, b := occurrence(d.cron, d.tz, time.Duration(d.dur)*time.Minute, d.from, d.until, now); !a.IsZero() {
+			s, e = &a, &b
+		}
+		if _, err := tx.Exec(ctx, `UPDATE uptime.maintenance_windows SET occ_start = $2, occ_end = $3 WHERE id = $1`, d.id, s, e); err != nil {
+			return fmt.Errorf("refresh window: %w", err)
+		}
+	}
+	return nil
+}
 
 func (m *Module) saveWindow(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -235,17 +323,48 @@ func (m *Module) saveWindow(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	bad := map[string]string{}
-	in.Title = strings.TrimSpace(in.Title)
+	now := time.Now()
+	in.Title, in.Cron = strings.TrimSpace(in.Title), strings.TrimSpace(in.Cron)
 	checkName(bad, "title", in.Title, 200)
-	if in.StartsAt.IsZero() {
-		bad["startsAt"] = "is required"
+	if len(in.Description) > 2000 {
+		bad["description"] = "must be at most 2000 characters"
 	}
-	if in.EndsAt.IsZero() {
-		bad["endsAt"] = "is required"
-	} else if !in.EndsAt.After(in.StartsAt) {
-		bad["endsAt"] = "must be after the start"
-	} else if in.EndsAt.Sub(in.StartsAt) > 31*24*time.Hour {
-		bad["endsAt"] = "a window can last at most 31 days"
+	in.Mode = cmp(in.Mode, "once")
+	switch in.Mode {
+	case "once":
+		in.Cron, in.Timezone, in.DurationMinutes = "", "UTC", 0
+		if in.StartsAt.IsZero() {
+			bad["startsAt"] = "is required"
+		}
+		switch {
+		case in.EndsAt == nil || in.EndsAt.IsZero():
+			bad["endsAt"] = "is required"
+		case !in.EndsAt.After(in.StartsAt):
+			bad["endsAt"] = "must be after the start"
+		case in.EndsAt.Sub(in.StartsAt) > 31*24*time.Hour:
+			bad["endsAt"] = "a window can last at most 31 days"
+		}
+	case "recurring":
+		if _, err := parseCron(in.Cron); err != nil {
+			bad["cron"] = err.Error()
+		}
+		in.Timezone = cmp(strings.TrimSpace(in.Timezone), "UTC")
+		if _, err := time.LoadLocation(in.Timezone); err != nil || len(in.Timezone) > 64 {
+			bad["timezone"] = "must be an IANA time zone such as Europe/Vienna"
+		}
+		checkRange(bad, "durationMinutes", in.DurationMinutes, 1, 7*1440, "must be between 1 minute and 7 days")
+		if in.StartsAt.IsZero() {
+			in.StartsAt = now
+		}
+		if in.EndsAt == nil || in.EndsAt.IsZero() {
+			in.EndsAt = &noEnd
+		} else if !in.EndsAt.After(in.StartsAt) {
+			bad["endsAt"] = "must be after the start"
+		}
+	case "manual":
+		in.Cron, in.Timezone, in.DurationMinutes, in.StartsAt, in.EndsAt = "", "UTC", 0, now, &noEnd
+	default:
+		bad["mode"] = "must be once, recurring or manual"
 	}
 	if cur == nil {
 		projectID = pickProject(ctx, in.Project, bad).ID
@@ -278,15 +397,23 @@ func (m *Module) saveWindow(w http.ResponseWriter, r *http.Request) error {
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
+	occStart, occEnd := windowOccurrence(in, now)
+	if in.Mode == "manual" && cur != nil && cur.Mode == "manual" && cur.Active && in.Active {
+		occStart = cur.NextStart // switched on earlier: keep its start
+	}
 	var id string
 	var err error
 	if cur == nil {
-		err = m.deps.Pool.QueryRow(ctx, `INSERT INTO uptime.maintenance_windows (project_id, title, starts_at, ends_at, monitor_ids)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id::text`, projectID, in.Title, in.StartsAt, in.EndsAt, in.MonitorIDs).Scan(&id)
+		err = m.deps.Pool.QueryRow(ctx, `INSERT INTO uptime.maintenance_windows (project_id, title, starts_at, ends_at, monitor_ids, mode, cron, timezone,
+				duration_minutes, description, occ_start, occ_end)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id::text`, projectID, in.Title, in.StartsAt, in.EndsAt, in.MonitorIDs,
+			in.Mode, in.Cron, in.Timezone, in.DurationMinutes, in.Description, occStart, occEnd).Scan(&id)
 	} else {
 		id = cur.ID
-		_, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.maintenance_windows SET title = $3, starts_at = $4, ends_at = $5, monitor_ids = $6
-			WHERE id = $1 AND project_id = $2`, id, projectID, in.Title, in.StartsAt, in.EndsAt, in.MonitorIDs)
+		_, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.maintenance_windows SET title = $3, starts_at = $4, ends_at = $5, monitor_ids = $6, mode = $7,
+				cron = $8, timezone = $9, duration_minutes = $10, description = $11, occ_start = $12, occ_end = $13
+			WHERE id = $1 AND project_id = $2`, id, projectID, in.Title, in.StartsAt, in.EndsAt, in.MonitorIDs, in.Mode, in.Cron, in.Timezone,
+			in.DurationMinutes, in.Description, occStart, occEnd)
 	}
 	if err != nil {
 		return fmt.Errorf("save window: %w", err)
@@ -296,7 +423,8 @@ func (m *Module) saveWindow(w http.ResponseWriter, r *http.Request) error {
 		action, status = "uptime.maintenance.created", http.StatusCreated
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: kernel.OrgFrom(ctx).ID, ProjectID: projectID,
-		TargetType: "uptime_maintenance", TargetID: id, Meta: map[string]any{"title": in.Title, "startsAt": in.StartsAt, "endsAt": in.EndsAt, "monitors": len(in.MonitorIDs)}})
+		TargetType: "uptime_maintenance", TargetID: id, Meta: map[string]any{"title": in.Title, "mode": in.Mode, "startsAt": in.StartsAt,
+			"cron": in.Cron, "active": in.Active, "monitors": len(in.MonitorIDs)}})
 	list, err := m.loadWindows(ctx, " AND id = $2", id)
 	if err != nil || len(list) == 0 {
 		return errors.Join(err, errWindowMissing)

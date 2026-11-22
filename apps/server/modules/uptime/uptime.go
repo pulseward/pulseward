@@ -1,11 +1,14 @@
-// Package uptime is the Uptime product module: HTTP(S), TCP, DNS and TLS certificate monitors,
-// heartbeat (cron) monitors, incidents, webhook alerts, maintenance windows and public status pages.
+// Package uptime is the Uptime product module (Uptime Kuma parity): HTTP(S), TCP, ping, DNS, TLS,
+// gRPC health, WebSocket, SMTP, Postgres, MySQL and Redis monitors, push (heartbeat) monitors,
+// groups, tags, incidents, alerts through kernel.Notifier, maintenance windows (once, recurring,
+// manual), public status pages, badges and Prometheus metrics.
 //
-// Files: checks.go runs one check (every outbound connection through internal/safehttp),
-// scheduler.go claims due monitors and records results (state machine, incidents, alert outbox),
-// heartbeat.go receives pings, alerts.go holds the alert rule and sends through kernel.Notifier, housekeeping.go
-// keeps partitions, percentiles and reminders, api.go/api_more.go/status.go serve the dashboard
-// and the public status pages, cron.go parses cron schedules.
+// Files: checks*.go run one check (every outbound connection through internal/safehttp),
+// scheduler.go claims due monitors and records results (state machine, incidents, alerts),
+// groups.go rolls group status up, heartbeat.go receives pushes, alerts.go holds the alert rule,
+// housekeeping.go keeps partitions, percentiles, maintenance occurrences and reminders,
+// api.go/api_org.go/api_more.go/status.go serve the dashboard and the public status pages,
+// badges.go the SVG badges and metrics, cron.go parses cron schedules.
 package uptime
 
 import (
@@ -85,6 +88,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerAlertAPI(r)
 	m.registerStatusAPI(r)
 	m.registerHeartbeat(r)
+	m.registerOrgAPI(r)
+	m.registerBadges(r)
 	return nil
 }
 

@@ -11,7 +11,8 @@ import (
 
 // Housekeeping, every minute and under an advisory lock (one instance at a time): day partitions
 // of check_results from the retention cutoff to two days ahead, dropping older ones; response time
-// percentiles of today and yesterday into daily_stats; cleanup of old daily stats. Then reminders
+// percentiles of today and yesterday into daily_stats; cleanup of old daily stats; the next
+// occurrence of recurring maintenance windows; push ping cleanup. Then reminders
 // for monitors still down (alerts.go, claimed per incident).
 
 const (
@@ -46,6 +47,17 @@ func (m *Module) housekeep(ctx context.Context) {
 		}
 		if err := percentiles(ctx, tx, now); err != nil {
 			return err
+		}
+		if err := m.refreshOccurrences(ctx, tx, now); err != nil {
+			return err
+		}
+		// Push pings: the retention period, at most 1000 per monitor.
+		if _, err := tx.Exec(ctx, `DELETE FROM uptime.pings WHERE received_at < $1`, now.AddDate(0, 0, -m.retention)); err != nil {
+			return fmt.Errorf("ping cleanup: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM uptime.pings p USING (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY monitor_id
+				ORDER BY received_at DESC) AS n FROM uptime.pings) x WHERE n > 1000) old WHERE p.id = old.id`); err != nil {
+			return fmt.Errorf("ping cap: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM uptime.daily_stats WHERE day < $1`, now.AddDate(0, 0, -statsHistory)); err != nil {
 			return fmt.Errorf("stats cleanup: %w", err)

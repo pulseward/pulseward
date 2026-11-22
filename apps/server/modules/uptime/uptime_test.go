@@ -48,14 +48,16 @@ func (a *recAudit) Record(_ context.Context, e kernel.AuditEvent) {
 
 // fakeNotify records notifications; channel "bad" is unknown.
 type fakeNotify struct {
-	mu   sync.Mutex
-	sent []kernel.Notification
+	mu       sync.Mutex
+	sent     []kernel.Notification
+	channels [][]string
 }
 
 func (f *fakeNotify) Notify(_ context.Context, _ kernel.Org, ids []string, n kernel.Notification) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, n)
+	f.channels = append(f.channels, ids)
 	return nil
 }
 
@@ -273,7 +275,7 @@ func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
 		t.Fatalf("after second failure: %s open=%d notes=%s", s, open, e.notes.events())
 	}
 	n := e.notes.sent[1]
-	if n.Body != `Keyword "all good" not found in the response` || n.URL != "https://pw.example/"+p.org+"/uptime/monitors/"+id+"?project=web" || n.Project.ID != p.id {
+	if !strings.HasPrefix(n.Body, `Keyword "all good" not found in the response`) || n.URL != "https://pw.example/"+p.org+"/uptime/monitors/"+id+"?project=web" || n.Project.ID != p.id {
 		t.Fatalf("notification: %+v", n)
 	}
 

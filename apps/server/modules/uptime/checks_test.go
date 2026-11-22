@@ -124,13 +124,13 @@ func TestTCPAndTLSChecks(t *testing.T) {
 	c.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 	}
-	if r := c.run(t.Context(), tlsMon); r.Status != resDown || !strings.Contains(r.Msg, "TLS") {
+	if r := c.run(t.Context(), tlsMon); r.Status != resDown || !strings.Contains(r.Msg, "unknown authority") || r.TLS == nil || r.TLS.Valid {
 		t.Fatalf("untrusted: %+v", r)
 	}
 	c.roots = x509.NewCertPool()
 	c.roots.AddCert(srv.Certificate())
 	r := c.run(t.Context(), tlsMon) // the httptest certificate is valid for example.com until 2084
-	if r.Status != resUp || r.TLSExpires == nil {
+	if r.Status != resUp || r.TLS == nil || !r.TLS.Valid {
 		t.Fatalf("trusted: %+v", r)
 	}
 	tlsMon.Config.WarnDays = 365 * 100
@@ -141,11 +141,11 @@ func TestTCPAndTLSChecks(t *testing.T) {
 
 func TestDNSCheck(t *testing.T) {
 	c := testChecker(t)
-	c.lookup = func(_ context.Context, rt, host string) ([]string, error) {
+	c.lookup = func(_ context.Context, _ *net.Resolver, rt, host string) ([]string, error) {
 		if host == "missing.example" {
 			return nil, &net.DNSError{Name: host, Err: "no such host", IsNotFound: true}
 		}
-		return map[string][]string{"A": {"93.184.215.14"}, "MX": {"mail.example.com."}}[rt], nil
+		return map[string][]string{"A": {"93.184.215.14"}, "MX": {"10 mail.example.com."}}[rt], nil
 	}
 	for _, tc := range []struct {
 		cfg    config
