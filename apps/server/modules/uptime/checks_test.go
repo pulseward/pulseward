@@ -3,7 +3,6 @@ package uptime
 import (
 	"context"
 	"crypto/x509"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/internal/notify"
+	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
 // testChecker may reach loopback test servers (the private opt-in), like PULSEWARD_UPTIME_ALLOW_PRIVATE.
 func testChecker(t *testing.T) *checker {
 	t.Setenv("PULSEWARD_SECRET_KEY", "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")
-	return newChecker(true, notify.NewSealer("test"))
+	return newChecker(true, newSealer())
 }
 
 func httpMon(url string, cfg config) monitor {
@@ -86,7 +85,7 @@ func TestHTTPChecks(t *testing.T) {
 func TestPrivateTargetsBlockedByDefault(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("reached") }))
 	defer srv.Close()
-	c := newChecker(false, notify.Sealer{})
+	c := newChecker(false, sealer{})
 	r := c.run(t.Context(), httpMon(srv.URL, config{}))
 	if r.Status != resDown || !strings.Contains(r.Msg, "PULSEWARD_UPTIME_ALLOW_PRIVATE") {
 		t.Fatalf("got %d %q", r.Status, r.Msg)
@@ -231,31 +230,32 @@ func TestTransitionAndBackoff(t *testing.T) {
 	}
 }
 
-func TestNotifyFormats(t *testing.T) {
+func TestNotification(t *testing.T) {
 	m := &Module{baseURL: "https://pw.example"}
-	msg := m.alertMessage(monitor{ID: "abc", Name: "API <b>", Type: "http", OrgSlug: "acme", ProjectSlug: "web",
-		Config: config{URL: "https://api.example/health"}}, "down", incidentInfo{ID: "i1", Kind: "down", Cause: "HTTP 503 <users/all>", StartedAt: time.Now()})
-	for _, typ := range notify.Types {
-		b, err := notify.Format(typ, msg)
-		if err != nil {
-			t.Fatal(typ, err)
-		}
-		s := string(b)
-		if typ != "generic" && strings.Contains(s, "<users/all>") {
-			t.Errorf("%s: unescaped text: %s", typ, s)
-		}
-		if !strings.Contains(s, "https://pw.example/acme/web/uptime/monitors/abc") {
-			t.Errorf("%s: no link: %s", typ, s)
+	mon := monitor{ID: "abc", Name: "API", Type: "http", OrgSlug: "acme", ProjectSlug: "web", Config: config{URL: "https://api.example/health"}}
+	now := time.Now()
+	for _, tc := range []struct {
+		mon       monitor
+		event     string
+		inc       incidentInfo
+		want      string
+		severity  kernel.Severity
+		titlePart string
+	}{
+		{mon, "down", incidentInfo{Cause: "HTTP 503"}, "monitor.down", kernel.SeverityError, "Down: API"},
+		{mon, "reminder", incidentInfo{Cause: "HTTP 503"}, "monitor.down", kernel.SeverityError, "Still down"},
+		{mon, "degraded", incidentInfo{Cause: "Response time 900 ms is over 500 ms"}, "monitor.degraded", kernel.SeverityWarning, "Degraded"},
+		{monitor{ID: "t", Name: "Cert", Type: "tls"}, "degraded", incidentInfo{Cause: "Certificate expires in 3 days (2026-11-25)"}, "certificate.expiring", kernel.SeverityWarning, "Certificate expiring"},
+		{monitor{ID: "h", Name: "Job", Type: "heartbeat"}, "down", incidentInfo{Cause: missedMsg}, "heartbeat.missed", kernel.SeverityError, "Down"},
+		{mon, "up", incidentInfo{Kind: "down", StartedAt: now.Add(-time.Minute), ResolvedAt: &now}, "monitor.up", kernel.SeverityResolved, "Recovered"},
+		{mon, "test", incidentInfo{}, "test", kernel.SeverityInfo, "Test"},
+	} {
+		n := m.notification(tc.mon, tc.event, tc.inc)
+		if n.Event != tc.want || n.Severity != tc.severity || !strings.Contains(n.Title, tc.titlePart) || n.Source != "uptime" {
+			t.Errorf("%s/%s: %+v", tc.mon.Type, tc.event, n)
 		}
 	}
-	if b, _ := notify.Format("generic", msg); !strings.Contains(string(b), `"event":"monitor.down"`) {
-		t.Errorf("generic: %s", b)
-	}
-	if _, err := notify.Format("pager", msg); err == nil {
-		t.Error("unknown type accepted")
-	}
-	s := notify.NewSealer("x")
-	if _, err := s.Seal("u"); !errors.Is(err, notify.ErrNoSecretKey) && err != nil {
-		t.Fatal(err)
+	if n := m.notification(mon, "down", incidentInfo{}); n.URL != "https://pw.example/acme/uptime/monitors/abc?project=web" || n.Project.Slug != "web" {
+		t.Errorf("url/project: %s %+v", n.URL, n.Project)
 	}
 }

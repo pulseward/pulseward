@@ -66,7 +66,7 @@ func (m *Module) ping(w http.ResponseWriter, r *http.Request, where string, args
 	var mon monitor
 	var paused, recent bool
 	_, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
-		return struct{}{}, row.Scan(&mon.ID, &mon.ProjectID, &mon.OrgSlug, &mon.ProjectSlug, &mon.Name, &mon.Type, &mon.Config,
+		return struct{}{}, row.Scan(&mon.ID, &mon.ProjectID, &mon.OrgID, &mon.OrgSlug, &mon.ProjectSlug, &mon.Name, &mon.Type, &mon.Config,
 			&mon.Interval, &mon.Timeout, &mon.Retries, &paused, &recent)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

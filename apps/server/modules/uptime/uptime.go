@@ -3,7 +3,7 @@
 //
 // Files: checks.go runs one check (every outbound connection through internal/safehttp),
 // scheduler.go claims due monitors and records results (state machine, incidents, alert outbox),
-// heartbeat.go receives pings, alerts.go holds channels and the delivery worker, housekeeping.go
+// heartbeat.go receives pings, alerts.go holds the alert rule and sends through kernel.Notifier, housekeeping.go
 // keeps partitions, percentiles and reminders, api.go/api_more.go/status.go serve the dashboard
 // and the public status pages, cron.go parses cron schedules.
 package uptime
@@ -12,14 +12,11 @@ import (
 	"context"
 	"embed"
 	"io/fs"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/a31labs/pulseward/apps/server/internal/notify"
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
@@ -32,9 +29,8 @@ type Module struct {
 	deps      kernel.Deps
 	retention int
 	baseURL   string
-	sealer    notify.Sealer
+	sealer    sealer
 	checks    *checker
-	alerts    *http.Client // webhook deliveries (safehttp)
 	slots     chan struct{}
 	wg        sync.WaitGroup // running checks
 }
@@ -43,14 +39,13 @@ type Module struct {
 // PULSEWARD_UPTIME_ALLOW_PRIVATE (true also checks private and loopback targets; off by default)
 // and PULSEWARD_BASE_URL (links in alerts).
 func New(deps kernel.Deps) *Module {
-	sealer := notify.NewSealer("pulseward/uptime/secrets")
+	s := newSealer()
 	return &Module{
 		deps:      deps,
 		retention: envInt("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention),
 		baseURL:   strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
-		sealer:    sealer,
-		checks:    newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", sealer),
-		alerts:    safehttp.NewClient(nil),
+		sealer:    s,
+		checks:    newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
 		slots:     make(chan struct{}, maxConcurrent),
 	}
 }
@@ -93,12 +88,11 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run runs the scheduler, the alert delivery worker and housekeeping until ctx is done.
+// Run runs the scheduler and housekeeping (partitions, percentiles, reminders) until ctx is done.
 func (m *Module) Run(ctx context.Context) error {
 	m.housekeep(ctx) // partitions exist before the first result is written
 	var wg sync.WaitGroup
 	wg.Go(func() { m.runScheduler(ctx) })
-	wg.Go(func() { m.runAlerts(ctx) })
 	wg.Go(func() { m.runHousekeeping(ctx) })
 	wg.Wait()
 	m.wg.Wait()

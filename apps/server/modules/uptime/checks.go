@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/internal/notify"
 	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
 )
 
@@ -62,13 +61,13 @@ type header struct {
 }
 
 type monitor struct {
-	ID, ProjectID, OrgSlug, ProjectSlug, Name, Type string
-	Config                                          config
-	Interval, Timeout, Retries                      int
+	ID, ProjectID, OrgID, OrgSlug, ProjectSlug, Name, Type string
+	Config                                                 config
+	Interval, Timeout, Retries                             int
 }
 
 // monitorCols selects a monitor; queries alias uptime.monitors as m.
-const monitorCols = `m.id::text, m.project_id::text, m.org_slug, m.project_slug, m.name, m.type, m.config, m.interval_s, m.timeout_s, m.retries`
+const monitorCols = `m.id::text, m.project_id::text, m.org_id::text, m.org_slug, m.project_slug, m.name, m.type, m.config, m.interval_s, m.timeout_s, m.retries`
 
 type result struct {
 	Status     int
@@ -89,20 +88,20 @@ type checker struct {
 	follow       *http.Client
 	dial         func(ctx context.Context, network, addr string) (net.Conn, error)
 	lookup       func(ctx context.Context, recordType, host string) ([]string, error)
-	sealer       notify.Sealer
+	sealer       sealer
 	roots        *x509.CertPool // nil = system roots; tests trust their own CA
 }
 
 const maxTimeout = 30 * time.Second
 
-func newChecker(allowPrivate bool, sealer notify.Sealer) *checker {
+func newChecker(allowPrivate bool, s sealer) *checker {
 	return &checker{
 		allowPrivate: allowPrivate,
 		direct:       safehttp.New(safehttp.Options{AllowPrivate: allowPrivate, Timeout: maxTimeout}),
 		follow:       safehttp.New(safehttp.Options{AllowPrivate: allowPrivate, Timeout: maxTimeout, MaxRedirects: 10}),
 		dial:         safehttp.Dialer(nil, allowPrivate),
 		lookup:       dnsLookup,
-		sealer:       sealer,
+		sealer:       s,
 	}
 }
 
@@ -164,7 +163,7 @@ func (c *checker) failed(ctx context.Context, m monitor, err error) result {
 	if errors.As(err, &certErr) {
 		return down("TLS: %s", certErr.Err)
 	}
-	return down("%s", notify.Cut(err.Error(), 300))
+	return down("%s", cut(err.Error(), 300))
 }
 
 func (c *checker) http(ctx context.Context, m monitor) result {
@@ -236,7 +235,7 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 		case err != nil:
 			return fail("JSON %s: %v", cfg.JSONPath, err)
 		case cfg.JSONExpected != "" && got != cfg.JSONExpected:
-			return fail("JSON %s is %q, expected %q", cfg.JSONPath, notify.Cut(got, 100), cfg.JSONExpected)
+			return fail("JSON %s is %q, expected %q", cfg.JSONPath, cut(got, 100), cfg.JSONExpected)
 		}
 	}
 	return r
@@ -355,7 +354,7 @@ func (c *checker) dns(ctx context.Context, m monitor) result {
 	if cfg.Expected != "" {
 		want := strings.ToLower(strings.TrimSuffix(cfg.Expected, "."))
 		if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(strings.ToLower(strings.TrimSuffix(s, ".")), want) }) {
-			return down("%s records %s do not contain %q", cfg.RecordType, notify.Cut(strings.Join(got, ", "), 200), cfg.Expected)
+			return down("%s records %s do not contain %q", cfg.RecordType, cut(strings.Join(got, ", "), 200), cfg.Expected)
 		}
 	}
 	return result{Status: resUp}

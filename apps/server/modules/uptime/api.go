@@ -134,7 +134,7 @@ func scanMonitor(row pgx.CollectableRow) (monitorJSON, error) {
 	var mon monitor
 	var j monitorJSON
 	var token *string
-	err := row.Scan(&mon.ID, &mon.ProjectID, &mon.OrgSlug, &mon.ProjectSlug, &mon.Name, &mon.Type, &mon.Config, &mon.Interval,
+	err := row.Scan(&mon.ID, &mon.ProjectID, &mon.OrgID, &mon.OrgSlug, &mon.ProjectSlug, &mon.Name, &mon.Type, &mon.Config, &mon.Interval,
 		&mon.Timeout, &mon.Retries, &j.Paused, &j.Status, &j.StatusSince, &j.LastCheckAt, &j.LastResponseMs, &j.LastMessage,
 		&j.TLSExpiresAt, &token, &j.LastPingAt, &j.NextCheckAt, &j.CreatedAt, &j.UpdatedAt, &j.InMaintenance)
 	j.ID, j.Project, j.Name, j.Type, j.Interval, j.Timeout, j.Retries = mon.ID, mon.ProjectID, mon.Name, mon.Type, mon.Interval, mon.Timeout, mon.Retries
@@ -618,8 +618,8 @@ func (m *Module) createMonitor(w http.ResponseWriter, r *http.Request) error {
 	}
 	var id string
 	if err := m.deps.Pool.QueryRow(ctx, `INSERT INTO uptime.monitors (project_id, org_slug, project_slug, name, type, config, interval_s, timeout_s,
-			retries, heartbeat_token, next_check_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id::text`,
-		p.ID, kernel.OrgFrom(ctx).Slug, p.Slug, mon.Name, mon.Type, mon.Config, mon.Interval, mon.Timeout, mon.Retries, token, next).Scan(&id); err != nil {
+			retries, heartbeat_token, next_check_at, org_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id::text`,
+		p.ID, kernel.OrgFrom(ctx).Slug, p.Slug, mon.Name, mon.Type, mon.Config, mon.Interval, mon.Timeout, mon.Retries, token, next, kernel.OrgFrom(ctx).ID).Scan(&id); err != nil {
 		return fmt.Errorf("insert monitor: %w", err)
 	}
 	m.audit(ctx, "uptime.monitor.created", p.ID, id, mon)

@@ -126,7 +126,7 @@ func (m *Module) getIncident(w http.ResponseWriter, r *http.Request) error {
 	if inc.ResolvedAt != nil {
 		end = *inc.ResolvedAt
 	}
-	// Problem checks during the incident (at most 100) and the first passing one after it.
+	// Problem checks during the incident (at most 100).
 	rows, _ := m.deps.Pool.Query(ctx, `(SELECT checked_at, status, coalesce(message, '') FROM uptime.check_results
 			WHERE monitor_id = $1 AND checked_at > $2 AND checked_at <= $3 AND status <> 1 ORDER BY checked_at LIMIT 100)`,
 		inc.MonitorID, inc.StartedAt, end)
@@ -143,24 +143,21 @@ func (m *Module) getIncident(w http.ResponseWriter, r *http.Request) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("incident checks: %w", err)
 	}
-	rows, _ = m.deps.Pool.Query(ctx, `SELECT d.created_at, d.status, d.event, c.name, d.channel_type, d.channel_host, d.last_error
-		FROM uptime.alert_deliveries d JOIN uptime.alert_channels c ON c.id = d.channel_id WHERE d.incident_id = $1`, inc.ID)
-	for rows.Next() {
-		var e timelineEntry
-		var event, name, typ, host, lastErr string
-		if err := rows.Scan(&e.Time, &e.Status, &event, &name, &typ, &host, &lastErr); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan alerts: %w", err)
-		}
-		e.Type, e.Title = "alert", eventHead[event]+" alert to "+name
-		e.Message = typ + " · " + host
-		if lastErr != "" {
-			e.Message += ": " + lastErr
-		}
-		tl = append(tl, e)
-	}
-	if err := rows.Err(); err != nil {
+	var notified, lastNotified *time.Time
+	var reminders int
+	var recovery bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT notified_at, last_notified_at, reminders, recovery_notified FROM uptime.incidents WHERE id = $1`,
+		inc.ID).Scan(&notified, &lastNotified, &reminders, &recovery); err != nil {
 		return fmt.Errorf("incident alerts: %w", err)
+	}
+	if notified != nil {
+		tl = append(tl, timelineEntry{Time: *notified, Type: "alert", Status: "sent", Title: "Alert sent", Message: "To the project's notification channels"})
+	}
+	if reminders > 0 && lastNotified != nil {
+		tl = append(tl, timelineEntry{Time: *lastNotified, Type: "alert", Status: "sent", Title: fmt.Sprintf("%d reminders sent", reminders), Message: "The latest at this time"})
+	}
+	if recovery && inc.ResolvedAt != nil {
+		tl = append(tl, timelineEntry{Time: *inc.ResolvedAt, Type: "alert", Status: "sent", Title: "Recovery alert sent"})
 	}
 	if inc.ResolvedAt != nil {
 		tl = append(tl, timelineEntry{Time: *inc.ResolvedAt, Type: "resolved", Status: "up", Title: "Resolved",

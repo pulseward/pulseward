@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/a31labs/pulseward/apps/server/core/auth"
 	"github.com/a31labs/pulseward/apps/server/core/tenancy"
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
@@ -48,6 +46,39 @@ func (a *recAudit) Record(_ context.Context, e kernel.AuditEvent) {
 	a.actions = append(a.actions, e.Action)
 }
 
+// fakeNotify records notifications; channel "bad" is unknown.
+type fakeNotify struct {
+	mu   sync.Mutex
+	sent []kernel.Notification
+}
+
+func (f *fakeNotify) Notify(_ context.Context, _ kernel.Org, ids []string, n kernel.Notification) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, n)
+	return nil
+}
+
+func (f *fakeNotify) ValidChannels(_ context.Context, _ kernel.Org, ids []string) ([]string, error) {
+	var bad []string
+	for _, id := range ids {
+		if id == "bad" {
+			bad = append(bad, id)
+		}
+	}
+	return bad, nil
+}
+
+func (f *fakeNotify) events() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, n := range f.sent {
+		out = append(out, n.Event)
+	}
+	return strings.Join(out, " ")
+}
+
 type env struct {
 	t     *testing.T
 	h     http.Handler
@@ -55,6 +86,7 @@ type env struct {
 	ten   *tenancy.Module
 	mod   *Module
 	audit *recAudit
+	notes *fakeNotify
 }
 
 func newEnv(t *testing.T) *env {
@@ -72,7 +104,7 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(pool.Close)
 	aud := &recAudit{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), Audit: aud}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), Audit: aud, Notify: &fakeNotify{}}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := tenancy.New(deps, p.Perms)
@@ -81,7 +113,6 @@ func newEnv(t *testing.T) *env {
 	p.SetCore(testAuth{}, ten, ten)
 	mod := New(deps)
 	mod.checks = newChecker(true, mod.sealer)
-	mod.alerts = safehttp.New(safehttp.Options{AllowPrivate: true})
 	if err := p.Add(au, ten, mod); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +124,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	mod.housekeep(ctx)
-	return &env{t: t, h: mux, pool: pool, ten: ten, mod: mod, audit: aud}
+	return &env{t: t, h: mux, pool: pool, ten: ten, mod: mod, audit: aud, notes: deps.Notify.(*fakeNotify)}
 }
 
 func uniq() string { return strings.ToLower(rand.Text()[:10]) }
@@ -177,41 +208,11 @@ func (e *env) tick(id string) {
 	e.mod.wg.Wait()
 }
 
-func (e *env) monitorStatus(id string) (status string, open int, deliveries map[string]int) {
+func (e *env) monitorStatus(id string) (status string, open int) {
 	e.t.Helper()
-	ctx := context.Background()
-	_ = e.pool.QueryRow(ctx, `SELECT status, (SELECT count(*) FROM uptime.incidents WHERE monitor_id = $1 AND resolved_at IS NULL)
+	_ = e.pool.QueryRow(context.Background(), `SELECT status, (SELECT count(*) FROM uptime.incidents WHERE monitor_id = $1 AND resolved_at IS NULL)
 		FROM uptime.monitors WHERE id = $1`, id).Scan(&status, &open)
-	deliveries = map[string]int{}
-	rows, _ := e.pool.Query(ctx, `SELECT event, count(*) FROM uptime.alert_deliveries WHERE monitor_id = $1 GROUP BY 1`, id)
-	for rows.Next() {
-		var ev string
-		var n int
-		_ = rows.Scan(&ev, &n)
-		deliveries[ev] = n
-	}
 	return
-}
-
-// receiver is a webhook endpoint that records alert bodies.
-type receiver struct {
-	srv    *httptest.Server
-	mu     sync.Mutex
-	bodies []map[string]any
-}
-
-func newReceiver(t *testing.T) *receiver {
-	r := &receiver{}
-	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		b, _ := io.ReadAll(req.Body)
-		var v map[string]any
-		_ = json.Unmarshal(b, &v)
-		r.mu.Lock()
-		r.bodies = append(r.bodies, v)
-		r.mu.Unlock()
-	}))
-	t.Cleanup(r.srv.Close)
-	return r
 }
 
 func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
@@ -227,20 +228,13 @@ func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
 		}
 	}))
 	defer target.Close()
-	rcv := newReceiver(t)
-
-	// The channel URL points at loopback: the API keeps refusing it (webhooks have no private opt-in),
-	// so the test stores it directly.
-	code, body := e.do("POST", p.projectAPI("/alerts/channels"), p.owner, map[string]any{"name": "Hook", "type": "generic", "url": rcv.srv.URL, "enabled": true})
-	if code != 422 || !strings.Contains(string(body), "public address") {
-		t.Fatalf("loopback webhook accepted: %d %s", code, body)
+	// Alert rule: unknown channels are refused next to the field.
+	code, body := e.do("PUT", p.projectAPI("/alerts"), p.owner, map[string]any{"channelIds": []string{"c1", "bad"}, "onDegraded": true, "onRecovery": true, "remindMinutes": 5})
+	if code != 422 || !strings.Contains(string(body), "channelIds") {
+		t.Fatalf("unknown channel: %d %s", code, body)
 	}
-	ch := e.must(201, "POST", p.projectAPI("/alerts/channels"), p.owner, map[string]any{"name": "Hook", "type": "generic",
-		"url": "https://hooks.example/x", "enabled": true, "remindMinutes": 5})["channel"].(map[string]any)
-	sealed, _ := e.mod.sealer.Seal(rcv.srv.URL)
-	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.alert_channels SET url = $2 WHERE id = $1`, ch["id"], sealed); err != nil {
-		t.Fatal(err)
-	}
+	e.must(200, "PUT", p.projectAPI("/alerts"), p.owner, map[string]any{"channelIds": []string{"c1"}, "onDegraded": true, "onRecovery": true, "remindMinutes": 5})
+	e.must(202, "POST", p.projectAPI("/alerts/test"), p.owner, map[string]any{"channelIds": []string{"c1"}})
 
 	// Validation next to the fields.
 	code, body = e.do("POST", p.api("/monitors"), p.owner, map[string]any{"name": "", "type": "http", "interval": 5,
@@ -260,46 +254,40 @@ func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
 	}
 
 	e.tick(id)
-	if s, open, _ := e.monitorStatus(id); s != "up" || open != 0 {
+	if s, open := e.monitorStatus(id); s != "up" || open != 0 {
 		t.Fatalf("after ok check: %s open=%d", s, open)
 	}
 	healthy.Store(false) // keyword mismatch
 	e.tick(id)
-	if s, open, _ := e.monitorStatus(id); s != "up" || open != 0 {
+	if s, open := e.monitorStatus(id); s != "up" || open != 0 {
 		t.Fatalf("first failure is tolerated (retries 1): %s open=%d", s, open)
 	}
 	e.tick(id)
-	s, open, del := e.monitorStatus(id)
-	if s != "down" || open != 1 || del["down"] != 1 {
-		t.Fatalf("after second failure: %s open=%d deliveries=%v", s, open, del)
+	s, open := e.monitorStatus(id)
+	if s != "down" || open != 1 || e.notes.events() != "test monitor.down" {
+		t.Fatalf("after second failure: %s open=%d notes=%s", s, open, e.notes.events())
 	}
-	if err := e.mod.deliverDue(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if len(rcv.bodies) != 1 || rcv.bodies[0]["event"] != "monitor.down" ||
-		rcv.bodies[0]["incident"].(map[string]any)["cause"] != `Keyword "all good" not found in the response` ||
-		rcv.bodies[0]["monitor"].(map[string]any)["url"] != "https://pw.example/"+p.org+"/web/uptime/monitors/"+id {
-		t.Fatalf("webhook: %v", rcv.bodies)
+	n := e.notes.sent[1]
+	if n.Body != `Keyword "all good" not found in the response` || n.URL != "https://pw.example/"+p.org+"/uptime/monitors/"+id+"?project=web" || n.Project.ID != p.id {
+		t.Fatalf("notification: %+v", n)
 	}
 
-	// Reminder once the last delivery to the channel is older than remindMinutes.
-	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.alert_deliveries SET created_at = now() - interval '6 minutes' WHERE monitor_id = $1`, id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.incidents SET started_at = now() - interval '7 minutes' WHERE monitor_id = $1`, id); err != nil {
+	// Reminder once the last alert is older than remindMinutes; a second run adds nothing.
+	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.incidents SET started_at = now() - interval '7 minutes', notified_at = now() - interval '6 minutes',
+		last_notified_at = now() - interval '6 minutes' WHERE monitor_id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	e.mod.housekeep(t.Context())
-	e.mod.housekeep(t.Context()) // a second run within the interval adds nothing
-	if _, _, del := e.monitorStatus(id); del["reminder"] != 1 {
-		t.Fatalf("reminders: %v", del)
+	e.mod.housekeep(t.Context())
+	if e.notes.events() != "test monitor.down monitor.down" || e.notes.sent[2].Data["reminder"] != true {
+		t.Fatalf("reminders: %s", e.notes.events())
 	}
 
 	healthy.Store(true)
 	e.tick(id)
-	s, open, del = e.monitorStatus(id)
-	if s != "up" || open != 0 || del["up"] != 1 {
-		t.Fatalf("after recovery: %s open=%d deliveries=%v", s, open, del)
+	s, open = e.monitorStatus(id)
+	if s != "up" || open != 0 || !strings.HasSuffix(e.notes.events(), "monitor.up") {
+		t.Fatalf("after recovery: %s open=%d notes=%s", s, open, e.notes.events())
 	}
 	inc := e.must(200, "GET", p.api("/incidents?monitor="+id), p.owner, nil)["incidents"].([]any)
 	if len(inc) != 1 || inc[0].(map[string]any)["resolvedAt"] == nil {
@@ -321,8 +309,10 @@ func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
 	healthy.Store(false)
 	e.tick(id)
 	e.tick(id)
-	if s, open, del := e.monitorStatus(id); s != "down" || open != 1 || del["down"] != 1 {
-		t.Fatalf("in maintenance: %s open=%d deliveries=%v", s, open, del)
+	before := e.notes.events()
+	e.mod.housekeep(t.Context())
+	if s, open := e.monitorStatus(id); s != "down" || open != 1 || e.notes.events() != before {
+		t.Fatalf("in maintenance: %s open=%d notes=%s", s, open, e.notes.events())
 	}
 
 	// Stats, results, chart.
@@ -346,14 +336,14 @@ func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
 	// Pause stops checks; resume and delete are audited.
 	e.must(200, "POST", p.api("/monitors/"+id+"/pause"), p.owner, nil)
 	e.tick(id)
-	var n int
-	_ = e.pool.QueryRow(t.Context(), `SELECT count(*) FROM uptime.check_results WHERE monitor_id = $1`, id).Scan(&n)
-	if n != 6 {
-		t.Fatalf("paused monitor checked: %d results", n)
+	var count int
+	_ = e.pool.QueryRow(t.Context(), `SELECT count(*) FROM uptime.check_results WHERE monitor_id = $1`, id).Scan(&count)
+	if count != 6 {
+		t.Fatalf("paused monitor checked: %d results", count)
 	}
 	e.must(200, "POST", p.api("/monitors/"+id+"/resume"), p.owner, nil)
 	e.must(204, "DELETE", p.api("/monitors/"+id), p.owner, nil)
-	for _, a := range []string{"uptime.alert_channel.created", "uptime.monitor.created", "uptime.maintenance.created",
+	for _, a := range []string{"uptime.alert_rule.updated", "uptime.monitor.created", "uptime.maintenance.created",
 		"uptime.monitor.paused", "uptime.monitor.resumed", "uptime.monitor.deleted"} {
 		if !strings.Contains(strings.Join(e.audit.actions, " "), a) {
 			t.Errorf("missing audit %s in %v", a, e.audit.actions)
@@ -436,7 +426,7 @@ func TestHeartbeats(t *testing.T) {
 	var ms *int
 	var next time.Time
 	_ = e.pool.QueryRow(t.Context(), `SELECT last_response_ms, next_check_at FROM uptime.monitors WHERE id = $1`, id).Scan(&ms, &next)
-	if s, _, _ := e.monitorStatus(id); s != "up" || ms == nil || *ms < 20 || time.Until(next) < 59*time.Minute {
+	if s, _ := e.monitorStatus(id); s != "up" || ms == nil || *ms < 20 || time.Until(next) < 59*time.Minute {
 		t.Fatalf("after ping: %s ms=%v next=%s", s, ms, next)
 	}
 	e.must(200, "GET", push, "", nil) // within a second: acknowledged, not recorded
@@ -447,7 +437,7 @@ func TestHeartbeats(t *testing.T) {
 	}
 	// Missed deadline.
 	e.tick(id)
-	if s, open, _ := e.monitorStatus(id); s != "down" || open != 1 {
+	if s, open := e.monitorStatus(id); s != "down" || open != 1 {
 		t.Fatalf("missed: %s open=%d", s, open)
 	}
 	// A ping arriving while the deadline is evaluated wins (the deadline moved).
@@ -455,7 +445,7 @@ func TestHeartbeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.must(200, "GET", push, "", nil)
-	if s, open, _ := e.monitorStatus(id); s != "up" || open != 0 {
+	if s, open := e.monitorStatus(id); s != "up" || open != 0 {
 		t.Fatalf("recovered: %s open=%d", s, open)
 	}
 
@@ -468,7 +458,7 @@ func TestHeartbeats(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("ingest ping: %d %s", rec.Code, rec.Body)
 	}
-	if s, _, _ := e.monitorStatus(id); s != "down" {
+	if s, _ := e.monitorStatus(id); s != "down" {
 		t.Fatalf("after /fail: %s", s)
 	}
 	other := e.project()
@@ -490,7 +480,7 @@ func TestPermissionsAndIsolation(t *testing.T) {
 	e.must(200, "GET", p.api("/monitors/"+id), viewer, nil)
 	e.must(404, "POST", p.api("/monitors"), viewer, map[string]any{"name": "x", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 1}})
 	e.must(404, "DELETE", p.api("/monitors/"+id), viewer, nil)
-	e.must(404, "GET", p.projectAPI("/alerts/channels"), member, nil) // admin setting
+	e.must(404, "GET", p.projectAPI("/alerts"), member, nil) // admin setting
 	e.must(404, "POST", p.api("/status-pages"), member, map[string]any{"project": "web", "slug": "x-" + uniq(), "title": "x"})
 	e.must(200, "POST", p.api("/monitors/"+id+"/pause"), member, nil)
 

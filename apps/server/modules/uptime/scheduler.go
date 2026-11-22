@@ -2,15 +2,12 @@ package uptime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/a31labs/pulseward/apps/server/internal/notify"
 )
 
 // Scheduler: every second each instance claims due monitors (next_check_at <= now, not leased)
@@ -25,8 +22,8 @@ import (
 // in a row make the monitor down. A passing check makes it up, or degraded when it passed but was
 // slow (maxResponseMs) or its certificate is about to expire. Entering down or degraded opens an
 // incident (one open per monitor) with the check message as cause; leaving it resolves the
-// incident. Opening sends a down/degraded alert, resolving into up a recovery alert, unless the
-// monitor is in a maintenance window (the incident is still recorded).
+// incident. Opening sends a down/degraded alert, resolving into up a recovery alert (alerts.go), unless
+// the monitor is in a maintenance window (the incident is still recorded).
 
 const (
 	maxConcurrent = 32
@@ -79,7 +76,7 @@ func (m *Module) process(ctx context.Context, mon monitor) {
 	src := srcCheck
 	var r result
 	if mon.Type == "heartbeat" {
-		src, r = srcMissed, down("No ping received in time")
+		src, r = srcMissed, down(missedMsg)
 	} else {
 		r = m.checks.run(ctx, mon)
 	}
@@ -156,7 +153,8 @@ var statusCode = map[int]string{resDown: "down", resUp: "up", resDegraded: "degr
 
 // record stores a result and applies the state machine, incidents and alerts in one transaction.
 func (m *Module) record(ctx context.Context, mon monitor, r result, src string) error {
-	return pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+	var alerts []pendingAlert
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var (
 			status        string
 			streak        int
@@ -222,9 +220,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 				}
 				if newStatus == "up" && !maint {
 					inc := incidentInfo{ID: openID, Kind: openKn, StartedAt: started, ResolvedAt: &now}
-					if err := m.enqueue(ctx, tx, mon, "up", inc); err != nil {
-						return err
-					}
+					alerts = append(alerts, pendingAlert{"up", inc})
 				}
 				openID = ""
 			}
@@ -235,9 +231,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 					return fmt.Errorf("open incident: %w", err)
 				}
 				if !maint {
-					if err := m.enqueue(ctx, tx, mon, newStatus, inc); err != nil {
-						return err
-					}
+					alerts = append(alerts, pendingAlert{newStatus, inc})
 				}
 			}
 		}
@@ -259,6 +253,10 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		}
 		return nil
 	})
+	if err == nil {
+		m.alert(ctx, mon, alerts) // after the commit: Notify only enqueues, but a rollback must not alert
+	}
+	return err
 }
 
 func b2i(b bool) int {
@@ -274,46 +272,6 @@ type incidentInfo struct {
 	Cause      string     `json:"cause"`
 	StartedAt  time.Time  `json:"startedAt"`
 	ResolvedAt *time.Time `json:"resolvedAt"`
-}
-
-// enqueue writes one delivery per enabled channel of the monitor's project (the outbox).
-func (m *Module) enqueue(ctx context.Context, tx pgx.Tx, mon monitor, event string, inc incidentInfo) error {
-	msg := m.alertMessage(mon, event, inc)
-	if _, err := tx.Exec(ctx, `INSERT INTO uptime.alert_deliveries
-			(project_id, channel_id, monitor_id, incident_id, event, channel_type, channel_host, payload)
-		SELECT $1, id, $2, $3, $4, type, host, $5 FROM uptime.alert_channels WHERE project_id = $1 AND enabled`,
-		mon.ProjectID, mon.ID, inc.ID, event, msg); err != nil {
-		return fmt.Errorf("enqueue alerts: %w", err)
-	}
-	return nil
-}
-
-var eventHead = map[string]string{"down": "Monitor down", "degraded": "Monitor degraded", "up": "Monitor recovered",
-	"reminder": "Monitor still down", "test": "Test alert"}
-var eventTone = map[string]string{"down": "danger", "degraded": "warn", "up": "ok", "reminder": "danger", "test": "info"}
-
-// alertPayload is the body sent to generic webhooks (the public contract, see AGENTS.md).
-type alertPayload struct {
-	Event    string        `json:"event"` // monitor.down | monitor.degraded | monitor.up | monitor.reminder | test
-	Monitor  alertMonitor  `json:"monitor"`
-	Incident *incidentInfo `json:"incident"`
-	Project  string        `json:"project"` // slug
-	Org      string        `json:"org"`     // slug
-}
-
-type alertMonitor struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Target string `json:"target"`
-	URL    string `json:"url"` // dashboard link; "" without PULSEWARD_BASE_URL
-}
-
-func (m *Module) monitorURL(mon monitor) string {
-	if m.baseURL == "" || mon.ID == "" {
-		return ""
-	}
-	return m.baseURL + "/" + mon.OrgSlug + "/" + mon.ProjectSlug + "/uptime/monitors/" + mon.ID
 }
 
 // target describes what a monitor checks, e.g. its URL or host:port.
@@ -333,28 +291,4 @@ func target(mon monitor) string {
 		return "cron " + c.Cron
 	}
 	return fmt.Sprintf("every %s", time.Duration(mon.Interval)*time.Second)
-}
-
-func (m *Module) alertMessage(mon monitor, event string, inc incidentInfo) notify.Message {
-	p := alertPayload{Event: "monitor." + event, Project: mon.ProjectSlug, Org: mon.OrgSlug, Incident: &inc,
-		Monitor: alertMonitor{ID: mon.ID, Name: mon.Name, Type: mon.Type, Target: target(mon), URL: m.monitorURL(mon)}}
-	if event == "test" {
-		p.Event, p.Incident = "test", nil
-	}
-	generic, _ := json.Marshal(p)
-	msg := notify.Message{Head: eventHead[event] + " in " + mon.ProjectSlug, Title: mon.Name, URL: p.Monitor.URL,
-		Tone: eventTone[event], Time: time.Now(), Generic: generic,
-		Facts: [][2]string{{"Type", mon.Type}, {"Target", notify.Cut(target(mon), 200)}}}
-	switch event {
-	case "up":
-		if inc.ResolvedAt != nil {
-			msg.Text = fmt.Sprintf("Back up after %s %s.", inc.ResolvedAt.Sub(inc.StartedAt).Round(time.Second), inc.Kind)
-		}
-	case "test":
-		msg.Text = "This is a test alert from Pulseward Uptime."
-	default:
-		msg.Text = inc.Cause
-		msg.Facts = append(msg.Facts, [2]string{"Since", inc.StartedAt.UTC().Format("2006-01-02 15:04 UTC")})
-	}
-	return msg
 }
