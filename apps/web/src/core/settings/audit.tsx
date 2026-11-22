@@ -90,10 +90,14 @@ export function AuditPage() {
   return (
     <div className="flex flex-col gap-4">
       <FilterBar query={action} onQueryChange={setAction} placeholder="Filter by action, e.g. tenancy.member">
-        {members.data && <Select aria-label="Actor" value={actor} onValueChange={setActor} items={actors} />}
+        {members.data && (
+          <div className="w-full sm:w-56">
+            <Select aria-label="Actor" value={actor} onValueChange={setActor} items={actors} />
+          </div>
+        )}
       </FilterBar>
       <DataTable
-        label="Audit log"
+        label="Audit entries"
         rows={events}
         columns={columns}
         getRowId={(e) => e.id}

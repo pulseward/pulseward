@@ -253,7 +253,7 @@ export function OrgRolesPage() {
       {(res.data?.groups ?? []).map((g) => (
         <DataTable
           key={g.module}
-          label={g.label}
+          label="Permissions"
           title={g.label}
           rows={g.permissions}
           columns={columns}

@@ -77,7 +77,7 @@ function Header() {
   };
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-2 md:px-8">
+    <header className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-1.5 md:px-8">
       <Breadcrumbs items={crumbs} onClick={onClick} className="min-w-0" />
       {project && (
         <Select
