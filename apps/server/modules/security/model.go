@@ -1,0 +1,226 @@
+package security
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// The event contract shared with the SDK (packages/security-sdk/src/types.ts mirrors it).
+
+// eventIn is one event as the SDK sends it.
+type eventIn struct {
+	ID          string          `json:"id"`
+	Type        string          `json:"type"`
+	Timestamp   time.Time       `json:"timestamp"`
+	Outcome     string          `json:"outcome"`
+	Severity    string          `json:"severity"`
+	Actor       *actorIn        `json:"actor"`
+	IP          string          `json:"ip"`
+	UserAgent   string          `json:"userAgent"`
+	Route       string          `json:"route"`
+	Method      string          `json:"method"`
+	Status      *int            `json:"status"`
+	Service     string          `json:"service"`
+	Environment string          `json:"environment"`
+	Attributes  json.RawMessage `json:"attributes"`
+}
+
+type actorIn struct {
+	ID        string `json:"id"`
+	EmailHash string `json:"emailHash"`
+}
+
+var (
+	typeRe      = regexp.MustCompile(`^[a-z0-9_]+(\.[a-z0-9_]+)*$`)
+	uuidRe      = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	hexHashRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ipHashRe    = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	outcomes    = []string{"succeeded", "failed", "denied", "blocked", "detected"}
+	severities  = []string{"info", "low", "medium", "high", "critical"}
+	maxAttrSize = 8 << 10
+)
+
+func severityRank(s string) int { return slices.Index(severities, s) }
+
+// deriveOutcome is the outcome of an event type when the sender gave none.
+func deriveOutcome(typ string) string {
+	switch {
+	case strings.HasSuffix(typ, ".failed"), strings.HasSuffix(typ, ".invalid"):
+		return "failed"
+	case strings.HasSuffix(typ, ".succeeded"):
+		return "succeeded"
+	case typ == "access.denied", typ == "api.scope.denied", strings.HasSuffix(typ, ".denied"):
+		return "denied"
+	case typ == "rate.limited", strings.HasSuffix(typ, ".blocked"), strings.HasSuffix(typ, ".locked"):
+		return "blocked"
+	case strings.HasPrefix(typ, "detection."):
+		return "detected"
+	}
+	return ""
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// event is a validated, normalized event ready to store.
+type event struct {
+	ID, Type, Outcome, Severity     string
+	Timestamp                       time.Time
+	ActorID, EmailHash              string
+	IP                              netip.Addr // invalid when absent
+	IPHash, Country                 string
+	Client                          map[string]any
+	Method, Route                   string
+	Status                          *int
+	Service, Environment, UserAgent string
+	Attributes                      json.RawMessage
+}
+
+// validate normalizes in; the error says what is wrong (reported per event, never retried).
+// Timestamps in the future are clamped to now; ones before cutoff are rejected.
+func (in *eventIn) validate(now, cutoff time.Time) (*event, error) {
+	if !uuidRe.MatchString(in.ID) {
+		return nil, fmt.Errorf("id must be a UUID")
+	}
+	if len(in.Type) > 100 || !typeRe.MatchString(in.Type) {
+		return nil, fmt.Errorf("type must match %s (at most 100 characters)", typeRe)
+	}
+	if in.Timestamp.IsZero() {
+		return nil, fmt.Errorf("timestamp is required")
+	}
+	ts := in.Timestamp.UTC()
+	if ts.After(now) {
+		ts = now
+	}
+	if ts.Before(cutoff) {
+		return nil, fmt.Errorf("timestamp is older than the retention period")
+	}
+	e := &event{ID: strings.ToLower(in.ID), Type: in.Type, Timestamp: ts, Outcome: in.Outcome, Severity: in.Severity}
+	if e.Outcome == "" {
+		e.Outcome = deriveOutcome(in.Type)
+	} else if !slices.Contains(outcomes, e.Outcome) {
+		return nil, fmt.Errorf("outcome must be one of %s", strings.Join(outcomes, ", "))
+	}
+	if e.Severity == "" {
+		e.Severity = "info"
+	} else if !slices.Contains(severities, e.Severity) {
+		return nil, fmt.Errorf("severity must be one of %s", strings.Join(severities, ", "))
+	}
+	if a := in.Actor; a != nil {
+		e.ActorID = cut(strings.TrimSpace(a.ID), 200)
+		e.EmailHash = strings.ToLower(strings.TrimSpace(a.EmailHash))
+		if e.EmailHash != "" && !hexHashRe.MatchString(e.EmailHash) {
+			return nil, fmt.Errorf("actor.emailHash must be a SHA-256 hex digest (the SDK hashes emails; never send them raw)")
+		}
+	}
+	if in.IP != "" {
+		ip, err := netip.ParseAddr(strings.TrimSpace(in.IP))
+		if err != nil {
+			return nil, fmt.Errorf("ip is not an IP address")
+		}
+		e.IP = ip.Unmap().WithZone("")
+	}
+	e.UserAgent = cut(in.UserAgent, 512)
+	e.Route = cut(strings.SplitN(in.Route, "?", 2)[0], 300) // never a query string: it may carry tokens
+	e.Method = strings.ToUpper(cut(in.Method, 16))
+	if in.Status != nil && (*in.Status < 100 || *in.Status > 599) {
+		return nil, fmt.Errorf("status must be an HTTP status code")
+	}
+	e.Status = in.Status
+	e.Service, e.Environment = cut(in.Service, 100), cut(in.Environment, 100)
+	switch attrs := in.Attributes; {
+	case len(attrs) == 0 || string(attrs) == "null":
+		e.Attributes = json.RawMessage("{}")
+	case len(attrs) > maxAttrSize:
+		return nil, fmt.Errorf("attributes must be at most %d bytes of JSON", maxAttrSize)
+	case attrs[0] != '{':
+		return nil, fmt.Errorf("attributes must be an object")
+	default:
+		e.Attributes = attrs
+	}
+	return e, nil
+}
+
+// failedAuth: events that count toward brute force (SQL twin: failedAuthSQL).
+func (e *event) failedAuth() bool {
+	return e.Outcome == "failed" && (strings.HasPrefix(e.Type, "auth.") || e.Type == "api.key.invalid")
+}
+
+const failedAuthSQL = `(outcome = 'failed' AND (type LIKE 'auth.%' OR type = 'api.key.invalid'))`
+
+// account is the key an actor is tracked by: the email hash (also known when a login fails),
+// else the user ID.
+func (e *event) account() (key, column string) {
+	if e.EmailHash != "" {
+		return e.EmailHash, "email_hash"
+	}
+	if e.ActorID != "" {
+		return e.ActorID, "actor_id"
+	}
+	return "", ""
+}
+
+// Rules: one format for the SDK (local, real time) and the platform (correlation). The policy
+// carries both sets; each side uses the rules it knows.
+
+type ruleConfig struct {
+	Enabled       bool `json:"enabled"`
+	Limit         int  `json:"limit"`
+	WindowSeconds int  `json:"windowSeconds"`
+	BlockSeconds  int  `json:"blockSeconds"`
+}
+
+type ruleInfo struct {
+	Name        string     `json:"name"`
+	Title       string     `json:"title"`
+	Description string     `json:"description"`
+	Where       string     `json:"where"` // sdk | platform | both
+	Default     ruleConfig `json:"default"`
+}
+
+// sdkRules are evaluated by the SDK in the app (packages/security-sdk/src/engine.ts has the same defaults).
+var sdkRules = []ruleInfo{
+	{"brute_force_ip", "Brute force from an IP", "Failed sign-ins and code checks from one IP; blocks the IP.", "sdk", ruleConfig{true, 20, 600, 3600}},
+	{"brute_force_account", "Brute force on an account", "Failed sign-ins for one account; blocks sign-ins to that account.", "sdk", ruleConfig{true, 10, 600, 900}},
+	{"authz_probe", "Permission probing", "Access denials for one signed-in user; blocks the user.", "sdk", ruleConfig{true, 30, 600, 3600}},
+	{"harvest", "Record harvesting", "Distinct records one user viewed (recordAccess); alerts at 60%, blocks at the limit.", "sdk", ruleConfig{true, 1000, 86400, 0}},
+	{"hammering", "Request hammering", "Guarded requests from one IP; blocks the IP briefly.", "sdk", ruleConfig{true, 300, 60, 300}},
+}
+
+func allRules() []ruleInfo {
+	out := slices.Clone(sdkRules)
+	for _, r := range platformRules {
+		if i := slices.IndexFunc(out, func(x ruleInfo) bool { return x.Name == r.Name }); i >= 0 {
+			out[i].Where = "both" // one config for both tiers
+			continue
+		}
+		out = append(out, ruleInfo{r.Name, r.Title, r.Description, "platform", r.Default})
+	}
+	return out
+}
+
+// mergeRules overlays stored overrides on the defaults; unknown names are dropped.
+func mergeRules(overrides map[string]ruleConfig) map[string]ruleConfig {
+	out := map[string]ruleConfig{}
+	for _, r := range allRules() {
+		c := r.Default
+		if o, ok := overrides[r.Name]; ok {
+			c = o
+		}
+		out[r.Name] = c
+	}
+	return out
+}

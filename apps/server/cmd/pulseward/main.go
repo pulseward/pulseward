@@ -66,6 +66,8 @@ func run(log *slog.Logger) error {
 	p.SetCore(au, ten, ten)
 	errs := errorsmodule.New(deps)
 	errs.SetCore(au, ten)
+	sec := security.New(deps)
+	sec.SetCore(au, ten)
 
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
@@ -73,7 +75,7 @@ func run(log *slog.Logger) error {
 		au, ten, aud,
 		errs,
 		observe.New(deps),
-		security.Module{},
+		sec,
 		uptime.Module{},
 	); err != nil {
 		return err
