@@ -1,0 +1,147 @@
+package errors
+
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Issue search syntax, as in Sentry and GlitchTip. Terms are separated by spaces; values with
+// spaces go in double quotes (browser:"Mobile Safari"); a leading ! negates a key:value term.
+//
+//	is:unresolved|resolved|ignored    status (overrides the status parameter)
+//	level:error                       issue level
+//	release:1.2.3                     has an event in that release
+//	environment:production            seen in that environment (alias env:)
+//	user.id: user.email: user.username: user.ip:   has an event from that user
+//	<tag>:<value>                     has an event with that tag (browser:Chrome)
+//	anything else                     free text: a substring of the title or culprit
+//
+// Event-level terms (release, user, tags) match when some event of the issue matches.
+
+type term struct {
+	key, value string
+	neg        bool
+}
+
+type search struct {
+	status string // "" = not given
+	terms  []term // key:value terms other than is:<status>
+	text   string // free text, joined with spaces
+}
+
+// tokens splits q on spaces outside double quotes. Quotes stay in the tokens.
+func tokens(q string) []string {
+	var out []string
+	var b strings.Builder
+	quoted := false
+	for _, r := range q {
+		if (r == ' ' || r == '\t' || r == '\n') && !quoted {
+			if b.Len() > 0 {
+				out = append(out, b.String())
+			}
+			b.Reset()
+			continue
+		}
+		if r == '"' {
+			quoted = !quoted
+		}
+		b.WriteRune(r)
+	}
+	if b.Len() > 0 {
+		out = append(out, b.String())
+	}
+	return out
+}
+
+var keyRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
+var userKeys = map[string]string{"user.id": "id", "user.email": "email", "user.username": "username", "user.ip": "ip_address"}
+
+// parseSearch parses q; the error is a message for the q field.
+func parseSearch(q string) (search, string) {
+	var s search
+	var text []string
+	for _, tok := range tokens(q) {
+		neg := strings.HasPrefix(tok, "!")
+		k, v, ok := strings.Cut(strings.TrimPrefix(tok, "!"), ":")
+		v = strings.ReplaceAll(v, `"`, "")
+		// Quoted text, a URL or a colon with nothing after it ("Error:") is free text.
+		if !ok || !keyRe.MatchString(k) || v == "" || strings.HasPrefix(v, "//") {
+			text = append(text, strings.ReplaceAll(tok, `"`, ""))
+			continue
+		}
+		k = strings.ToLower(k)
+		switch k {
+		case "is":
+			switch {
+			case slices.Contains(statuses, v) && !neg:
+				if s.status != "" && s.status != v {
+					return s, "can only hold one status (is:" + s.status + " and is:" + v + ")"
+				}
+				s.status = v
+				continue
+			default:
+				return s, "is: must be unresolved, resolved or ignored"
+			}
+		case "level":
+			if !slices.Contains(levels, v) {
+				return s, "level: must be fatal, error, warning, info or debug"
+			}
+		case "env":
+			k = "environment"
+		}
+		s.terms = append(s.terms, term{key: k, value: v, neg: neg})
+	}
+	s.text = strings.Join(text, " ")
+	return s, ""
+}
+
+// eventCond is the SQL condition on events e for an event-level term, or "".
+func eventCond(a *args, t term) string {
+	if f, ok := userKeys[t.key]; ok {
+		b, _ := json.Marshal(map[string]string{f: t.value})
+		return "e.data->'user' @> " + a.add(string(b)) + "::jsonb"
+	}
+	switch t.key {
+	case "level", "environment":
+		return ""
+	case "release":
+		return "e.release = " + a.add(t.value)
+	}
+	b, _ := json.Marshal([][2]string{{t.key, t.value}})
+	return "e.data->'tags' @> " + a.add(string(b)) + "::jsonb"
+}
+
+// issueCond is the SQL condition on issues i for an issue-level term, or "".
+func issueCond(a *args, t term) string {
+	switch t.key {
+	case "level":
+		return "i.level = " + a.add(t.value)
+	case "environment":
+		return "EXISTS (SELECT 1 FROM errors.issue_environments x WHERE x.issue_id = i.id AND x.environment = " + a.add(t.value) + ")"
+	}
+	return ""
+}
+
+// where returns the AND-ed conditions of s's terms for the issue list (event terms become
+// subqueries over the project's events, restricted to env if set).
+func (s search) where(a *args, projectArg, env string) string {
+	var sql string
+	for _, t := range s.terms {
+		c := issueCond(a, t)
+		if c == "" {
+			c = eventCond(a, t)
+			if env != "" {
+				c += " AND e.environment = " + a.add(env)
+			}
+			c = "i.id IN (SELECT e.issue_id FROM errors.events e WHERE e.project_id = " + projectArg + " AND " + c + ")"
+		}
+		if t.neg {
+			c = "NOT (" + c + ")"
+		}
+		sql += " AND " + c
+	}
+	return sql
+}

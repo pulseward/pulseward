@@ -6,7 +6,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
-import { capitalize, fmt, LevelBadge, LEVELS, LoadMore, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { capitalize, errorText, fmt, LevelBadge, LEVELS, LoadMore, useCursorList, useErrors, useUrlSearch } from "./lib";
 import type { Issue } from "./types";
 
 /** Title with short ID and culprit below; both truncate. */
@@ -63,7 +63,7 @@ export function IssuesPage() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<CircleAlert />} title="Issues" />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search title or culprit">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search text, is:resolved, release:1.2, browser:Chrome">
         <SegmentedControl
           label="Status"
           value={status}
@@ -85,7 +85,7 @@ export function IssuesPage() {
         columns={issueColumns(e.shortId)}
         getRowId={(i) => i.id}
         state={list.state}
-        error={list.error?.message}
+        error={errorText(list.error, "q")}
         onRetry={list.reload}
         pageSize={1000}
         rowHref={(i) => e.href(`/issues/${i.number}`)}

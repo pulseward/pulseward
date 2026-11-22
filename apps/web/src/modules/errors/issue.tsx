@@ -15,7 +15,7 @@ import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError } from "@/kernel/api";
 import { EventSections } from "./event";
-import { EventsChart, fmt, LevelBadge, linkButton, StatusBadge, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LevelBadge, linkButton, searchTerm, StatusBadge, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -80,6 +80,7 @@ export function IssuePage() {
       setBusy(null);
     }
   };
+  const releaseLink = (v: string) => (v ? <Link to={e.href("/issues", { status: "all", q: searchTerm("release", v) })}>{v}</Link> : "–");
   const statusButton = (status: IssueStatus, label: string) => (
     <Button onClick={() => void setStatus(status)} loading={busy === status} disabled={busy !== null && busy !== status}>
       {label}
@@ -139,8 +140,8 @@ export function IssuePage() {
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
-                { key: "First seen in", value: issue.firstRelease || "–", mono: !!issue.firstRelease },
-                { key: "Last seen in", value: issue.lastRelease || "–", mono: !!issue.lastRelease },
+                { key: "First seen in", value: releaseLink(issue.firstRelease), mono: !!issue.firstRelease },
+                { key: "Last seen in", value: releaseLink(issue.lastRelease), mono: !!issue.lastRelease },
               ]}
             />
           </Panel>
@@ -162,7 +163,14 @@ export function IssuePage() {
                       showShare
                       // ponytail: rax BarList rows grow with long labels (grid item min-width: auto); min-w-0 restores the ellipsis.
                       className="[&_li]:min-w-0"
-                      items={t.values.map((v) => ({ label: <span title={v.value}>{v.value}</span>, value: v.count }))}
+                      items={t.values.map((v) => ({
+                        label: (
+                          <Link to={e.href("/issues", { status: "all", q: searchTerm(t.key, v.value) })} title={`Issues with ${t.key} ${v.value}`}>
+                            {v.value}
+                          </Link>
+                        ),
+                        value: v.count,
+                      }))}
                     />
                   </section>
                 ))}

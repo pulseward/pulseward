@@ -32,7 +32,8 @@ import (
 //	GET    /overview                      -> Overview
 //	GET    /issues?status=&level=&q=&sort= -> {issues: Issue[], nextCursor}
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
-//	       q: substring of title or culprit (case-insensitive)
+//	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, <tag>:, free
+//	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status
 //	GET    /issues/{number}               -> IssueDetail (tags over the 1000 most recent events)
 //	PATCH  /issues/{number} {status}      -> {issue: Issue}                   errors.issues.manage
 //	DELETE /issues/{number}               -> 204, audit errors.issue.deleted  errors.settings.manage
@@ -363,16 +364,29 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(bad)
 	}
 
+	sq, qErr := parseSearch(qs.Get("q"))
+	if qErr != "" {
+		bad["q"] = qErr
+	}
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	if sq.status != "" {
+		status = sq.status
+	}
+
 	var a args
-	sql := issueSQL(&a, env, true) + " WHERE i.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID)
+	pa := a.add(kernel.ProjectFrom(r.Context()).ID)
+	sql := issueSQL(&a, env, true) + " WHERE i.project_id = " + pa
 	if status != "all" {
 		sql += " AND i.status = " + a.add(status)
 	}
 	if level != "" {
 		sql += " AND i.level = " + a.add(level)
 	}
-	if q := qs.Get("q"); q != "" {
-		p := a.add(like(q))
+	sql += sq.where(&a, pa, env)
+	if sq.text != "" {
+		p := a.add(like(sq.text))
 		sql += " AND (i.title ILIKE " + p + " OR i.culprit ILIKE " + p + ")"
 	}
 	col := s.col
