@@ -74,6 +74,10 @@ type Frame struct {
 	PreContext  []string       `json:"preContext,omitempty"`
 	PostContext []string       `json:"postContext,omitempty"`
 	Vars        map[string]any `json:"vars,omitempty"`
+	// The minified location, set when a source map rewrote the frame (symbolicate.go).
+	RawFilename string `json:"rawFilename,omitempty"`
+	RawLineno   int    `json:"rawLineno,omitempty"`
+	RawColno    int    `json:"rawColno,omitempty"`
 }
 
 type Breadcrumb struct {

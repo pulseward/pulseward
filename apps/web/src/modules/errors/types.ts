@@ -71,6 +71,10 @@ export type Frame = {
   preContext?: string[];
   postContext?: string[];
   vars?: Record<string, unknown>;
+  /** The minified location, set when a source map rewrote the frame. */
+  rawFilename?: string;
+  rawLineno?: number;
+  rawColno?: number;
 };
 export type Stacktrace = { frames: Frame[] };
 
@@ -102,3 +106,21 @@ export type ErrorEvent = {
 };
 
 export type EventDetail = { event: ErrorEvent; prevEventId: string | null; nextEventId: string | null };
+
+/** An uploaded artifact bundle (GET /sourcemaps). */
+export type ArtifactBundle = {
+  id: string;
+  /** The bundle's own debug ID from its manifest. */
+  bundleId: string;
+  release: string;
+  dist: string;
+  /** Uploaded (compressed) bytes. */
+  size: number;
+  files: number;
+  sourceMaps: number;
+  debugIds: number;
+  createdAt: string;
+  lastUsedAt: string;
+};
+
+export type SourceMaps = { bundles: ArtifactBundle[]; quota: number; used: number };

@@ -294,6 +294,7 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 		return "", errBadEvent
 	}
 	n := normalize(raw, fallbackID, now)
+	m.symbolicate(r.Context(), proj.ID, raw, &n)
 	scrub(&n.Event)
 	data, err := fit(&n.Event)
 	if err != nil {

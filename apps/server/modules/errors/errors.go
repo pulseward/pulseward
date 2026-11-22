@@ -43,11 +43,14 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerIngest(r)
 	m.registerAPI(r)
 	m.registerAlertAPI(r)
+	m.registerUpload(r)
+	m.registerSourcemapAPI(r)
 	return nil
 }
 
-// Run deletes events past the retention period and sends alerts.
+// Run deletes events and source maps past the retention period and sends alerts.
 func (m *Module) Run(ctx context.Context) error {
 	go m.runAlerts(ctx)
+	go m.runSourcemapRetention(ctx)
 	return m.runRetention(ctx)
 }
