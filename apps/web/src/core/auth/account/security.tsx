@@ -24,17 +24,23 @@ export function SecurityPage() {
 }
 
 function PasswordPanel() {
+  const { user } = useSession();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
+  const [code, setCode] = useState("");
   const [saved, setSaved] = useState(false);
   const a = useAction();
   function submit(e: FormEvent) {
     e.preventDefault();
     setSaved(false);
     a.run(async () => {
-      await api("/api/v1/account/password", { method: "POST", body: { currentPassword: current || undefined, newPassword: next } });
+      await api("/api/v1/account/password", {
+        method: "POST",
+        body: { currentPassword: current || undefined, newPassword: next, code: code || undefined },
+      });
       setCurrent("");
       setNext("");
+      setCode("");
       setSaved(true);
     });
   }
@@ -49,6 +55,11 @@ function PasswordPanel() {
         <Field label="New password" hint="12 to 256 characters." error={a.fields.newPassword}>
           <Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
         </Field>
+        {(user?.twoFactorEnabled || a.fields.code) && (
+          <Field label="Authenticator or recovery code" hint="Needed when you set a password for the first time." error={a.fields.code}>
+            <Input autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
+          </Field>
+        )}
         <div>
           <Button type="submit" variant="primary" loading={a.busy}>
             Change password
@@ -127,7 +138,6 @@ function EnableTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
 function ManageTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   const session = useSession();
   const [confirm, setConfirm] = useState(false);
-  const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const a = useAction();
 
@@ -139,7 +149,7 @@ function ManageTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   function disable(e: FormEvent) {
     e.preventDefault();
     a.run(async () => {
-      await api("/api/v1/account/2fa/disable", { method: "POST", body: password ? { password } : { code } });
+      await api("/api/v1/account/2fa/disable", { method: "POST", body: { code } });
       await session.refresh();
     });
   }
@@ -160,9 +170,6 @@ function ManageTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
       <form onSubmit={disable} className="flex flex-col gap-5" noValidate>
         <p className="font-semibold text-ink">Disable two-factor authentication</p>
         {a.message && <Alert tone="danger">{a.message}</Alert>}
-        <Field label="Password" hint="Or leave empty and enter a code below." error={a.fields.password}>
-          <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        </Field>
         <Field label="Authenticator or recovery code" error={a.fields.code}>
           <Input autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
         </Field>

@@ -72,6 +72,9 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
+		// Code (TOTP or recovery code) is required to set a first password on an account with 2FA:
+		// otherwise a hijacked session could mint a credential without any proof of identity.
+		Code string `json:"code"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -89,6 +92,14 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 			f["currentPassword"] = "is required"
 		} else if !verifyPassword(*current, truncate(in.CurrentPassword, 1024)) {
 			f["currentPassword"] = "is wrong"
+		}
+	} else if p.TwoFactor {
+		if in.Code == "" {
+			f["code"] = "is required"
+		} else if valid, err := m.verifySecondFactor(ctx, p.UserID, in.Code); err != nil {
+			return err
+		} else if !valid {
+			f["code"] = "is wrong"
 		}
 	}
 	validPassword(f, "newPassword", in.NewPassword)
@@ -223,9 +234,10 @@ func (m *Module) verifySecondFactor(ctx context.Context, userID, code string) (b
 func (m *Module) disable2FA(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p := principal(r)
+	// Always a second-factor code, never the password: a password can be set from a hijacked session
+	// (see changePassword), so it is no proof that the person can still pass 2FA.
 	var in struct {
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Code string `json:"code"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -236,25 +248,15 @@ func (m *Module) disable2FA(w http.ResponseWriter, r *http.Request) error {
 	if !m.allowAccount("2fa-account:user:"+p.UserID, limitPerEmail) {
 		return errRateLimited
 	}
-	switch {
-	case in.Password != "":
-		var hash *string
-		if err := m.deps.Pool.QueryRow(ctx, `SELECT password_hash FROM auth.users WHERE id = $1`, p.UserID).Scan(&hash); err != nil {
-			return err
-		}
-		if hash == nil || !verifyPassword(*hash, truncate(in.Password, 1024)) {
-			return kernel.Invalid(map[string]string{"password": "is wrong"})
-		}
-	case in.Code != "":
-		valid, err := m.verifySecondFactor(ctx, p.UserID, in.Code)
-		if err != nil {
-			return err
-		}
-		if !valid {
-			return errWrongCode
-		}
-	default:
-		return kernel.Invalid(map[string]string{"code": "enter your password or a code"})
+	if in.Code == "" {
+		return kernel.Invalid(map[string]string{"code": "is required"})
+	}
+	valid, err := m.verifySecondFactor(ctx, p.UserID, in.Code)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return errWrongCode
 	}
 	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM auth.totp WHERE user_id = $1`, p.UserID); err != nil {
 		return err

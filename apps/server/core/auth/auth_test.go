@@ -185,8 +185,17 @@ func TestTwoFactor(t *testing.T) {
 	l3.must(422, "is wrong", "POST", "/api/v1/auth/login/2fa", map[string]string{"code": codes[1].(string)}) // old set invalidated
 	l3.must(200, `"ok"`, "POST", "/api/v1/auth/login/2fa", map[string]string{"code": regen["recoveryCodes"].([]any)[0].(string)})
 
-	c.must(422, `"password":"is wrong"`, "POST", "/api/v1/account/2fa/disable", map[string]string{"password": "not my password"})
-	c.must(200, `"ok"`, "POST", "/api/v1/account/2fa/disable", map[string]string{"password": pw})
+	// A hijacked session must not be able to set a first password and use it to drop 2FA:
+	// a first password on a 2FA account needs a code, and disabling 2FA always needs a code.
+	rcs := regen["recoveryCodes"].([]any)
+	e.pool.Exec(context.Background(), `UPDATE auth.users SET password_hash = NULL`) // as if signed up via OAuth
+	c.must(422, `"code":"is required"`, "POST", "/api/v1/account/password", map[string]string{"newPassword": "a brand new password"})
+	c.must(422, `"code":"is wrong"`, "POST", "/api/v1/account/password", map[string]string{"newPassword": "a brand new password", "code": "000000"})
+	c.must(200, `"ok"`, "POST", "/api/v1/account/password", map[string]string{"newPassword": pw, "code": rcs[1].(string)})
+	c.must(400, "bad_json", "POST", "/api/v1/account/2fa/disable", map[string]string{"password": pw}) // password is no longer accepted
+	c.must(422, `"code":"is required"`, "POST", "/api/v1/account/2fa/disable", map[string]string{})
+	c.must(422, `"code":"is wrong"`, "POST", "/api/v1/account/2fa/disable", map[string]string{"code": "000000"})
+	c.must(200, `"ok"`, "POST", "/api/v1/account/2fa/disable", map[string]string{"code": rcs[2].(string)})
 	c.must(200, `"twoFactorEnabled":false`, "GET", "/api/v1/account", nil)
 	e.client().must(200, `"status":"ok"`, "POST", "/api/v1/auth/login", map[string]string{"email": "admin@example.com", "password": pw})
 
