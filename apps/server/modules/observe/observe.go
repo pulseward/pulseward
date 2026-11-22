@@ -1,14 +1,18 @@
-// Package observe is the Observe product module: the OpenTelemetry backend and UI (logs, traces, metrics, dashboards).
+// Package observe is the Observe product module: the OpenTelemetry backend and UI. Apps keep the
+// official OpenTelemetry SDKs (or Collector) and point their OTLP/HTTP exporter at
+// /ingest/observe; logs, traces and metrics land in day-partitioned Postgres tables.
 //
-// Skeleton: it owns its schema, declares its permissions and serves one overview route that
-// proves the round trip (router, tenant resolution, permission check, dashboard). Phase 2 builds
-// it out. Copy this layout for every new module.
+// Files: otlp.go receives exports, convert.go turns them into rows, store.go writes them,
+// partitions.go creates and drops partitions (retention), api.go serves the dashboard.
 package observe
 
 import (
+	"context"
 	"embed"
 	"io/fs"
-	"net/http"
+	"os"
+	"strconv"
+	"time"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -16,38 +20,84 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Module struct{}
+const (
+	defaultRetention = 14
+	defaultRate      = 20000 // items (log records, spans, data points) per second and project
+	maxWriters       = 8     // concurrent export requests being decoded and written
+	writerWait       = 5 * time.Second
+)
 
-func (Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }
+type Module struct {
+	deps      kernel.Deps
+	retention int // days
+	limits    *limiter
+	writers   chan struct{}
+}
 
-func (Module) Migrations() fs.FS {
+// New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1) and
+// PULSEWARD_OBSERVE_RATE_LIMIT (items per second and project, default 20000; bursts up to 10x).
+func New(deps kernel.Deps) *Module {
+	return &Module{
+		deps:      deps,
+		retention: envInt("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention),
+		limits:    newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
+		writers:   make(chan struct{}, maxWriters),
+	}
+}
+
+func envInt(key string, def int) int {
+	n, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return max(1, n)
+}
+
+func (*Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }
+
+func (*Module) Migrations() fs.FS {
 	sub, _ := fs.Sub(migrations, "migrations")
 	return sub
 }
 
-func (Module) Permissions() []kernel.Permission {
+func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "observe.overview.view", Label: "View Observe", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
+		// Declared by the skeleton and kept (permission keys are persisted); no route needs it yet.
 		{Key: "observe.settings.manage", Label: "Manage Observe settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"observe.overview.view"}},
 	}
 }
 
-func (Module) Register(r *kernel.Router) error {
-	r.Project("GET", "/overview", "observe.overview.view", overview)
+func (m *Module) Register(r *kernel.Router) error {
+	m.registerIngest(r)
+	m.registerAPI(r)
 	return nil
 }
 
-// overview answers GET /api/v1/orgs/{org}/projects/{project}/observe/overview. The router has already
-// authenticated the user, resolved the project and checked the permission.
-func overview(w http.ResponseWriter, r *http.Request) error {
-	var env *string // null = all environments
-	if e := r.URL.Query().Get("env"); e != "" {
-		env = &e
+// Run keeps partitions created ahead and drops the ones past retention.
+func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
+
+// acquire takes a writer slot, waiting up to writerWait.
+func (m *Module) acquire(ctx context.Context) (func(), bool) {
+	t := time.NewTimer(writerWait)
+	defer t.Stop()
+	select {
+	case m.writers <- struct{}{}:
+		return func() { <-m.writers }, true
+	case <-t.C:
+	case <-ctx.Done():
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{
-		"module":      "observe",
-		"project":     kernel.ProjectFrom(r.Context()).Slug,
-		"environment": env,
-	})
-	return nil
+	return nil, false
+}
+
+// window is the range of timestamps that can be stored now (see convert.go).
+func (m *Module) window(now time.Time) window {
+	now = now.UTC()
+	return window{now: now, cutoff: day(now).AddDate(0, 0, -m.retention)}
+}
+
+// day truncates t to its UTC day.
+func day(t time.Time) time.Time {
+	y, mo, d := t.UTC().Date()
+	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 }
