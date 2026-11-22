@@ -43,6 +43,7 @@ func TestSetupAndLogin(t *testing.T) {
 	}
 	c.must(200, `"ok"`, "POST", "/api/v1/auth/login", map[string]string{"email": "ADMIN@example.com", "password": pw})
 	c.must(200, `"email":"Admin@Example.com"`, "GET", "/api/v1/account", nil)
+	c.must(200, `"method":"password"`, "GET", "/api/v1/account/sessions", nil)
 	c.must(200, `"name":"Renamed"`, "PATCH", "/api/v1/account", map[string]string{"name": "Renamed"})
 	c.must(422, `"name"`, "PATCH", "/api/v1/account", map[string]string{"name": " "})
 

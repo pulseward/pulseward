@@ -15,6 +15,9 @@ type Principal struct {
 	InstanceAdmin bool
 	// TwoFactor: the user has two-factor authentication enabled (and therefore passed it to get this session).
 	TwoFactor bool
+	// Method is how the session signed in: "password" or "oauth:<provider>" ("" for sessions from
+	// before methods were recorded). Orgs may restrict it (Tenancy.Can returns ErrSignInMethod).
+	Method string
 }
 
 type PrincipalKind string
@@ -38,6 +41,9 @@ var (
 	// ErrTwoFactorRequired: the org requires 2FA and the user has not enabled it. Tenancy.Can returns it;
 	// the router answers 403 "two_factor_required" so the dashboard can send the user to enable 2FA.
 	ErrTwoFactorRequired = errors.New("two-factor authentication required")
+	// ErrSignInMethod: the org only allows other sign-in methods than the session used. Tenancy.Can
+	// returns it; the router answers 403 "sign_in_method_required".
+	ErrSignInMethod = errors.New("sign-in method not allowed")
 )
 
 // UserInfo is the public profile of a user.

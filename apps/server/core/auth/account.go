@@ -350,8 +350,9 @@ func (m *Module) listSessions(w http.ResponseWriter, r *http.Request) error {
 		CreatedAt  time.Time `json:"createdAt"`
 		LastSeenAt time.Time `json:"lastSeenAt"`
 		UserAgent  string    `json:"userAgent"`
+		Method     string    `json:"method"`
 	}
-	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, id::text = $2, created_at, last_seen_at, user_agent
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, id::text = $2, created_at, last_seen_at, user_agent, method
 		FROM auth.sessions WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
 			AND last_seen_at > now() - make_interval(secs => $3)
 		ORDER BY last_seen_at DESC`, p.UserID, p.SessionID, sessionIdle.Seconds())

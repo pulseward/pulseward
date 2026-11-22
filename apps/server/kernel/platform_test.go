@@ -30,7 +30,7 @@ func (fakeCore) ResolveKey(_ context.Context, module string, kind KeyKind, raw s
 }
 
 func (fakeCore) Org(_ context.Context, slug string) (Org, error) {
-	if slug == "acme" || slug == "strict" {
+	if slug == "acme" || slug == "strict" || slug == "sso" {
 		return Org{ID: "o-" + slug, Slug: slug}, nil
 	}
 	return Org{}, ErrNotFound
@@ -46,6 +46,9 @@ func (fakeCore) Project(_ context.Context, org Org, slug string) (Project, error
 func (fakeCore) Can(_ context.Context, p Principal, perm string, org Org, project *Project) (bool, error) {
 	if org.Slug == "strict" && !p.TwoFactor {
 		return false, ErrTwoFactorRequired
+	}
+	if org.Slug == "sso" && p.Method != "oauth:okta" {
+		return false, ErrSignInMethod
 	}
 	return p.UserID == "u1" && perm == "demo.items.view" && project != nil && project.Slug == "web", nil
 }
@@ -142,6 +145,7 @@ func TestRouter(t *testing.T) {
 		{"org-wide: signed out", "GET", "/api/v1/orgs/acme/demo/all", "", "", "", 401, ""},
 		{"org-wide: 2fa", "GET", "/api/v1/orgs/strict/demo/all", "u1", "", "", 403, "two_factor_required"},
 		{"org requiring 2fa", "GET", "/api/v1/orgs/strict/projects/web/demo/items", "u1", "", "", 403, "two_factor_required"},
+		{"org restricting sign-in methods", "GET", "/api/v1/orgs/sso/demo/settings", "u1", "", "", 403, "sign_in_method_required"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { UserPlus } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -10,10 +10,10 @@ import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
-import { Input } from "@a31labs/rax/input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
-import { api, orgPath } from "@/kernel/api";
+import { Textarea } from "@a31labs/rax/textarea";
+import { ApiError, api, orgPath } from "@/kernel/api";
 import { useSession, useTenant, type Role } from "@/kernel/context";
 import {
   ErrorAlert,
@@ -30,11 +30,14 @@ import {
 } from "./lib";
 
 export function MembersPage() {
-  const { org, can } = useTenant();
+  const { org, can, refresh } = useTenant();
   const { user } = useSession();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const base = orgPath(org.slug);
   const members = useApi<{ members: Member[] }>(`${base}/members`);
+  const without2FA = params.get("twofactor") === "off";
+  const owners = members.data?.members.filter((m) => m.role === "owner").length ?? 0;
   const canManage = can("tenancy.members.manage");
   const [inviting, setInviting] = useState(false);
   const [granting, setGranting] = useState<Member | null>(null);
@@ -47,7 +50,11 @@ export function MembersPage() {
     act.run(async () => {
       await api(`${base}/members/${m.userId}`, { method: "PATCH", body: { role } });
       members.reload();
+      if (m.userId === user?.id) refresh(); // stepped down: fewer permissions now
     });
+  // Owners may step down while another owner remains; everyone else's own role is fixed.
+  const canEditRole = (m: Member) =>
+    canManage && roles.some((r) => r.value === m.role) && (m.userId !== user?.id || (m.role === "owner" && owners > 1));
 
   const columns: Column<Member>[] = [
     {
@@ -62,7 +69,7 @@ export function MembersPage() {
       header: "Role",
       sortValue: (m) => m.role,
       cell: (m) =>
-        canManage && m.userId !== user?.id && roles.some((r) => r.value === m.role) ? (
+        canEditRole(m) ? (
           <Select aria-label={`Role of ${m.name}`} value={m.role} items={roles} onValueChange={(r) => void changeRole(m, r)} />
         ) : (
           <Badge>{roleLabel(m.role)}</Badge>
@@ -107,9 +114,19 @@ export function MembersPage() {
       <DataTable
         label="Members"
         title="Members"
-        rows={members.data?.members ?? []}
+        rows={(members.data?.members ?? []).filter((m) => !without2FA || !m.twoFactorEnabled)}
         columns={columns}
         getRowId={(m) => m.userId}
+        toolbar={
+          without2FA && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-ink-2">Showing members without two-factor authentication.</span>
+              <Button size="sm" variant="ghost" onClick={() => setParams({}, { replace: true })}>
+                Show all
+              </Button>
+            </div>
+          )
+        }
         state={members.state}
         error={members.error?.message}
         onRetry={members.reload}
@@ -203,27 +220,55 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
   );
 }
 
+/** Splits pasted addresses (lines, commas, semicolons, spaces), deduplicated case-insensitively. */
+export function parseEmails(text: string): string[] {
+  const seen = new Set<string>();
+  return text
+    .split(/[\s,;]+/)
+    .map((e) => e.trim())
+    .filter((e) => e && !seen.has(e.toLowerCase()) && seen.add(e.toLowerCase()));
+}
+
+const MAX_INVITES = 50;
+type InviteResult = { email: string; link?: string; error?: string };
+
+/** Invites one or many addresses with one role; shows each link once (there is no mailer yet). */
 function InviteDialog({ onClose }: { onClose: () => void }) {
   const { org } = useTenant();
-  const [email, setEmail] = useState("");
+  const [emails, setEmails] = useState("");
   const [role, setRole] = useState<Role>("member");
-  const [link, setLink] = useState<string | null>(null);
+  const [results, setResults] = useState<InviteResult[] | null>(null);
   const act = useAction();
+  const list = parseEmails(emails);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void act.run(async () => {
-      const res = await api<{ token: string }>(`${orgPath(org.slug)}/invitations`, { method: "POST", body: { email, role } });
-      setLink(`${window.location.origin}/invite/${res.token}`);
+      if (list.length === 0) throw new ApiError(422, "invalid", "", { email: "is required" });
+      if (list.length > MAX_INVITES) throw new ApiError(422, "invalid", "", { email: `at most ${MAX_INVITES} addresses at once` });
+      const out: InviteResult[] = [];
+      for (const email of list) {
+        try {
+          const res = await api<{ token: string }>(`${orgPath(org.slug)}/invitations`, { method: "POST", body: { email, role } });
+          out.push({ email, link: `${window.location.origin}/invite/${res.token}` });
+        } catch (err) {
+          const f = err instanceof ApiError ? Object.values(err.fields)[0] : undefined;
+          out.push({ email, error: f ?? (err as Error).message });
+        }
+      }
+      // A single address keeps the form with its error next to the field.
+      if (list.length === 1 && out[0]!.error) throw new ApiError(422, "invalid", "", { email: out[0]!.error });
+      setResults(out);
     });
   };
+  const failed = results?.filter((r) => r.error) ?? [];
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Invite member"
-      description={link ? undefined : "The invitation link is valid for 7 days and only works for this email address."}
+      title="Invite members"
+      description={results ? undefined : "Each invitation link is valid for 7 days and only works for its email address."}
       footer={
-        link ? (
+        results ? (
           <Button variant="primary" onClick={onClose}>
             Done
           </Button>
@@ -231,22 +276,39 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
           <>
             <Button onClick={onClose}>Cancel</Button>
             <Button variant="primary" type="submit" form="invite-form" loading={act.busy}>
-              Create invitation
+              {list.length > 1 ? `Create ${list.length} invitations` : "Create invitation"}
             </Button>
           </>
         )
       }
     >
-      {link ? (
+      {results ? (
         <div className="flex flex-col gap-5">
-          <Alert tone="ok">Invitation created. Send this link to {email}. It is shown only once.</Alert>
-          <CopyField label="Invitation link" value={link} />
+          {results.length > failed.length && (
+            <Alert tone="ok">Send each person their link. Links are shown only once.</Alert>
+          )}
+          {failed.length > 0 && (
+            <Alert tone="danger" title={`${failed.length} not invited`}>
+              <ul>
+                {failed.map((r) => (
+                  <li key={r.email}>
+                    {r.email}: {r.error}
+                  </li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {results
+            .filter((r) => r.link)
+            .map((r) => (
+              <CopyField key={r.email} label={r.email} value={r.link!} />
+            ))}
         </div>
       ) : (
         <form id="invite-form" onSubmit={submit} className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />
-          <Field label="Email" error={act.field("email")}>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="name@example.com" />
+          <Field label="Email addresses" hint={`One or more (up to ${MAX_INVITES}), separated by commas or new lines.`} error={act.field("email")}>
+            <Textarea value={emails} onChange={(e) => setEmails(e.target.value)} required rows={3} placeholder="name@example.com" />
           </Field>
           <Field label="Role" error={act.field("role")}>
             <Select value={role} onValueChange={setRole} items={assignableRoles(org.role)} />

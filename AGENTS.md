@@ -49,7 +49,7 @@ Self-hosted developer operations platform: error tracking (Sentry protocol), obs
 
 ### Access model
 
-Every org member holds one predefined role (`viewer` < `member` < `admin` < `owner`); a permission's `MinRole` decides which roles hold it by default, `owner` holds everything. On top, individual permissions can be granted org-wide or for one project. Grants only add, never remove. `Tenancy.Can` is the one check; the client mirrors it in `useTenant().can` for hiding UI only. Non-members and missing permissions both get 404.
+Every org member holds one predefined role (`viewer` < `member` < `admin` < `owner`); a permission's `MinRole` decides which roles hold it by default, `owner` holds everything. On top, individual permissions can be granted org-wide or for one project. Grants only add, never remove. `Tenancy.Can` is the one check; the client mirrors it in `useTenant().can` for hiding UI only. Non-members and missing permissions both get 404. Org session policies are enforced inside `Can`/`ProjectsWith` for members: `require_two_factor` (403 `two_factor_required`) and `allowed_sign_in` (methods `password` or a provider ID, matched against `Principal.Method` = the session's `auth.sessions.method`; 403 `sign_in_method_required`). An admin can only set a policy their own session meets. `allowed_email_domains` restricts invitations (checked at creation and acceptance).
 
 ## Conventions
 

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -138,6 +140,26 @@ func (m *Module) Project(ctx context.Context, org kernel.Org, slug string) (kern
 
 // Can is THE permission check. One query per call, nothing cached across requests.
 func (m *Module) Can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project) (bool, error) {
+	return m.can(ctx, p, perm, org, project, true)
+}
+
+// checkPolicy enforces the org's session requirements (2FA, allowed sign-in methods).
+func checkPolicy(p kernel.Principal, requireTwoFactor bool, allowedSignIn []string) error {
+	if requireTwoFactor && !p.TwoFactor {
+		return kernel.ErrTwoFactorRequired
+	}
+	if len(allowedSignIn) > 0 && !slices.Contains(allowedSignIn, signInMethod(p.Method)) {
+		return kernel.ErrSignInMethod
+	}
+	return nil
+}
+
+// signInMethod maps a session's method ("password", "oauth:google") to the org setting's IDs.
+func signInMethod(method string) string { return strings.TrimPrefix(method, "oauth:") }
+
+// can is Can; policy=false skips the org's session requirements, for checks on behalf of someone
+// who is not making the request (an inviter at acceptance).
+func (m *Module) can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project, policy bool) (bool, error) {
 	// Keys are ingestion-only; instance admins get no implicit org access.
 	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) {
 		return false, nil
@@ -155,24 +177,27 @@ func (m *Module) Can(ctx context.Context, p kernel.Principal, perm string, org k
 	var (
 		requireTwoFactor, granted bool
 		role                      kernel.Role
+		allowedSignIn             []string
 	)
 	// A project grant only matches when a project is given ($4 NULL never equals project_id).
 	err := m.deps.Pool.QueryRow(ctx, `
-		SELECT o.require_two_factor, ms.role, EXISTS (
+		SELECT o.require_two_factor, o.allowed_sign_in, ms.role, EXISTS (
 			SELECT 1 FROM tenancy.grants g
 			WHERE g.org_id = o.id AND g.user_id = ms.user_id AND g.permission = $3
 			  AND (g.project_id IS NULL OR g.project_id = $4::uuid))
 		FROM tenancy.organizations o
 		JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2
-		WHERE o.id = $1`, org.ID, p.UserID, perm, projectID).Scan(&requireTwoFactor, &role, &granted)
+		WHERE o.id = $1`, org.ID, p.UserID, perm, projectID).Scan(&requireTwoFactor, &allowedSignIn, &role, &granted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("permission check: %w", err)
 	}
-	if requireTwoFactor && !p.TwoFactor {
-		return false, kernel.ErrTwoFactorRequired
+	if policy {
+		if err := checkPolicy(p, requireTwoFactor, allowedSignIn); err != nil {
+			return false, err
+		}
 	}
 	return m.perms.RoleHas(role, perm) || granted, nil
 }
@@ -189,17 +214,18 @@ func (m *Module) ProjectsWith(ctx context.Context, p kernel.Principal, perm stri
 	var (
 		requireTwoFactor bool
 		role             kernel.Role
+		allowedSignIn    []string
 	)
-	err := m.deps.Pool.QueryRow(ctx, `SELECT o.require_two_factor, ms.role FROM tenancy.organizations o
-		JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2 WHERE o.id = $1`, org.ID, p.UserID).Scan(&requireTwoFactor, &role)
+	err := m.deps.Pool.QueryRow(ctx, `SELECT o.require_two_factor, o.allowed_sign_in, ms.role FROM tenancy.organizations o
+		JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2 WHERE o.id = $1`, org.ID, p.UserID).Scan(&requireTwoFactor, &allowedSignIn, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("projects with permission: %w", err)
 	}
-	if requireTwoFactor && !p.TwoFactor {
-		return nil, kernel.ErrTwoFactorRequired
+	if err := checkPolicy(p, requireTwoFactor, allowedSignIn); err != nil {
+		return nil, err
 	}
 	byRole := m.perms.RoleHas(role, perm)
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.org_id::text, p.slug, p.name FROM tenancy.projects p

@@ -133,11 +133,11 @@ func (m *Module) Authenticate(r *http.Request) (kernel.Principal, error) {
 	ctx := r.Context()
 	var p kernel.Principal
 	var lastSeen time.Time
-	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at,
+	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at, s.method,
 			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
 		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
-		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.TwoFactor)
+		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.Method, &p.TwoFactor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
@@ -193,9 +193,9 @@ func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, me
 	meta := kernel.MetaFrom(ctx)
 	tok, hash := newToken()
 	var sid string
-	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent)
-		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5) RETURNING id::text`,
-		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512)).Scan(&sid)
+	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent, method)
+		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6) RETURNING id::text`,
+		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512), method).Scan(&sid)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}

@@ -326,6 +326,13 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 	if in.Role.Rank() > actor.Rank() {
 		return forbidden("You cannot invite someone with a role above your own.")
 	}
+	var domains []string
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT allowed_email_domains FROM tenancy.organizations WHERE id = $1`, org.ID).Scan(&domains); err != nil {
+		return fmt.Errorf("invite: %w", err)
+	}
+	if !emailDomainAllowed(domains, in.Email) {
+		return kernel.Invalid(map[string]string{"email": "must be an address at " + strings.Join(domains, ", ")})
+	}
 	users, err := m.users.Users(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("invite: directory: %w", err)
@@ -409,9 +416,9 @@ func (m *Module) checkInviter(ctx context.Context, tx pgx.Tx, p pendingInvitatio
 	if err != nil {
 		return err
 	}
-	// The inviter's own session is not involved, so the org's 2FA requirement is not theirs to pass here.
-	inviter := kernel.Principal{Kind: kernel.PrincipalUser, UserID: *p.invitedBy, TwoFactor: true}
-	ok, err := m.Can(ctx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil)
+	// The inviter's own session is not involved, so the org's session requirements are not theirs to pass here.
+	inviter := kernel.Principal{Kind: kernel.PrincipalUser, UserID: *p.invitedBy}
+	ok, err := m.can(ctx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil, false)
 	if err != nil {
 		return err
 	}
@@ -469,6 +476,14 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 		}
 		if err := m.checkInviter(ctx, tx, p); err != nil {
 			return err
+		}
+		// The domain policy may have changed since the invitation was sent.
+		var domains []string
+		if err := tx.QueryRow(ctx, `SELECT allowed_email_domains FROM tenancy.organizations WHERE id = $1`, p.orgID).Scan(&domains); err != nil {
+			return err
+		}
+		if !emailDomainAllowed(domains, p.email) {
+			return forbidden("This organization no longer accepts members with this email domain.")
 		}
 		tag, err := tx.Exec(ctx, `UPDATE tenancy.invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL`, p.id)
 		if err != nil {

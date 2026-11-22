@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +19,13 @@ type orgJSON struct {
 	Name             string      `json:"name"`
 	Role             kernel.Role `json:"role"`
 	RequireTwoFactor bool        `json:"requireTwoFactor"`
+	// AllowedSignIn: sign-in methods members' sessions must use ("password", provider IDs); empty = any.
+	AllowedSignIn []string `json:"allowedSignIn"`
+	// AllowedEmailDomains: domains invitations may go to; empty = any.
+	AllowedEmailDomains []string `json:"allowedEmailDomains"`
 }
+
+const orgColumns = `o.id::text, o.slug, o.name, ms.role, o.require_two_factor, o.allowed_sign_in, o.allowed_email_domains`
 
 type projectJSON struct {
 	ID   string `json:"id"`
@@ -31,6 +39,36 @@ type environmentJSON struct {
 	Name string `json:"name"`
 }
 
+var (
+	methodRe = regexp.MustCompile(`^[a-z0-9]{1,40}$`)
+	domainRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+)
+
+// normList lowercases, trims, sorts and dedupes *list in place and returns a validation message, or "".
+func normList(list *[]string, re *regexp.Regexp, maxLen int) string {
+	out := make([]string, 0, len(*list))
+	for _, s := range *list {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if !re.MatchString(s) {
+			return fmt.Sprintf("%q is not valid", s)
+		}
+		out = append(out, s)
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) > maxLen {
+		return fmt.Sprintf("must have at most %d entries", maxLen)
+	}
+	*list = out
+	return ""
+}
+
+// emailDomainAllowed: allowed is empty or holds the email's domain.
+func emailDomainAllowed(allowed []string, email string) bool {
+	_, domain, _ := strings.Cut(strings.ToLower(email), "@")
+	return len(allowed) == 0 || slices.Contains(allowed, domain)
+}
+
 // defaultEnvironments are created with every project.
 var defaultEnvironments = []struct{ slug, name string }{
 	{"production", "Production"}, {"staging", "Staging"}, {"development", "Development"},
@@ -38,7 +76,7 @@ var defaultEnvironments = []struct{ slug, name string }{
 
 func (m *Module) listOrgs(w http.ResponseWriter, r *http.Request) error {
 	rows, _ := m.deps.Pool.Query(r.Context(), `
-		SELECT o.id::text, o.slug, o.name, ms.role, o.require_two_factor
+		SELECT `+orgColumns+`
 		FROM tenancy.memberships ms JOIN tenancy.organizations o ON o.id = ms.org_id
 		WHERE ms.user_id = $1 ORDER BY lower(o.name), o.slug`, principal(r).UserID)
 	orgs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[orgJSON])
@@ -52,9 +90,9 @@ func (m *Module) listOrgs(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) loadOrg(ctx context.Context, orgID, userID string) (orgJSON, error) {
 	var o orgJSON
 	err := m.deps.Pool.QueryRow(ctx, `
-		SELECT o.id::text, o.slug, o.name, ms.role, o.require_two_factor
+		SELECT `+orgColumns+`
 		FROM tenancy.organizations o JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2
-		WHERE o.id = $1`, orgID, userID).Scan(&o.ID, &o.Slug, &o.Name, &o.Role, &o.RequireTwoFactor)
+		WHERE o.id = $1`, orgID, userID).Scan(&o.ID, &o.Slug, &o.Name, &o.Role, &o.RequireTwoFactor, &o.AllowedSignIn, &o.AllowedEmailDomains)
 	return o, notFound(err)
 }
 
@@ -76,7 +114,7 @@ func (m *Module) createOrg(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	uid := principal(r).UserID
-	o := orgJSON{Slug: in.Slug, Name: in.Name, Role: kernel.RoleOwner}
+	o := orgJSON{Slug: in.Slug, Name: in.Name, Role: kernel.RoleOwner, AllowedSignIn: []string{}, AllowedEmailDomains: []string{}}
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO tenancy.organizations (slug, name) VALUES ($1, $2) RETURNING id::text`,
 			in.Slug, in.Name).Scan(&o.ID); err != nil {
@@ -108,8 +146,10 @@ func (m *Module) getOrg(w http.ResponseWriter, r *http.Request) error {
 
 func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name             *string
-		RequireTwoFactor *bool
+		Name                *string
+		RequireTwoFactor    *bool
+		AllowedSignIn       *[]string
+		AllowedEmailDomains *[]string
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -125,14 +165,29 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	if in.RequireTwoFactor != nil && *in.RequireTwoFactor && !principal(r).TwoFactor {
 		fields["requireTwoFactor"] = "Enable two-factor authentication on your account first."
 	}
+	if in.AllowedSignIn != nil {
+		if e := normList(in.AllowedSignIn, methodRe, 20); e != "" {
+			fields["allowedSignIn"] = e
+		} else if len(*in.AllowedSignIn) > 0 && !slices.Contains(*in.AllowedSignIn, signInMethod(principal(r).Method)) {
+			// Same reason as for 2FA: the caller would lock themselves out.
+			fields["allowedSignIn"] = "Your current sign-in method must stay allowed. Sign in with one of the selected methods first."
+		}
+	}
+	if in.AllowedEmailDomains != nil {
+		if e := normList(in.AllowedEmailDomains, domainRe, 50); e != "" {
+			fields["allowedEmailDomains"] = e
+		}
+	}
 	if len(fields) > 0 {
 		return kernel.Invalid(fields)
 	}
 	ctx := r.Context()
 	org := kernel.OrgFrom(ctx)
 	if _, err := m.deps.Pool.Exec(ctx, `UPDATE tenancy.organizations
-		SET name = coalesce($2, name), require_two_factor = coalesce($3, require_two_factor), updated_at = now()
-		WHERE id = $1`, org.ID, in.Name, in.RequireTwoFactor); err != nil {
+		SET name = coalesce($2, name), require_two_factor = coalesce($3, require_two_factor),
+			allowed_sign_in = coalesce($4, allowed_sign_in), allowed_email_domains = coalesce($5, allowed_email_domains),
+			updated_at = now()
+		WHERE id = $1`, org.ID, in.Name, in.RequireTwoFactor, in.AllowedSignIn, in.AllowedEmailDomains); err != nil {
 		return fmt.Errorf("update org: %w", err)
 	}
 	meta := map[string]any{}
@@ -141,6 +196,12 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	}
 	if in.RequireTwoFactor != nil {
 		meta["requireTwoFactor"] = *in.RequireTwoFactor
+	}
+	if in.AllowedSignIn != nil {
+		meta["allowedSignIn"] = *in.AllowedSignIn
+	}
+	if in.AllowedEmailDomains != nil {
+		meta["allowedEmailDomains"] = *in.AllowedEmailDomains
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.org.updated", OrgID: org.ID, TargetType: "org", TargetID: org.ID, Meta: meta})
 	return m.getOrg(w, r)
