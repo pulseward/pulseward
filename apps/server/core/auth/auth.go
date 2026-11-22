@@ -1,14 +1,19 @@
 // Package auth is the core authentication module: users, sessions, passwords, OAuth/OIDC sign-in,
 // two-factor authentication. It implements kernel.Authenticator and kernel.Directory.
-//
-// STUB: Authenticate denies every request until implemented. Users (kernel.Directory) is real.
 package auth
 
 import (
 	"context"
 	"embed"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,13 +23,69 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Module struct {
-	deps    kernel.Deps
-	tenancy kernel.Tenancy
+const (
+	sessionCookie   = "pw_session"
+	twoFactorCookie = "pw_2fa"
+	oauthCookie     = "pw_oauth"
+
+	sessionIdle     = 7 * 24 * time.Hour
+	sessionAbsolute = 30 * 24 * time.Hour
+	pendingTTL      = 10 * time.Minute
+	resetTTL        = time.Hour
+)
+
+// Config is read from the environment by LoadConfig (see .env.example).
+type Config struct {
+	SecretKey  []byte // PULSEWARD_SECRET_KEY, 32 bytes base64
+	BaseURL    string // PULSEWARD_BASE_URL, e.g. https://pulseward.example.com
+	OpenSignup bool   // PULSEWARD_OPEN_SIGNUP=true lets anyone register
+	Providers  []ProviderConfig
 }
 
-func New(deps kernel.Deps, tenancy kernel.Tenancy) *Module {
-	return &Module{deps: deps, tenancy: tenancy}
+func LoadConfig() (Config, error) {
+	c := Config{
+		BaseURL:    strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
+		OpenSignup: os.Getenv("PULSEWARD_OPEN_SIGNUP") == "true",
+	}
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
+	if err != nil || len(key) != 32 {
+		return c, errors.New("PULSEWARD_SECRET_KEY must be 32 bytes, base64 encoded (openssl rand -base64 32)")
+	}
+	c.SecretKey = key
+	if c.BaseURL == "" {
+		c.BaseURL = "http://localhost:8080"
+	}
+	c.Providers, err = providersFromEnv()
+	return c, err
+}
+
+type Module struct {
+	deps      kernel.Deps
+	tenancy   kernel.Tenancy
+	cfg       Config
+	secure    bool // cookies get Secure when BaseURL is https
+	totpKey   []byte
+	stateKey  []byte
+	byIP      *limiter // rate limits per client IP
+	byAccount *limiter // rate limits per email or user
+	providers []*provider
+}
+
+func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
+	m := &Module{
+		deps:      deps,
+		tenancy:   tenancy,
+		cfg:       cfg,
+		secure:    strings.HasPrefix(cfg.BaseURL, "https://"),
+		totpKey:   deriveKey(cfg.SecretKey, "totp"),
+		stateKey:  deriveKey(cfg.SecretKey, "oauth-state"),
+		byIP:      newLimiter(),
+		byAccount: newLimiter(),
+	}
+	for _, pc := range cfg.Providers {
+		m.providers = append(m.providers, newProvider(pc, cfg.BaseURL))
+	}
+	return m
 }
 
 func (m *Module) Info() kernel.Info {
@@ -35,16 +96,91 @@ func (m *Module) Migrations() fs.FS {
 	return sub
 }
 func (m *Module) Permissions() []kernel.Permission { return nil }
-func (m *Module) Register(r *kernel.Router) error  { return nil }
 
-func (m *Module) Authenticate(*http.Request) (kernel.Principal, error) {
-	return kernel.Principal{}, kernel.ErrUnauthenticated
+func (m *Module) Register(kr *kernel.Router) error {
+	r := logged{kr, m.deps.Log}
+	r.Public("GET", "/auth/session", m.getSession)
+	r.Public("GET", "/auth/providers", m.listProviders)
+	r.Public("POST", "/auth/setup", m.setup)
+	r.Public("POST", "/auth/register", m.register)
+	r.Public("POST", "/auth/login", m.login)
+	r.Public("POST", "/auth/login/2fa", m.login2FA)
+	r.Public("POST", "/auth/logout", m.logout)
+	r.Public("POST", "/auth/reset-password", m.resetPassword)
+	r.Public("GET", "/auth/oauth/{provider}/start", m.oauthStart)
+	r.Public("GET", "/auth/oauth/{provider}/callback", m.oauthCallback)
+
+	r.User("GET", "/account", m.getAccount)
+	r.User("PATCH", "/account", m.patchAccount)
+	r.User("POST", "/account/password", m.changePassword)
+	r.User("POST", "/account/2fa/setup", m.setup2FA)
+	r.User("POST", "/account/2fa/enable", m.enable2FA)
+	r.User("POST", "/account/2fa/disable", m.disable2FA)
+	r.User("POST", "/account/2fa/recovery-codes", m.regenerateRecoveryCodes)
+	r.User("GET", "/account/identities", m.listIdentities)
+	r.User("DELETE", "/account/identities/{id}", m.deleteIdentity)
+	r.User("GET", "/account/sessions", m.listSessions)
+	r.User("DELETE", "/account/sessions/{id}", m.deleteSession)
+	r.User("POST", "/auth/admin/users/{id}/reset-link", m.adminResetLink)
+	return nil
+}
+
+// logged mounts handlers that log unexpected (non-APIError) errors once; the router does not.
+type logged struct {
+	r   *kernel.Router
+	log *slog.Logger
+}
+
+func (l logged) wrap(h kernel.HandlerFunc) kernel.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		err := h(w, r)
+		var apiErr *kernel.APIError
+		if err != nil && !errors.As(err, &apiErr) {
+			l.log.Error("auth handler", "method", r.Method, "path", r.Pattern, "err", err)
+		}
+		return err
+	}
+}
+func (l logged) Public(method, path string, h kernel.HandlerFunc) {
+	l.r.Public(method, path, l.wrap(h))
+}
+func (l logged) User(method, path string, h kernel.HandlerFunc) { l.r.User(method, path, l.wrap(h)) }
+
+// Authenticate implements kernel.Authenticator: a valid, unrevoked pw_session cookie within the
+// idle (7 days, rolling) and absolute (30 days) lifetime.
+func (m *Module) Authenticate(r *http.Request) (kernel.Principal, error) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return kernel.Principal{}, kernel.ErrUnauthenticated
+	}
+	ctx := r.Context()
+	var p kernel.Principal
+	var lastSeen time.Time
+	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at,
+			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
+		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.TwoFactor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return kernel.Principal{}, kernel.ErrUnauthenticated
+	}
+	if err != nil {
+		return kernel.Principal{}, fmt.Errorf("authenticate: %w", err)
+	}
+	p.Kind = kernel.PrincipalUser
+	if time.Since(lastSeen) > time.Minute {
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE auth.sessions SET last_seen_at = now() WHERE id = $1`, p.SessionID); err != nil {
+			return kernel.Principal{}, fmt.Errorf("touch session: %w", err)
+		}
+	}
+	return p, nil
 }
 
 // Users implements kernel.Directory.
 func (m *Module) Users(ctx context.Context, ids []string) (map[string]kernel.UserInfo, error) {
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT id::text, email, name, coalesce(avatar_url, ''), false
-		FROM auth.users WHERE id::text = ANY($1)`, ids)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT u.id::text, u.email, u.name, coalesce(u.avatar_url, ''),
+			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+		FROM auth.users u WHERE u.id::text = ANY($1)`, ids)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[kernel.UserInfo])
 	if err != nil {
 		return nil, err
@@ -54,4 +190,65 @@ func (m *Module) Users(ctx context.Context, ids []string) (map[string]kernel.Use
 		out[u.ID] = u
 	}
 	return out, nil
+}
+
+// user is the account object of the API (GET /api/v1/account, GET /api/v1/auth/session).
+type user struct {
+	ID            string  `json:"id"`
+	Email         string  `json:"email"`
+	Name          string  `json:"name"`
+	AvatarURL     *string `json:"avatarUrl"`
+	InstanceAdmin bool    `json:"instanceAdmin"`
+	TwoFactor     bool    `json:"twoFactorEnabled"`
+}
+
+const userCols = `u.id::text, u.email, u.name, u.avatar_url, u.instance_admin,
+	EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)`
+
+func (m *Module) userByID(ctx context.Context, id string) (user, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+userCols+` FROM auth.users u WHERE u.id = $1`, id)
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[user])
+}
+
+// startSession creates a session for userID, sets the cookie and records the sign-in.
+func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, method string) error {
+	ctx := r.Context()
+	meta := kernel.MetaFrom(ctx)
+	tok, hash := newToken()
+	var sid string
+	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent)
+		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5) RETURNING id::text`,
+		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512)).Scan(&sid)
+	if err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	m.setCookie(w, sessionCookie, tok, sessionAbsolute)
+	m.audit(ctx, userID, kernel.AuditEvent{Action: "auth.user.signed_in", TargetType: "user", TargetID: userID,
+		Meta: map[string]any{"method": method, "session_id": sid}})
+	return nil
+}
+
+// audit records e with userID as the actor; public routes have no principal in ctx yet.
+func (m *Module) audit(ctx context.Context, userID string, e kernel.AuditEvent) {
+	if _, ok := kernel.PrincipalFrom(ctx); !ok {
+		ctx = kernel.WithPrincipal(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: userID})
+	}
+	m.deps.Audit.Record(ctx, e)
+}
+
+func (m *Module) setCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(maxAge.Seconds()),
+		HttpOnly: true, Secure: m.secure, SameSite: http.SameSiteLaxMode})
+}
+
+func (m *Module) clearCookie(w http.ResponseWriter, name string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: m.secure, SameSite: http.SameSiteLaxMode})
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return strings.ToValidUTF8(s[:n], "")
+	}
+	return s
 }

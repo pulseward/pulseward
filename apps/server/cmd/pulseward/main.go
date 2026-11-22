@@ -38,6 +38,10 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	authCfg, err := auth.LoadConfig()
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -56,7 +60,7 @@ func run(log *slog.Logger) error {
 	p.TrustProxy = cfg.TrustProxy
 
 	ten := tenancy.New(deps, p.Perms)
-	au := auth.New(deps, ten)
+	au := auth.New(deps, ten, authCfg)
 	ten.SetDirectory(au)
 	aud.SetDirectory(au)
 	p.SetCore(au, ten, ten)

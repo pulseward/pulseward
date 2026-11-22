@@ -95,7 +95,7 @@ func setup(t *testing.T) *env {
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := New(deps, p.Perms)
-	au := auth.New(deps, ten)
+	au := auth.New(deps, ten, auth.Config{SecretKey: bytes.Repeat([]byte{7}, 32), BaseURL: "http://localhost"})
 	ten.SetDirectory(au)
 	p.SetCore(fakeAuth{}, ten, ten)
 	if err := p.Add(au, ten, demo{}); err != nil {
