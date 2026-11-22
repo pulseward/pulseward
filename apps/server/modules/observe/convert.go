@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -189,21 +190,7 @@ func logRows(d *logspb.LogsData, w window) *batch {
 					b.reject(1, errTooOld)
 					continue
 				}
-				var body string
-				var bodyJSON any
-				switch v := value(lr.GetBody(), 0).(type) {
-				case nil:
-				case string:
-					body = v // a NaN/Inf double or bytes
-					if sv, ok := lr.GetBody().GetValue().(*commonpb.AnyValue_StringValue); ok {
-						body = clean(sv.StringValue, maxBodyLen) // value() cut it at maxValueLen
-					}
-				case map[string]any, []any:
-					bodyJSON = v
-					body = clean(jsonText(v), maxBodyLen)
-				default:
-					body = clean(jsonText(v), maxBodyLen)
-				}
+				body, bodyJSON := logBody(lr.GetBody())
 				a := attrs(lr.GetAttributes(), 0)
 				if n := lr.GetEventName(); n != "" {
 					a["event.name"] = clean(n, maxValueLen)
@@ -211,6 +198,9 @@ func logRows(d *logspb.LogsData, w window) *batch {
 				sev := int16(lr.GetSeverityNumber())
 				if sev < 0 || sev > 24 {
 					sev = 0
+				}
+				if sev == 0 {
+					sev = severityFromText(lr.GetSeverityText())
 				}
 				b.rows = append(b.rows, []any{
 					ts, observed, sev, clean(lr.GetSeverityText(), 32), body, bodyJSON,
@@ -221,6 +211,49 @@ func logRows(d *logspb.LogsData, w window) *batch {
 		}
 	}
 	return b
+}
+
+// logBody converts any AnyValue body: strings as they are (up to maxBodyLen), maps and arrays as
+// JSON text plus bodyJSON, bytes as base64, scalars as their JSON text.
+func logBody(v *commonpb.AnyValue) (string, any) {
+	switch x := v.GetValue().(type) {
+	case nil:
+		return "", nil
+	case *commonpb.AnyValue_StringValue:
+		return clean(x.StringValue, maxBodyLen), nil
+	case *commonpb.AnyValue_BytesValue:
+		return base64.StdEncoding.EncodeToString(x.BytesValue[:min(len(x.BytesValue), maxBodyLen/4*3)]), nil
+	}
+	switch j := value(v, 0).(type) {
+	case nil:
+		return "", nil
+	case string:
+		return j, nil // NaN/Inf doubles
+	case map[string]any, []any:
+		return clean(jsonText(j), maxBodyLen), j
+	default:
+		return clean(jsonText(j), maxBodyLen), nil
+	}
+}
+
+// severityFromText maps a severity text without a number (common from log shippers) to the
+// OTLP SeverityNumber of its range; unknown texts stay 0 (unset).
+func severityFromText(s string) int16 {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "trace", "verbose":
+		return 1
+	case "debug", "dbg":
+		return 5
+	case "info", "information", "informational", "notice", "log":
+		return 9
+	case "warn", "warning":
+		return 13
+	case "error", "err", "severe":
+		return 17
+	case "fatal", "critical", "crit", "alert", "emerg", "emergency", "panic":
+		return 21
+	}
+	return 0
 }
 
 type spanEvent struct {
@@ -331,8 +364,9 @@ func metricRows(d *metricspb.MetricsData, w window) *batch {
 					continue
 				}
 				info := &metricInfo{unit: clean(m.GetUnit(), 64), description: clean(m.GetDescription(), 1024)}
-				// row appends one data point; v is a gauge/sum value or nil, h the histogram columns.
-				row := func(attributes []*commonpb.KeyValue, startNs, timeNs uint64, flags uint32, v any, h [6]any) {
+				// row appends one data point; v is a gauge/sum value or nil, h the histogram columns
+				// (count, sum, min, max, bucket_counts, explicit_bounds, quantiles).
+				row := func(attributes []*commonpb.KeyValue, startNs, timeNs uint64, flags uint32, v any, h [7]any, ex []*metricspb.Exemplar) {
 					if flags&noValue != 0 {
 						return
 					}
@@ -353,40 +387,54 @@ func metricRows(d *metricspb.MetricsData, w window) *batch {
 						info.keys[k] = true
 					}
 					info.lastSeen = maxTime(info.lastSeen, t)
-					b.rows = append(b.rows, []any{name, r.service, r.environment, t, start, a, v, h[0], h[1], h[2], h[3], h[4], h[5]})
+					b.rows = append(b.rows, []any{name, r.service, r.environment, t, start, a, v, h[0], h[1], h[2], h[3], h[4], h[5], h[6], exemplars(ex, w, t)})
 				}
 				switch {
 				case m.GetGauge() != nil:
 					info.typ = "gauge"
 					for _, p := range m.GetGauge().GetDataPoints() {
-						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), number(p), [6]any{})
+						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), number(p), [7]any{}, p.GetExemplars())
 					}
 				case m.GetSum() != nil:
 					s := m.GetSum()
 					info.typ, info.temporality, info.monotonic = "sum", temporality(s.GetAggregationTemporality()), s.GetIsMonotonic()
 					for _, p := range s.GetDataPoints() {
-						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), number(p), [6]any{})
+						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), number(p), [7]any{}, p.GetExemplars())
 					}
 				case m.GetHistogram() != nil:
 					h := m.GetHistogram()
 					info.typ, info.temporality = "histogram", temporality(h.GetAggregationTemporality())
 					for _, p := range h.GetDataPoints() {
-						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), nil, [6]any{
+						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), nil, [7]any{
 							clampCount(p.GetCount()), optFinite(p.Sum), optFinite(p.Min), optFinite(p.Max),
-							counts(p.GetBucketCounts()), bounds(p.GetExplicitBounds()),
-						})
+							counts(p.GetBucketCounts()), bounds(p.GetExplicitBounds()), nil,
+						}, p.GetExemplars())
 					}
 				case m.GetExponentialHistogram() != nil:
 					h := m.GetExponentialHistogram()
 					info.typ, info.temporality = "exponential_histogram", temporality(h.GetAggregationTemporality())
 					for _, p := range h.GetDataPoints() {
 						c, bd := expBuckets(p)
-						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), nil, [6]any{
-							clampCount(p.GetCount()), optFinite(p.Sum), optFinite(p.Min), optFinite(p.Max), c, bd,
-						})
+						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), nil, [7]any{
+							clampCount(p.GetCount()), optFinite(p.Sum), optFinite(p.Min), optFinite(p.Max), c, bd, nil,
+						}, p.GetExemplars())
+					}
+				case m.GetSummary() != nil:
+					// Summaries are cumulative (count and sum since start) with point-in-time quantiles.
+					info.typ, info.temporality = "summary", "cumulative"
+					for _, p := range m.GetSummary().GetDataPoints() {
+						qs := map[string]any{}
+						for _, qv := range p.GetQuantileValues()[:min(len(p.GetQuantileValues()), 32)] {
+							if f := finite(qv.GetValue()); f != nil && qv.GetQuantile() >= 0 && qv.GetQuantile() <= 1 {
+								qs[strconv.FormatFloat(qv.GetQuantile(), 'g', -1, 64)] = f
+							}
+						}
+						row(p.GetAttributes(), p.GetStartTimeUnixNano(), p.GetTimeUnixNano(), p.GetFlags(), nil, [7]any{
+							clampCount(p.GetCount()), finite(p.GetSum()), nil, nil, nil, nil, qs,
+						}, nil)
 					}
 				default:
-					b.reject(int64(points(m)), "summary metrics are not supported")
+					b.reject(int64(points(m)), "metric without data")
 					continue
 				}
 				if info.lastSeen.IsZero() {
@@ -406,6 +454,46 @@ func metricRows(d *metricspb.MetricsData, w window) *batch {
 		}
 	}
 	return b
+}
+
+const maxExemplars = 10
+
+type exemplar struct {
+	Time       time.Time      `json:"time"`
+	Value      any            `json:"value"`
+	TraceID    string         `json:"traceId,omitempty"`
+	SpanID     string         `json:"spanId,omitempty"`
+	Attributes map[string]any `json:"attributes,omitempty"`
+}
+
+// exemplars keeps at most maxExemplars of a data point (nil when there are none), so a metric
+// point links to the traces that produced it.
+func exemplars(ex []*metricspb.Exemplar, w window, fallback time.Time) any {
+	if len(ex) == 0 {
+		return nil // SQL NULL, not JSON null
+	}
+	out := make([]exemplar, 0, min(len(ex), maxExemplars))
+	for _, e := range ex[:min(len(ex), maxExemplars)] {
+		t, _ := w.at(e.GetTimeUnixNano(), fallback)
+		x := exemplar{Time: t, Attributes: attrs(e.GetFilteredAttributes(), 0)}
+		switch v := e.GetValue().(type) {
+		case *metricspb.Exemplar_AsDouble:
+			x.Value = finite(v.AsDouble)
+		case *metricspb.Exemplar_AsInt:
+			x.Value = float64(v.AsInt)
+		}
+		if tid := id(e.GetTraceId(), 16); tid != nil {
+			x.TraceID = hex.EncodeToString(tid)
+		}
+		if sid := id(e.GetSpanId(), 8); sid != nil {
+			x.SpanID = hex.EncodeToString(sid)
+		}
+		if len(x.Attributes) == 0 {
+			x.Attributes = nil
+		}
+		out = append(out, x)
+	}
+	return out
 }
 
 func points(m *metricspb.Metric) int {

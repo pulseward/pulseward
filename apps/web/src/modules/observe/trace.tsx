@@ -183,7 +183,23 @@ function SpanDetails({ span: s, filterHref }: { span: Span; filterHref: (k: stri
         {s.links.length > 0 && (
           <section className="flex flex-col gap-2">
             <h3 className="m-0 text-sm font-semibold text-ink-2">Links</h3>
-            <KeyValueList items={s.links.map((l) => ({ key: `trace ${l.traceId.slice(0, 8)}`, value: l.spanId, mono: true }))} />
+            <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Span links">
+              {s.links.map((l, i) => (
+                <li key={i} className="flex flex-col gap-1">
+                  <Copyable
+                    value={l.traceId}
+                    what="linked trace ID"
+                    mono
+                    display={
+                      <FilterLink to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})} label="Open the linked trace">
+                        trace {l.traceId.slice(0, 8)} · span {l.spanId.slice(0, 8)}
+                      </FilterLink>
+                    }
+                  />
+                  {Object.keys(l.attributes ?? {}).length > 0 && <AttrList attrs={l.attributes} />}
+                </li>
+              ))}
+            </ul>
           </section>
         )}
         <section className="flex flex-col gap-2">

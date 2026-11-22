@@ -48,9 +48,12 @@ import (
 //	GET /traces/{traceId}             -> {traceId, spans: Span[]} (start order, at most 10000) or 404
 //	GET /metrics                      -> {metrics: MetricInfo[]} (catalog, by name)
 //	GET /metrics/query?name=&agg=&groupBy=&service=&attr= -> MetricSeries
-//	    agg: avg|sum|min|max (+ count|p50|p95|p99 for histograms); default avg (sum for counters).
-//	    groupBy: one attribute key (or service.name); the 10 groups with most points are returned.
-//	    Values are aggregated as stored: cumulative sums and histograms are not turned into rates.
+//	    agg: one of MetricSeries.aggs (aggsFor): avg|sum|min|max, rate|increase for monotonic
+//	    sums (default rate), count|rate|p50|p95|p99 for histograms and summaries. rate, increase,
+//	    count and histogram percentiles use per-series deltas: cumulative points are converted
+//	    (a new start time or a falling value is a reset), delta points are summed. Summary
+//	    percentiles average the reported quantiles. groupBy: one attribute key (or service.name);
+//	    the 10 groups with most points are returned. Exemplars of the range link to traces.
 //	GET /services                     -> {services: ServiceSummary[]} (RED from server and consumer spans)
 //	GET /services/{name}              -> ServiceDetail (RED per bucket, top 20 operations)
 func (m *Module) registerAPI(r *kernel.Router) {
@@ -170,11 +173,13 @@ type Series struct {
 }
 
 type MetricSeries struct {
-	Metric   MetricInfo `json:"metric"`
-	Agg      string     `json:"agg"`
-	GroupBy  string     `json:"groupBy"`
-	Interval int64      `json:"interval"`
-	Series   []Series   `json:"series"`
+	Metric    MetricInfo `json:"metric"`
+	Agg       string     `json:"agg"`
+	Aggs      []string   `json:"aggs"` // available aggregations, the default first
+	GroupBy   string     `json:"groupBy"`
+	Interval  int64      `json:"interval"`
+	Series    []Series   `json:"series"`
+	Exemplars []Exemplar `json:"exemplars"` // newest first, at most 50
 }
 
 type ServiceSummary struct {
@@ -691,11 +696,27 @@ func (m *Module) listMetrics(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-var (
-	errMetricNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Metric not found.")
-	numberAggs        = []string{"avg", "sum", "min", "max"}
-	histogramAggs     = []string{"avg", "sum", "min", "max", "count", "p50", "p95", "p99"}
-)
+var errMetricNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Metric not found.")
+
+// aggsFor lists the aggregations a metric offers, the default first. Monotonic sums default to
+// rate; rate and increase are computed from deltas, so cumulative series are converted (per
+// series, resets detected by a new start time or a falling value).
+func aggsFor(mi MetricInfo) []string {
+	switch mi.Type {
+	case "histogram", "exponential_histogram":
+		return []string{"avg", "p50", "p95", "p99", "count", "rate", "sum", "min", "max"}
+	case "summary":
+		return []string{"avg", "p50", "p95", "p99", "count", "rate", "sum"}
+	case "sum":
+		if mi.Monotonic {
+			return []string{"rate", "increase", "avg", "sum", "min", "max"}
+		}
+		if mi.Temporality == "delta" {
+			return []string{"sum", "avg", "min", "max"}
+		}
+	}
+	return []string{"avg", "sum", "min", "max"}
+}
 
 const maxGroups = 10
 
@@ -716,25 +737,51 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 	if len(list) == 0 {
 		return errMetricNotFound
 	}
-	info := list[0]
-	hist := info.Type == "histogram" || info.Type == "exponential_histogram"
-	agg := q.qs.Get("agg")
-	if agg == "" {
-		agg = "avg"
-		if info.Type == "sum" && info.Temporality == "delta" {
-			agg = "sum"
-		}
+	out, err := m.metricSeries(ctx, q, list[0], q.qs.Get("agg"), q.qs.Get("groupBy"), q.qs.Get("service"), q.qs["attr"])
+	if err != nil {
+		return err
 	}
-	if !slices.Contains(numberAggs, agg) && !(hist && slices.Contains(histogramAggs, agg)) {
+	kernel.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// Exemplar is a sample of a metric point linked to the trace that produced it.
+type Exemplar struct {
+	Time       time.Time       `json:"time"`
+	Value      *float64        `json:"value"`
+	TraceID    string          `json:"traceId"`
+	SpanID     string          `json:"spanId"`
+	Attributes json.RawMessage `json:"attributes"`
+	Service    string          `json:"service"`
+	ProjectID  string          `json:"-"`
+	Project    string          `json:"project" db:"-"`
+}
+
+const maxExemplarRows = 50
+
+// metricSeries aggregates metric info over q's range in q's buckets. Invalid parameters are
+// returned as a 422.
+func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, agg, groupBy, service string, attrFilters []string) (*MetricSeries, error) {
+	aggs := aggsFor(info)
+	if agg == "" {
+		agg = aggs[0]
+	}
+	if !slices.Contains(aggs, agg) {
 		q.bad["agg"] = "is not available for this metric"
 	}
-	groupBy := q.qs.Get("groupBy")
-	var a args
-	cond := q.base(&a, "time") + " AND t.name = " + a.add(name)
-	if s := q.qs.Get("service"); s != "" {
-		cond += " AND t.service = " + a.add(s)
+	cum := info.Temporality == "cumulative"
+	// Cumulative series need the point before the range to turn the first one into a delta.
+	from := q.from
+	if cum {
+		q.from = from.Add(-max(q.step, 5*time.Minute))
 	}
-	for _, f := range q.qs["attr"] {
+	var a args
+	cond := q.base(&a, "time") + " AND t.name = " + a.add(info.Name)
+	q.from = from
+	if service != "" {
+		cond += " AND t.service = " + a.add(service)
+	}
+	for _, f := range attrFilters {
 		k, v, ok := strings.Cut(f, "=")
 		if !ok || k == "" {
 			q.bad["attr"] = "must be key=value"
@@ -751,19 +798,47 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 		group = "t.attributes->>" + a.add(groupBy)
 	}
 	if err := q.err(); err != nil {
-		return err
+		return nil, err
 	}
-	bin := q.bin(&a, "t.time")
+	// delta is the increase of col since the previous point of its series (cumulative), or col.
+	delta := func(col, prev, reset string) string {
+		if !cum {
+			return col
+		}
+		return "CASE WHEN " + prev + " IS NULL THEN NULL WHEN r.restart OR " + reset + " THEN " + col + " ELSE " + col + " - " + prev + " END"
+	}
+	dv, dc, ds := delta("r.value", "r.pv", "r.value < r.pv"), delta("r.count", "r.pc", "r.count < r.pc"), delta("r.sum", "r.ps", "r.count < r.pc")
+	perSec := strconv.FormatFloat(q.step.Seconds(), 'f', -1, 64)
+	inner := `SELECT t.time, ` + group + ` AS g, t.value, t.count, t.sum, t.min, t.max, t.bucket_counts, t.quantiles,
+			lag(t.value) OVER w AS pv, lag(t.count) OVER w AS pc, lag(t.sum) OVER w AS ps, lag(t.bucket_counts) OVER w AS pb,
+			lag(t.start_time) OVER w IS DISTINCT FROM t.start_time AS restart
+		FROM observe.metric_points t WHERE ` + cond + ` WINDOW w AS (PARTITION BY t.project_id, t.service, t.environment, t.attributes ORDER BY t.time)`
+	bin := q.bin(&a, "r.time")
+	inRange := " WHERE r.time >= " + a.add(from)
+	pct := map[string]float64{"p50": 0.5, "p95": 0.95, "p99": 0.99}[agg]
+	hist := info.Type == "histogram" || info.Type == "exponential_histogram"
 	var sql string
 	switch {
-	case strings.HasPrefix(agg, "p"):
-		sql = "SELECT " + bin + ", " + group + ", u.i, sum(u.c)::float8 FROM observe.metric_points t, unnest(t.bucket_counts) WITH ORDINALITY u(c, i) WHERE " +
-			cond + " GROUP BY 1, 2, 3"
-	case hist:
-		expr := map[string]string{"avg": "sum(t.sum) / NULLIF(sum(t.count), 0)", "sum": "sum(t.sum)", "count": "sum(t.count)::float8", "min": "min(t.min)", "max": "max(t.max)"}[agg]
-		sql = "SELECT " + bin + ", " + group + ", 0::bigint, " + expr + " FROM observe.metric_points t WHERE " + cond + " GROUP BY 1, 2"
+	case pct > 0 && hist:
+		bucket := "u.c"
+		if cum {
+			bucket = "CASE WHEN r.pc IS NULL THEN NULL WHEN r.restart OR r.count < r.pc THEN u.c ELSE u.c - COALESCE(r.pb[u.i], 0) END"
+		}
+		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8 FROM (" + inner + ") r, unnest(r.bucket_counts) WITH ORDINALITY u(c, i)" +
+			inRange + " GROUP BY 1, 2, 3"
 	default:
-		sql = "SELECT " + bin + ", " + group + ", 0::bigint, " + agg + "(t.value) FROM observe.metric_points t WHERE " + cond + " GROUP BY 1, 2"
+		expr := map[string]string{
+			"avg": "avg(r.value)", "sum": "sum(r.value)", "min": "min(r.value)", "max": "max(r.value)",
+			"rate": "sum(" + dv + ") / " + perSec, "increase": "sum(" + dv + ")",
+		}[agg]
+		if hist || info.Type == "summary" {
+			expr = map[string]string{
+				"avg": "sum(" + ds + ") / NULLIF(sum(" + dc + "), 0)", "sum": "sum(" + ds + ")", "count": "sum(" + dc + ")::float8",
+				"rate": "sum(" + dc + ")::float8 / " + perSec, "min": "min(r.min)", "max": "max(r.max)",
+				"p50": "avg((r.quantiles->>'0.5')::float8)", "p95": "avg((r.quantiles->>'0.95')::float8)", "p99": "avg((r.quantiles->>'0.99')::float8)",
+			}[agg]
+		}
+		sql = "SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8 FROM (" + inner + ") r" + inRange + " GROUP BY 1, 2"
 	}
 	sql += " LIMIT 200000" // ponytail: bounded result; 60 buckets x groups x buckets stays far below
 	type key struct {
@@ -804,16 +879,15 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("query metric points: %w", err)
+		return nil, fmt.Errorf("query metric points: %w", err)
 	}
-	if strings.HasPrefix(agg, "p") {
+	if pct > 0 && hist {
 		var bounds []float64
 		err := m.deps.Pool.QueryRow(ctx, `SELECT explicit_bounds FROM observe.metric_points WHERE project_id = ANY($1::uuid[]) AND name = $2
-			AND time >= $3 AND time < $4 AND explicit_bounds IS NOT NULL ORDER BY time DESC LIMIT 1`, q.projects, name, q.from, q.to).Scan(&bounds)
+			AND time >= $3 AND time < $4 AND explicit_bounds IS NOT NULL ORDER BY time DESC LIMIT 1`, q.projects, info.Name, q.from, q.to).Scan(&bounds)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("query bounds: %w", err)
+			return nil, fmt.Errorf("query bounds: %w", err)
 		}
-		pct := map[string]float64{"p50": 0.5, "p95": 0.95, "p99": 0.99}[agg]
 		for k, h := range hists {
 			if p, ok := percentile(h, bounds, pct); ok {
 				vals[k] = p
@@ -832,7 +906,7 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 	})
 	groups = groups[:min(len(groups), maxGroups)]
 	bs := q.buckets()
-	out := MetricSeries{Metric: info, Agg: agg, GroupBy: groupBy, Interval: int64(q.step.Seconds()), Series: []Series{}}
+	out := &MetricSeries{Metric: info, Agg: agg, Aggs: aggs, GroupBy: groupBy, Interval: int64(q.step.Seconds()), Series: []Series{}, Exemplars: []Exemplar{}}
 	for _, g := range groups {
 		s := Series{Points: make([]Point, len(bs))}
 		if groupBy != "" && !(g == "" && isNull[g]) { // no group: the attribute is missing
@@ -846,8 +920,24 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 		}
 		out.Series = append(out.Series, s)
 	}
-	kernel.WriteJSON(w, http.StatusOK, out)
-	return nil
+	// Exemplars of the range (same filters), newest first.
+	var ea args
+	econd := q.base(&ea, "time") + " AND t.name = " + ea.add(info.Name) + " AND t.exemplars IS NOT NULL"
+	if service != "" {
+		econd += " AND t.service = " + ea.add(service)
+	}
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT (e->>'time')::timestamptz, (e->>'value')::float8, COALESCE(e->>'traceId', ''), COALESCE(e->>'spanId', ''),
+			COALESCE(e->'attributes', '{}'), t.service, t.project_id::text
+		FROM observe.metric_points t, jsonb_array_elements(t.exemplars) e WHERE `+econd+` ORDER BY t.time DESC LIMIT `+ea.add(maxExemplarRows), ea...)
+	ex, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Exemplar])
+	if err != nil {
+		return nil, fmt.Errorf("query exemplars: %w", err)
+	}
+	for i := range ex {
+		ex[i].Project = q.slugs[ex[i].ProjectID]
+	}
+	out.Exemplars = append(out.Exemplars, ex...)
+	return out, nil
 }
 
 // percentile estimates the p quantile (0..1) from explicit histogram bucket counts, interpolating

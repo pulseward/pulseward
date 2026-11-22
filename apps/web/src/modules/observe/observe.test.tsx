@@ -9,7 +9,8 @@ import { logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
 import { clientFields } from "./client";
 import { observe, otlpConnection } from "./index";
 import { fmtDuration, severityName } from "./lib";
-import type { LogRecord, Span } from "./types";
+import { aggsFor } from "./metrics";
+import type { LogRecord, MetricInfo, Span } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -219,5 +220,40 @@ describe("trace page", () => {
     open("/acme/web/observe/traces/..%2F..%2Fkeys");
     expect(await screen.findByText("Trace not found")).toBeTruthy();
     expect(calls.filter((c) => c.includes("/traces/"))).toEqual([]);
+  });
+});
+
+describe("metrics page", () => {
+  it("offers rates for counters and links exemplars to their traces", async () => {
+    const metric: MetricInfo = {
+      name: "http.requests",
+      type: "sum",
+      unit: "1",
+      description: "",
+      temporality: "cumulative",
+      monotonic: true,
+      services: ["api"],
+      attributeKeys: [],
+      lastSeen: "2026-11-22T10:00:00Z",
+      projects: ["web"],
+    };
+    expect(aggsFor(metric)[0]!.value).toBe("rate");
+    expect(aggsFor({ ...metric, type: "summary" }).map((a) => a.value)).toContain("p99");
+    mockApi({
+      [`${API}/metrics`]: { metrics: [metric] },
+      [`${API}/metrics/query`]: {
+        metric,
+        agg: "rate",
+        aggs: ["rate"],
+        groupBy: "",
+        interval: 60,
+        series: [{ group: null, points: [{ t: "2026-11-22T10:00:00Z", value: 1 }] }],
+        exemplars: [{ time: "2026-11-22T10:00:00Z", value: 3, traceId: log.traceId, spanId: "eee19b7ec3c1b174", attributes: {}, service: "api", project: "web" }],
+      },
+    });
+    open("/acme/web/observe/metrics?name=http.requests");
+    const link = await screen.findByRole("link", { name: /trace 5b8efff7/ });
+    expect(link.getAttribute("href")).toContain(`/observe/traces/${log.traceId}?`);
+    expect(link.getAttribute("href")).toContain("span=eee19b7ec3c1b174");
   });
 });

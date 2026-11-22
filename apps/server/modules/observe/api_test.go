@@ -612,6 +612,51 @@ func TestMetrics(t *testing.T) {
 	if code, _, _ := e.do("GET", other.api("/metrics/query?name=cpu.usage"), map[string]string{"X-Test-User": other.owner}, nil); code != 404 {
 		t.Errorf("other project metric: %d", code)
 	}
+
+	// Rates: a cumulative counter (with a restart) and a delta counter, per-minute points.
+	m0 := now.Add(-30 * time.Minute)
+	start, restart := ns(m0.Add(-time.Hour)), ns(m0.Add(150*time.Second))
+	cumPt := func(i int, v int64, st uint64) *metricspb.NumberDataPoint {
+		return &metricspb.NumberDataPoint{TimeUnixNano: ns(m0.Add(time.Duration(i) * time.Minute)), StartTimeUnixNano: st, Value: &metricspb.NumberDataPoint_AsInt{AsInt: v}}
+	}
+	trace := "5b8efff798038103d269b633813fc60c"
+	withEx := cumPt(1, 70, start)
+	withEx.Exemplars = []*metricspb.Exemplar{{TimeUnixNano: withEx.TimeUnixNano, Value: &metricspb.Exemplar_AsDouble{AsDouble: 3}, TraceId: mustHex(trace)}}
+	e.export("/v1/metrics", key, &metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{{
+		Resource: testResource("api", "prod"),
+		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
+			{Name: "requests.total", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+				DataPoints:             []*metricspb.NumberDataPoint{cumPt(0, 10, start), withEx, cumPt(2, 130, start), cumPt(3, 30, restart)}}}},
+			{Name: "requests.delta", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
+				DataPoints:             []*metricspb.NumberDataPoint{cumPt(0, 120, 0), cumPt(1, 60, 0)}}}},
+			{Name: "rpc.latency", Data: &metricspb.Metric_Summary{Summary: &metricspb.Summary{DataPoints: []*metricspb.SummaryDataPoint{
+				{TimeUnixNano: ns(m0), StartTimeUnixNano: start, Count: 10, Sum: 100, QuantileValues: []*metricspb.SummaryDataPoint_ValueAtQuantile{{Quantile: 0.99, Value: 42}}},
+				{TimeUnixNano: ns(m0.Add(time.Minute)), StartTimeUnixNano: start, Count: 30, Sum: 500, QuantileValues: []*metricspb.SummaryDataPoint_ValueAtQuantile{{Quantile: 0.99, Value: 44}}},
+			}}}},
+		}}},
+	}}})
+	s = get[MetricSeries](e, p, "/metrics/query?name=requests.total")
+	if s.Agg != "rate" || value(s, "", m0) != nil || !near(value(s, "", m0.Add(time.Minute)), 1) || !near(value(s, "", m0.Add(2*time.Minute)), 1) ||
+		!near(value(s, "", m0.Add(3*time.Minute)), 0.5) {
+		t.Errorf("cumulative rate %v %v %v %v", value(s, "", m0), value(s, "", m0.Add(time.Minute)), value(s, "", m0.Add(2*time.Minute)), value(s, "", m0.Add(3*time.Minute)))
+	}
+	if len(s.Exemplars) != 1 || s.Exemplars[0].TraceID != trace || s.Exemplars[0].Project != p.slug || !near(s.Exemplars[0].Value, 3) {
+		t.Errorf("exemplars %+v", s.Exemplars)
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=requests.total&agg=increase"); !near(value(s, "", m0.Add(3*time.Minute)), 30) {
+		t.Errorf("increase after restart %v", value(s, "", m0.Add(3*time.Minute)))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=requests.delta"); !near(value(s, "", m0), 2) || !near(value(s, "", m0.Add(time.Minute)), 1) {
+		t.Errorf("delta rate %v %v", value(s, "", m0), value(s, "", m0.Add(time.Minute)))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=rpc.latency&agg=p99"); !near(value(s, "", m0.Add(time.Minute)), 44) {
+		t.Errorf("summary p99 %v", value(s, "", m0.Add(time.Minute)))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=rpc.latency"); !near(value(s, "", m0.Add(time.Minute)), 20) { // (500-100)/(30-10)
+		t.Errorf("summary avg %v", value(s, "", m0.Add(time.Minute)))
+	}
 }
 
 func TestPartitions(t *testing.T) {

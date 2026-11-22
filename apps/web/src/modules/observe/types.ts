@@ -104,7 +104,7 @@ export type Span = {
 
 export type TraceDetail = { traceId: string; spans: Span[] };
 
-export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram";
+export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
 
 export type MetricInfo = {
   name: string;
@@ -120,15 +120,22 @@ export type MetricInfo = {
   projects: string[];
 };
 
-export type Agg = "avg" | "sum" | "min" | "max" | "count" | "p50" | "p95" | "p99";
+export type Agg = "avg" | "sum" | "min" | "max" | "count" | "rate" | "increase" | "p50" | "p95" | "p99";
+
+/** A sample of a metric point linked to the trace that produced it. */
+export type Exemplar = { time: string; value: number | null; traceId: string; spanId: string; attributes: Attributes; service: string; project: string };
 
 export type MetricSeries = {
   metric: MetricInfo;
   agg: Agg;
+  /** Available aggregations, the default first. rate/increase/count use per-series deltas (cumulative points converted). */
+  aggs: Agg[];
   groupBy: string;
   interval: number;
   /** At most 10 groups; group is null without groupBy (or where the attribute is missing). */
   series: { group: string | null; points: { t: string; value: number | null }[] }[];
+  /** Newest first, at most 50. */
+  exemplars: Exemplar[];
 };
 
 export type ServiceSummary = {

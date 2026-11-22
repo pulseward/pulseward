@@ -191,7 +191,9 @@ func TestDecodeMetrics(t *testing.T) {
 			}}}},
 			{Name: "requests", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
 				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
-				DataPoints:             []*metricspb.NumberDataPoint{{TimeUnixNano: ts, StartTimeUnixNano: ts - 1e9, Value: &metricspb.NumberDataPoint_AsInt{AsInt: 7}}}}}},
+				DataPoints: []*metricspb.NumberDataPoint{{TimeUnixNano: ts, StartTimeUnixNano: ts - 1e9, Value: &metricspb.NumberDataPoint_AsInt{AsInt: 7},
+					Exemplars: []*metricspb.Exemplar{{TimeUnixNano: ts, Value: &metricspb.Exemplar_AsInt{AsInt: 1}, TraceId: mustHex("5b8efff798038103d269b633813fc60c"),
+						SpanId: mustHex("eee19b7ec3c1b174"), FilteredAttributes: []*commonpb.KeyValue{str("route", "/x")}}}}}}}},
 			{Name: "latency", Unit: "ms", Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{
 				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
 				DataPoints: []*metricspb.HistogramDataPoint{{TimeUnixNano: ts, Count: 4, Sum: &sum,
@@ -199,7 +201,9 @@ func TestDecodeMetrics(t *testing.T) {
 			{Name: "sizes", Data: &metricspb.Metric_ExponentialHistogram{ExponentialHistogram: &metricspb.ExponentialHistogram{
 				DataPoints: []*metricspb.ExponentialHistogramDataPoint{{TimeUnixNano: ts, Count: 3, Scale: 0, ZeroCount: 1,
 					Positive: &metricspb.ExponentialHistogramDataPoint_Buckets{Offset: 1, BucketCounts: []uint64{2}}}}}}},
-			{Name: "quantiles", Data: &metricspb.Metric_Summary{Summary: &metricspb.Summary{DataPoints: []*metricspb.SummaryDataPoint{{TimeUnixNano: ts}}}}},
+			{Name: "quantiles", Data: &metricspb.Metric_Summary{Summary: &metricspb.Summary{DataPoints: []*metricspb.SummaryDataPoint{{TimeUnixNano: ts, Count: 9, Sum: 90,
+				QuantileValues: []*metricspb.SummaryDataPoint_ValueAtQuantile{{Quantile: 0.5, Value: 8}, {Quantile: 0.99, Value: 30}, {Quantile: 2, Value: 1}}}}}}},
+			{Name: "empty"},
 		}}},
 	}}}
 	body, _ := proto.Marshal(msg)
@@ -207,7 +211,7 @@ func TestDecodeMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.rows) != 4 || b.rejected != 1 || !strings.Contains(b.reason, "summary") {
+	if len(b.rows) != 5 || b.rejected != 0 {
 		t.Fatalf("rows %d rejected %d %q", len(b.rows), b.rejected, b.reason)
 	}
 	if r := b.rows[0]; r[0] != "cpu" || r[6] != 0.5 || r[5].(map[string]any)["core"] != "0" {
@@ -215,6 +219,19 @@ func TestDecodeMetrics(t *testing.T) {
 	}
 	if r := b.rows[1]; r[6] != 7.0 || r[4] == nil {
 		t.Errorf("sum %#v", r)
+	}
+	if ex := b.rows[1][14].([]exemplar); len(ex) != 1 || ex[0].TraceID != "5b8efff798038103d269b633813fc60c" || ex[0].SpanID != "eee19b7ec3c1b174" ||
+		ex[0].Value != 1.0 || ex[0].Attributes["route"] != "/x" {
+		t.Errorf("exemplars %#v", b.rows[1][14])
+	}
+	if b.rows[0][14] != nil {
+		t.Errorf("no exemplars must be NULL, got %#v", b.rows[0][14])
+	}
+	if r := b.rows[4]; r[7].(int64) != 9 || r[8] != 90.0 || len(r[13].(map[string]any)) != 2 || r[13].(map[string]any)["0.99"] != 30.0 {
+		t.Errorf("summary %#v", r)
+	}
+	if mi := b.metrics["quantiles"]; mi.typ != "summary" || mi.temporality != "cumulative" {
+		t.Errorf("summary catalog %+v", mi)
 	}
 	if r := b.rows[2]; r[7].(int64) != 4 || r[8] != 12.5 || len(r[11].([]int64)) != 3 || len(r[12].([]float64)) != 2 {
 		t.Errorf("histogram %#v", r)
@@ -390,6 +407,62 @@ func TestAmplification(t *testing.T) {
 		t.Logf("%s: %d bytes, allocated %.1fx", c.name, len(c.body), got)
 		if got > c.factor {
 			t.Errorf("%s allocates %.1fx its size, charged %.0fx", c.name, got, c.factor)
+		}
+	}
+}
+
+func TestLogBodyTypes(t *testing.T) {
+	av := func(v any) *commonpb.AnyValue {
+		switch x := v.(type) {
+		case string:
+			return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: x}}
+		case int64:
+			return &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: x}}
+		case bool:
+			return &commonpb.AnyValue{Value: &commonpb.AnyValue_BoolValue{BoolValue: x}}
+		case float64:
+			return &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: x}}
+		case []byte:
+			return &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: x}}
+		}
+		return &commonpb.AnyValue{}
+	}
+	arr := &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: []*commonpb.AnyValue{av("a"), av(int64(1)),
+		{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: []*commonpb.KeyValue{{Key: "k", Value: av([]byte{1})}}}}}}}}}
+	long := strings.Repeat("x", maxBodyLen+10)
+	cases := []struct {
+		in       *commonpb.AnyValue
+		body     string
+		json     bool
+		wantSize int
+	}{
+		{nil, "", false, 0},
+		{&commonpb.AnyValue{}, "", false, 0},
+		{av("hello\x00 world"), "hello world", false, 0},
+		{av(long), "", false, maxBodyLen}, // strings keep up to maxBodyLen, more than attribute values
+		{av(int64(42)), "42", false, 0},
+		{av(true), "true", false, 0},
+		{av(1.5), "1.5", false, 0},
+		{av(math.Inf(1)), "Infinity", false, 0},
+		{av([]byte("hi")), "aGk=", false, 0},
+		{av(bytes.Repeat([]byte{0xff}, maxBodyLen)), "", false, maxBodyLen},
+		{arr, `["a",1,{"k":"AQ=="}]`, true, 0},
+	}
+	for i, c := range cases {
+		body, j := logBody(c.in)
+		if c.wantSize > 0 {
+			if len(body) != c.wantSize {
+				t.Errorf("%d: size %d, want %d", i, len(body), c.wantSize)
+			}
+			continue
+		}
+		if body != c.body || (j != nil) != c.json {
+			t.Errorf("%d: %q %v", i, body, j)
+		}
+	}
+	for text, want := range map[string]int16{"WARNING": 13, "err": 17, "Critical": 21, "info": 9, "whatever": 0} {
+		if got := severityFromText(text); got != want {
+			t.Errorf("severity %q = %d, want %d", text, got, want)
 		}
 	}
 }
