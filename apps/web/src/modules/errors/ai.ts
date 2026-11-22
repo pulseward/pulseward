@@ -1,0 +1,189 @@
+// "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
+import { md, truncate } from "@/kernel/copy-for-ai";
+import type { ErrorEvent, Frame, Issue, IssueDetail, Overview, Stacktrace } from "./types";
+
+const MAX_FRAMES = 40; // per stack, newest first
+const MAX_CRUMBS = 30;
+const MAX_BLOCK = 2_000; // bodies, extra data
+const CONTEXTS = ["runtime", "os", "client_os", "browser", "device", "app", "culture", "cloud_resource"];
+const HIDDEN_HEADERS = /^(cookie|set-cookie|authorization|proxy-authorization)$/i;
+
+const intro = (project: string) =>
+  `An error from ${project} captured by Pulseward (Sentry-compatible). Help me find the root cause and a fix.`;
+
+const json = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+const pretty = (v: unknown) => truncate(typeof v === "string" ? v : JSON.stringify(v, null, 2), MAX_BLOCK);
+
+function frameLine(f: Frame) {
+  const file = f.filename || f.absPath || f.module || "?";
+  const pos = [f.lineno, f.colno].filter((n) => n !== undefined).join(":");
+  return `- \`${f.function || "<anonymous>"}\` at ${file}${pos ? `:${pos}` : ""}${f.inApp ? " (in app)" : ""}`;
+}
+
+/** Context lines of a frame, numbered, the frame's own line marked with ">". */
+function frameSource(f: Frame) {
+  if (f.contextLine === undefined) return "";
+  const pre = f.preContext ?? [];
+  const first = (f.lineno ?? pre.length + 1) - pre.length;
+  const lines = [...pre, f.contextLine, ...(f.postContext ?? [])];
+  return md.code(lines.map((l, i) => `${i === pre.length ? ">" : " "} ${first + i} | ${l}`).join("\n"));
+}
+
+/** Frames newest call first, in-app ones with their source. */
+function stack(trace: Stacktrace | undefined) {
+  const frames = [...(trace?.frames ?? [])].reverse();
+  if (!frames.length) return "No stack trace.";
+  const shown = frames.slice(0, MAX_FRAMES).map((f) => {
+    const src = f.inApp ? frameSource(f) : "";
+    return src ? `${frameLine(f)}\n\n${src.replace(/^/gm, "  ")}` : frameLine(f);
+  });
+  if (frames.length > MAX_FRAMES) shown.push(`- ... ${frames.length - MAX_FRAMES} older frames ${"[truncated]"}`);
+  return `Frames, newest call first:\n\n${shown.join("\n")}`;
+}
+
+/** The whole event as Markdown sections, headings starting at `level`. */
+export function eventMarkdown(ev: ErrorEvent, level = 2): string {
+  const h = (n: number, t: string) => md.heading(level + n, t);
+  const chain = [...(ev.exceptions ?? [])].reverse();
+  const crumbs = (ev.breadcrumbs ?? []).slice(-MAX_CRUMBS);
+  const req = ev.request;
+  const c = ev.client;
+  const contexts = Object.entries(ev.contexts ?? {}).filter(([k]) => CONTEXTS.includes(k));
+  const thread = !chain.length ? (ev.threads ?? []).find((t) => t.crashed || t.current) ?? ev.threads?.[0] : undefined;
+
+  return md.join(
+    h(0, `Event ${ev.eventId}`),
+    md.kv([
+      ["Time", ev.timestamp],
+      ["Level", ev.level],
+      ["Platform", ev.platform],
+      ["Environment", ev.environment],
+      ["Release", ev.release],
+      ["Dist", ev.dist],
+      ["Transaction", ev.transaction],
+      ["Server", ev.serverName],
+      ["Logger", ev.logger],
+    ]),
+    ev.message && md.join(h(1, "Message"), md.code(truncate(ev.message, MAX_BLOCK))),
+    chain.length > 0 &&
+      md.join(
+        h(1, "Exception (the raised one first, then its causes)"),
+        ...chain.map((ex, i) =>
+          md.join(
+            h(2, `${i > 0 ? "Caused by: " : ""}${ex.type}${ex.value ? `: ${ex.value}` : ""}`),
+            ex.mechanism && md.kv([["Mechanism", ex.mechanism.type], ["Handled", ex.mechanism.handled === undefined ? undefined : String(ex.mechanism.handled)]]),
+            stack(ex.stacktrace),
+          ),
+        ),
+      ),
+    thread && md.join(h(1, `Thread ${thread.name || thread.id || ""}${thread.crashed ? " (crashed)" : ""}`), stack(thread.stacktrace)),
+    crumbs.length > 0 &&
+      md.join(
+        h(1, `Breadcrumbs (last ${crumbs.length}, oldest first)`),
+        md.table(
+          ["Time", "Category", "Level", "Message / data"],
+          crumbs.map((b) => [b.timestamp, b.category || b.type || "default", b.level, truncate([b.message, b.data && Object.keys(b.data).length ? json(b.data) : ""].filter(Boolean).join(" "), 300)]),
+        ),
+      ),
+    req &&
+      md.join(
+        h(1, "Request"),
+        md.kv([["Method", req.method], ["URL", req.url], ["Query", req.queryString]]),
+        !!req.headers?.length && md.kv(req.headers.filter(([k]) => !HIDDEN_HEADERS.test(k)).map(([k, v]) => [`Header ${k}`, v])),
+        req.data !== undefined && req.data !== null && md.code(pretty(req.data), typeof req.data === "string" ? "" : "json"),
+      ),
+    c &&
+      md.join(
+        h(1, "Client"),
+        md.kv([
+          ["IP", c.ip],
+          ["Location", [c.city, c.region, c.country && `${c.country}${c.countryCode ? ` (${c.countryCode})` : ""}`].filter(Boolean).join(", ")],
+          ["ASN", c.asn],
+          ["Browser", c.browser],
+          ["OS", c.os],
+          ["Device", [c.device, c.deviceType].filter(Boolean).join(", ")],
+          ["User agent", c.userAgent],
+        ]),
+      ),
+    ev.user && md.join(h(1, "User"), md.kv(Object.entries(ev.user).map(([k, v]) => [k, json(v)]))),
+    contexts.length > 0 &&
+      md.join(
+        h(1, "Contexts"),
+        md.kv(
+          contexts.map(([k, v]) => [
+            k,
+            v && typeof v === "object" ? Object.entries(v as Record<string, unknown>).filter(([kk]) => kk !== "type").map(([kk, vv]) => `${kk}=${json(vv)}`).join(", ") : json(v),
+          ]),
+        ),
+      ),
+    !!ev.tags?.length && md.join(h(1, "Tags"), md.kv(ev.tags.map(([k, v]) => [k, v]))),
+    ev.extra && md.join(h(1, "Additional data"), md.code(pretty(ev.extra), "json")),
+    ev.sdk && md.join(h(1, "SDK"), `${ev.sdk.name} ${ev.sdk.version}`),
+  );
+}
+
+/** One issue and, if given, the event shown with it. */
+export function issueMarkdown(project: string, shortId: string, d: IssueDetail, ev?: ErrorEvent): string {
+  const i = d.issue;
+  return md.join(
+    intro(project),
+    md.heading(1, `Issue ${shortId}: ${i.title}`),
+    md.kv([
+      ["Status", i.status],
+      ["Level", i.level],
+      ["Type", i.type],
+      ["Platform", i.platform],
+      ["Culprit", i.culprit],
+      ["Events", i.eventCount],
+      ["First seen", i.firstSeen],
+      ["Last seen", i.lastSeen],
+      ["First release", i.firstRelease],
+      ["Last release", i.lastRelease],
+      ["Environments", d.environments.map((e) => `${e.name} (${e.eventCount} events)`).join(", ")],
+    ]),
+    d.tags.length > 0 &&
+      md.join(
+        md.heading(2, "Top tags (most recent events)"),
+        md.table(
+          ["Tag", "Top values (count)"],
+          d.tags.map((t) => [t.key, t.values.map((v) => `${v.value} (${v.count})`).join(", ")]),
+        ),
+      ),
+    ev && eventMarkdown(ev, 2),
+  );
+}
+
+/** A single event without its issue (the event panel). */
+export const eventOnlyMarkdown = (project: string, shortId: string, title: string, ev: ErrorEvent) =>
+  md.join(intro(project), md.heading(1, `${shortId}: ${title}`), eventMarkdown(ev, 2));
+
+const issueRows = (issues: Issue[], shortId: (n: number) => string) =>
+  md.table(
+    ["ID", "Title", "Culprit", "Level", "Status", "Events", "Last seen", "First seen"],
+    issues.map((i) => [shortId(i.number), i.title, i.culprit, i.level, i.status, i.eventCount, i.lastSeen, i.firstSeen]),
+  );
+
+/** The visible page of the issue list. */
+export function issuesMarkdown(project: string, filter: string, issues: Issue[], shortId: (n: number) => string): string {
+  return md.join(
+    `Issues of ${project} from Pulseward (Sentry-compatible error tracking). Help me prioritize them and spot related ones.`,
+    md.heading(1, `Issues (${filter})`),
+    issues.length ? issueRows(issues, shortId) : "No issues match.",
+  );
+}
+
+export function overviewMarkdown(project: string, environment: string | null, o: Overview, shortId: (n: number) => string): string {
+  return md.join(
+    `The error overview of ${project} from Pulseward (Sentry-compatible error tracking). Help me judge the error health and what to look at first.`,
+    md.heading(1, `Errors overview${environment ? ` (environment ${environment})` : ""}`),
+    md.kv([
+      ["Unresolved issues", o.unresolved],
+      ["New issues, last 24 hours", o.newIssues24h],
+      ["Events, last 24 hours", o.events24h],
+    ]),
+    md.heading(2, "Events per hour, last 24 hours (hours without events left out)"),
+    o.hourly.some((b) => b.count) ? md.table(["Hour starting", "Events"], o.hourly.filter((b) => b.count).map((b) => [b.t, b.count])) : "No events.",
+    md.heading(2, "Top unresolved issues, last 24 hours"),
+    o.topIssues.length ? issueRows(o.topIssues, shortId) : "None.",
+  );
+}

@@ -1,4 +1,5 @@
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
+import { ChipGroup } from "@a31labs/rax/chip-group";
 import { List, Tag } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
@@ -12,7 +13,10 @@ export function EventsPage() {
   const e = useErrors();
   const navigate = useNavigate();
   const [query, setQuery, q] = useUrlSearch();
-  const list = useCursorList<ProjectEvent>(e.api("/events", { q }), "events");
+  // Exact filters from links elsewhere (client fields, releases); shown as chips that remove them.
+  const [params, setParams] = useSearchParams();
+  const filters = (["tag", "ip", "release"] as const).flatMap((k) => (params.get(k) ? [{ key: k, value: params.get(k)! }] : []));
+  const list = useCursorList<ProjectEvent>(e.api("/events", { q, ...Object.fromEntries(filters.map((f) => [f.key, f.value])) }), "events");
 
   const columns: Column<ProjectEvent>[] = [
     {
@@ -41,6 +45,19 @@ export function EventsPage() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<List />} title="Events" />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events" />
+      {filters.length > 0 && (
+        <ChipGroup
+          label="Active filters, press to remove"
+          items={filters.map((f) => ({ value: f.key, label: `${f.key === "tag" ? "" : `${f.key}: `}${f.key === "tag" ? f.value.replace(":", ": ") : f.value}` }))}
+          value={filters.map((f) => f.key)}
+          onValueChange={(keep) =>
+            setParams((p) => {
+              for (const f of filters) if (!keep.includes(f.key)) p.delete(f.key);
+              return p;
+            })
+          }
+        />
+      )}
       <DataTable
         label="Events"
         rows={list.rows}
@@ -52,7 +69,7 @@ export function EventsPage() {
         pageSize={1000}
         rowHref={(ev) => e.href(`/issues/${ev.issueNumber}`, { event: ev.eventId })}
         onRowNavigate={(h) => navigate(h)}
-        empty={q ? { title: "No matching events", description: "Try a different search." } : { title: "No events yet", description: "Errors your app sends show up here." }}
+        empty={q || filters.length ? { title: "No matching events", description: "Try a different search." } : { title: "No events yet", description: "Errors your app sends show up here." }}
       />
       <LoadMore list={list} />
     </div>

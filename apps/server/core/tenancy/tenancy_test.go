@@ -592,10 +592,21 @@ func TestAPIKeys(t *testing.T) {
 		}
 	}
 
-	if _, _, _, err := e.ten.ResolveKey(ctx, "security", secret); !errors.Is(err, kernel.ErrUnauthenticated) {
+	if _, _, _, err := e.ten.ResolveKey(ctx, "security", kernel.KeyIngest, secret); !errors.Is(err, kernel.ErrUnauthenticated) {
 		t.Errorf("key for demo opened security: %v", err)
 	}
-	pr, org, proj, err := e.ten.ResolveKey(ctx, "demo", secret)
+	if _, _, _, err := e.ten.ResolveKey(ctx, "demo", kernel.KeyUpload, secret); !errors.Is(err, kernel.ErrUnauthenticated) {
+		t.Errorf("ingest key opened upload routes: %v", err)
+	}
+	e.want(e.do("POST", keys, owner, map[string]string{"name": "CI", "module": "demo", "kind": "admin"}), 422)
+	up := e.want(e.do("POST", keys, owner, map[string]string{"name": "CI", "module": "demo", "kind": "upload"}), 201).body["secret"].(string)
+	if _, _, _, err := e.ten.ResolveKey(ctx, "demo", kernel.KeyUpload, up); err != nil {
+		t.Errorf("upload key: %v", err)
+	}
+	if _, _, _, err := e.ten.ResolveKey(ctx, "demo", kernel.KeyIngest, up); !errors.Is(err, kernel.ErrUnauthenticated) {
+		t.Errorf("upload key opened ingest routes: %v", err)
+	}
+	pr, org, proj, err := e.ten.ResolveKey(ctx, "demo", kernel.KeyIngest, secret)
 	if err != nil || pr.Kind != kernel.PrincipalKey || pr.KeyID != key["id"] || org.ID != orgID || proj.Slug != "web" || proj.OrgID != orgID {
 		t.Fatalf("ResolveKey = %+v %+v %+v %v", pr, org, proj, err)
 	}
@@ -608,7 +619,7 @@ func TestAPIKeys(t *testing.T) {
 		other = "y"
 	}
 	for _, bad := range []string{"", "pwk_short", secret[:35] + other, "xyz_" + secret[4:]} {
-		if _, _, _, err := e.ten.ResolveKey(ctx, "demo", bad); !errors.Is(err, kernel.ErrUnauthenticated) {
+		if _, _, _, err := e.ten.ResolveKey(ctx, "demo", kernel.KeyIngest, bad); !errors.Is(err, kernel.ErrUnauthenticated) {
 			t.Errorf("ResolveKey(%q) err = %v", bad, err)
 		}
 	}
@@ -623,7 +634,7 @@ func TestAPIKeys(t *testing.T) {
 	e.want(e.do("GET", keys, member), 404)
 
 	e.want(e.do("DELETE", keys+"/"+key["id"].(string), owner), 204)
-	if _, _, _, err := e.ten.ResolveKey(ctx, "demo", secret); !errors.Is(err, kernel.ErrUnauthenticated) {
+	if _, _, _, err := e.ten.ResolveKey(ctx, "demo", kernel.KeyIngest, secret); !errors.Is(err, kernel.ErrUnauthenticated) {
 		t.Errorf("revoked key err = %v", err)
 	}
 	e.want(e.do("DELETE", keys+"/"+key["id"].(string), owner), 404)

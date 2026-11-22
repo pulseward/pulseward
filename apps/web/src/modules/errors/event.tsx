@@ -21,7 +21,10 @@ export function visibleFrames(trace: Stacktrace | undefined, inAppOnly: boolean)
   return inAppOnly && frames.some((f) => f.inApp) ? frames.filter((f) => f.inApp) : frames;
 }
 
-function FrameTitle({ f }: { f: Frame }) {
+/** "file:line:col", or just the file. */
+const fileLocation = (file: string, line?: number, col?: number) => [file, line, col].filter((x) => x !== undefined).join(":");
+
+function FrameTitle({ f, showRaw }: { f: Frame; showRaw: boolean }) {
   const file = f.filename || f.absPath || f.module;
   const pos = [f.lineno, f.colno].filter((n) => n !== undefined).join(":");
   return (
@@ -34,6 +37,9 @@ function FrameTitle({ f }: { f: Frame }) {
         </span>
       )}
       {f.inApp && <Badge tone="accent">In app</Badge>}
+      {showRaw && f.rawFilename && (
+        <span className="w-full font-mono text-sm font-normal break-all text-ink-2">Minified: {fileLocation(f.rawFilename, f.rawLineno, f.rawColno)}</span>
+      )}
     </span>
   );
 }
@@ -70,7 +76,7 @@ function FrameBody({ f }: { f: Frame }) {
   );
 }
 
-export function StackFrames({ trace, inAppOnly }: { trace: Stacktrace | undefined; inAppOnly: boolean }) {
+export function StackFrames({ trace, inAppOnly, showRaw = false }: { trace: Stacktrace | undefined; inAppOnly: boolean; showRaw?: boolean }) {
   const frames = visibleFrames(trace, inAppOnly);
   if (!frames.length) return <p className="m-0 text-ink-2">No stack trace.</p>;
   return (
@@ -78,13 +84,13 @@ export function StackFrames({ trace, inAppOnly }: { trace: Stacktrace | undefine
       key={String(inAppOnly)}
       multiple
       defaultValue={[frameValue(0)]}
-      items={frames.map((f, i) => ({ value: frameValue(i), title: <FrameTitle f={f} />, content: <FrameBody f={f} /> }))}
+      items={frames.map((f, i) => ({ value: frameValue(i), title: <FrameTitle f={f} showRaw={showRaw} />, content: <FrameBody f={f} /> }))}
     />
   );
 }
 
 /** The raised exception first, then what caused it (Sentry sends the causes first). */
-function Exceptions({ event, inAppOnly }: { event: ErrorEvent; inAppOnly: boolean }) {
+function Exceptions({ event, inAppOnly, showRaw }: { event: ErrorEvent; inAppOnly: boolean; showRaw: boolean }) {
   const chain = [...(event.exceptions ?? [])].reverse();
   return (
     <div className="flex flex-col gap-6">
@@ -97,14 +103,14 @@ function Exceptions({ event, inAppOnly }: { event: ErrorEvent; inAppOnly: boolea
             {ex.mechanism && <Badge>{ex.mechanism.type}</Badge>}
           </div>
           {ex.value && <p className="m-0 break-words whitespace-pre-wrap">{ex.value}</p>}
-          <StackFrames trace={ex.stacktrace} inAppOnly={inAppOnly} />
+          <StackFrames trace={ex.stacktrace} inAppOnly={inAppOnly} showRaw={showRaw} />
         </section>
       ))}
     </div>
   );
 }
 
-function Threads({ event, inAppOnly }: { event: ErrorEvent; inAppOnly: boolean }) {
+function Threads({ event, inAppOnly, showRaw }: { event: ErrorEvent; inAppOnly: boolean; showRaw: boolean }) {
   const threads = (event.threads ?? []).filter((t) => t.stacktrace?.frames.length);
   return (
     <div className="flex flex-col gap-6">
@@ -115,7 +121,7 @@ function Threads({ event, inAppOnly }: { event: ErrorEvent; inAppOnly: boolean }
             {t.crashed && <Badge tone="danger">Crashed</Badge>}
             {t.current && <Badge>Current</Badge>}
           </div>
-          <StackFrames trace={t.stacktrace} inAppOnly={inAppOnly} />
+          <StackFrames trace={t.stacktrace} inAppOnly={inAppOnly} showRaw={showRaw} />
         </section>
       ))}
     </div>
@@ -189,7 +195,14 @@ export function EventSections({ event }: { event: ErrorEvent }) {
   const traces = [...(event.exceptions ?? []).map((e) => e.stacktrace), ...(event.threads ?? []).map((t) => t.stacktrace)];
   const anyInApp = traces.some((t) => t?.frames.some((f) => f.inApp));
   const [inAppOnly, setInAppOnly] = useState(anyInApp);
-  const toggle = anyInApp && <Switch label="Only in-app frames" checked={inAppOnly} onCheckedChange={setInAppOnly} />;
+  const anyRaw = traces.some((t) => t?.frames.some((f) => f.rawFilename));
+  const [showRaw, setShowRaw] = useState(false);
+  const toggle = (anyInApp || anyRaw) && (
+    <div className="flex flex-wrap gap-x-6 gap-y-2">
+      {anyRaw && <Switch label="Minified locations" checked={showRaw} onCheckedChange={setShowRaw} />}
+      {anyInApp && <Switch label="Only in-app frames" checked={inAppOnly} onCheckedChange={setInAppOnly} />}
+    </div>
+  );
   const hasThreads = (event.threads ?? []).some((t) => t.stacktrace?.frames.length);
 
   const sections: { title: string; icon: ReactNode; tone?: "danger"; description?: string; actions?: ReactNode; body: ReactNode; show: boolean }[] = [
@@ -198,13 +211,13 @@ export function EventSections({ event }: { event: ErrorEvent }) {
       title: "Exception", icon: <Bug />, tone: "danger",
       description: "The raised exception first, frames newest call first.",
       actions: toggle,
-      body: <Exceptions event={event} inAppOnly={inAppOnly} />,
+      body: <Exceptions event={event} inAppOnly={inAppOnly} showRaw={showRaw} />,
       show: nonEmpty(event.exceptions),
     },
     {
       title: "Threads", icon: <ListTree />,
       actions: !nonEmpty(event.exceptions) && toggle,
-      body: <Threads event={event} inAppOnly={inAppOnly} />,
+      body: <Threads event={event} inAppOnly={inAppOnly} showRaw={showRaw} />,
       show: hasThreads,
     },
     { title: "Breadcrumbs", icon: <Footprints />, description: "Newest first.", body: <Breadcrumbs event={event} />, show: nonEmpty(event.breadcrumbs) },

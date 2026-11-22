@@ -30,6 +30,7 @@ export type ApiKey = {
   id: string;
   name: string;
   module: string;
+  kind: "ingest" | "upload";
   prefix: string;
   createdBy: string | null;
   createdAt: string;

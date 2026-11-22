@@ -41,6 +41,7 @@ import (
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
 //	GET    /events?q=                     -> {events: (EventSummary + issueNumber, issueTitle)[], nextCursor}
 //	       q: substring of the issue title, the message or the exception value
+//	       tag=key:value (repeatable), ip=, release=: exact matches (also on /issues/{number}/events)
 //	GET    /releases                      -> {releases: Release[]} (the 100 most recently seen)
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, manage, settings = "errors.overview.view", "errors.issues.manage", "errors.settings.manage"
@@ -414,12 +415,12 @@ func (m *Module) issueDetail(w http.ResponseWriter, r *http.Request) error {
 	if env != "" {
 		cond += " AND e.environment = " + a.add(env)
 	}
-	// Top 10 keys by occurrences, top 5 values per key, over the 1000 most recent events.
+	// Top 20 keys by occurrences (derived tags alone are about a dozen), top 5 values per key, over the 1000 most recent events.
 	rows, _ = m.deps.Pool.Query(ctx, `WITH recent AS (
 			SELECT e.data->'tags' AS tags FROM errors.events e WHERE `+cond+` ORDER BY e.timestamp DESC LIMIT 1000),
 		counts AS (
 			SELECT t->>0 AS k, t->>1 AS v, count(*) AS c FROM recent, jsonb_array_elements(recent.tags) t GROUP BY 1, 2),
-		keys AS (SELECT k, sum(c) AS total FROM counts GROUP BY k ORDER BY total DESC, k LIMIT 10),
+		keys AS (SELECT k, sum(c) AS total FROM counts GROUP BY k ORDER BY total DESC, k LIMIT 20),
 		ranked AS (
 			SELECT k, v, c, row_number() OVER (PARTITION BY k ORDER BY c DESC, v) AS rn FROM counts WHERE k IN (SELECT k FROM keys))
 		SELECT r.k, r.v, r.c FROM ranked r JOIN keys USING (k) WHERE r.rn <= 5 ORDER BY keys.total DESC, r.k, r.rn`, a...)
@@ -564,6 +565,23 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 	if q := qs.Get("q"); q != "" {
 		p := a.add(like(q))
 		sql += " AND (i.title ILIKE " + p + " OR e.data->>'message' ILIKE " + p + " OR e.data->'exceptions'->-1->>'value' ILIKE " + p + ")"
+	}
+	// ponytail: unindexed jsonb matches, bounded by project and the keyset page; a GIN index on
+	// data->'tags' if tag filters get slow on large projects.
+	for _, t := range qs["tag"] {
+		k, v, ok := strings.Cut(t, ":")
+		if !ok || k == "" {
+			return kernel.Invalid(map[string]string{"tag": "Use key:value."})
+		}
+		tag, _ := json.Marshal([][2]string{{k, v}})
+		sql += " AND e.data->'tags' @> " + a.add(string(tag)) + "::jsonb"
+	}
+	if ip := qs.Get("ip"); ip != "" {
+		p := a.add(ip)
+		sql += " AND (e.data->'client'->>'ip' = " + p + " OR e.data->'user'->>'ip_address' = " + p + ")"
+	}
+	if rel := qs.Get("release"); rel != "" {
+		sql += " AND e.release = " + a.add(rel)
 	}
 	sql += keyset(&a, "e.timestamp", "e.id", after) + fmt.Sprintf(" ORDER BY e.timestamp DESC, e.id DESC LIMIT %d", limit+1)
 

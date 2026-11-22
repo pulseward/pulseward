@@ -14,3 +14,6 @@ docs/superpowers/
 # Claude Code local state
 .claude/settings.local.json
 .claude/worktrees/
+# Geolocation databases (PULSEWARD_GEOIP_DB) stay outside the repo; only the tiny test fixture is tracked
+*.mmdb
+!apps/server/internal/clientinfo/testdata/test.mmdb

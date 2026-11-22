@@ -3,6 +3,7 @@
 //
 // Files: model.go is the shared contract (normalized event, issue). ingest*.go and retention.go
 // receive and store events (owner: ingestion). api*.go serves the dashboard (owner: read API).
+// alert*.go are the webhook alerts (rules, outbox, delivery worker, API).
 package errors
 
 import (
@@ -17,10 +18,11 @@ import (
 var migrations embed.FS
 
 type Module struct {
-	deps kernel.Deps
+	deps   kernel.Deps
+	alerts alertConfig
 }
 
-func New(deps kernel.Deps) *Module { return &Module{deps: deps} }
+func New(deps kernel.Deps) *Module { return &Module{deps: deps, alerts: loadAlertConfig()} }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }
 
@@ -40,8 +42,15 @@ func (*Module) Permissions() []kernel.Permission {
 func (m *Module) Register(r *kernel.Router) error {
 	m.registerIngest(r)
 	m.registerAPI(r)
+	m.registerAlertAPI(r)
+	m.registerUpload(r)
+	m.registerSourcemapAPI(r)
 	return nil
 }
 
-// Run deletes events past the retention period.
-func (m *Module) Run(ctx context.Context) error { return m.runRetention(ctx) }
+// Run deletes events and source maps past the retention period and sends alerts.
+func (m *Module) Run(ctx context.Context) error {
+	go m.runAlerts(ctx)
+	go m.runSourcemapRetention(ctx)
+	return m.runRetention(ctx)
+}

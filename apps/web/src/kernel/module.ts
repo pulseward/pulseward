@@ -23,7 +23,11 @@ export type ModuleDef = {
   /**
    * Set when the module accepts data under /ingest/<id>: project settings then offer API keys for
    * it (a key only opens its own module). `connection` lists what to show with a new key, e.g.
-   * the Sentry DSN; without it the key alone is shown.
+   * the Sentry DSN; without it the key alone is shown. `upload` adds secret upload keys (e.g. for
+   * source maps); ingest keys may end up public (a DSN in a browser bundle) and only send data.
    */
-  ingest?: { connection?: (key: string, origin: string) => { label: string; value: string }[] };
+  ingest?: {
+    connection?: (key: string, origin: string) => { label: string; value: string }[];
+    upload?: { label: string; connection?: (key: string, origin: string) => { label: string; value: string }[] };
+  };
 };

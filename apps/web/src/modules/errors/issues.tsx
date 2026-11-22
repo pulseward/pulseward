@@ -6,6 +6,8 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { issuesMarkdown } from "./ai";
 import { capitalize, fmt, LevelBadge, LEVELS, LoadMore, useCursorList, useErrors, useUrlSearch } from "./lib";
 import type { Issue } from "./types";
 
@@ -62,7 +64,24 @@ export function IssuesPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<CircleAlert />} title="Issues" />
+      <PageHeader
+        icon={<CircleAlert />}
+        title="Issues"
+        actions={
+          <CopyForAI
+            getText={() =>
+              issuesMarkdown(
+                e.project.name,
+                [`status ${status}`, level && `level ${level}`, q && `search "${q}"`, `sorted by ${SORTS.find((s) => s.value === sort)?.label ?? sort}`, e.environment ? `environment ${e.environment}` : "all environments", `${list.rows.length} shown`]
+                  .filter(Boolean)
+                  .join(", "),
+                list.rows,
+                e.shortId,
+              )
+            }
+          />
+        }
+      />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search title or culprit">
         <SegmentedControl
           label="Status"

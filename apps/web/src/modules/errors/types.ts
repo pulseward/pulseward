@@ -36,7 +36,7 @@ export type Overview = {
 export type IssueDetail = {
   issue: Issue;
   environments: { name: string; eventCount: number; lastSeen: string }[];
-  /** Top 10 tag keys with their top 5 values, over the most recent 1000 events. */
+  /** Top 20 tag keys with their top 5 values, over the most recent 1000 events. */
   tags: { key: string; values: { value: string; count: number }[] }[];
   hourly: Bucket[]; // last 24 hours
   daily: Bucket[]; // last 30 days
@@ -71,6 +71,10 @@ export type Frame = {
   preContext?: string[];
   postContext?: string[];
   vars?: Record<string, unknown>;
+  /** The minified location, set when a source map rewrote the frame. */
+  rawFilename?: string;
+  rawLineno?: number;
+  rawColno?: number;
 };
 export type Stacktrace = { frames: Frame[] };
 
@@ -93,6 +97,8 @@ export type ErrorEvent = {
   breadcrumbs?: { timestamp: string; type?: string; category?: string; level?: string; message?: string; data?: Record<string, unknown> }[];
   request?: { method?: string; url?: string; queryString?: string; headers?: [string, string][]; data?: unknown };
   user?: Record<string, unknown>;
+  /** Derived at ingestion from the client IP and user agent (enrich.go). */
+  client?: Client;
   tags?: [string, string][];
   contexts?: Record<string, unknown>;
   extra?: Record<string, unknown>;
@@ -101,4 +107,39 @@ export type ErrorEvent = {
   modules?: Record<string, string>;
 };
 
+export type Client = {
+  /** Missing when the server runs with PULSEWARD_ERRORS_STORE_IP=false. */
+  ip?: string;
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  asn?: number;
+  /** Name and version. */
+  browser?: string;
+  os?: string;
+  /** Brand and model. */
+  device?: string;
+  deviceType?: "desktop" | "mobile" | "tablet" | "bot";
+  userAgent?: string;
+};
+
 export type EventDetail = { event: ErrorEvent; prevEventId: string | null; nextEventId: string | null };
+
+/** An uploaded artifact bundle (GET /sourcemaps). */
+export type ArtifactBundle = {
+  id: string;
+  /** The bundle's own debug ID from its manifest. */
+  bundleId: string;
+  release: string;
+  dist: string;
+  /** Uploaded (compressed) bytes. */
+  size: number;
+  files: number;
+  sourceMaps: number;
+  debugIds: number;
+  createdAt: string;
+  lastUsedAt: string;
+};
+
+export type SourceMaps = { bundles: ArtifactBundle[]; quota: number; used: number };

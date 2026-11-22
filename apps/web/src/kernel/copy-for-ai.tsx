@@ -1,0 +1,65 @@
+import { useState } from "react";
+import { Sparkles } from "lucide-react";
+import { Button } from "@a31labs/rax/button";
+import { useCopy } from "./copy";
+
+/** Hard cap of a copied text, so a paste into an AI assistant stays usable. */
+export const MAX_AI_TEXT = 40_000;
+export const TRUNCATED = "[truncated]";
+
+/**
+ * "Copy for AI": copies a self-contained Markdown description of what the user is looking at.
+ * The module builds the text (`getText`, may load more data); the kernel caps it at MAX_AI_TEXT.
+ */
+export function CopyForAI({ getText, label = "Copy for AI", size }: { getText: () => string | Promise<string>; label?: string; size?: "sm" }) {
+  const copy = useCopy();
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const text = Promise.resolve().then(getText).then((t) => truncate(t, MAX_AI_TEXT));
+      await copy(text, "Copied for AI");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button size={size} loading={busy} onClick={() => void run()} title="Copies a Markdown description to paste into an AI assistant">
+      <Sparkles aria-hidden size={16} /> {label}
+    </Button>
+  );
+}
+
+// Markdown helpers. Values are untrusted text: tables and inline values are escaped, code goes in
+// fences longer than any backtick run inside.
+
+/** Cuts text to at most max characters, ending with a visible marker. */
+export function truncate(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = `\n${TRUNCATED}`;
+  return text.slice(0, Math.max(0, max - marker.length)) + marker;
+}
+
+const oneLine = (v: string) => v.replace(/\s*\n\s*/g, " ").trim();
+
+export const md = {
+  heading: (level: number, text: string) => `${"#".repeat(Math.min(Math.max(level, 1), 6))} ${oneLine(text)}`,
+  /** "- **Key**: value" lines; empty values are left out. */
+  kv: (items: [string, string | number | null | undefined][]) =>
+    items
+      .filter(([, v]) => v !== undefined && v !== null && v !== "")
+      .map(([k, v]) => `- **${k}**: ${oneLine(String(v))}`)
+      .join("\n"),
+  code: (text: string, lang = "") => {
+    const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+    const fence = "`".repeat(longest + 1);
+    return `${fence}${lang}\n${text}\n${fence}`;
+  },
+  table: (headers: string[], rows: (string | number | null | undefined)[][]) => {
+    const cell = (v: string | number | null | undefined) => oneLine(String(v ?? "")).replace(/\|/g, "\\|");
+    return [headers.map(cell), headers.map(() => "---"), ...rows.map((r) => headers.map((_, i) => cell(r[i])))].map((r) => `| ${r.join(" | ")} |`).join("\n");
+  },
+  truncate,
+  /** Joins non-empty blocks with blank lines. */
+  join: (...blocks: (string | false | null | undefined)[]) => blocks.filter(Boolean).join("\n\n"),
+};
