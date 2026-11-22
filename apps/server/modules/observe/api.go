@@ -466,10 +466,15 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch q.qs.Get("status") {
 	case "":
-	case "error":
-		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + " AND s.status_code = 2)"
-	case "ok":
-		cond += " AND NOT EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + " AND s.status_code = 2)"
+	case "error", "ok":
+		// Driven by the (few) error spans of the range, widened like spansOf: a semi or anti join
+		// instead of one probe per root span.
+		in := " IN "
+		if q.qs.Get("status") == "ok" {
+			in = " NOT IN "
+		}
+		cond += " AND t.trace_id" + in + "(SELECT s.trace_id FROM observe.spans s WHERE s.project_id = " + a.add(q.project) + " AND s.status_code = 2" +
+			" AND s.start_time >= " + a.add(q.from.Add(-time.Hour)) + " AND s.start_time < " + a.add(q.to.Add(time.Hour)) + ")"
 	default:
 		q.bad["status"] = "must be error or ok"
 	}
