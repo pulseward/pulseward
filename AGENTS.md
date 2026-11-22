@@ -72,7 +72,7 @@ Every org member holds one predefined role (`viewer` < `member` < `admin` < `own
 - `pnpm run server:dev` - Go server on `:8080` (export `.env` first: `set -a; . ./.env; set +a`).
 - `pnpm run dev` - Vite on `:5173`, proxies `/api`, `/ingest`, `/healthz`, `/readyz` to `:8080`.
 - `pnpm run build` - web build into the embed dir, then `dist/pulseward`.
-- `pnpm run check` - lint (eslint + `go vet`), typecheck, tests, build. Run before reporting work as done.
+- `pnpm run check` - lint (eslint + `go vet`), typecheck, tests, build. Run before reporting work as done. Go tests share one test database, so run them with `go test -p 1 ./...` (packages one at a time).
 - `gofmt -l .` must print nothing.
 - `docker compose up -d` - optional dev Postgres on `localhost:5433` if you have none.
 

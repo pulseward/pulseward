@@ -10,7 +10,7 @@
     "clean": "rm -rf dist apps/web/node_modules/.vite && find apps/server/internal/webui/dist -mindepth 1 ! -name .gitkeep -delete",
     "lint": "pnpm -r lint && go vet ./...",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test && go test ./...",
+    "test": "pnpm -r test && go test -p 1 ./...",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",
     "server:dev": "go run ./apps/server/cmd/pulseward"
   }
