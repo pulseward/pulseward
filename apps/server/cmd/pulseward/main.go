@@ -19,6 +19,10 @@ import (
 	"github.com/a31labs/pulseward/apps/server/internal/db"
 	"github.com/a31labs/pulseward/apps/server/internal/httpserver"
 	"github.com/a31labs/pulseward/apps/server/kernel"
+	errorsmodule "github.com/a31labs/pulseward/apps/server/modules/errors"
+	"github.com/a31labs/pulseward/apps/server/modules/observe"
+	"github.com/a31labs/pulseward/apps/server/modules/security"
+	"github.com/a31labs/pulseward/apps/server/modules/uptime"
 )
 
 func main() {
@@ -61,6 +65,10 @@ func run(log *slog.Logger) error {
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
 		au, ten, aud,
+		errorsmodule.Module{},
+		observe.Module{},
+		security.Module{},
+		uptime.Module{},
 	); err != nil {
 		return err
 	}
