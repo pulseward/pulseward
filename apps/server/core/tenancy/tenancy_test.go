@@ -597,7 +597,11 @@ func TestAPIKeys(t *testing.T) {
 	if strings.Contains(r.raw, secret) || !strings.Contains(r.raw, `"lastUsedAt":"`) {
 		t.Errorf("key list = %s", r.raw)
 	}
-	for _, bad := range []string{"", "pwk_short", secret[:35] + "x", "xyz_" + secret[4:]} {
+	other := "x"
+	if secret[35] == 'x' {
+		other = "y"
+	}
+	for _, bad := range []string{"", "pwk_short", secret[:35] + other, "xyz_" + secret[4:]} {
 		if _, _, _, err := e.ten.ResolveKey(ctx, bad); !errors.Is(err, kernel.ErrUnauthenticated) {
 			t.Errorf("ResolveKey(%q) err = %v", bad, err)
 		}
@@ -701,4 +705,96 @@ func TestCrossTenant(t *testing.T) {
 	if r := e.want(e.do("GET", ob+"/members", bob), 200); !strings.Contains(r.raw, bobFriend) {
 		t.Errorf("B members = %s", r.raw)
 	}
+}
+
+func TestNoSelfGrants(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	admin := e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	grants := "/api/v1/orgs/" + slug + "/grants"
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": admin, "permission": "demo.settings.manage"}), 403)
+	e.want(e.do("POST", grants, owner, map[string]string{"userId": owner, "permission": "demo.items.view", "project": "web"}), 403)
+	// So a demoted admin keeps nothing of the old role.
+	e.want(e.do("PATCH", "/api/v1/orgs/"+slug+"/members/"+admin, owner, map[string]string{"role": "viewer"}), 200)
+	org := kernel.Org{ID: orgID, Slug: slug}
+	if ok, _ := e.ten.Can(context.Background(), userP(admin), "demo.settings.manage", org, nil); ok {
+		t.Error("demoted admin keeps demo.settings.manage")
+	}
+}
+
+// TestInvitationInviterAuthority: an invitation is only as good as its inviter's authority at acceptance.
+func TestInvitationInviterAuthority(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	base := "/api/v1/orgs/" + slug
+	invite := func(by string, role kernel.Role) (token, email string) {
+		email = uniq() + "@example.com"
+		r := e.want(e.do("POST", base+"/invitations", by, map[string]string{"email": email, "role": string(role)}), 201)
+		return r.body["token"].(string), email
+	}
+	accept := func(token, email string) resp {
+		return e.do("POST", "/api/v1/invitations/"+token+"/accept", e.user(email))
+	}
+	pendingCount := func() int {
+		var n int
+		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM tenancy.invitations WHERE org_id = $1 AND accepted_at IS NULL`, orgID).Scan(&n)
+		return n
+	}
+
+	// Still valid inviter.
+	admin := e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	tok, email := invite(admin, kernel.RoleAdmin)
+	e.want(accept(tok, email), 200)
+
+	// Demoted inviter: invitations above the new role are deleted (and audited) at once...
+	tokAdmin, emailAdmin := invite(admin, kernel.RoleAdmin)
+	tokViewer, emailViewer := invite(admin, kernel.RoleViewer)
+	before := pendingCount()
+	e.want(e.do("PATCH", base+"/members/"+admin, owner, map[string]string{"role": "member"}), 200)
+	if got := pendingCount(); got != before-1 {
+		t.Errorf("pending after demotion = %d, want %d", got, before-1)
+	}
+	if ev := e.aud.find("tenancy.invitation.revoked", ""); ev == nil || ev.Meta["reason"] != "inviter_demoted" {
+		t.Errorf("audit invitation.revoked = %+v", ev)
+	}
+	e.want(accept(tokAdmin, emailAdmin), 404)
+	// ...and the rest fail at acceptance because a member no longer holds tenancy.members.manage.
+	r := e.want(accept(tokViewer, emailViewer), 410)
+	if !strings.Contains(r.raw, "invitation_invalid") {
+		t.Errorf("demoted inviter accept = %s", r.raw)
+	}
+
+	// Inviter whose members.manage grant was removed.
+	granted := e.user("")
+	e.addMember(orgID, granted, kernel.RoleMember)
+	r = e.want(e.do("POST", base+"/grants", owner, map[string]string{"userId": granted, "permission": "tenancy.members.manage"}), 201)
+	tok, email = invite(granted, kernel.RoleViewer)
+	for _, g := range r.body["grants"].([]any) {
+		if g := g.(map[string]any); g["permission"] == "tenancy.members.manage" {
+			e.want(e.do("DELETE", base+"/grants/"+g["id"].(string), owner), 204)
+		}
+	}
+	e.want(accept(tok, email), 410)
+
+	// Removed inviter: all of their pending invitations go.
+	admin2 := e.user("")
+	e.addMember(orgID, admin2, kernel.RoleAdmin)
+	tok, email = invite(admin2, kernel.RoleViewer)
+	e.want(e.do("DELETE", base+"/members/"+admin2, owner), 204)
+	if ev := e.aud.find("tenancy.invitation.revoked", ""); ev == nil || ev.Meta["reason"] != "inviter_removed" {
+		t.Errorf("audit invitation.revoked = %+v", ev)
+	}
+	e.want(accept(tok, email), 404)
+	// Even if a row survived (e.g. inserted concurrently), acceptance rechecks membership.
+	email = uniq() + "@example.com"
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.invitations (org_id, email, role, token_hash, invited_by)
+		VALUES ($1, $2, 'viewer', $3, $4)`, orgID, email, hash("manual-"+email), admin2); err != nil {
+		t.Fatal(err)
+	}
+	e.want(accept("manual-"+email, email), 410)
 }

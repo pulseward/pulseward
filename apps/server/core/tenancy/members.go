@@ -184,6 +184,7 @@ func (m *Module) changeRole(w http.ResponseWriter, r *http.Request) error {
 		return errNotFound
 	}
 	var old kernel.Role
+	var dropped []string
 	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
 		old = cur
 		if err := checkRoleChange(actor, cur, in.Role); err != nil {
@@ -192,12 +193,17 @@ func (m *Module) changeRole(w http.ResponseWriter, r *http.Request) error {
 		if cur == kernel.RoleOwner && in.Role != kernel.RoleOwner && owners <= 1 {
 			return errLastOwner
 		}
-		_, err := tx.Exec(ctx, `UPDATE tenancy.memberships SET role = $3 WHERE org_id = $1 AND user_id = $2`, org.ID, target, in.Role)
+		if _, err := tx.Exec(ctx, `UPDATE tenancy.memberships SET role = $3 WHERE org_id = $1 AND user_id = $2`, org.ID, target, in.Role); err != nil {
+			return err
+		}
+		var err error
+		dropped, err = dropInvitations(ctx, tx, org.ID, target, in.Role)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	m.auditDropped(ctx, org.ID, dropped, "inviter_demoted")
 	if old != in.Role {
 		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.role_changed", OrgID: org.ID, TargetType: "user", TargetID: target,
 			Meta: map[string]any{"old": old, "new": in.Role}})
@@ -223,6 +229,7 @@ func (m *Module) remove(w http.ResponseWriter, r *http.Request, target string, c
 	ctx := r.Context()
 	org := kernel.OrgFrom(ctx)
 	var role kernel.Role
+	var dropped []string
 	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
 		role = cur
 		if checkRank {
@@ -233,12 +240,18 @@ func (m *Module) remove(w http.ResponseWriter, r *http.Request, target string, c
 		if cur == kernel.RoleOwner && owners <= 1 {
 			return errLastOwner
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, org.ID, target)
+		var err error
+		if dropped, err = dropInvitations(ctx, tx, org.ID, target, ""); err != nil {
+			return err
+		}
+		// Grants go with the membership (FK ON DELETE CASCADE).
+		_, err = tx.Exec(ctx, `DELETE FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, org.ID, target)
 		return err
 	})
 	if err != nil {
 		return err
 	}
+	m.auditDropped(ctx, org.ID, dropped, "inviter_removed")
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.removed", OrgID: org.ID, TargetType: "user", TargetID: target,
 		Meta: map[string]any{"role": role}})
 	w.WriteHeader(http.StatusNoContent)
@@ -368,15 +381,61 @@ func (m *Module) revokeInvitation(w http.ResponseWriter, r *http.Request) error 
 type pendingInvitation struct {
 	id, orgID, orgSlug, orgName, email string
 	role                               kernel.Role
+	invitedBy                          *string
 }
 
 func (m *Module) pending(ctx context.Context, token string) (pendingInvitation, error) {
 	var p pendingInvitation
-	err := m.deps.Pool.QueryRow(ctx, `SELECT i.id::text, o.id::text, o.slug, o.name, i.email, i.role
+	err := m.deps.Pool.QueryRow(ctx, `SELECT i.id::text, o.id::text, o.slug, o.name, i.email, i.role, i.invited_by::text
 		FROM tenancy.invitations i JOIN tenancy.organizations o ON o.id = i.org_id
 		WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now()`, hash(token)).
-		Scan(&p.id, &p.orgID, &p.orgSlug, &p.orgName, &p.email, &p.role)
+		Scan(&p.id, &p.orgID, &p.orgSlug, &p.orgName, &p.email, &p.role, &p.invitedBy)
 	return p, notFound(err)
+}
+
+var errInvitationInvalid = kernel.Errorf(http.StatusGone, "invitation_invalid",
+	"This invitation is no longer valid because the person who sent it lost the right to. Ask for a new one.")
+
+// checkInviter re-checks at acceptance that the inviter still may hand out the invited role.
+func (m *Module) checkInviter(ctx context.Context, tx pgx.Tx, p pendingInvitation) error {
+	if p.invitedBy == nil {
+		return errInvitationInvalid
+	}
+	var role kernel.Role
+	err := tx.QueryRow(ctx, `SELECT role FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, p.orgID, *p.invitedBy).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && role.Rank() < p.role.Rank()) {
+		return errInvitationInvalid
+	}
+	if err != nil {
+		return err
+	}
+	// The inviter's own session is not involved, so the org's 2FA requirement is not theirs to pass here.
+	inviter := kernel.Principal{Kind: kernel.PrincipalUser, UserID: *p.invitedBy, TwoFactor: true}
+	ok, err := m.Can(ctx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errInvitationInvalid
+	}
+	return nil
+}
+
+// dropInvitations deletes target's pending invitations above maxRole (all when maxRole is "")
+// and returns their IDs, for auditing after commit.
+func dropInvitations(ctx context.Context, tx pgx.Tx, orgID, target string, maxRole kernel.Role) ([]string, error) {
+	rows, _ := tx.Query(ctx, `DELETE FROM tenancy.invitations
+		WHERE org_id = $1 AND invited_by = $2 AND accepted_at IS NULL
+		  AND ($3 = '' OR array_position(ARRAY['viewer','member','admin','owner'], role) > array_position(ARRAY['viewer','member','admin','owner'], $3))
+		RETURNING id::text`, orgID, target, string(maxRole))
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (m *Module) auditDropped(ctx context.Context, orgID string, ids []string, reason string) {
+	for _, id := range ids {
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.invitation.revoked", OrgID: orgID, TargetType: "invitation", TargetID: id,
+			Meta: map[string]any{"reason": reason}})
+	}
 }
 
 func (m *Module) getInvitation(w http.ResponseWriter, r *http.Request) error {
@@ -404,6 +463,13 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 	}
 	joined := false
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		// The org row lock serializes this with role changes and removals (memberTx).
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM tenancy.organizations WHERE id = $1 FOR UPDATE`, p.orgID); err != nil {
+			return err
+		}
+		if err := m.checkInviter(ctx, tx, p); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE tenancy.invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL`, p.id)
 		if err != nil {
 			return err

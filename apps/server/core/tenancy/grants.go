@@ -110,6 +110,10 @@ func (m *Module) addGrant(w http.ResponseWriter, r *http.Request) error {
 	}
 	// Escalation: a granter may only pass on what they hold themselves, in the same scope.
 	granter := principal(r)
+	// Self-grants would outlive a later demotion and keep the old role's power.
+	if in.UserID == granter.UserID {
+		return forbidden("You cannot grant permissions to yourself.")
+	}
 	for _, key := range perms {
 		ok, err := m.Can(ctx, granter, key, org, proj)
 		if err != nil {
