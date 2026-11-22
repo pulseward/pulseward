@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
@@ -39,6 +41,7 @@ type Module struct {
 	retention int // days
 	limits    *limiter
 	writers   chan struct{}
+	mem       *semaphore.Weighted // bytes, see memBudget
 
 	mu       sync.Mutex
 	inflight map[string]int // per project
@@ -54,6 +57,7 @@ func New(deps kernel.Deps) *Module {
 		limits:    newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
 		writers:   make(chan struct{}, maxWriters),
 		inflight:  map[string]int{},
+		mem:       semaphore.NewWeighted(memBudget),
 	}
 }
 

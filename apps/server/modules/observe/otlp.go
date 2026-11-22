@@ -3,6 +3,7 @@ package observe
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -41,7 +43,8 @@ import (
 
 const (
 	maxCompressedBody = 8 << 20
-	maxBody           = 32 << 20 // decompressed
+	maxBody           = 16 << 20 // decompressed protobuf (SDK batches are ~0.1-1 MB)
+	maxJSONBody       = 8 << 20  // decompressed JSON (it decodes to many times its size)
 )
 
 var (
@@ -103,7 +106,18 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(readTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return fmt.Errorf("set read deadline: %w", err)
 	}
-	body, err := readBody(r)
+	// Memory: every byte read is charged (times the decode amplification) against the global
+	// memBudget until the request is done; when the budget stays exhausted for memWait, 503.
+	limit, factor := int64(maxBody), int64(protoFactor)
+	if isJSON {
+		limit, factor = maxJSONBody, jsonFactor
+	}
+	mem := m.charge(r.Context(), factor)
+	defer mem.release()
+	body, err := readBody(r, limit, mem)
+	if errors.Is(err, errBusy) {
+		return status(w, isJSON, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+	}
 	if err != nil {
 		var ae *kernel.APIError
 		if errors.As(err, &ae) {
@@ -163,11 +177,11 @@ var errReadTimeout = kernel.Errorf(http.StatusRequestTimeout, "timeout", "Reques
 var errBadGzip = kernel.Errorf(http.StatusBadRequest, "bad_body", "Request body is not valid gzip.")
 
 // readBody reads the (optionally gzip-compressed) body within the size limits.
-func readBody(r *http.Request) ([]byte, error) {
+func readBody(r *http.Request, limit int64, mem *charge) ([]byte, error) {
 	var rd io.Reader = &capped{r: r.Body, limit: maxCompressedBody}
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
 	case "", "identity":
-		rd = &capped{r: r.Body, limit: maxBody}
+		rd = &capped{r: r.Body, limit: limit}
 	case "gzip", "x-gzip":
 		gz, err := gzip.NewReader(rd)
 		if errors.Is(err, errTooLarge) {
@@ -176,14 +190,19 @@ func readBody(r *http.Request) ([]byte, error) {
 		if err != nil {
 			return nil, errBadGzip
 		}
-		rd = &capped{r: gz, limit: maxBody}
+		rd = &capped{r: gz, limit: limit}
 	default:
 		return nil, errBadEncoding
+	}
+	if mem != nil {
+		rd = &charged{r: rd, c: mem}
 	}
 	b, err := io.ReadAll(rd)
 	switch {
 	case err == nil:
 		return b, nil
+	case errors.Is(err, errBusy):
+		return nil, errBusy
 	case errors.Is(err, errTooLarge):
 		return nil, errTooLarge
 	case errors.Is(err, os.ErrDeadlineExceeded):
@@ -297,4 +316,72 @@ func jsonText(v any) string {
 		return ""
 	}
 	return string(b)
+}
+
+// Global memory budget of export requests being read, decoded and written. Each request charges
+// the bytes it reads times an amplification factor (decoded messages, rows and JSON values),
+// measured with TestAmplification as all bytes allocated while reading and decoding (garbage
+// included, so an upper bound of what is live): protobuf about 15x, JSON about 29x. The largest
+// single request (16 MB x 16 or 8 MB x 32) needs half the budget.
+const (
+	memBudget   = 512 << 20
+	protoFactor = 16
+	jsonFactor  = 32
+	memWait     = 2 * time.Second
+)
+
+var errBusy = errors.New("memory budget exhausted")
+
+// charge is one request's share of the memory budget.
+type charge struct {
+	sem    *semaphore.Weighted
+	ctx    context.Context
+	cancel context.CancelFunc
+	factor int64
+	held   int64
+}
+
+func (m *Module) charge(ctx context.Context, factor int64) *charge {
+	ctx, cancel := context.WithCancel(ctx)
+	return &charge{sem: m.mem, ctx: ctx, cancel: cancel, factor: factor}
+}
+
+// take charges n bytes read, waiting at most memWait for budget.
+func (c *charge) take(n int) error {
+	w := int64(n) * c.factor
+	if c.sem.TryAcquire(w) {
+		c.held += w
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, memWait)
+	defer cancel()
+	if err := c.sem.Acquire(ctx, w); err != nil {
+		return errBusy
+	}
+	c.held += w
+	return nil
+}
+
+func (c *charge) release() {
+	c.cancel()
+	if c.held > 0 {
+		c.sem.Release(c.held)
+		c.held = 0
+	}
+}
+
+// charged charges every byte read from r.
+type charged struct {
+	r io.Reader
+	c *charge
+}
+
+func (c *charged) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 {
+		if cerr := c.c.take(n); cerr != nil {
+			return n, cerr
+		}
+	}
+	return n, err
 }

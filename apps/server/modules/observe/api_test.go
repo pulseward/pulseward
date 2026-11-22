@@ -732,3 +732,29 @@ func TestSlowSenders(t *testing.T) {
 	}
 	res.Body.Close()
 }
+
+// With the memory budget exhausted, an export waits memWait for budget and then answers 503 with
+// Retry-After; once budget is free again, it is accepted and its charge is returned afterwards.
+func TestMemoryBudget(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	key := e.key(p, "observe")
+	body, _ := proto.Marshal(logsOf("api", "prod", logRecord(time.Now(), 9, "budget", nil)))
+	h := map[string]string{"Authorization": "Bearer " + key, "Content-Type": "application/x-protobuf"}
+	if !e.mod.mem.TryAcquire(memBudget) {
+		t.Fatal("budget not free")
+	}
+	start := time.Now()
+	code, hdr, _ := e.do("POST", "/ingest/observe/v1/logs", h, body)
+	if code != 503 || hdr.Get("Retry-After") == "" || time.Since(start) < memWait {
+		t.Fatalf("exhausted budget: %d %v after %v", code, hdr, time.Since(start))
+	}
+	e.mod.mem.Release(memBudget)
+	if code, _, b := e.do("POST", "/ingest/observe/v1/logs", h, body); code != 200 {
+		t.Fatalf("free budget: %d %s", code, b)
+	}
+	if !e.mod.mem.TryAcquire(memBudget) { // every charge was released
+		t.Fatal("charge leaked")
+	}
+	e.mod.mem.Release(memBudget)
+}

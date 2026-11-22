@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"math"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
@@ -270,17 +272,17 @@ func TestReadBody(t *testing.T) {
 	_ = zw.Close()
 	r := httptest.NewRequest("POST", "/", bytes.NewReader(gz.Bytes()))
 	r.Header.Set("Content-Encoding", "gzip")
-	if b, err := readBody(r); err != nil || string(b) != "hello" {
+	if b, err := readBody(r, maxBody, nil); err != nil || string(b) != "hello" {
 		t.Errorf("gzip: %q %v", b, err)
 	}
 	r = httptest.NewRequest("POST", "/", strings.NewReader("nope"))
 	r.Header.Set("Content-Encoding", "gzip")
-	if _, err := readBody(r); err != errBadGzip {
+	if _, err := readBody(r, maxBody, nil); err != errBadGzip {
 		t.Errorf("bad gzip: %v", err)
 	}
 	r = httptest.NewRequest("POST", "/", strings.NewReader("x"))
 	r.Header.Set("Content-Encoding", "br")
-	if _, err := readBody(r); err != errBadEncoding {
+	if _, err := readBody(r, maxBody, nil); err != errBadEncoding {
 		t.Errorf("br: %v", err)
 	}
 	gz.Reset()
@@ -289,7 +291,7 @@ func TestReadBody(t *testing.T) {
 	_ = zw.Close()
 	r = httptest.NewRequest("POST", "/", bytes.NewReader(gz.Bytes()))
 	r.Header.Set("Content-Encoding", "gzip")
-	if _, err := readBody(r); err != errTooLarge {
+	if _, err := readBody(r, maxBody, nil); err != errTooLarge {
 		t.Errorf("bomb: %v", err)
 	}
 }
@@ -344,6 +346,50 @@ func TestStepFor(t *testing.T) {
 	} {
 		if got := stepFor(d); got != want {
 			t.Errorf("stepFor(%v) = %v, want %v", d, got, want)
+		}
+	}
+}
+
+// TestAmplification checks the memory factors charged per body byte: reading plus decoding a
+// realistic log export allocates at most protoFactor (protobuf) or jsonFactor (JSON) times its size.
+func TestAmplification(t *testing.T) {
+	var recs []*logspb.LogRecord
+	for i := range 5000 {
+		recs = append(recs, &logspb.LogRecord{TimeUnixNano: ns(testNow), SeverityNumber: 9, SeverityText: "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "GET /api/products/" + strconv.Itoa(i) + " 200 in 12ms"}},
+			Attributes: []*commonpb.KeyValue{str("http.route", "/api/products/:id"), str("http.method", "GET"), str("user.id", "u-"+strconv.Itoa(i)),
+				{Key: "http.status_code", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: 200}}}}})
+	}
+	res := testResource("api", "prod")
+	for _, k := range []string{"host.name", "os.type", "process.runtime.name", "service.version", "service.instance.id"} {
+		res.Attributes = append(res.Attributes, str(k, "value-of-"+k))
+	}
+	msg := &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{Resource: res, ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}}}}}
+	pb, _ := proto.Marshal(msg)
+	js, _ := protojson.Marshal(msg)
+	for _, c := range []struct {
+		name   string
+		body   []byte
+		json   bool
+		factor float64
+	}{{"protobuf", pb, false, protoFactor}, {"json", js, true, jsonFactor}} {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(c.body))
+		body, err := readBody(r, maxBody, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows)(body, c.json, testWindow())
+		if err != nil || len(b.rows) != 5000 {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&after)
+		got := float64(after.TotalAlloc-before.TotalAlloc) / float64(len(c.body))
+		t.Logf("%s: %d bytes, allocated %.1fx", c.name, len(c.body), got)
+		if got > c.factor {
+			t.Errorf("%s allocates %.1fx its size, charged %.0fx", c.name, got, c.factor)
 		}
 	}
 }
