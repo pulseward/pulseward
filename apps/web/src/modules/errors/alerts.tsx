@@ -21,7 +21,7 @@ import { capitalize, LEVELS, useApi, useErrors } from "./lib";
 import type { Level } from "./types";
 
 // Mirrors apps/server/modules/errors/alert_api.go.
-export type TargetType = "slack" | "discord" | "teams" | "generic";
+export type TargetType = "slack" | "discord" | "teams" | "googlechat" | "generic";
 export type AlertRule = {
   id: string;
   name: string;
@@ -57,6 +57,7 @@ const TYPES: { value: TargetType; label: string }[] = [
   { value: "slack", label: "Slack" },
   { value: "discord", label: "Discord" },
   { value: "teams", label: "Microsoft Teams" },
+  { value: "googlechat", label: "Google Chat" },
   { value: "generic", label: "Generic JSON" },
 ];
 const typeLabel = (t: TargetType) => TYPES.find((x) => x.value === t)?.label ?? t;
@@ -205,7 +206,7 @@ export function AlertsPage() {
       />
       <DataTable
         title="Rules"
-        description="Send new issues, regressions and spikes to Slack, Discord, Microsoft Teams or any webhook."
+        description="Send new issues, regressions and spikes to Slack, Discord, Microsoft Teams, Google Chat or any webhook."
         label="Alert rules"
         rows={rules.data?.rules ?? []}
         columns={ruleColumns}

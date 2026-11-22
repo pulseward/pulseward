@@ -100,7 +100,7 @@ func (c *alertConfig) open(sealed string) (string, error) {
 // alertTarget is stored in errors.alert_rules.targets. URL is sealed and never leaves the server.
 type alertTarget struct {
 	ID   string `json:"id"`
-	Type string `json:"type"` // slack | discord | teams | generic
+	Type string `json:"type"` // slack | discord | teams | googlechat | generic
 	Host string `json:"host"`
 	URL  string `json:"url"`
 }
