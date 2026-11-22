@@ -76,7 +76,8 @@ describe("navigation", () => {
 
     await userEvent.click(screen.getByRole("link", { name: "Uptime" }));
     await waitFor(() => expect(at()).toBe("/beta/web/uptime?env=prod"));
-    expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page");
+    // The module's pages load lazily, so its nav may render a tick after the URL changed.
+    await waitFor(() => expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page"));
   });
 
   it("explains a missing org and an org requiring two-factor authentication", async () => {
