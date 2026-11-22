@@ -3,32 +3,44 @@
  * the web standard Request/Response, so it runs in the Node.js and Edge runtimes and never imports
  * "next" (NextRequest extends Request).
  */
-import type { CheckOptions, Security } from "./client.js";
+import type { CheckOptions, IpSource, Security } from "./client.js";
 import type { Decision, LocalRule } from "./types.js";
 
-type HeadersLike = Headers | { headers: Headers };
-
 /**
- * The client IP from proxy headers: the first X-Forwarded-For entry, then X-Real-IP, then
- * CF-Connecting-IP. Only trust these when the app runs behind a proxy that sets them (Vercel,
- * Railway, Cloudflare, nginx); otherwise a client can claim any IP. Pass your own resolver via
- * `ip` options when your platform differs.
+ * The client IP of a request from an explicitly configured source (see SecurityOptions.clientIp).
+ * Proxy headers are client-controlled unless a proxy you run overwrites or appends them, so
+ * without a source only `request.ip` (set by some runtimes) is used, never a header.
+ *
+ *   { trustedProxies: 1 }   X-Forwarded-For, rightmost entry (one proxy appends it: Vercel, Railway, nginx)
+ *   { trustedProxies: 2 }   second from the right (e.g. Cloudflare in front of nginx)
+ *   { header: "cf-connecting-ip" }  a header your platform sets and overwrites
  */
-export function clientIp(input: HeadersLike): string | undefined {
-  const h = input instanceof Headers ? input : input.headers;
-  const xff = h.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return xff || h.get("x-real-ip")?.trim() || h.get("cf-connecting-ip")?.trim() || undefined;
+export function clientIp(input: Request | Headers, source?: IpSource): string | undefined {
+  try {
+    const h = input instanceof Headers ? input : input.headers;
+    if (typeof source === "function") return source(h)?.trim() || undefined;
+    if (source && "header" in source) return h.get(source.header)?.split(",")[0]?.trim() || undefined;
+    if (source && "trustedProxies" in source) {
+      const n = Math.max(1, Math.floor(source.trustedProxies));
+      const hops = (h.get("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+      return hops[hops.length - n];
+    }
+    const ip = (input as { ip?: unknown }).ip;
+    return typeof ip === "string" && ip ? ip : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** What the SDK records about a request: never the query string, body or cookies. */
-export function requestInfo(request: Request) {
+export function requestInfo(request: Request, source?: IpSource) {
   let route = "";
   try {
     route = new URL(request.url).pathname;
   } catch {
     // relative or invalid URL: leave the route out
   }
-  return { ip: clientIp(request), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method };
+  return { ip: clientIp(request, source), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method };
 }
 
 export type GuardOptions = Pick<CheckOptions, "userId" | "email" | "account" | "rules"> & {
@@ -43,7 +55,10 @@ export type GuardResult = Decision & {
 
 /** Checks a request (and counts it for the hammering rule). Fails open. */
 export async function guard(security: Security, request: Request, opts: GuardOptions = {}): Promise<GuardResult> {
-  const info = requestInfo(request);
+  const info = requestInfo(request, security.clientIp);
+  if (opts.ip === undefined && !info.ip) {
+    security.warnOnce("no-ip", "No client IP: set createSecurity({ clientIp }) for your deployment (see README, Client IP) or pass ip to guard(). Per-IP rules are off.");
+  }
   const d = await security.check({ ...info, ...opts, ip: opts.ip !== undefined ? opts.ip : info.ip, request: true });
   if (d.allowed) return d;
   return { ...d, response: denied(d) };
@@ -84,7 +99,7 @@ export function withSecurity<C>(security: Security, handler: (request: Request, 
     const res = await handler(request, ctx);
     if (opts.reportDenied !== false) {
       const type = res.status === 401 ? "access.unauthenticated" : res.status === 403 ? "access.denied" : res.status === 429 ? "rate.limited" : null;
-      if (type) void security.track(type, { ...requestInfo(request), status: res.status, userId: user?.userId });
+      if (type) void security.track(type, { ...requestInfo(request, security.clientIp), status: res.status, userId: user?.userId });
     }
     return res;
   };
@@ -105,7 +120,7 @@ export type ProxyOptions = {
  */
 export function securityProxy(security: Security, opts: ProxyOptions = {}) {
   return async (request: Request): Promise<Response | undefined> => {
-    const { route } = requestInfo(request);
+    const { route } = requestInfo(request, security.clientIp);
     if (opts.match && !opts.match(route)) return undefined;
     return (await guard(security, request, { rules: opts.rules })).response;
   };

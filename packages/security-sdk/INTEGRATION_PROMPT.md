@@ -21,7 +21,7 @@ Find and write down (you will need it for the report):
 6. **An existing audit log helper** (e.g. `recordAudit()`): the choke point of admin actions.
 7. Webhook handlers with signature checks, redirect/return-URL validation, file upload validation, input validation helpers (zod at the action boundary).
 8. Endpoints that list records of other people (member directories, CRM contacts, user lists, exports): candidates for harvest tracking.
-9. How the client IP is derived today (a `getRequestIp()` helper, `cf-connecting-ip`, `x-forwarded-for`) and which proxy the app runs behind.
+9. How the client IP is derived today (a `getRequestIp()` helper, `cf-connecting-ip`, `x-forwarded-for`) and **the deployment in front of the app**: hosting platform (Vercel, Railway, Render, Fly, Docker behind nginx/Caddy/a load balancer), whether Cloudflare proxies it and whether the origin accepts traffic only from Cloudflare, and how many proxies append to `X-Forwarded-For`. Look at Dockerfiles, `railway.json`/`vercel.json`/`fly.toml`, nginx configs, docs and env files. If you cannot determine it, ask the user; do not guess. These headers are written by the client unless a proxy overwrites or appends them, and a wrong choice lets attackers dodge per-IP rules or get other people blocked.
 
 ## 2. Install and configure
 
@@ -44,9 +44,13 @@ Find and write down (you will need it for the report):
      service: "<short app name>",
      environment: process.env.APP_ENV ?? process.env.NODE_ENV,
      mode: "monitor",
+     // From step 1.9: { trustedProxies: 1 } for Vercel/Railway/Render/Fly or one nginx you run (one per
+     // appending proxy), { header: "cf-connecting-ip" } only behind Cloudflare with a locked-down origin,
+     // or (headers) => yourExistingTrustedHelper(headers).
+     clientIp: { trustedProxies: 1 },
    }));
    ```
-   For the client IP use the app's existing trusted helper if there is one (it knows the proxy setup); otherwise `clientIp(request)` from `@a31labs/pulseward-security/next`.
+   Every `ip` you pass in events must come from the same resolver: `clientIp(request, security.clientIp)` or `clientIp(await headers(), security.clientIp)` from `@a31labs/pulseward-security/next`, or the app's existing helper if it implements exactly the deployment's rule (if that helper takes the leftmost `X-Forwarded-For` entry or trusts `X-Real-IP` without a proxy that sets it, do not reuse it: report it as a finding). Never read the leftmost `X-Forwarded-For` entry yourself.
 
 ## 3. Wire the events
 

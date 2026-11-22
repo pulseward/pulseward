@@ -21,8 +21,8 @@ export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeco
 
 const SWEEP_EVERY_MS = 60_000;
 
-type Hits = { ts: number[]; blockedUntil: number };
-type Records = { keys: Set<string>; resetAt: number; alerted: boolean; blockedUntil: number };
+type Hits = { ts: number[] };
+type Records = { keys: Set<string>; resetAt: number; alerted: boolean };
 type CountRule = Exclude<LocalRule, "harvest">;
 export type Subject = Detection["subject"];
 
@@ -32,11 +32,24 @@ export type CheckInput = {
   accounts?: string[];
   /** Only these local rules may block (blocklist and allowlist always apply). Default: all. */
   rules?: LocalRule[];
+  /** false: the IP comes from a header the client controls, so an allowlisted IP is not honoured. */
+  ipTrusted?: boolean;
 };
 
+/**
+ * Memory is bounded per structure, and flooding one can never lift a block: windows (`hits`,
+ * per rule and subject), request counts for hammering (`requests`, own map so a flood of
+ * requests cannot push out account lockouts) and harvest sets (`records`) evict their oldest
+ * keys when full, while active blocks live in `blocks`, which only drops expired entries. When
+ * `blocks` is full of active blocks, the one ending soonest is dropped to make room (newest
+ * blocks win; an attacker needs maxKeys fresh blocked subjects to get there). IPv6 subjects are
+ * keyed by their /64, since one host usually controls a whole /64.
+ */
 export class Engine {
   private hits = new Map<string, Hits>();
+  private requests = new Map<string, Hits>();
   private records = new Map<string, Records>();
+  private blocks = new Map<string, number>(); // "<rule>|<kind>|<key>" -> blocked until (ms)
   private nextSweepAt = 0;
   policy: Policy = DEFAULT_POLICY;
 
@@ -64,20 +77,40 @@ export class Engine {
     return matches(this.policy.allowlist, ip, accounts, now) !== undefined;
   }
 
+  private blockedUntil(key: string, now: number): number {
+    const until = this.blocks.get(key) ?? 0;
+    return until > now ? until : 0;
+  }
+
+  private block(key: string, until: number, now: number) {
+    this.blocks.delete(key);
+    if (this.blocks.size >= this.maxKeys) {
+      for (const [k, u] of this.blocks) if (u <= now) this.blocks.delete(k);
+      if (this.blocks.size >= this.maxKeys) {
+        let soonest: string | undefined;
+        let min = Infinity;
+        for (const [k, u] of this.blocks) if (u < min) [soonest, min] = [k, u];
+        if (soonest !== undefined) this.blocks.delete(soonest);
+      }
+    }
+    this.blocks.set(key, until);
+  }
+
   /** One event against a counting rule; returns a detection when it starts a block. */
   hit(rule: CountRule, subject: Subject, now: number): Detection | null {
     const cfg = this.rule(rule);
     if (!cfg.enabled || !subject.id || this.allowed(subject.kind === "ip" ? subject.id : undefined, subject.kind === "account" ? [subject.id] : [], now)) return null;
     this.sweep(now);
-    const key = `${rule}|${subject.kind}|${subject.id}`;
-    const e = this.hits.get(key) ?? { ts: [], blockedUntil: 0 };
+    const key = `${rule}|${subject.kind}|${subjectKey(subject)}`;
+    const map = rule === "hammering" ? this.requests : this.hits;
+    const e = map.get(key) ?? { ts: [] };
     const windowMs = cfg.windowSeconds * 1000;
     while (e.ts.length && e.ts[0]! <= now - windowMs) e.ts.shift();
     e.ts.push(now);
     if (e.ts.length > cfg.limit) e.ts.shift();
-    touch(this.hits, key, e, this.maxKeys);
-    if (e.ts.length < cfg.limit || e.blockedUntil > now) return null;
-    e.blockedUntil = now + cfg.blockSeconds * 1000;
+    touch(map, key, e, this.maxKeys);
+    if (e.ts.length < cfg.limit || this.blockedUntil(key, now)) return null;
+    this.block(key, now + cfg.blockSeconds * 1000, now);
     return { rule, subject, count: e.ts.length, limit: cfg.limit, windowSeconds: cfg.windowSeconds, blockSeconds: cfg.blockSeconds, blocks: true };
   }
 
@@ -93,7 +126,7 @@ export class Engine {
     let r = this.records.get(userId);
     if (!r || r.resetAt <= now) {
       // ponytail: fixed window like abuse.ts; a harvester spanning the reset gets up to 2x.
-      r = { keys: new Set(), resetAt: now + cfg.windowSeconds * 1000, alerted: false, blockedUntil: 0 };
+      r = { keys: new Set(), resetAt: now + cfg.windowSeconds * 1000, alerted: false };
     }
     touch(this.records, userId, r, this.maxKeys);
     const subject: Subject = { kind: "account", id: userId };
@@ -105,7 +138,7 @@ export class Engine {
       if (r.keys.size >= cfg.limit) {
         r.alerted = true;
         if (alertOnly) return d(false, 0);
-        r.blockedUntil = r.resetAt;
+        this.block(`harvest|account|${userId}`, r.resetAt, now);
         return d(true, Math.ceil((r.resetAt - now) / 1000));
       }
       if (!alertOnly && !r.alerted && r.keys.size >= Math.ceil(cfg.limit * HARVEST_ALERT_AT)) {
@@ -120,7 +153,7 @@ export class Engine {
   decide(input: CheckInput, now: number): Decision {
     const ip = input.ip || undefined;
     const accounts = (input.accounts ?? []).filter(Boolean);
-    if (this.allowed(ip, accounts, now)) return { allowed: true };
+    if (this.allowed(input.ipTrusted === false ? undefined : ip, accounts, now)) return { allowed: true };
     const stepUp = matches(this.policy.stepUp, undefined, accounts, now) !== undefined || undefined;
     const listed = matches(this.policy.blocklist, ip, accounts, now);
     if (listed) {
@@ -130,19 +163,17 @@ export class Engine {
     }
     let blockedUntil = 0;
     let rule: LocalRule | undefined;
-    const consider = (r: LocalRule, until: number | undefined) => {
-      if (until && until > now && until > blockedUntil && (!input.rules || input.rules.includes(r))) {
+    const consider = (r: LocalRule, key: string) => {
+      const until = this.blockedUntil(key, now);
+      if (until && until > blockedUntil && (!input.rules || input.rules.includes(r))) {
         blockedUntil = until;
         rule = r;
       }
     };
+    const ipKey = ip ? subjectKey({ kind: "ip", id: ip }) : undefined;
     for (const r of LOCAL_RULES) {
-      if (r === "harvest") {
-        for (const a of accounts) consider(r, this.records.get(a)?.blockedUntil);
-        continue;
-      }
-      if (ip) consider(r, this.hits.get(`${r}|ip|${ip}`)?.blockedUntil);
-      for (const a of accounts) consider(r, this.hits.get(`${r}|account|${a}`)?.blockedUntil);
+      if (ipKey) consider(r, `${r}|ip|${ipKey}`);
+      for (const a of accounts) consider(r, `${r}|account|${a}`);
     }
     if (!rule) return { allowed: true, ...(stepUp && { stepUp }) };
     const retryAfterSeconds = Math.ceil((blockedUntil - now) / 1000);
@@ -152,25 +183,48 @@ export class Engine {
 
   /** Lifts every local block and counter of a subject (e.g. after a false positive). */
   clear(subject: Subject) {
-    for (const r of LOCAL_RULES) this.hits.delete(`${r}|${subject.kind}|${subject.id}`);
+    for (const r of LOCAL_RULES) {
+      const key = `${r}|${subject.kind}|${subjectKey(subject)}`;
+      this.hits.delete(key);
+      this.requests.delete(key);
+      this.blocks.delete(key);
+    }
     if (subject.kind === "account") this.records.delete(subject.id);
   }
 
   /** Number of tracked keys (for tests and diagnostics). */
   get size() {
-    return this.hits.size + this.records.size;
+    return this.hits.size + this.requests.size + this.records.size + this.blocks.size;
+  }
+
+  /** Number of active blocks (for tests and diagnostics). */
+  activeBlocks(now = Date.now()) {
+    let n = 0;
+    for (const u of this.blocks.values()) if (u > now) n++;
+    return n;
   }
 
   private sweep(now: number) {
     if (now < this.nextSweepAt) return;
     this.nextSweepAt = now + SWEEP_EVERY_MS;
-    for (const [k, e] of this.hits) {
-      const cfg = this.rule(k.split("|")[0] as CountRule);
-      const newest = e.ts[e.ts.length - 1] ?? 0;
-      if (e.blockedUntil <= now && newest <= now - cfg.windowSeconds * 1000) this.hits.delete(k);
+    for (const map of [this.hits, this.requests]) {
+      for (const [k, e] of map) {
+        const cfg = this.rule(k.split("|")[0] as CountRule);
+        if ((e.ts[e.ts.length - 1] ?? 0) <= now - cfg.windowSeconds * 1000) map.delete(k);
+      }
     }
     for (const [k, r] of this.records) if (r.resetAt <= now) this.records.delete(k);
+    for (const [k, u] of this.blocks) if (u <= now) this.blocks.delete(k);
   }
+}
+
+/** The key a subject is counted and blocked by: accounts as given, IPv4 canonical, IPv6 by its /64. */
+export function subjectKey(s: Subject): string {
+  if (s.kind !== "ip") return s.id;
+  const a = parseIp(s.id);
+  if (!a) return s.id;
+  if (a.v === 4) return [24, 16, 8, 0].map((sh) => Number((a.n >> BigInt(sh)) & 255n)).join(".");
+  return `${(a.n >> 64n).toString(16)}::/64`;
 }
 
 /** Re-inserts key at the end (most recent) and evicts the oldest keys beyond max. */

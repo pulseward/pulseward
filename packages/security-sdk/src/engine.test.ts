@@ -42,6 +42,32 @@ describe("counting rules", () => {
     expect(e.hit("hammering", ip("1.1.1.1"), T)).toBeNull();
   });
 
+  it("flooding the windows with fresh keys never lifts an active block", () => {
+    const e = new Engine({ brute_force_account: { limit: 2 } }, "enforce", 100);
+    e.hit("brute_force_account", acct("victim"), T);
+    expect(e.hit("brute_force_account", acct("victim"), T + 1)).toMatchObject({ blocks: true });
+    for (let i = 0; i < 1000; i++) e.hit("brute_force_ip", ip(`10.0.${i >> 8}.${i & 255}`), T + 2);
+    for (let i = 0; i < 1000; i++) e.hit("hammering", ip(`10.1.${i >> 8}.${i & 255}`), T + 2);
+    expect(e.decide({ accounts: ["victim"] }, T + 3)).toMatchObject({ allowed: false, rule: "brute_force_account" });
+  });
+
+  it("when the block table is full of active blocks the soonest-ending one makes room", () => {
+    const e = new Engine({ brute_force_account: { limit: 1, blockSeconds: 600 } }, "enforce", 3);
+    for (const [i, a] of ["a", "b", "c", "d"].entries()) e.hit("brute_force_account", acct(a), T + i);
+    expect(e.activeBlocks(T + 10)).toBe(3);
+    expect(e.decide({ accounts: ["a"] }, T + 10).allowed).toBe(true);
+    expect(e.decide({ accounts: ["d"] }, T + 10).allowed).toBe(false);
+  });
+
+  it("keys IPv6 addresses by /64 so rotating the host part does not escape", () => {
+    const e = new Engine({ brute_force_ip: { limit: 3 } }, "enforce");
+    e.hit("brute_force_ip", ip("2001:db8:1:2::1"), T);
+    e.hit("brute_force_ip", ip("2001:db8:1:2::abcd"), T + 1);
+    expect(e.hit("brute_force_ip", ip("2001:db8:1:2:ffff::9"), T + 2)).toMatchObject({ blocks: true });
+    expect(e.decide({ ip: "2001:db8:1:2::77" }, T + 3)).toMatchObject({ allowed: false });
+    expect(e.decide({ ip: "2001:db8:1:3::1" }, T + 3).allowed).toBe(true);
+  });
+
   it("memory stays bounded: the oldest keys are evicted", () => {
     const e = new Engine({}, "monitor", 100);
     for (let i = 0; i < 1000; i++) e.hit("hammering", ip(`10.0.${i >> 8}.${i & 255}`), T);

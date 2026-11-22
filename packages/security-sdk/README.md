@@ -43,8 +43,22 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   service: "member-portal",
   environment: process.env.NODE_ENV,
   mode: "monitor", // until the platform policy says otherwise; "enforce" blocks on local detections
+  clientIp: { trustedProxies: 1 }, // see "Client IP": match your deployment
 }));
 ```
+
+### Client IP
+
+`X-Forwarded-For`, `X-Real-IP` and `CF-Connecting-IP` are request headers: any client can send them. A wrong source lets an attacker rotate fake IPs past the per-IP rules, or get someone else's IP blocked. So the SDK reads no header unless you say which one your infrastructure sets:
+
+| Deployment | `clientIp` |
+|---|---|
+| Vercel, Railway, Render, Fly (one platform proxy appends to X-Forwarded-For) | `{ trustedProxies: 1 }` |
+| nginx / Caddy / a load balancer you run, appending `$remote_addr` | `{ trustedProxies: 1 }` (one per proxy in the chain) |
+| Cloudflare in front of a platform proxy | `{ header: "cf-connecting-ip" }` (only if the origin accepts traffic from Cloudflare only) |
+| Something else | a function `(headers) => string \| undefined` |
+
+`trustedProxies: n` takes the n-th entry from the right of `X-Forwarded-For`: entries further left were written by the client. Unset, only `request.ip` is used where the runtime provides it, and the adapter warns once that per-IP rules are off. Use the same resolver for `ip` in events (`clientIp(await headers(), security.clientIp)` in server actions). If you pass an IP you took from a header you do not control, add `ipTrusted: false` to `check()`: the allowlist is then not applied to it.
 
 ### proxy.ts / middleware.ts
 
@@ -100,11 +114,11 @@ export async function deleteMember(id: string) {
   const h = await headers();
   const user = await currentUser();
   if (!can(user, "members.delete")) {
-    void security.accessDenied({ userId: user.id, ip: clientIp(h), route: "action:deleteMember", permission: "members.delete" });
+    void security.accessDenied({ userId: user.id, ip: clientIp(h, security.clientIp), route: "action:deleteMember", permission: "members.delete" });
     return { ok: false, error: "Forbidden" };
   }
   // ...
-  void security.adminAction({ userId: user.id, ip: clientIp(h), action: "member.delete", target: id, severity: "medium" });
+  void security.adminAction({ userId: user.id, ip: clientIp(h, security.clientIp), action: "member.delete", target: id, severity: "medium" });
 }
 ```
 
@@ -117,7 +131,7 @@ import { clientIp } from "@a31labs/pulseward-security/next";
 betterAuth({
   hooks: {
     after: createAuthMiddleware(async (ctx) => {
-      const ip = ctx.headers ? clientIp(ctx.headers) : undefined;
+      const ip = ctx.headers ? clientIp(ctx.headers, security.clientIp) : undefined;
       const returned = ctx.context.returned;
       const failed = returned instanceof Error || (returned as { status?: number })?.status >= 400;
       if (ctx.path === "/sign-in/email") {
@@ -159,7 +173,7 @@ Events are sent in batches every 2 s (or at 100 events). On a long-running serve
 - `email` is hashed (SHA-256 of the trimmed, lowercased address) before anything leaves the process; the hash is unkeyed so the same account correlates across your apps.
 - `route` is cut at `?`: query strings never leave the process.
 - Never put passwords, tokens, codes, cookies, request bodies or raw emails into `attributes`. Attributes above 8 KB are replaced by `{ truncated: true }`.
-- The IP comes from proxy headers (`clientIp`: first `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`). Only trust them behind a proxy that sets them; otherwise pass the IP your platform gives you.
+- The IP comes only from the source you configure (see Client IP); headers are never trusted by default.
 
 ## Detection and policy
 
@@ -208,7 +222,7 @@ security.inputRejected(f & { reason? })         // input.rejected
 security.adminAction(f & { action, target? })   // admin.action
 security.apiAbuse(f & { reason? })              // api.abuse
 security.recordAccess(userId, keys: string[], { alertOnly?, ip?, route? })
-security.check({ ip?, userId?, email?, account?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
+security.check({ ip?, ipTrusted?, userId?, email?, account?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
 security.clear({ ip?, account? })               // lift local blocks of a subject
 security.refreshPolicy(); security.policy; security.mode; security.stats()
 security.flush(); security.shutdown()
@@ -216,8 +230,8 @@ security.flush(); security.shutdown()
 type Decision = { allowed: boolean; reason?: "blocklist" | "rule"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; stepUp?: boolean }
 
 // @a31labs/pulseward-security/next
-clientIp(requestOrHeaders): string | undefined
-requestInfo(request): { ip, userAgent, route, method }
+clientIp(requestOrHeaders, source?: { trustedProxies } | { header } | (headers) => string): string | undefined
+requestInfo(request, source?): { ip, userAgent, route, method }
 guard(security, request, { userId?, email?, account?, rules?, ip? }): Promise<Decision & { response?: Response }>
 withSecurity(security, handler, { rules?, reportDenied?, user? })
 securityProxy(security, { match?, rules? }): (request) => Promise<Response | undefined>

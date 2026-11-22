@@ -17,6 +17,15 @@ export type SecurityOptions = {
   sink?: Sink;
   /** Called for every local detection (e.g. to page someone without the platform). Must not throw; if it does, it is ignored. */
   onDetection?: (d: Detection) => void;
+  /**
+   * Where the client IP of a request comes from (used by the /next adapter). Headers such as
+   * X-Forwarded-For can be set by any client, so nothing is read from them unless configured:
+   * `{ trustedProxies: n }` takes the n-th X-Forwarded-For entry from the right (n = the number of
+   * proxies in front of the app that append to it; Vercel and Railway: 1), `{ header }` reads one
+   * header your platform sets and overwrites (cf-connecting-ip behind Cloudflare), or a function.
+   * Unset: `request.ip` when the runtime provides it, else no IP (warned once).
+   */
+  clientIp?: IpSource;
   /** false disables policy polling. */
   policySync?: boolean;
   logger?: Logger;
@@ -27,8 +36,15 @@ export type SecurityOptions = {
   maxQueue?: number;
 };
 
+export type IpSource =
+  | { trustedProxies: number }
+  | { header: "cf-connecting-ip" | "x-real-ip" | "true-client-ip" | "fly-client-ip" | "x-vercel-forwarded-for" }
+  | ((headers: Headers) => string | null | undefined);
+
 export type CheckOptions = {
   ip?: string | null;
+  /** false: the IP comes from a header the client controls; the allowlist is then not applied to it. Default true. */
+  ipTrusted?: boolean;
   userId?: string;
   email?: string;
   /** User id or email (an "@" means email). */
@@ -379,7 +395,7 @@ export function createSecurity(options: SecurityOptions = {}) {
           const d = engine.hit("hammering", { kind: "ip", id: ip }, now);
           if (d) report(d, { ip, route: o.route, method: o.method, userAgent: o.userAgent ?? undefined });
         }
-        return engine.decide({ ip, accounts, rules: o.rules }, now);
+        return engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted }, now);
       }, { allowed: true } as Decision),
 
     /** Lifts local blocks and counters of an IP or account (user id or email). */
@@ -390,6 +406,10 @@ export function createSecurity(options: SecurityOptions = {}) {
       }, undefined),
 
     refreshPolicy,
+    /** The configured client IP source (see SecurityOptions.clientIp). */
+    clientIp: options.clientIp,
+    /** Logs a message once per key (used by the adapters). */
+    warnOnce: (key: string, message: string) => warnOnce(key, message),
     /** The policy in force (defaults until the platform answered). */
     get policy(): Policy {
       return engine.policy;
