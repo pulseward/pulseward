@@ -207,9 +207,18 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	return m.getOrg(w, r)
 }
 
+// deleteOrg needs {"confirm": "<org slug>"}: deleting everything should never be one stray click
+// or a replayed request away.
 func (m *Module) deleteOrg(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	org := kernel.OrgFrom(ctx)
+	var in struct{ Confirm string }
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if in.Confirm != org.Slug {
+		return kernel.Invalid(map[string]string{"confirm": "must be the organization's slug"})
+	}
 	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM tenancy.organizations WHERE id = $1`, org.ID); err != nil {
 		return fmt.Errorf("delete org: %w", err)
 	}

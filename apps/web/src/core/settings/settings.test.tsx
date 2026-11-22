@@ -134,6 +134,19 @@ describe("org security settings", () => {
 
 });
 
+describe("org deletion", () => {
+  it("needs the slug typed in and sends it along", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme": [200, acme] });
+    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.delete"], "owner");
+    await userEvent.click(await screen.findByRole("button", { name: "Delete organization" }));
+    const submit = screen.getAllByRole("button", { name: "Delete organization" }).at(-1)!;
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    await userEvent.type(screen.getByRole("textbox", { name: "Type acme to confirm" }), "acme");
+    await userEvent.click(submit);
+    await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ confirm: "acme" }));
+  });
+});
+
 describe("members", () => {
   it("parses pasted addresses", () => {
     expect(parseEmails("a@x.com, b@x.com\nA@x.com;c@x.com  ")).toEqual(["a@x.com", "b@x.com", "c@x.com"]);

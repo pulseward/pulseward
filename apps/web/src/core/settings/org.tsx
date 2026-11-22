@@ -7,6 +7,7 @@ import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -107,20 +108,47 @@ export function OrgGeneralPage() {
               Delete organization
             </Button>
           </div>
-          <ConfirmDialog
-            open={confirmDelete}
-            onOpenChange={setConfirmDelete}
-            title={`Delete ${org.name}?`}
-            description="Every project, environment, API key and all collected data of this organization are deleted for good."
-            confirmLabel="Delete organization"
-            onConfirm={async () => {
-              await api(orgPath(org.slug), { method: "DELETE" });
-              navigate("/");
-            }}
-          />
+          {confirmDelete && <DeleteOrgDialog onClose={() => setConfirmDelete(false)} onDeleted={() => navigate("/")} />}
         </Panel>
       )}
     </div>
+  );
+}
+
+/** Deleting an org needs its slug typed in; the server checks it too. */
+function DeleteOrgDialog({ onClose, onDeleted }: { onClose: () => void; onDeleted: () => void }) {
+  const { org } = useTenant();
+  const [confirm, setConfirm] = useState("");
+  const act = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void act.run(async () => {
+      await api(orgPath(org.slug), { method: "DELETE", body: { confirm } });
+      onDeleted();
+    });
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Delete ${org.name}?`}
+      description="Every project, environment, API key, member and all collected data of this organization are deleted for good. The audit log keeps its entries."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="danger" type="submit" form="delete-org" loading={act.busy} disabled={confirm !== org.slug}>
+            Delete organization
+          </Button>
+        </>
+      }
+    >
+      <form id="delete-org" onSubmit={submit} className="flex flex-col gap-5">
+        <ErrorAlert message={act.message} />
+        <Field label={`Type ${org.slug} to confirm`} error={act.field("confirm")}>
+          <Input mono value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" autoFocus />
+        </Field>
+      </form>
+    </Dialog>
   );
 }
 

@@ -527,8 +527,14 @@ func TestOrgsProjectsEnvironments(t *testing.T) {
 	// Only owners delete.
 	admin := e.user("")
 	e.addMember(orgID, admin, kernel.RoleAdmin)
-	e.want(e.do("DELETE", base, admin+"+2fa"), 404)
-	e.want(e.do("DELETE", base, owner+"+2fa"), 204)
+	e.want(e.do("DELETE", base, admin+"+2fa", map[string]string{"confirm": slug}), 404)
+	// The slug must be typed to confirm.
+	e.want(e.do("DELETE", base, owner+"+2fa"), 400)
+	e.want(e.do("DELETE", base, owner+"+2fa", map[string]string{"confirm": "nope"}), 422)
+	e.want(e.do("DELETE", base, owner+"+2fa", map[string]string{"confirm": slug}), 204)
+	if e.aud.find("tenancy.org.deleted", orgID) == nil {
+		t.Error("org deletion not audited")
+	}
 	e.want(e.do("GET", base, owner+"+2fa"), 404)
 }
 
