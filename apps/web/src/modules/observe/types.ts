@@ -1,5 +1,6 @@
 // Mirrors the contract in apps/server/modules/observe/api.go. Keep both in sync.
-// Times are RFC 3339 strings, ids lowercase hex, durations milliseconds.
+// Times are RFC 3339 strings, ids lowercase hex, durations milliseconds. The API is org-wide
+// (?project=<slug> narrows it); rows carry their project's slug.
 
 export type Attributes = Record<string, unknown>;
 
@@ -35,6 +36,8 @@ export type Overview = {
 };
 
 export type LogRecord = {
+  /** Project slug. */
+  project: string;
   id: string;
   timestamp: string;
   observedAt: string;
@@ -58,6 +61,7 @@ export type LogPage = { logs: LogRecord[]; nextCursor: string | null };
 export type Histogram = { interval: number; buckets: VolumeBucket[] };
 
 export type TraceSummary = {
+  project: string;
   traceId: string;
   rootName: string;
   service: string;
@@ -74,6 +78,7 @@ export type SpanEvent = { time: string; name: string; attributes: Attributes };
 export type SpanLink = { traceId: string; spanId: string; attributes: Attributes };
 
 export type Span = {
+  project: string;
   traceId: string;
   spanId: string;
   /** "" for root spans. */
@@ -111,6 +116,8 @@ export type MetricInfo = {
   services: string[];
   attributeKeys: string[];
   lastSeen: string;
+  /** Slugs of the projects reporting it (the catalog is merged by name). */
+  projects: string[];
 };
 
 export type Agg = "avg" | "sum" | "min" | "max" | "count" | "p50" | "p95" | "p99";
@@ -125,6 +132,8 @@ export type MetricSeries = {
 };
 
 export type ServiceSummary = {
+  /** A service is a name within a project. */
+  project: string;
   name: string;
   /** Server and consumer spans. */
   requests: number;

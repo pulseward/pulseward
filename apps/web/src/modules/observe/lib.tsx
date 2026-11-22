@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { RefreshCw } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -10,8 +10,9 @@ import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, chartVar, type ChartConfig } from "@a31labs/rax/chart";
 import { useMode } from "@a31labs/rax/theme-toggle";
+import type { Column } from "@a31labs/rax/data-table";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
-import { api, projectPath } from "@/kernel/api";
+import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { clientFields } from "./client";
 import { Copyable } from "@/kernel/copy";
@@ -85,13 +86,20 @@ export function TimeRangePicker({ range }: { range: TimeRange }) {
 }
 
 /**
- * Paths and links of the current project's Observe module. `api` builds API paths with env and
- * the time range; `href` dashboard links keeping env and the time range.
+ * Paths and links of the Observe module. The API is org-wide; the selected project
+ * (`useTenant().project`, null = all projects) travels as `?project=`. `api` builds API paths with
+ * env, project and the time range; `href` dashboard links keeping env and the time range.
  */
 export function useObserve() {
   const { org, project, environment, can } = useTenant();
-  if (!project) throw new Error("observe pages outside a project route");
-  const aiContext = (filters?: Context["filters"]): Context => ({ project: `${org.slug}/${project.slug}`, from: range.from, to: range.to, environment, filters });
+  const { pathname } = useLocation();
+  const aiContext = (filters?: Context["filters"]): Context => ({
+    project: project ? `${org.slug}/${project.slug}` : `${org.slug} (all projects)`,
+    from: range.from,
+    to: range.to,
+    environment,
+    filters,
+  });
   const [params] = useSearchParams();
   const range = useTimeRange();
   const build = (path: string, params: Record<string, string | string[] | null | undefined>) => {
@@ -104,21 +112,42 @@ export function useObserve() {
     const s = q.toString();
     return s ? `${path}?${s}` : path;
   };
-  const apiBase = `${projectPath(org.slug, project.slug)}/observe`;
-  const linkBase = `/${org.slug}/${project.slug}`;
+  const apiBase = `${orgPath(org.slug)}/observe`;
+  // Dashboard links stay under whatever prefix the shell mounted the module at (/:org[/:project]/observe).
+  const at = pathname.search(/\/observe(\/|$)/);
+  const linkBase = at >= 0 ? pathname.slice(0, at) : project ? `/${org.slug}/${project.slug}` : `/${org.slug}`;
   const keep = Object.fromEntries(TIME_KEYS.map((k) => [k, params.get(k)]));
   return {
     org,
+    /** The project filter, null = all projects of the organization. */
     project,
+    /** True when rows of several projects are shown: lists then show each row's project. */
+    allProjects: project === null,
     can,
     range,
-    /** API path with env and the current time range; `params` may override from/to. */
-    api: (path: string, p: Record<string, string | string[] | null | undefined> = {}) => build(`${apiBase}${path}`, { from: range.from, to: range.to, ...p }),
+    /** API path with env, project and the current time range; `params` may override from/to. */
+    api: (path: string, p: Record<string, string | string[] | null | undefined> = {}) =>
+      build(`${apiBase}${path}`, { project: project?.slug, from: range.from, to: range.to, ...p }),
     /** Dashboard link inside the module ("" = module home), keeping the time range. */
     href: (path: string, p: Record<string, string | null | undefined> = {}) => build(`${linkBase}/observe${path}`, { ...keep, ...p }),
-    projectHref: (path: string) => build(`${linkBase}${path}`, {}),
+    /** Link into the selected project's pages (e.g. its settings), null without a selected project. */
+    projectHref: (path: string) => (project ? build(`/${org.slug}/${project.slug}${path}`, {}) : null),
     aiContext,
   };
+}
+
+/** Adds a Project column after the first one when rows of several projects are shown. */
+export function withProject<T extends { project: string }>(o: { allProjects: boolean }, cols: Column<T>[]): Column<T>[] {
+  if (!o.allProjects) return cols;
+  const col: Column<T> = { id: "project", header: "Project", sortValue: (r) => r.project, cell: (r) => <Badge tone="neutral">{r.project}</Badge> };
+  return [cols[0]!, col, ...cols.slice(1)];
+}
+
+/** Distinct service names (the same name can exist in several projects) as select items. */
+export function serviceItems(all: { name: string }[] | undefined, current: string, allLabel = "All services") {
+  const names = [...new Set((all ?? []).map((s) => s.name))];
+  if (current && !names.includes(current)) names.push(current);
+  return [{ value: "*", label: allLabel }, ...names.map((n) => ({ value: n, label: n }))];
 }
 
 /** Sets or clears query parameters (a value equal to its default is removed). */

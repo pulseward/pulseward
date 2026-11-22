@@ -6,13 +6,13 @@ import { Panel } from "@a31labs/rax/panel";
 import { servicesMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
-import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart } from "./lib";
+import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart, withProject } from "./lib";
 import type { Operation, ServiceDetail, ServiceSummary } from "./types";
 
-type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined>) => string };
+type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined>) => string; allProjects: boolean };
 
 /** RED columns; counts link to the traces or logs they count. */
-export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => [
+export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProject(o, [
   { id: "name", header: "Service", sortValue: (s) => s.name, cell: (s) => <span className="block max-w-56 truncate">{s.name}</span> },
   { id: "rate", header: "Req/s", numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
   {
@@ -42,7 +42,7 @@ export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => [
   },
   { id: "p95", header: "p95", numeric: true, sortValue: (s) => s.p95Ms, firstSort: "desc", cell: (s) => (s.requests ? fmtDuration(s.p95Ms) : "–") },
   { id: "logs", header: "Logs", numeric: true, sortValue: (s) => s.logs, firstSort: "desc", cell: (s) => <FilterLink to={o.href("/logs", { service: s.name })}>{fmt(s.logs)}</FilterLink> },
-];
+]);
 
 export function ServicesPage() {
   const o = useObserve();
@@ -58,7 +58,7 @@ export function ServicesPage() {
         description="Rate, errors and p95 duration of requests (server and consumer spans)."
         rows={rows}
         columns={serviceColumns(o)}
-        getRowId={(s) => s.name}
+        getRowId={(s) => `${s.project}/${s.name}`}
         state={res.stale ? "ready" : res.state}
         error={res.error?.message}
         onRetry={res.reload}

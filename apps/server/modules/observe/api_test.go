@@ -136,8 +136,13 @@ type proj struct {
 	org, slug, id, owner string
 }
 
+// api is the org-wide path filtered to project p.
 func (p proj) api(path string) string {
-	return "/api/v1/orgs/" + p.org + "/projects/" + p.slug + "/observe" + path
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return "/api/v1/orgs/" + p.org + "/observe" + path + sep + "project=" + p.slug
 }
 
 func (e *env) project() proj {
@@ -797,4 +802,85 @@ func TestProjectMemoryBudget(t *testing.T) {
 		t.Fatal("charge leaked")
 	}
 	e.mod.mem.Release(memBudget)
+}
+
+// sibling adds another project to p's organization.
+func (e *env) sibling(p proj, slug string) proj {
+	e.t.Helper()
+	e.post("/api/v1/orgs/"+p.org+"/projects", p.owner, map[string]string{"name": slug, "slug": slug})
+	o, _ := e.ten.Org(context.Background(), p.org)
+	kp, err := e.ten.Project(context.Background(), o, slug)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return proj{org: p.org, slug: slug, id: kp.ID, owner: p.owner}
+}
+
+func (e *env) member(p proj, role string) string {
+	e.t.Helper()
+	u := e.user()
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO tenancy.memberships (org_id, user_id, role)
+		SELECT id, $2, $3 FROM tenancy.organizations WHERE slug = $1`, p.org, u, role); err != nil {
+		e.t.Fatal(err)
+	}
+	return u
+}
+
+func TestOrgWide(t *testing.T) {
+	e := newEnv(t)
+	web := e.project()
+	api := e.sibling(web, "api")
+	stranger := e.project() // another organization
+	now := time.Now().UTC().Add(-time.Minute)
+	e.export("/v1/logs", e.key(web, "observe"), logsOf("front", "prod", logRecord(now, 9, "from web", nil)))
+	e.export("/v1/logs", e.key(api, "observe"), logsOf("back", "prod", logRecord(now, 9, "from api", nil)))
+	e.export("/v1/logs", e.key(stranger, "observe"), logsOf("x", "prod", logRecord(now, 9, "from stranger", nil)))
+	e.export("/v1/traces", e.key(api, "observe"), spansOfRes("back", "prod", span(randID(16), nil, "GET /", tracepb.Span_SPAN_KIND_SERVER, now, time.Millisecond, false)))
+
+	viewer := e.member(web, "viewer")
+	orgAPI := func(user, path string) (int, []byte) {
+		code, _, b := e.do("GET", "/api/v1/orgs/"+web.org+"/observe"+path, map[string]string{"X-Test-User": user}, nil)
+		return code, b
+	}
+	for _, user := range []string{web.owner, viewer} {
+		code, b := orgAPI(user, "/logs")
+		var pg logPage
+		_ = json.Unmarshal(b, &pg)
+		got := map[string]string{}
+		for _, l := range pg.Logs {
+			got[l.Body] = l.Project
+		}
+		if code != 200 || len(got) != 2 || got["from web"] != "web" || got["from api"] != "api" {
+			t.Errorf("all projects as %s: %d %v", user, code, got)
+		}
+	}
+	// The filter narrows, repeated it unites; services and traces carry the slug.
+	if l := get[logPage](e, api, "/logs").Logs; len(l) != 1 || l[0].Body != "from api" {
+		t.Errorf("project=api %+v", l)
+	}
+	if code, b := orgAPI(web.owner, "/logs?project=web&project=api"); code != 200 || strings.Count(string(b), `"project"`) != 2 {
+		t.Errorf("two projects: %d %s", code, b)
+	}
+	if s := get[struct{ Services []ServiceSummary }](e, api, "/services").Services; len(s) != 1 || s[0].Project != "api" || s[0].Name != "back" {
+		t.Errorf("services %+v", s)
+	}
+	if tr := get[tracePage](e, api, "/traces").Traces; len(tr) != 1 || tr[0].Project != "api" {
+		t.Errorf("traces %+v", tr)
+	}
+	// Isolation: another org's project slug, an unknown slug, non-members and the other org's owner get 404.
+	for name, c := range map[string]struct{ user, path string }{
+		"unknown project":   {web.owner, "/logs?project=nope"},
+		"non-member":        {e.user(), "/logs"},
+		"other org's owner": {stranger.owner, "/logs"},
+	} {
+		if code, b := orgAPI(c.user, c.path); code != 404 {
+			t.Errorf("%s: %d %s", name, code, b)
+		}
+	}
+	if code, _, _ := e.do("GET", stranger.api("/logs"), map[string]string{"X-Test-User": web.owner}, nil); code != 404 {
+		t.Errorf("other org: %d", code)
+	}
+	if l := get[logPage](e, stranger, "/logs").Logs; len(l) != 1 || l[0].Body != "from stranger" {
+		t.Errorf("stranger sees %+v", l)
+	}
 }

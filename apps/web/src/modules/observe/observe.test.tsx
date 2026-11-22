@@ -13,7 +13,7 @@ import type { LogRecord, Span } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
 
-const API = "/api/v1/orgs/acme/projects/web/observe";
+const API = "/api/v1/orgs/acme/observe";
 
 function mockApi(replies: Record<string, unknown>) {
   const calls: string[] = [];
@@ -26,15 +26,21 @@ function mockApi(replies: Record<string, unknown>) {
   return calls;
 }
 
-function open(path: string) {
+function open(path: string, project: TenantContext["project"] = { id: "p1", slug: "web", name: "Web" }) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "viewer" },
-    project: { id: "p1", slug: "web", name: "Web" },
+    project,
     environment: "prod",
     can: () => false,
     refresh: () => {},
   };
-  const router = createMemoryRouter([{ path: "/:org/:project/observe", children: observe.routes }], { initialEntries: [path] });
+  const router = createMemoryRouter(
+    [
+      { path: "/:org/:project/observe", children: observe.routes },
+      { path: "/:org/observe", children: observe.routes },
+    ],
+    { initialEntries: [path] },
+  );
   render(
     <ToastProvider>
       <TenantCtx.Provider value={tenant}>
@@ -51,6 +57,7 @@ afterEach(() => {
 });
 
 const log: LogRecord = {
+  project: "web",
   id: "1",
   timestamp: "2026-11-22T10:00:00Z",
   observedAt: "2026-11-22T10:00:00Z",
@@ -68,6 +75,7 @@ const log: LogRecord = {
 };
 
 const span = (id: string, parent: string, name: string, start: string, ms: number, status = 0): Span => ({
+  project: "web",
   traceId: log.traceId,
   spanId: id,
   parentSpanId: parent,
@@ -140,7 +148,7 @@ describe("copy for AI", () => {
   });
 
   it("renders tables", () => {
-    const md = servicesMarkdown([{ name: "a|b", requests: 10, errors: 1, errorRate: 0.1, rate: 0.5, p95Ms: 12, spans: 20, logs: 3 }], ctx);
+    const md = servicesMarkdown([{ project: "web", name: "a|b", requests: 10, errors: 1, errorRate: 0.1, rate: 0.5, p95Ms: 12, spans: 20, logs: 3 }], ctx);
     expect(md).toContain("| a\\|b | 10 | 0.500 | 1 | 10.00% | 12.00 ms | 20 | 3 |");
   });
 });
@@ -154,7 +162,17 @@ describe("logs page", () => {
     expect(await screen.findByText("payment failed")).toBeTruthy();
     const logsCall = calls.find((c) => c.startsWith(`${API}/logs?`))!;
     const q = new URL(logsCall, "http://x").searchParams;
-    expect([q.get("env"), q.get("from"), q.get("to"), q.get("q"), q.get("severity"), q.get("attr"), q.get("limit")]).toEqual(["prod", from, to, "boom", "error", "user=ada", "100"]);
+    expect([q.get("project"), q.get("env"), q.get("from"), q.get("to"), q.get("q"), q.get("severity"), q.get("attr"), q.get("limit")]).toEqual([
+      "web",
+      "prod",
+      from,
+      to,
+      "boom",
+      "error",
+      "user=ada",
+      "100",
+    ]);
+    expect(screen.queryByText("web", { selector: ".rax-badge" })).toBeNull();
 
     // Expanding a row shows the client summary and a link to the trace.
     await userEvent.click(screen.getByRole("button", { name: /payment failed/ }));
@@ -164,6 +182,23 @@ describe("logs page", () => {
     // Removing the attribute filter updates the URL.
     await userEvent.click(screen.getByRole("button", { name: "Remove filter user=ada" }));
     await waitFor(() => expect(at()).not.toContain("attr="));
+  });
+});
+
+describe("all projects", () => {
+  it("queries the whole organization and shows each row's project", async () => {
+    const calls = mockApi({
+      [`${API}/logs`]: { logs: [log, { ...log, id: "2", project: "billing", body: "from billing" }], nextCursor: null },
+      [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
+      [`${API}/services`]: { services: [] },
+    });
+    open("/acme/observe/logs", null);
+    expect(await screen.findByText("from billing")).toBeTruthy();
+    expect(new URL(calls.find((c) => c.startsWith(`${API}/logs?`))!, "http://x").searchParams.has("project")).toBe(false);
+    expect(screen.getByText("billing").closest(".rax-badge")).toBeTruthy();
+    // Links stay under the org-level mount.
+    await userEvent.click(screen.getByRole("button", { name: /payment failed/ }));
+    expect(screen.getByRole("link", { name: "View trace" }).getAttribute("href")).toMatch(/^\/acme\/observe\/traces\//);
   });
 });
 

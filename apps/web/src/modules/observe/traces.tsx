@@ -8,12 +8,12 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Select } from "@a31labs/rax/select";
 import { tracesMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { fmt, fmtDuration, LoadMore, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam } from "./lib";
+import { fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import type { ServiceSummary, TraceSummary } from "./types";
 
 const ALL = "*";
 
-export const traceColumns: Column<TraceSummary>[] = [
+export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[] => withProject(o, [
   {
     id: "root",
     header: "Trace",
@@ -33,7 +33,7 @@ export const traceColumns: Column<TraceSummary>[] = [
   { id: "duration", header: "Duration", numeric: true, cell: (t) => fmtDuration(t.durationMs) },
   { id: "spans", header: "Spans", numeric: true, cell: (t) => fmt(t.spanCount) },
   { id: "start", header: "Start", cell: (t) => <time dateTime={t.start} className="whitespace-nowrap">{timeFmt.format(new Date(t.start))}</time> },
-];
+]);
 
 /** Trace list. Filters and the time range live in the URL. */
 export function TracesPage() {
@@ -48,15 +48,13 @@ export function TracesPage() {
   const filters = { q, service, status, minDuration: /^\d+(\.\d+)?$/.test(minDuration) ? minDuration : "", attr };
   const list = useCursorList<TraceSummary>(o.api("/traces", filters), "traces");
   const services = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
-  const serviceItems = [{ value: ALL, label: "All services" }, ...(services.stale?.services ?? []).map((s) => ({ value: s.name, label: s.name }))];
-  if (service && !serviceItems.some((s) => s.value === service)) serviceItems.push({ value: service, label: service });
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Waypoints />} title="Traces" actions={<CopyForAI size="sm" getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />} />
       <TimeRangePicker range={o.range} />
       <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names">
-        <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems} />
+        <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
         <Select
           aria-label="Status"
           className="w-full sm:w-36"
@@ -73,7 +71,7 @@ export function TracesPage() {
       <DataTable
         label="Traces"
         rows={list.rows}
-        columns={traceColumns}
+        columns={traceColumns(o)}
         getRowId={(t) => t.traceId}
         state={list.state}
         error={list.error?.message}

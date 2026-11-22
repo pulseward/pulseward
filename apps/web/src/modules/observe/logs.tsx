@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, ScrollText, X } from "lucide-react";
+import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -30,6 +31,7 @@ import {
   useObserve,
   useParam,
   useQueryParam,
+  serviceItems,
   VolumeChart,
 } from "./lib";
 import type { Histogram, LogRecord, ServiceSummary } from "./types";
@@ -68,8 +70,6 @@ export function LogsPage() {
     });
   }
 
-  const serviceItems = [{ value: ALL, label: "All services" }, ...(services.stale?.services ?? []).map((s) => ({ value: s.name, label: s.name }))];
-  if (service && !serviceItems.some((s) => s.value === service)) serviceItems.push({ value: service, label: service });
 
   return (
     <div className="flex flex-col gap-4">
@@ -88,7 +88,7 @@ export function LogsPage() {
             onValueChange={(v) => set({ severity: v === ALL ? null : v })}
             items={[{ value: ALL, label: "All severities" }, ...SEVERITIES.map((s) => ({ value: s, label: `${capitalize(s)}+` }))]}
           />
-          <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems} />
+          <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
         </FilterBar>
         <form
           className="flex flex-wrap items-center gap-2"
@@ -166,6 +166,7 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
               {timeFmt.format(new Date(l.timestamp))}
             </time>
             <SeverityBadge n={l.severityNumber} text={l.severityText} />
+            {o.allProjects && <Badge tone="neutral">{l.project}</Badge>}
             <span className="max-w-32 truncate text-sm text-ink-2">{l.service}</span>
           </span>
           <span className={open ? "min-w-0 font-mono text-sm break-all" : "min-w-0 truncate font-mono text-sm"}>{l.body}</span>
@@ -186,6 +187,7 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
           <KeyValueList
             className="break-all"
             items={[
+              { key: "Project", value: l.project },
               { key: "Time", value: l.timestamp, mono: true },
               { key: "Observed", value: l.observedAt, mono: true },
               { key: "Severity", value: `${l.severityText || "-"} (${l.severityNumber})` },

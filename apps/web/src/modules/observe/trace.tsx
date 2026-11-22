@@ -150,6 +150,7 @@ function SpanDetails({ span: s, filterHref }: { span: Span; filterHref: (k: stri
         <KeyValueList
           className="break-all"
           items={[
+            { key: "Project", value: s.project },
             { key: "Duration", value: fmtDuration(s.durationMs) },
             { key: "Start", value: s.start, mono: true },
             { key: "Status", value: s.statusMessage ? `${["Unset", "OK", "Error"][s.statusCode]}: ${s.statusMessage}` : ["Unset", "OK", "Error"][s.statusCode] },

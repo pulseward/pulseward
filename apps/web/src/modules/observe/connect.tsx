@@ -116,9 +116,11 @@ export function ConnectPage() {
         description="Apps keep the official OpenTelemetry SDKs or Collector; only the OTLP/HTTP exporter points here. Protobuf and JSON, gzip optional. gRPC is not served: use a Collector in between for gRPC-only senders."
       >
         <div className="flex flex-col gap-4">
-          {o.can("tenancy.keys.manage") ? (
+          {!o.project ? (
+            <p className="m-0 text-sm text-ink-2">Keys belong to a project: select one to create an Observe key in its settings.</p>
+          ) : o.can("tenancy.keys.manage") ? (
             <div>
-              <Link to={o.projectHref("/settings/keys")} className="rax-btn rax-btn--secondary">
+              <Link to={o.projectHref("/settings/keys")!} className="rax-btn rax-btn--secondary">
                 Create an Observe key
               </Link>
             </div>
