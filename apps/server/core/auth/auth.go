@@ -66,19 +66,21 @@ type Module struct {
 	secure    bool // cookies get Secure when BaseURL is https
 	totpKey   []byte
 	stateKey  []byte
-	limits    *limiter
+	byIP      *limiter // rate limits per client IP
+	byAccount *limiter // rate limits per email or user
 	providers []*provider
 }
 
 func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
 	m := &Module{
-		deps:     deps,
-		tenancy:  tenancy,
-		cfg:      cfg,
-		secure:   strings.HasPrefix(cfg.BaseURL, "https://"),
-		totpKey:  deriveKey(cfg.SecretKey, "totp"),
-		stateKey: deriveKey(cfg.SecretKey, "oauth-state"),
-		limits:   newLimiter(),
+		deps:      deps,
+		tenancy:   tenancy,
+		cfg:       cfg,
+		secure:    strings.HasPrefix(cfg.BaseURL, "https://"),
+		totpKey:   deriveKey(cfg.SecretKey, "totp"),
+		stateKey:  deriveKey(cfg.SecretKey, "oauth-state"),
+		byIP:      newLimiter(),
+		byAccount: newLimiter(),
 	}
 	for _, pc := range cfg.Providers {
 		m.providers = append(m.providers, newProvider(pc, cfg.BaseURL))

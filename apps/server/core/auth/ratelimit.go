@@ -3,21 +3,27 @@ package auth
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-// limiter is an in-memory sliding-window rate limiter keyed by e.g. "login:ip:1.2.3.4".
-// ponytail: per process, capped at maxKeys keys, eviction is an O(n) scan when full. Move to
-// Postgres-backed counters once Pulseward runs more than one instance.
+// limiter is an in-memory sliding-window rate limiter for one key class (IPs or accounts), so
+// classes never compete for the same table. Lookups are O(1); expired keys are swept at most
+// every sweepEvery, or when the table is full.
+// ponytail: per process and capped at maxKeys keys of memory; move the counters to Postgres once
+// Pulseward runs more than one instance.
 type limiter struct {
-	mu      sync.Mutex
-	keys    map[string]*window
-	maxKeys int
-	now     func() time.Time
+	mu        sync.Mutex
+	keys      map[string]*window
+	maxKeys   int
+	now       func() time.Time
+	lastSweep time.Time
 }
+
+const sweepEvery = 30 * time.Second
 
 type window struct {
 	hits []time.Time // within the window, oldest first
@@ -44,10 +50,16 @@ func (l *limiter) allow(key string, n int, size time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	if now.Sub(l.lastSweep) > sweepEvery {
+		l.sweep(now)
+	}
 	w, ok := l.keys[key]
 	if !ok {
-		if len(l.keys) >= l.maxKeys && !l.evict(now) {
-			return false // every tracked key is blocked: never forget one to admit a newcomer
+		if len(l.keys) >= l.maxKeys {
+			l.sweep(now)
+			if len(l.keys) >= l.maxKeys {
+				l.evict(now)
+			}
 		}
 		w = &window{n: n, size: size}
 		l.keys[key] = w
@@ -59,29 +71,44 @@ func (l *limiter) allow(key string, n int, size time.Duration) bool {
 	return true
 }
 
-// evict frees room: drops every fully expired key, else the least recently used key that is
-// not over its limit. Blocked keys are never evicted, so flooding with new keys cannot unblock anyone.
-func (l *limiter) evict(now time.Time) bool {
-	var lru string
-	var lruAt time.Time
+func (l *limiter) sweep(now time.Time) {
+	l.lastSweep = now
 	for k, w := range l.keys {
-		blocked := w.prune(now)
-		if len(w.hits) == 0 {
+		if w.prune(now); len(w.hits) == 0 {
 			delete(l.keys, k)
-			continue
-		}
-		if !blocked && (lru == "" || w.hits[len(w.hits)-1].Before(lruAt)) {
-			lru, lruAt = k, w.hits[len(w.hits)-1]
 		}
 	}
-	if len(l.keys) < l.maxKeys {
-		return true
+}
+
+// evict frees a tenth of the table (amortising the scan): least recently used unblocked keys
+// first, then the blocked keys whose block ends soonest. A newcomer is never refused for lack of
+// room, and a recent block survives a flood as long as unblocked keys can go instead.
+func (l *limiter) evict(now time.Time) {
+	type cand struct {
+		key     string
+		blocked bool
+		at      time.Time // last hit (unblocked) or block end (blocked)
 	}
-	if lru == "" {
-		return false
+	cands := make([]cand, 0, len(l.keys))
+	for k, w := range l.keys {
+		if w.prune(now) {
+			cands = append(cands, cand{k, true, w.hits[0].Add(w.size)})
+		} else {
+			cands = append(cands, cand{k, false, w.hits[len(w.hits)-1]})
+		}
 	}
-	delete(l.keys, lru)
-	return true
+	slices.SortFunc(cands, func(a, b cand) int {
+		if a.blocked != b.blocked {
+			if a.blocked {
+				return 1
+			}
+			return -1
+		}
+		return a.at.Compare(b.at)
+	})
+	for _, c := range cands[:max(1, l.maxKeys/10)] {
+		delete(l.keys, c.key)
+	}
 }
 
 // ipKey is the rate-limit bucket of a client IP: IPv6 clients by their /64, since one host usually owns a whole /64.
@@ -107,9 +134,13 @@ var (
 	limitSignup   = limit{10, time.Hour} // setup and register, per IP
 )
 
-func (m *Module) allow(key string, lim limit) bool { return m.limits.allow(key, lim.n, lim.window) }
-
-// allowIP applies lim to the request's client IP bucket for action.
+// allowIP applies lim to the request's client IP bucket for action. Call it before allowAccount,
+// so one source cannot mint account buckets freely.
 func (m *Module) allowIP(r *http.Request, action string, lim limit) bool {
-	return m.allow(action+":ip:"+ipKey(kernel.MetaFrom(r.Context()).IP), lim)
+	return m.byIP.allow(action+":"+ipKey(kernel.MetaFrom(r.Context()).IP), lim.n, lim.window)
+}
+
+// allowAccount applies lim to an email or user key.
+func (m *Module) allowAccount(key string, lim limit) bool {
+	return m.byAccount.allow(key, lim.n, lim.window)
 }

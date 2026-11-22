@@ -76,7 +76,7 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allow("password:user:"+p.UserID, limitPerEmail) {
+	if !m.allowAccount("password:user:"+p.UserID, limitPerEmail) {
 		return errRateLimited
 	}
 	var current *string
@@ -139,7 +139,7 @@ func (m *Module) enable2FA(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allow("2fa-account:user:"+p.UserID, limitPerEmail) {
+	if !m.allowAccount("2fa-account:user:"+p.UserID, limitPerEmail) {
 		return errRateLimited
 	}
 	var sealed []byte
@@ -233,7 +233,7 @@ func (m *Module) disable2FA(w http.ResponseWriter, r *http.Request) error {
 	if !p.TwoFactor {
 		return errNo2FA
 	}
-	if !m.allow("2fa-account:user:"+p.UserID, limitPerEmail) {
+	if !m.allowAccount("2fa-account:user:"+p.UserID, limitPerEmail) {
 		return errRateLimited
 	}
 	switch {

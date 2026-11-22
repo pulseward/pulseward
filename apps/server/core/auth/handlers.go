@@ -121,7 +121,7 @@ func (m *Module) setup(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allowIP(r, "setup", limitSignup) || !m.allow("setup:email:"+normEmail(in.Email), limitPerEmail) {
+	if !m.allowIP(r, "setup", limitSignup) || !m.allowAccount("setup:email:"+normEmail(in.Email), limitPerEmail) {
 		return errRateLimited
 	}
 	if in.Invite != "" {
@@ -194,7 +194,7 @@ func (m *Module) register(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allowIP(r, "register", limitSignup) || !m.allow("register:email:"+normEmail(in.Email), limitPerEmail) {
+	if !m.allowIP(r, "register", limitSignup) || !m.allowAccount("register:email:"+normEmail(in.Email), limitPerEmail) {
 		return errRateLimited
 	}
 	if err := in.validate(); err != nil {
@@ -238,7 +238,7 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	email := normEmail(in.Email)
-	if !m.allowIP(r, "login", limitPerIP) || !m.allow("login:email:"+email, limitPerEmail) {
+	if !m.allowIP(r, "login", limitPerIP) || !m.allowAccount("login:email:"+email, limitPerEmail) {
 		return errRateLimited
 	}
 	var id string
@@ -323,7 +323,7 @@ func (m *Module) login2FA(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if !m.allow("2fa:user:"+userID, limitPerEmail) {
+	if !m.allowAccount("2fa:user:"+userID, limitPerEmail) {
 		return errRateLimited
 	}
 	valid, err := m.verifySecondFactor(ctx, userID, in.Code)
