@@ -1,41 +1,674 @@
 package errors
 
 import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	stderrors "errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
 // registerAPI mounts the dashboard API under /api/v1/orgs/{org}/projects/{project}/errors.
 // Contract (apps/web/src/modules/errors/types.ts mirrors it). Every route takes ?env=<name> to
-// restrict to one environment; unknown environments simply match nothing. Lists use keyset
-// pagination: ?cursor=<nextCursor>&limit=<1..100, default 25>.
+// restrict to one environment; unknown environments simply match nothing. With env, issue lists,
+// counts, times and eventCount come from that environment. Lists use keyset pagination:
+// ?cursor=<nextCursor>&limit=<1..100, default 25>. Invalid parameters answer 422, an unknown or
+// non-numeric issue number 404. Buckets are UTC hours/days, oldest first, zero-filled. Event IDs
+// are 32 lowercase hex.
 //
 //	GET    /overview                      -> Overview
 //	GET    /issues?status=&level=&q=&sort= -> {issues: Issue[], nextCursor}
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
 //	       q: substring of title or culprit (case-insensitive)
-//	GET    /issues/{number}               -> IssueDetail
+//	GET    /issues/{number}               -> IssueDetail (tags over the 1000 most recent events)
 //	PATCH  /issues/{number} {status}      -> {issue: Issue}                   errors.issues.manage
 //	DELETE /issues/{number}               -> 204, audit errors.issue.deleted  errors.settings.manage
 //	GET    /issues/{number}/events        -> {events: EventSummary[], nextCursor}
 //	GET    /issues/{number}/events/{id}   -> {event: Event, prevEventId, nextEventId}
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
 //	GET    /events?q=                     -> {events: (EventSummary + issueNumber, issueTitle)[], nextCursor}
-//	GET    /releases                      -> {releases: Release[]}
+//	       q: substring of the issue title, the message or the exception value
+//	GET    /releases                      -> {releases: Release[]} (the 100 most recently seen)
 func (m *Module) registerAPI(r *kernel.Router) {
-	r.Project("GET", "/overview", "errors.overview.view", m.overview)
+	const view, manage, settings = "errors.overview.view", "errors.issues.manage", "errors.settings.manage"
+	r.Project("GET", "/overview", view, m.overview)
+	r.Project("GET", "/issues", view, m.listIssues)
+	r.Project("GET", "/issues/{number}", view, m.issueDetail)
+	r.Project("PATCH", "/issues/{number}", manage, m.updateIssue)
+	r.Project("DELETE", "/issues/{number}", settings, m.deleteIssue)
+	r.Project("GET", "/issues/{number}/events", view, m.issueEvents)
+	r.Project("GET", "/issues/{number}/events/{id}", view, m.event)
+	r.Project("GET", "/events", view, func(w http.ResponseWriter, r *http.Request) error { return m.listEvents(w, r, "") })
+	r.Project("GET", "/releases", view, m.releases)
+}
+
+// Response types not in model.go (types.ts mirrors them).
+
+type Bucket struct {
+	T     time.Time `json:"t"`
+	Count int64     `json:"count"`
+}
+
+type Overview struct {
+	Unresolved   int64    `json:"unresolved"`
+	NewIssues24h int64    `json:"newIssues24h"`
+	Events24h    int64    `json:"events24h"`
+	Hourly       []Bucket `json:"hourly"`
+	TopIssues    []Issue  `json:"topIssues"`
+}
+
+type IssueEnvironment struct {
+	Name       string    `json:"name"`
+	EventCount int64     `json:"eventCount"`
+	LastSeen   time.Time `json:"lastSeen"`
+}
+
+type TagValue struct {
+	Value string `json:"value"`
+	Count int64  `json:"count"`
+}
+
+type Tag struct {
+	Key    string     `json:"key"`
+	Values []TagValue `json:"values"`
+}
+
+type IssueDetail struct {
+	Issue        Issue              `json:"issue"`
+	Environments []IssueEnvironment `json:"environments"`
+	Tags         []Tag              `json:"tags"`
+	Hourly       []Bucket           `json:"hourly"`
+	Daily        []Bucket           `json:"daily"`
+}
+
+type EventSummary struct {
+	EventID     string    `json:"eventId"`
+	Timestamp   time.Time `json:"timestamp"`
+	Level       string    `json:"level"`
+	Message     string    `json:"message"`
+	Environment string    `json:"environment"`
+	Release     string    `json:"release"`
+	User        *string   `json:"user"`
+}
+
+type ProjectEvent struct {
+	EventSummary
+	IssueNumber int64  `json:"issueNumber"`
+	IssueTitle  string `json:"issueTitle"`
+}
+
+type Release struct {
+	Version    string    `json:"version"`
+	FirstSeen  time.Time `json:"firstSeen"`
+	LastSeen   time.Time `json:"lastSeen"`
+	EventCount int64     `json:"eventCount"`
+	NewIssues  int64     `json:"newIssues"`
+}
+
+var (
+	errIssueNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Issue not found.")
+	errEventNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Event not found.")
+
+	numberRe = regexp.MustCompile(`^[0-9]{1,18}$`)
+	hex32Re  = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	uuidRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+	statuses = []string{"unresolved", "resolved", "ignored"}
+	levels   = []string{"fatal", "error", "warning", "info", "debug"}
+)
+
+// args collects query arguments; add returns the placeholder.
+type args []any
+
+func (a *args) add(v any) string {
+	*a = append(*a, v)
+	return "$" + strconv.Itoa(len(*a))
+}
+
+// like is a case-insensitive substring pattern for ILIKE (default escape character \).
+func like(q string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+}
+
+// page reads limit and cursor. A cursor is base64url("<sort value>|<row id>"); isTime says
+// whether the sort value is a timestamp (else an integer). after is nil on the first page.
+func page(qs url.Values, isTime bool, bad map[string]string) (limit int, after []any) {
+	limit = 25
+	if s := qs.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 100 {
+			bad["limit"] = "must be between 1 and 100"
+		}
+		limit = n
+	}
+	s := qs.Get("cursor")
+	if s == "" {
+		return limit, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	v, id, ok := strings.Cut(string(raw), "|")
+	if err != nil || !ok || !uuidRe.MatchString(id) {
+		bad["cursor"] = "is invalid"
+		return limit, nil
+	}
+	var sv any
+	if isTime {
+		sv, err = time.Parse(time.RFC3339Nano, v)
+	} else {
+		sv, err = strconv.ParseInt(v, 10, 64)
+	}
+	if err != nil {
+		bad["cursor"] = "is invalid"
+		return limit, nil
+	}
+	return limit, []any{sv, id}
+}
+
+func cursor(v any, id string) *string {
+	var s string
+	switch v := v.(type) {
+	case time.Time:
+		s = v.Format(time.RFC3339Nano)
+	case int64:
+		s = strconv.FormatInt(v, 10)
+	}
+	c := base64.RawURLEncoding.EncodeToString([]byte(s + "|" + id))
+	return &c
+}
+
+// keyset is the "after the cursor" condition for ORDER BY col DESC, idCol DESC.
+func keyset(a *args, col, idCol string, after []any) string {
+	if after == nil {
+		return ""
+	}
+	return fmt.Sprintf(" AND (%s, %s) < (%s, %s::uuid)", col, idCol, a.add(after[0]), a.add(after[1]))
+}
+
+// envJoin joins issue i's row in errors.issue_environments for env as ie; inner drops issues
+// not seen there. issue_environments has no project_id, so a plain join lets the planner hash
+// every tenant's rows of env; OFFSET 0 keeps the subquery from being flattened, which forces one
+// primary key probe per issue of the project instead.
+// ponytail: O(project issues) per query; add project_id to issue_environments with a
+// (project_id, environment, last_seen) index if projects grow past ~100k issues.
+func envJoin(a *args, env string, inner bool) string {
+	join := " LEFT JOIN"
+	if inner {
+		join = " JOIN"
+	}
+	return join + " LATERAL (SELECT first_seen, last_seen, event_count FROM errors.issue_environments" +
+		" WHERE issue_id = i.id AND environment = " + a.add(env) + " OFFSET 0) ie ON true"
+}
+
+// issueSQL selects Issue columns from errors.issues i. With env, times and eventCount are that
+// environment's; inner restricts to issues seen there (else eventCount is 0 for unseen ones).
+func issueSQL(a *args, env string, inner bool) string {
+	fs, ls, n, from := "i.first_seen", "i.last_seen", "i.event_count", "errors.issues i"
+	if env != "" {
+		fs, ls, n = "COALESCE(ie.first_seen, i.first_seen)", "COALESCE(ie.last_seen, i.last_seen)", "COALESCE(ie.event_count, 0)"
+		from += envJoin(a, env, inner)
+	}
+	return "SELECT i.id::text, i.number, i.title, i.culprit, i.type, i.level, i.platform, i.status, " +
+		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release FROM " + from
+}
+
+func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error) {
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Issue])
+	if err != nil {
+		return nil, fmt.Errorf("query issues: %w", err)
+	}
+	return out, nil
+}
+
+// loadIssue returns the current project's issue {number}, or errIssueNotFound.
+func (m *Module) loadIssue(r *http.Request) (Issue, error) {
+	n, ok := issueNumber(r)
+	if !ok {
+		return Issue{}, errIssueNotFound
+	}
+	var a args
+	sql := issueSQL(&a, r.URL.Query().Get("env"), false)
+	sql += " WHERE i.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID) + " AND i.number = " + a.add(n)
+	list, err := m.issues(r.Context(), sql, a)
+	if err != nil {
+		return Issue{}, err
+	}
+	if len(list) == 0 {
+		return Issue{}, errIssueNotFound
+	}
+	return list[0], nil
+}
+
+func issueNumber(r *http.Request) (int64, bool) {
+	s := r.PathValue("number")
+	if !numberRe.MatchString(s) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	return n, err == nil
+}
+
+// buckets counts events e matching cond per UTC hour or day: n buckets ending with the current
+// one, oldest first, zero-filled. total counts every match in the last n hours/days (the window
+// starts inside the bucket before the oldest one, so total can exceed the sum of the buckets).
+func (m *Module) buckets(ctx context.Context, cond string, a args, unit string, n int, now time.Time) ([]Bucket, int64, error) {
+	step := time.Hour
+	if unit == "day" {
+		step = 24 * time.Hour
+	}
+	start := now.UTC().Truncate(step).Add(-time.Duration(n-1) * step) // Truncate works on UTC days
+	sql := "SELECT date_trunc('" + unit + "', e.timestamp, 'UTC'), count(*) FROM errors.events e WHERE " + cond +
+		" AND e.timestamp >= " + a.add(now.Add(-time.Duration(n)*step)) + " GROUP BY 1"
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	counts := map[int64]int64{}
+	var total int64
+	var t time.Time
+	var c int64
+	if _, err := pgx.ForEachRow(rows, []any{&t, &c}, func() error {
+		counts[t.Unix()] = c
+		total += c
+		return nil
+	}); err != nil {
+		return nil, 0, fmt.Errorf("query buckets: %w", err)
+	}
+	out := make([]Bucket, n)
+	for i := range out {
+		bt := start.Add(time.Duration(i) * step)
+		out[i] = Bucket{T: bt, Count: counts[bt.Unix()]}
+	}
+	return out, total, nil
 }
 
 func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
-	var env *string // null = all environments
-	if e := r.URL.Query().Get("env"); e != "" {
-		env = &e
+	ctx, env := r.Context(), r.URL.Query().Get("env")
+	p := kernel.ProjectFrom(ctx)
+	now := time.Now()
+	since := now.Add(-24 * time.Hour)
+	var o Overview
+
+	// ponytail: one pass over the project's issues; split into per-status indexed counts if a
+	// project ever holds hundreds of thousands of issues.
+	var a args
+	fs, from := "i.first_seen", "errors.issues i"
+	if env != "" {
+		fs, from = "ie.first_seen", from+envJoin(&a, env, true)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{
-		"module":      "errors",
-		"project":     kernel.ProjectFrom(r.Context()).Slug,
-		"environment": env,
-	})
+	sql := "SELECT count(*) FILTER (WHERE i.status = 'unresolved'), count(*) FILTER (WHERE " + fs + " >= " + a.add(since) +
+		") FROM " + from + " WHERE i.project_id = " + a.add(p.ID)
+	if err := m.deps.Pool.QueryRow(ctx, sql, a...).Scan(&o.Unresolved, &o.NewIssues24h); err != nil {
+		return fmt.Errorf("count issues: %w", err)
+	}
+
+	a = args{}
+	cond := "e.project_id = " + a.add(p.ID)
+	if env != "" {
+		cond += " AND e.environment = " + a.add(env)
+	}
+	var err error
+	if o.Hourly, o.Events24h, err = m.buckets(ctx, cond, a, "hour", 24, now); err != nil {
+		return err
+	}
+
+	sql = issueSQL(&a, env, false) + " JOIN (SELECT e.issue_id, count(*) AS n FROM errors.events e WHERE " + cond +
+		" AND e.timestamp >= " + a.add(since) + " GROUP BY e.issue_id) t ON t.issue_id = i.id" +
+		" WHERE i.project_id = $1 AND i.status = 'unresolved' ORDER BY t.n DESC, i.id DESC LIMIT 5"
+	if o.TopIssues, err = m.issues(ctx, sql, a); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, o)
+	return nil
+}
+
+var issueSorts = map[string]struct {
+	col, envCol string
+	isTime      bool
+}{
+	"lastSeen":  {"i.last_seen", "ie.last_seen", true},
+	"firstSeen": {"i.first_seen", "ie.first_seen", true},
+	"events":    {"i.event_count", "ie.event_count", false},
+}
+
+func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
+	qs := r.URL.Query()
+	env := qs.Get("env")
+	bad := map[string]string{}
+	status := cmp.Or(qs.Get("status"), "unresolved")
+	if status != "all" && !slices.Contains(statuses, status) {
+		bad["status"] = "must be unresolved, resolved, ignored or all"
+	}
+	level := qs.Get("level")
+	if level != "" && !slices.Contains(levels, level) {
+		bad["level"] = "must be fatal, error, warning, info or debug"
+	}
+	sortKey := cmp.Or(qs.Get("sort"), "lastSeen")
+	s, ok := issueSorts[sortKey]
+	if !ok {
+		bad["sort"] = "must be lastSeen, firstSeen or events"
+	}
+	limit, after := page(qs, s.isTime, bad)
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+
+	var a args
+	sql := issueSQL(&a, env, true) + " WHERE i.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID)
+	if status != "all" {
+		sql += " AND i.status = " + a.add(status)
+	}
+	if level != "" {
+		sql += " AND i.level = " + a.add(level)
+	}
+	if q := qs.Get("q"); q != "" {
+		p := a.add(like(q))
+		sql += " AND (i.title ILIKE " + p + " OR i.culprit ILIKE " + p + ")"
+	}
+	col := s.col
+	if env != "" {
+		col = s.envCol
+	}
+	sql += keyset(&a, col, "i.id", after) + fmt.Sprintf(" ORDER BY %s DESC, i.id DESC LIMIT %d", col, limit+1)
+	list, err := m.issues(r.Context(), sql, a)
+	if err != nil {
+		return err
+	}
+	var next *string
+	if len(list) > limit {
+		list = list[:limit]
+		last := list[limit-1]
+		v := map[string]any{"lastSeen": last.LastSeen, "firstSeen": last.FirstSeen, "events": last.EventCount}[sortKey]
+		next = cursor(v, last.ID)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"issues": list, "nextCursor": next})
+	return nil
+}
+
+func (m *Module) issueDetail(w http.ResponseWriter, r *http.Request) error {
+	iss, err := m.loadIssue(r)
+	if err != nil {
+		return err
+	}
+	ctx, env := r.Context(), r.URL.Query().Get("env")
+	d := IssueDetail{Issue: iss}
+
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT environment, event_count, last_seen FROM errors.issue_environments
+		WHERE issue_id = $1 ORDER BY event_count DESC, environment`, iss.ID)
+	if d.Environments, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueEnvironment]); err != nil {
+		return fmt.Errorf("query environments: %w", err)
+	}
+
+	var a args
+	cond := "e.issue_id = " + a.add(iss.ID)
+	if env != "" {
+		cond += " AND e.environment = " + a.add(env)
+	}
+	// Top 10 keys by occurrences, top 5 values per key, over the 1000 most recent events.
+	rows, _ = m.deps.Pool.Query(ctx, `WITH recent AS (
+			SELECT e.data->'tags' AS tags FROM errors.events e WHERE `+cond+` ORDER BY e.timestamp DESC LIMIT 1000),
+		counts AS (
+			SELECT t->>0 AS k, t->>1 AS v, count(*) AS c FROM recent, jsonb_array_elements(recent.tags) t GROUP BY 1, 2),
+		keys AS (SELECT k, sum(c) AS total FROM counts GROUP BY k ORDER BY total DESC, k LIMIT 10),
+		ranked AS (
+			SELECT k, v, c, row_number() OVER (PARTITION BY k ORDER BY c DESC, v) AS rn FROM counts WHERE k IN (SELECT k FROM keys))
+		SELECT r.k, r.v, r.c FROM ranked r JOIN keys USING (k) WHERE r.rn <= 5 ORDER BY keys.total DESC, r.k, r.rn`, a...)
+	d.Tags = []Tag{}
+	var k, v string
+	var c int64
+	if _, err := pgx.ForEachRow(rows, []any{&k, &v, &c}, func() error {
+		if len(d.Tags) == 0 || d.Tags[len(d.Tags)-1].Key != k {
+			d.Tags = append(d.Tags, Tag{Key: k})
+		}
+		t := &d.Tags[len(d.Tags)-1]
+		t.Values = append(t.Values, TagValue{Value: v, Count: c})
+		return nil
+	}); err != nil {
+		return fmt.Errorf("query tags: %w", err)
+	}
+
+	now := time.Now()
+	if d.Hourly, _, err = m.buckets(ctx, cond, a, "hour", 24, now); err != nil {
+		return err
+	}
+	if d.Daily, _, err = m.buckets(ctx, cond, a, "day", 30, now); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, d)
+	return nil
+}
+
+func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
+	n, ok := issueNumber(r)
+	if !ok {
+		return errIssueNotFound
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := kernel.DecodeJSON(w, r, &body); err != nil {
+		return err
+	}
+	if !slices.Contains(statuses, body.Status) {
+		return kernel.Invalid(map[string]string{"status": "must be unresolved, resolved or ignored"})
+	}
+	ctx := r.Context()
+	pr, _ := kernel.PrincipalFrom(ctx)
+	// The same status matches no row: a no-op.
+	if _, err := m.deps.Pool.Exec(ctx, `UPDATE errors.issues SET status = $1, status_changed_at = now(), status_changed_by = $2
+		WHERE project_id = $3 AND number = $4 AND status <> $1`, body.Status, pr.UserID, kernel.ProjectFrom(ctx).ID, n); err != nil {
+		return fmt.Errorf("update issue: %w", err)
+	}
+	iss, err := m.loadIssue(r)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"issue": iss})
+	return nil
+}
+
+func (m *Module) deleteIssue(w http.ResponseWriter, r *http.Request) error {
+	n, ok := issueNumber(r)
+	if !ok {
+		return errIssueNotFound
+	}
+	ctx := r.Context()
+	p := kernel.ProjectFrom(ctx)
+	var id, title string
+	// ponytail: one statement cascades all events; batch the event delete if huge issues make it slow.
+	err := m.deps.Pool.QueryRow(ctx, `DELETE FROM errors.issues WHERE project_id = $1 AND number = $2 RETURNING id::text, title`,
+		p.ID, n).Scan(&id, &title)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return errIssueNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("delete issue: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "errors.issue.deleted", OrgID: p.OrgID, ProjectID: p.ID,
+		TargetType: "issue", TargetID: id, Meta: map[string]any{"number": n, "title": title}})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// issueID returns the ID of the current project's issue {number}, or errIssueNotFound.
+func (m *Module) issueID(r *http.Request) (string, error) {
+	n, ok := issueNumber(r)
+	if !ok {
+		return "", errIssueNotFound
+	}
+	var id string
+	err := m.deps.Pool.QueryRow(r.Context(), `SELECT id::text FROM errors.issues WHERE project_id = $1 AND number = $2`,
+		kernel.ProjectFrom(r.Context()).ID, n).Scan(&id)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return "", errIssueNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("find issue: %w", err)
+	}
+	return id, nil
+}
+
+func (m *Module) issueEvents(w http.ResponseWriter, r *http.Request) error {
+	id, err := m.issueID(r)
+	if err != nil {
+		return err
+	}
+	return m.listEvents(w, r, id)
+}
+
+// summaryMessage is the last exception "Type: value", else the message, cut at 200 characters.
+func summaryMessage(typ, value, msg string) string {
+	s := msg
+	if typ != "" {
+		s = typ
+		if value != "" {
+			s += ": " + value
+		}
+	}
+	if utf8.RuneCountInString(s) > 200 {
+		s = string([]rune(s)[:200])
+	}
+	return s
+}
+
+// listEvents lists the project's events, newest first; only issueID's if set.
+func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID string) error {
+	qs := r.URL.Query()
+	bad := map[string]string{}
+	limit, after := page(qs, true, bad)
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	var a args
+	sql := `SELECT replace(e.event_id::text, '-', ''), e.timestamp, e.level, e.environment, e.release,
+		COALESCE(e.data->'exceptions'->-1->>'type', ''), COALESCE(e.data->'exceptions'->-1->>'value', ''), COALESCE(e.data->>'message', ''),
+		COALESCE(NULLIF(e.data->'user'->>'id', ''), NULLIF(e.data->'user'->>'email', ''), NULLIF(e.data->'user'->>'username', ''), NULLIF(e.data->'user'->>'ip_address', '')),
+		e.id::text, i.number, i.title
+		FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE e.project_id = ` + a.add(kernel.ProjectFrom(r.Context()).ID)
+	if issueID != "" {
+		sql += " AND e.issue_id = " + a.add(issueID)
+	}
+	if env := qs.Get("env"); env != "" {
+		sql += " AND e.environment = " + a.add(env)
+	}
+	if q := qs.Get("q"); q != "" {
+		p := a.add(like(q))
+		sql += " AND (i.title ILIKE " + p + " OR e.data->>'message' ILIKE " + p + " OR e.data->'exceptions'->-1->>'value' ILIKE " + p + ")"
+	}
+	sql += keyset(&a, "e.timestamp", "e.id", after) + fmt.Sprintf(" ORDER BY e.timestamp DESC, e.id DESC LIMIT %d", limit+1)
+
+	rows, _ := m.deps.Pool.Query(r.Context(), sql, a...)
+	events := []ProjectEvent{}
+	var ids []string
+	var e ProjectEvent
+	var typ, value, msg, id string
+	if _, err := pgx.ForEachRow(rows, []any{&e.EventID, &e.Timestamp, &e.Level, &e.Environment, &e.Release,
+		&typ, &value, &msg, &e.User, &id, &e.IssueNumber, &e.IssueTitle}, func() error {
+		e.Message = summaryMessage(typ, value, msg)
+		events = append(events, e)
+		ids = append(ids, id)
+		e.User = nil // the next row must not scan into this row's string
+		return nil
+	}); err != nil {
+		return fmt.Errorf("query events: %w", err)
+	}
+	var next *string
+	if len(events) > limit {
+		events = events[:limit]
+		next = cursor(events[limit-1].Timestamp, ids[limit-1])
+	}
+	if issueID == "" {
+		kernel.WriteJSON(w, http.StatusOK, map[string]any{"events": events, "nextCursor": next})
+		return nil
+	}
+	out := make([]EventSummary, len(events))
+	for i, e := range events {
+		out[i] = e.EventSummary
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"events": out, "nextCursor": next})
+	return nil
+}
+
+func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
+	issueID, err := m.issueID(r)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	var a args
+	cond := "project_id = " + a.add(kernel.ProjectFrom(ctx).ID) + " AND issue_id = " + a.add(issueID)
+	if env := r.URL.Query().Get("env"); env != "" {
+		cond += " AND environment = " + a.add(env)
+	}
+	var pick string
+	switch id := r.PathValue("id"); {
+	case id == "latest":
+		pick = " ORDER BY timestamp DESC, id DESC LIMIT 1"
+	case id == "oldest":
+		pick = " ORDER BY timestamp, id LIMIT 1"
+	case hex32Re.MatchString(id):
+		pick = " AND event_id = " + a.add(id) + "::uuid"
+	default:
+		return errEventNotFound
+	}
+	// Ordered by (timestamp, id): prev is the next older event, next the next newer one.
+	sql := `WITH cur AS (SELECT id, timestamp, data FROM errors.events WHERE ` + cond + pick + `)
+		SELECT cur.data,
+			(SELECT replace(event_id::text, '-', '') FROM errors.events WHERE ` + cond + ` AND (timestamp, id) < (cur.timestamp, cur.id)
+				ORDER BY timestamp DESC, id DESC LIMIT 1),
+			(SELECT replace(event_id::text, '-', '') FROM errors.events WHERE ` + cond + ` AND (timestamp, id) > (cur.timestamp, cur.id)
+				ORDER BY timestamp, id LIMIT 1)
+		FROM cur`
+	var data []byte
+	var prev, next *string
+	err = m.deps.Pool.QueryRow(ctx, sql, a...).Scan(&data, &prev, &next)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return errEventNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("query event: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"event": json.RawMessage(data), "prevEventId": prev, "nextEventId": next})
+	return nil
+}
+
+func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
+	ctx, env := r.Context(), r.URL.Query().Get("env")
+	var a args
+	p := a.add(kernel.ProjectFrom(ctx).ID)
+	var sql string
+	if env == "" {
+		sql = `SELECT r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0)
+			FROM errors.releases r
+			LEFT JOIN (SELECT first_release, count(*) AS count FROM errors.issues WHERE project_id = ` + p + ` GROUP BY first_release) n
+				ON n.first_release = r.version
+			WHERE r.project_id = ` + p + ` ORDER BY r.last_seen DESC, r.version LIMIT 100`
+	} else {
+		// ponytail: groups the project's events in env; add an events (project_id, environment, release)
+		// index if this gets slow on large projects.
+		e := a.add(env)
+		sql = `SELECT e.release, min(e.timestamp), max(e.timestamp), count(*), COALESCE(max(n.count), 0)
+			FROM errors.events e
+			LEFT JOIN (SELECT i.first_release, count(*) AS count FROM errors.issues i` + envJoin(&a, env, true) + `
+				WHERE i.project_id = ` + p + ` GROUP BY i.first_release) n ON n.first_release = e.release
+			WHERE e.project_id = ` + p + ` AND e.environment = ` + e + ` AND e.release <> ''
+			GROUP BY e.release ORDER BY 3 DESC, 1 LIMIT 100`
+	}
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Release])
+	if err != nil {
+		return fmt.Errorf("query releases: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"releases": list})
 	return nil
 }
