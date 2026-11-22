@@ -21,6 +21,7 @@ var (
 	reservedOrgSlugs = map[string]bool{
 		"login": true, "setup": true, "register": true, "reset-password": true, "account": true, "new": true,
 		"invite": true, "api": true, "ingest": true, "assets": true, "healthz": true, "readyz": true, "settings": true,
+		"status": true, // public status pages (uptime)
 	}
 	// Project slugs that collide with dashboard routes under /:org (product modules are added from
 	// SetModules; the planned ones are listed so slugs stay free before their module lands).

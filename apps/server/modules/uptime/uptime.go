@@ -1,14 +1,21 @@
-// Package uptime is the Uptime product module: uptime monitoring (monitors, heartbeats, status pages).
+// Package uptime is the Uptime product module: HTTP(S), TCP, DNS and TLS certificate monitors,
+// heartbeat (cron) monitors, incidents, webhook alerts, maintenance windows and public status pages.
 //
-// Skeleton: it owns its schema, declares its permissions and serves one overview route that
-// proves the round trip (router, tenant resolution, permission check, dashboard). Phase 4 builds
-// it out. Copy this layout for every new module.
+// Files: checks.go runs one check (every outbound connection through internal/safehttp),
+// scheduler.go claims due monitors and records results (state machine, incidents, alert outbox),
+// heartbeat.go receives pings, alerts.go holds the alert rule and sends through kernel.Notifier, housekeeping.go
+// keeps partitions, percentiles and reminders, api.go/api_more.go/status.go serve the dashboard
+// and the public status pages, cron.go parses cron schedules.
 package uptime
 
 import (
+	"context"
 	"embed"
 	"io/fs"
-	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -16,38 +23,78 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Module struct{}
+const defaultRetention = 30 // days of raw check results
 
-func (Module) Info() kernel.Info { return kernel.Info{ID: "uptime", Label: "Uptime"} }
+type Module struct {
+	deps      kernel.Deps
+	retention int
+	baseURL   string
+	sealer    sealer
+	checks    *checker
+	slots     chan struct{}
+	wg        sync.WaitGroup // running checks
+}
 
-func (Module) Migrations() fs.FS {
+// New reads PULSEWARD_UPTIME_RETENTION_DAYS (raw check results, default 30, minimum 1),
+// PULSEWARD_UPTIME_ALLOW_PRIVATE (true also checks private and loopback targets; off by default)
+// and PULSEWARD_BASE_URL (links in alerts).
+func New(deps kernel.Deps) *Module {
+	s := newSealer()
+	return &Module{
+		deps:      deps,
+		retention: envInt("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention),
+		baseURL:   strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
+		sealer:    s,
+		checks:    newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
+		slots:     make(chan struct{}, maxConcurrent),
+	}
+}
+
+func envInt(key string, def int) int {
+	n, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return max(1, n)
+}
+
+func (*Module) Info() kernel.Info { return kernel.Info{ID: "uptime", Label: "Uptime"} }
+
+func (*Module) Migrations() fs.FS {
 	sub, _ := fs.Sub(migrations, "migrations")
 	return sub
 }
 
-func (Module) Permissions() []kernel.Permission {
+func (*Module) Permissions() []kernel.Permission {
+	view := []string{"uptime.overview.view", "uptime.monitors.view"}
 	return []kernel.Permission{
 		{Key: "uptime.overview.view", Label: "View Uptime", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
-		{Key: "uptime.settings.manage", Label: "Manage Uptime settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"uptime.overview.view"}},
+		{Key: "uptime.settings.manage", Label: "Manage Uptime alert channels", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: view},
+		{Key: "uptime.monitors.view", Label: "View monitors, incidents and status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer, Requires: []string{"uptime.overview.view"}},
+		{Key: "uptime.monitors.manage", Label: "Create, edit, pause and delete monitors", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view,
+			Sensitive: "Monitors send requests from this server to the addresses they name."},
+		{Key: "uptime.maintenance.manage", Label: "Manage maintenance windows", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
+		{Key: "uptime.statuspages.manage", Label: "Manage public status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: view,
+			Sensitive: "Status pages are public: anyone can see the monitors and posts chosen for them."},
 	}
 }
 
-func (Module) Register(r *kernel.Router) error {
-	r.Project("GET", "/overview", "uptime.overview.view", overview)
+func (m *Module) Register(r *kernel.Router) error {
+	m.registerAPI(r)
+	m.registerMoreAPI(r)
+	m.registerAlertAPI(r)
+	m.registerStatusAPI(r)
+	m.registerHeartbeat(r)
 	return nil
 }
 
-// overview answers GET /api/v1/orgs/{org}/projects/{project}/uptime/overview. The router has already
-// authenticated the user, resolved the project and checked the permission.
-func overview(w http.ResponseWriter, r *http.Request) error {
-	var env *string // null = all environments
-	if e := r.URL.Query().Get("env"); e != "" {
-		env = &e
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{
-		"module":      "uptime",
-		"project":     kernel.ProjectFrom(r.Context()).Slug,
-		"environment": env,
-	})
+// Run runs the scheduler and housekeeping (partitions, percentiles, reminders) until ctx is done.
+func (m *Module) Run(ctx context.Context) error {
+	m.housekeep(ctx) // partitions exist before the first result is written
+	var wg sync.WaitGroup
+	wg.Go(func() { m.runScheduler(ctx) })
+	wg.Go(func() { m.runHousekeeping(ctx) })
+	wg.Wait()
+	m.wg.Wait()
 	return nil
 }

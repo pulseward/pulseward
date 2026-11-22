@@ -77,7 +77,7 @@ func run(log *slog.Logger) error {
 		errs,
 		observe.New(deps),
 		sec,
-		uptime.Module{},
+		uptime.New(deps),
 	); err != nil {
 		return err
 	}
