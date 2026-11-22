@@ -1,13 +1,7 @@
-import { Ban, FileLock, LayoutDashboard, List, Plug, Radar, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Ban, BellRing, FileLock, LayoutDashboard, List, Plug, ShieldCheck, TriangleAlert } from "lucide-react";
+import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
-
-// Pages load on first visit, so a module adds nothing to the initial bundle.
-const placeholder = (title: string) => ({
-  lazy: async () => {
-    const { Placeholder } = await import("./pages");
-    return { element: <Placeholder title={title} /> };
-  },
-});
+import type { Overview } from "./types";
 
 export const security: ModuleDef = {
   id: "security",
@@ -15,23 +9,42 @@ export const security: ModuleDef = {
   description: "Attack detection and response through the Pulseward security SDK.",
   icon: ShieldCheck,
   viewPermission: "security.overview.view",
+  orgWide: true,
   nav: [
     { label: "Overview", path: "", icon: LayoutDashboard },
-    { label: "Events", path: "events", icon: List },
-    { label: "Detections", path: "detections", icon: Radar },
     { label: "Findings", path: "findings", icon: TriangleAlert },
+    { label: "Events", path: "events", icon: List },
     { label: "Actions", path: "actions", icon: Ban },
-    { label: "Policies", path: "policies", icon: FileLock },
-    { label: "Integrations", path: "integrations", icon: Plug },
+    // Per-project configuration (Project API routes).
+    { label: "Policy", path: "policies", icon: FileLock, project: true },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "security.settings.manage", project: true },
+    { label: "Connect", path: "connect", icon: Plug },
   ],
-  ingest: {},
+  summary: async (org, signal) => {
+    const o = await api<Overview>(`${orgPath(org)}/security/overview`, { signal });
+    return [
+      { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
+      { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed" },
+    ];
+  },
+  // The SDK takes the endpoint and the key separately (PULSEWARD_SECURITY_ENDPOINT / _KEY).
+  ingest: {
+    connection: (key, origin) => [
+      { label: "PULSEWARD_SECURITY_ENDPOINT", value: `${origin}/ingest/security` },
+      { label: "PULSEWARD_SECURITY_KEY", value: key },
+    ],
+  },
+  // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
-    { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },
-    { path: "events", ...placeholder("Events") },
-    { path: "detections", ...placeholder("Detections") },
-    { path: "findings", ...placeholder("Findings") },
-    { path: "actions", ...placeholder("Actions") },
-    { path: "policies", ...placeholder("Policies") },
-    { path: "integrations", ...placeholder("Integrations") },
+    { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },
+    { path: "findings", lazy: async () => ({ Component: (await import("./findings")).FindingsPage }) },
+    { path: "findings/:id", lazy: async () => ({ Component: (await import("./findings")).FindingPage }) },
+    { path: "events", lazy: async () => ({ Component: (await import("./events")).EventsPage }) },
+    { path: "actions", lazy: async () => ({ Component: (await import("./actions")).ActionsPage }) },
+    { path: "policies", lazy: async () => ({ Component: (await import("./policies")).PoliciesPage }) },
+    { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
+    { path: "ips/:ip", lazy: async () => ({ Component: (await import("./profiles")).IpPage }) },
+    { path: "accounts/:account", lazy: async () => ({ Component: (await import("./profiles")).AccountPage }) },
+    { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
   ],
 };

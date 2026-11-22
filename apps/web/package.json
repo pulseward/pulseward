@@ -10,6 +10,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@a31labs/pulseward-security": "workspace:*",
     "@a31labs/rax": "file:../../third_party/a31labs-rax-27702ac.tgz",
     "lucide-react": "^1.77.0",
     "qrcode": "^1.5.4",

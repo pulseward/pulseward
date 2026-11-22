@@ -1,0 +1,269 @@
+package security
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/a31labs/pulseward/apps/server/internal/clientinfo"
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// Ingestion (security ingest keys, Authorization: Bearer <key>):
+//
+//	POST /ingest/security/v1/events  {"events": [Event]}  -> 200 {accepted, duplicates, rejected: [{index, error}]}
+//	GET  /ingest/security/v1/policy  (If-None-Match)      -> 200 Policy with ETag | 304
+//
+// A batch is answered after its events are committed; invalid events are reported per index and
+// must not be resent. Event ids make resends idempotent (same id and timestamp = stored once).
+// Detection runs after the commit, in the request (security event volume is low).
+
+const (
+	maxBody   = 1 << 20
+	maxEvents = 500
+	refresh   = 60 // seconds between policy polls of the SDK
+)
+
+var (
+	errTooLarge  = kernel.Errorf(http.StatusRequestEntityTooLarge, "too_large", "Request body too large (at most 1 MB).")
+	errTooMany   = kernel.Errorf(http.StatusRequestEntityTooLarge, "too_many_events", "At most %d events per request.", maxEvents)
+	errRateLimit = kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded, retry later.")
+)
+
+func (m *Module) registerIngest(r *kernel.Router) {
+	r.Ingest("POST", "/v1/events", m.ingestEvents)
+	r.Ingest("GET", "/v1/policy", m.servePolicy)
+}
+
+type rejection struct {
+	Index int    `json:"index"`
+	Error string `json:"error"`
+}
+
+func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Events []json.RawMessage `json:"events"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&body); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return errTooLarge
+		}
+		return kernel.Errorf(http.StatusBadRequest, "bad_json", "Request body is not valid JSON: %v", err)
+	}
+	if len(body.Events) > maxEvents {
+		return errTooMany
+	}
+	ctx := r.Context()
+	org, proj := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
+	if ok, wait := m.limits.allow(proj.ID, max(1, len(body.Events)), time.Now()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait.Seconds()+0.999))))
+		return errRateLimit
+	}
+	now := time.Now().UTC()
+	cutoff := m.cutoff(now)
+	rejected := []rejection{}
+	events := make([]*event, 0, len(body.Events))
+	for i, raw := range body.Events {
+		var in eventIn
+		if err := json.Unmarshal(raw, &in); err != nil {
+			rejected = append(rejected, rejection{i, "not a valid event: " + cut(err.Error(), 200)})
+			continue
+		}
+		e, err := in.validate(now, cutoff)
+		if err != nil {
+			rejected = append(rejected, rejection{i, err.Error()})
+			continue
+		}
+		m.enrich(e)
+		events = append(events, e)
+	}
+	stored, err := m.store(ctx, org.ID, proj.ID, events)
+	if err != nil {
+		return err
+	}
+	if len(stored) > 0 {
+		// The events are committed: a failing detection is logged, never answered as an error.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := m.detect(dctx, org, proj, stored); err != nil {
+			m.deps.Log.Error("security detection", "project", proj.ID, "err", err)
+		}
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"accepted": len(stored), "duplicates": len(events) - len(stored), "rejected": rejected})
+	return nil
+}
+
+// enrich adds the IP hash and what clientinfo knows (geo, browser); the raw IP stays in e.IP and
+// is stored only with PULSEWARD_SECURITY_STORE_IP=true.
+func (m *Module) enrich(e *event) {
+	info := clientinfo.Lookup(e.IP, e.UserAgent)
+	info.IP = ""
+	e.Country = info.CountryCode
+	b, _ := json.Marshal(info)
+	_ = json.Unmarshal(b, &e.Client)
+	if e.IP.IsValid() {
+		e.IPHash = m.ipHash(e.IP.String())
+	}
+}
+
+// store inserts events in one transaction and returns the ones that were new.
+func (m *Module) store(ctx context.Context, orgID, projectID string, events []*event) ([]*event, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	var stored []*event
+	fn := func(tx pgx.Tx) error {
+		stored = stored[:0]
+		var b pgx.Batch
+		for _, e := range events {
+			var ip any
+			if m.storeIP && e.IP.IsValid() {
+				ip = e.IP.String()
+			}
+			b.Queue(`INSERT INTO security.events (org_id, project_id, id, timestamp, type, outcome, severity, actor_id, email_hash,
+				ip, ip_hash, country, client, method, route, status, service, environment, attributes)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+				ON CONFLICT DO NOTHING`, orgID, projectID, e.ID, e.Timestamp, e.Type, e.Outcome, e.Severity, e.ActorID, e.EmailHash,
+				ip, e.IPHash, e.Country, e.Client, e.Method, e.Route, e.Status, e.Service, e.Environment, e.Attributes)
+		}
+		res := tx.SendBatch(ctx, &b)
+		for _, e := range events {
+			tag, err := res.Exec()
+			if err != nil {
+				_ = res.Close()
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				stored = append(stored, e)
+			}
+		}
+		return res.Close()
+	}
+	err := pgx.BeginFunc(ctx, m.deps.Pool, fn)
+	if noPartition(err) {
+		if _, perr := m.ensurePartitions(ctx, time.Now()); perr != nil {
+			return nil, perr
+		}
+		err = pgx.BeginFunc(ctx, m.deps.Pool, fn)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store events: %w", err)
+	}
+	return stored, nil
+}
+
+// noPartition: an event's day has no partition yet (first start, or Run has not caught up).
+func noPartition(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23514" && strings.Contains(pe.Message, "no partition")
+}
+
+// cutoff is the oldest storable timestamp: the first day still within retention.
+func (m *Module) cutoff(now time.Time) time.Time {
+	y, mo, d := now.UTC().Date()
+	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -m.retention)
+}
+
+// Policy as the SDK pulls it (packages/security-sdk/src/types.ts mirrors it).
+type policyDoc struct {
+	Version        int64                 `json:"version"`
+	Mode           string                `json:"mode"`
+	RefreshSeconds int                   `json:"refreshSeconds"`
+	Rules          map[string]ruleConfig `json:"rules"`
+	Blocklist      []policyEntry         `json:"blocklist"`
+	Allowlist      []policyEntry         `json:"allowlist"`
+	StepUp         []policyEntry         `json:"stepUp"`
+}
+
+type policyEntry struct {
+	Kind      string     `json:"kind"`
+	Value     string     `json:"value"`
+	ExpiresAt *time.Time `json:"expiresAt"`
+	Reason    string     `json:"reason,omitempty"`
+}
+
+type policySettings struct {
+	Mode             string                `json:"mode"`
+	Rules            map[string]ruleConfig `json:"rules"` // stored overrides
+	AutoBlock        bool                  `json:"autoBlock"`
+	AutoBlockMinutes int                   `json:"autoBlockMinutes"`
+	Version          int64                 `json:"version"`
+	UpdatedAt        *time.Time            `json:"updatedAt"`
+}
+
+// settings returns a project's stored policy settings, or the defaults.
+func (m *Module) settings(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, projectID string) (policySettings, error) {
+	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60}
+	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, version, updated_at FROM security.policies WHERE project_id = $1`,
+		projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.Version, &s.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s, nil
+	}
+	if err != nil {
+		return s, fmt.Errorf("load policy: %w", err)
+	}
+	return s, nil
+}
+
+// policy builds the document the SDKs pull: settings plus the active actions as lists.
+func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error) {
+	s, err := m.settings(ctx, m.deps.Pool, projectID)
+	if err != nil {
+		return policyDoc{}, err
+	}
+	doc := policyDoc{Version: s.Version, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
+		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason FROM security.actions
+		WHERE project_id = $1 AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+		ORDER BY created_at, id`, projectID)
+	var typ string
+	var e policyEntry
+	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason}, func() error {
+		switch typ {
+		case "block":
+			doc.Blocklist = append(doc.Blocklist, e)
+		case "allow":
+			doc.Allowlist = append(doc.Allowlist, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt})
+		case "step_up":
+			doc.StepUp = append(doc.StepUp, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt})
+		}
+		return nil
+	})
+	if err != nil {
+		return policyDoc{}, fmt.Errorf("load policy entries: %w", err)
+	}
+	return doc, nil
+}
+
+// servePolicy answers the SDK's poll. The ETag is a hash of the body, so it changes with every
+// setting or list change (including an entry expiring) and a 304 costs one query.
+func (m *Module) servePolicy(w http.ResponseWriter, r *http.Request) error {
+	doc, err := m.policy(r.Context(), kernel.ProjectFrom(r.Context()).ID)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(doc)
+	sum := sha256.Sum256(body)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache") // revalidate every time; the ETag makes that cheap
+	if match := r.Header.Get("If-None-Match"); match != "" && strings.Contains(match, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return nil
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+	return nil
+}

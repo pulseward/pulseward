@@ -1,0 +1,387 @@
+package security
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// Response actions and policy settings, per project (/api/v1/orgs/{org}/projects/{project}/security/...).
+// Every change is audited and bumps the policy version; the SDKs see it on their next poll.
+//
+//	POST /actions {type, kind, value, minutes?, reason?, findingId?} -> 201 {action}  audit security.action.created
+//	POST /actions/{id}/revoke                                       -> {action}      audit security.action.revoked
+//	GET  /policy -> {settings, rules, catalog, document}
+//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes} -> same   audit security.policy.updated
+//
+// Actions: block / allow (ip, cidr, account) and step_up (account) become the policy's lists while
+// active (not revoked, not expired); lock_suggested (account) only records the recommendation for
+// the app's team. Blocks are temporary by default and always revocable.
+func (m *Module) registerActions(r *kernel.Router) {
+	r.Project("POST", "/actions", "security.actions.manage", m.createAction)
+	r.Project("POST", "/actions/{id}/revoke", "security.actions.manage", m.revokeAction)
+	r.Project("GET", "/policy", "security.overview.view", m.getPolicy)
+	r.Project("PUT", "/policy", "security.settings.manage", m.putPolicy)
+}
+
+type actionJSON struct {
+	ID        string     `json:"id"`
+	ProjectID string     `json:"-"`
+	Project   string     `json:"project"`
+	FindingID *string    `json:"findingId"`
+	Type      string     `json:"type"`
+	Kind      string     `json:"kind"`
+	Value     string     `json:"value"`
+	Reason    string     `json:"reason"`
+	Automatic bool       `json:"automatic"`
+	ExpiresAt *time.Time `json:"expiresAt"`
+	CreatedBy *person    `json:"createdBy"`
+	CreatedAt time.Time  `json:"createdAt"`
+	RevokedAt *time.Time `json:"revokedAt"`
+	RevokedBy *person    `json:"revokedBy"`
+	Active    bool       `json:"active"`
+	creator   *string
+	revoker   *string
+}
+
+const actionCols = `id::text, project_id::text, finding_id::text, type, kind, value, reason, automatic, expires_at, created_by::text,
+	created_at, revoked_at, revoked_by::text, revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
+
+func scanAction(row pgx.CollectableRow) (actionJSON, error) {
+	var a actionJSON
+	err := row.Scan(&a.ID, &a.ProjectID, &a.FindingID, &a.Type, &a.Kind, &a.Value, &a.Reason, &a.Automatic, &a.ExpiresAt, &a.creator,
+		&a.CreatedAt, &a.RevokedAt, &a.revoker, &a.Active)
+	return a, err
+}
+
+// actions lists actions of the visible projects matching where ($1 = project IDs).
+func (m *Module) actions(ctx context.Context, where string, extra []any, limit int) ([]actionJSON, bool, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+actionCols+` FROM security.actions WHERE project_id = ANY($1) AND `+where+
+		` ORDER BY created_at DESC, id DESC LIMIT `+strconv.Itoa(limit+1), append([]any{kernel.ProjectIDs(ctx)}, extra...)...)
+	list, err := pgx.CollectRows(rows, scanAction)
+	if err != nil {
+		return nil, false, fmt.Errorf("list actions: %w", err)
+	}
+	more := len(list) > limit
+	if more {
+		list = list[:limit]
+	}
+	return list, more, m.decorateActions(ctx, list)
+}
+
+// decorateActions resolves project slugs and the people (names only, never emails).
+func (m *Module) decorateActions(ctx context.Context, list []actionJSON) error {
+	slug := slugs(ctx)
+	if p := kernel.ProjectFrom(ctx); p.ID != "" {
+		slug[p.ID] = p.Slug
+	}
+	var ids []string
+	for i := range list {
+		list[i].Project = slug[list[i].ProjectID]
+		for _, id := range []*string{list[i].creator, list[i].revoker} {
+			if id != nil && !slices.Contains(ids, *id) {
+				ids = append(ids, *id)
+			}
+		}
+	}
+	if len(ids) == 0 || m.dir == nil {
+		return nil
+	}
+	users, err := m.dir.Users(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("action users: %w", err)
+	}
+	who := func(id *string) *person {
+		if id == nil {
+			return nil
+		}
+		u, ok := users[*id]
+		return &person{ID: *id, Name: u.Name, AvatarURL: u.AvatarURL, Former: !ok}
+	}
+	for i := range list {
+		list[i].CreatedBy, list[i].RevokedBy = who(list[i].creator), who(list[i].revoker)
+	}
+	return nil
+}
+
+func (m *Module) listActions(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	q := r.URL.Query()
+	var a args
+	a.add(nil) // $1 = project IDs
+	where := "true"
+	if q.Get("active") == "true" {
+		where += ` AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND type <> 'lock_suggested'`
+	}
+	if s := q.Get("finding"); s != "" {
+		if !uuidRe.MatchString(s) {
+			return kernel.Invalid(map[string]string{"finding": "is invalid"})
+		}
+		where += ` AND finding_id = ` + a.add(s)
+	}
+	if s := q.Get("type"); s != "" {
+		where += ` AND type = ` + a.add(s)
+	}
+	if c := q.Get("cursor"); c != "" {
+		t, id, err := decodeCursor(c)
+		if err != nil {
+			return err
+		}
+		where += ` AND (created_at, id) < (` + a.add(t) + `, ` + a.add(id) + `::uuid)`
+	}
+	list, more, err := m.actions(ctx, where, a[1:], pageSize)
+	if err != nil {
+		return err
+	}
+	var next *string
+	if more {
+		c := encodeCursor(list[len(list)-1].CreatedAt, list[len(list)-1].ID)
+		next = &c
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"actions": list, "nextCursor": next})
+	return nil
+}
+
+var actionKinds = map[string][]string{
+	"block":          {"ip", "cidr", "account"},
+	"allow":          {"ip", "cidr", "account"},
+	"step_up":        {"account"},
+	"lock_suggested": {"account"},
+}
+
+// normalizeValue validates an action value of kind and returns its canonical form. An email for
+// an account is hashed like the SDK does, so the raw email is never stored.
+func normalizeValue(kind, v string) (string, string) {
+	v = strings.TrimSpace(v)
+	switch kind {
+	case "ip":
+		a, err := netip.ParseAddr(v)
+		if err != nil {
+			return "", "must be an IP address"
+		}
+		return a.Unmap().WithZone("").String(), ""
+	case "cidr":
+		p, err := netip.ParsePrefix(v)
+		if err != nil {
+			return "", "must be a CIDR range like 203.0.113.0/24"
+		}
+		if (p.Addr().Is4() && p.Bits() < 8) || (p.Addr().Is6() && p.Bits() < 16) {
+			return "", "is too wide (at least /8 for IPv4, /16 for IPv6)"
+		}
+		return p.Masked().String(), ""
+	case "account":
+		if v == "" || len(v) > 200 {
+			return "", "must be a user ID, email or email hash"
+		}
+		if strings.Contains(v, "@") {
+			sum := sha256.Sum256([]byte(strings.ToLower(v)))
+			return hex.EncodeToString(sum[:]), ""
+		}
+		return v, ""
+	}
+	return "", "is invalid"
+}
+
+func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p := kernel.ProjectFrom(ctx)
+	var in struct {
+		Type      string  `json:"type"`
+		Kind      string  `json:"kind"`
+		Value     string  `json:"value"`
+		Minutes   *int    `json:"minutes"` // null = until revoked
+		Reason    string  `json:"reason"`
+		FindingID *string `json:"findingId"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	bad := map[string]string{}
+	kinds, ok := actionKinds[in.Type]
+	if !ok {
+		bad["type"] = "must be block, allow, step_up or lock_suggested"
+	} else if !slices.Contains(kinds, in.Kind) {
+		bad["kind"] = "must be one of " + strings.Join(kinds, ", ") + " for this action"
+	}
+	value, msg := normalizeValue(in.Kind, in.Value)
+	if msg != "" && bad["kind"] == "" {
+		bad["value"] = msg
+	}
+	if in.Minutes != nil && (*in.Minutes < 1 || *in.Minutes > 525600) {
+		bad["minutes"] = "must be between 1 and 525600 (one year)"
+	}
+	if in.Type == "lock_suggested" {
+		in.Minutes = nil
+	}
+	in.Reason = cut(strings.TrimSpace(in.Reason), 500)
+	if in.FindingID != nil {
+		var found bool
+		if uuidRe.MatchString(*in.FindingID) {
+			_ = m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.findings WHERE id = $1 AND org_id = $2
+				AND (project_id = $3 OR $3 = ANY(projects)))`, *in.FindingID, p.OrgID, p.ID).Scan(&found)
+		}
+		if !found {
+			bad["findingId"] = "is not a finding of this project"
+		}
+	}
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	pr, _ := kernel.PrincipalFrom(ctx)
+	var id string
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, expires_at, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7::int IS NULL THEN NULL ELSE now() + make_interval(mins => $7) END, $8)
+			RETURNING id::text`, p.ID, in.FindingID, in.Type, in.Kind, value, in.Reason, in.Minutes, pr.UserID).Scan(&id); err != nil {
+			return fmt.Errorf("insert action: %w", err)
+		}
+		return bumpPolicy(ctx, tx, p.ID)
+	})
+	if err != nil {
+		return err
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "action",
+		TargetID: id, Meta: map[string]any{"type": in.Type, "kind": in.Kind, "value": value, "minutes": in.Minutes, "finding": in.FindingID}})
+	a, err := m.action(ctx, id)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"action": a})
+	return nil
+}
+
+// action loads one action of the route's project.
+func (m *Module) action(ctx context.Context, id string) (actionJSON, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+actionCols+` FROM security.actions WHERE id = $1 AND project_id = $2`, id, kernel.ProjectFrom(ctx).ID)
+	a, err := pgx.CollectExactlyOneRow(rows, scanAction)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return a, kernel.Errorf(http.StatusNotFound, "not_found", "Action not found.")
+	}
+	if err != nil {
+		return a, fmt.Errorf("load action: %w", err)
+	}
+	list := []actionJSON{a}
+	return list[0], m.decorateActions(ctx, list)
+}
+
+func (m *Module) revokeAction(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p := kernel.ProjectFrom(ctx)
+	id := r.PathValue("id")
+	if !uuidRe.MatchString(id) {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Action not found.")
+	}
+	pr, _ := kernel.PrincipalFrom(ctx)
+	var a actionJSON
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE security.actions SET revoked_at = now(), revoked_by = $3 WHERE id = $1 AND project_id = $2
+			AND revoked_at IS NULL`, id, p.ID, pr.UserID)
+		if err != nil {
+			return fmt.Errorf("revoke action: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return kernel.Errorf(http.StatusNotFound, "not_found", "Action not found or already revoked.")
+		}
+		return bumpPolicy(ctx, tx, p.ID)
+	})
+	if err != nil {
+		return err
+	}
+	if a, err = m.action(ctx, id); err != nil {
+		return err
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.revoked", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "action",
+		TargetID: id, Meta: map[string]any{"type": a.Type, "kind": a.Kind, "value": a.Value}})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"action": a})
+	return nil
+}
+
+func (m *Module) writePolicy(w http.ResponseWriter, ctx context.Context) error {
+	p := kernel.ProjectFrom(ctx)
+	s, err := m.settings(ctx, m.deps.Pool, p.ID)
+	if err != nil {
+		return err
+	}
+	doc, err := m.policy(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc})
+	return nil
+}
+
+func (m *Module) getPolicy(w http.ResponseWriter, r *http.Request) error {
+	return m.writePolicy(w, r.Context())
+}
+
+func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p := kernel.ProjectFrom(ctx)
+	var in struct {
+		Mode             string                `json:"mode"`
+		Rules            map[string]ruleConfig `json:"rules"`
+		AutoBlock        bool                  `json:"autoBlock"`
+		AutoBlockMinutes int                   `json:"autoBlockMinutes"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	bad := map[string]string{}
+	if in.Mode != "monitor" && in.Mode != "enforce" {
+		bad["mode"] = "must be monitor or enforce"
+	}
+	if in.AutoBlockMinutes < 1 || in.AutoBlockMinutes > 10080 {
+		bad["autoBlockMinutes"] = "must be between 1 and 10080 (one week)"
+	}
+	known := mergeRules(nil)
+	for name, c := range in.Rules {
+		f := "rules." + name + "."
+		if _, ok := known[name]; !ok {
+			bad["rules."+name] = "is not a known rule"
+			continue
+		}
+		if c.Limit < 1 || c.Limit > 1_000_000 {
+			bad[f+"limit"] = "must be between 1 and 1000000"
+		}
+		if c.WindowSeconds < 1 || c.WindowSeconds > 90*86400 {
+			bad[f+"windowSeconds"] = "must be between 1 second and 90 days"
+		}
+		if c.BlockSeconds < 0 || c.BlockSeconds > 30*86400 {
+			bad[f+"blockSeconds"] = "must be between 0 and 30 days"
+		}
+	}
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	if in.Rules == nil {
+		in.Rules = map[string]ruleConfig{}
+	}
+	for name, c := range in.Rules { // store only what differs from the defaults
+		if known[name] == c {
+			delete(in.Rules, name)
+		}
+	}
+	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
+		auto_block_minutes = $5, version = security.policies.version + 1, updated_at = now()`,
+		p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes); err != nil {
+		return fmt.Errorf("save policy: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.policy.updated", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "policy",
+		TargetID: p.ID, Meta: map[string]any{"mode": in.Mode, "autoBlock": in.AutoBlock, "autoBlockMinutes": in.AutoBlockMinutes,
+			"overrides": slices.Sorted(maps.Keys(in.Rules))}})
+	return m.writePolicy(w, ctx)
+}

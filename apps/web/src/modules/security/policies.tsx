@@ -1,0 +1,171 @@
+import { useState } from "react";
+import { FileLock, ShieldBan, SlidersHorizontal } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { Badge } from "@a31labs/rax/badge";
+import { Button } from "@a31labs/rax/button";
+import { CodeBlock } from "@a31labs/rax/code-block";
+import { DataTable } from "@a31labs/rax/data-table";
+import { Field } from "@a31labs/rax/field";
+import { Input } from "@a31labs/rax/input";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { SegmentedControl } from "@a31labs/rax/segmented-control";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { Switch } from "@a31labs/rax/switch";
+import { useToast } from "@a31labs/rax/toast";
+import { api, ApiError } from "@/kernel/api";
+import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
+import { fmtSeconds, LoadError, useApi, useCursorList, useSecurity } from "./lib";
+import type { Action, PolicyResponse, RuleConfig } from "./types";
+
+const WHERE = { sdk: "In the app (SDK)", platform: "Platform", both: "SDK and platform" } as const;
+
+/** The project's policy: mode, rule thresholds, auto block, and the lists the SDKs pull. */
+export function PoliciesPage() {
+  const s = useSecurity();
+  const project = s.project!; // nav `project`: the shell asks for a project first
+  const res = useApi<PolicyResponse>(s.projectApi(project.slug, "/policy"));
+  const entries = useCursorList<Action>(s.api("/actions", { active: "true" }), "actions");
+  const [draft, setDraft] = useState<ActionDraft | null>(null);
+  if (res.error) return <LoadError title="Could not load the policy" error={res.error} retry={res.reload} />;
+  if (!res.data) return <Skeleton width="100%" className="h-64" />;
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        icon={<FileLock />}
+        title={`Policy of ${project.name}`}
+        actions={
+          s.can("security.actions.manage") && (
+            <Button variant="primary" onClick={() => setDraft({})}>
+              Block or allow
+            </Button>
+          )
+        }
+      />
+      <Settings key={res.data.settings.version} s={s} slug={project.slug} data={res.data} onSaved={res.reload} />
+      <DataTable
+        label="Active lists"
+        icon={<ShieldBan />}
+        title="Block, allow and step-up lists"
+        description="Active actions of this project. Blocks apply in every mode; the allowlist wins over everything."
+        rows={entries.rows}
+        columns={actionColumns(s, () => (entries.reload(), res.reload()))}
+        getRowId={(a) => a.id}
+        state={entries.state}
+        pageSize={1000}
+        empty={{ title: "Nothing listed", description: "Block an IP or account here or from a finding." }}
+      />
+      <Panel title="What the SDKs receive" description={`GET /ingest/security/v1/policy, version ${res.data.settings.version}. The SDKs poll every minute with an ETag and keep the last policy when Pulseward is unreachable.`}>
+        <CodeBlock title="Policy" language="json" code={JSON.stringify(res.data.document, null, 2)} />
+      </Panel>
+      {draft && (
+        <ActionDialog
+          s={s}
+          projects={[project.slug]}
+          draft={draft}
+          onClose={() => setDraft(null)}
+          onDone={() => {
+            setDraft(null);
+            entries.reload();
+            res.reload();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity>; slug: string; data: PolicyResponse; onSaved: () => void }) {
+  const toast = useToast();
+  const edit = s.can("security.settings.manage");
+  const [mode, setMode] = useState(data.settings.mode);
+  const [autoBlock, setAutoBlock] = useState(data.settings.autoBlock);
+  const [minutes, setMinutes] = useState(String(data.settings.autoBlockMinutes));
+  const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<ApiError | null>(null);
+  const setRule = (name: string, patch: Partial<RuleConfig>) => setRules((r) => ({ ...r, [name]: { ...r[name]!, ...patch } }));
+  const save = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules } });
+      toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
+      onSaved();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e : new ApiError(0, "error", (e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const num = (name: string, key: keyof Omit<RuleConfig, "enabled">, label: string) => (
+    <Input
+      aria-label={`${name} ${label}`}
+      className="w-24"
+      inputMode="numeric"
+      value={String(rules[name]?.[key] ?? "")}
+      disabled={!edit}
+      onChange={(e) => setRule(name, { [key]: Number(e.target.value.replace(/\D/g, "")) })}
+    />
+  );
+  return (
+    <>
+      <Panel
+        icon={<SlidersHorizontal />}
+        title="Mode"
+        description="Monitor: the SDKs detect and report but never block on their own rules. Enforce: they block in real time. Manual blocks apply in both modes."
+        footer={
+          edit && (
+            <Button variant="primary" loading={busy} onClick={() => void save()}>
+              Save policy
+            </Button>
+          )
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {err && <Alert tone="danger" title="Could not save">{err.message} {Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`).join("; ")}</Alert>}
+          <SegmentedControl
+            label="Mode"
+            value={mode}
+            onValueChange={(v) => edit && setMode(v)}
+            items={[
+              { value: "monitor", label: "Monitor" },
+              { value: "enforce", label: "Enforce" },
+            ]}
+          />
+          <Switch label="Automatically block the IP or account of new high and critical findings (enforce mode only)" checked={autoBlock} onCheckedChange={setAutoBlock} disabled={!edit} />
+          {autoBlock && (
+            <Field label="Automatic block duration (minutes)" error={err?.fields.autoBlockMinutes}>
+              <Input className="w-32" inputMode="numeric" value={minutes} disabled={!edit} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
+            </Field>
+          )}
+        </div>
+      </Panel>
+      <DataTable
+        label="Detection rules"
+        title="Detection rules"
+        description="One rule format for both tiers: the SDK applies its rules in the app in real time, the platform correlates across your apps."
+        rows={data.catalog}
+        getRowId={(r) => r.name}
+        pageSize={1000}
+        columns={[
+          {
+            id: "rule",
+            header: "Rule",
+            cell: (r) => (
+              <span className="flex max-w-80 min-w-0 flex-col">
+                <span>{r.title}</span>
+                <span className="text-sm text-ink-2">{r.description}</span>
+              </span>
+            ),
+          },
+          { id: "where", header: "Runs", cell: (r) => <Badge tone={r.where === "platform" ? "info" : "accent"}>{WHERE[r.where]}</Badge> },
+          { id: "on", header: "On", cell: (r) => <Switch aria-label={`${r.name} enabled`} checked={rules[r.name]?.enabled ?? false} disabled={!edit} onCheckedChange={(v) => setRule(r.name, { enabled: v })} /> },
+          { id: "limit", header: "Limit", cell: (r) => num(r.name, "limit", "limit") },
+          { id: "window", header: "Window (s)", cell: (r) => <span title={fmtSeconds(rules[r.name]?.windowSeconds ?? 0)}>{num(r.name, "windowSeconds", "window")}</span> },
+          { id: "block", header: "Block (s)", cell: (r) => (r.where === "platform" ? "–" : num(r.name, "blockSeconds", "block")) },
+        ]}
+      />
+    </>
+  );
+}

@@ -1,0 +1,126 @@
+/** Wire types of the Pulseward security API (POST /v1/events, GET /v1/policy) and the SDK's public types. */
+
+export type Outcome = "succeeded" | "failed" | "denied" | "blocked" | "detected";
+export type Severity = "info" | "low" | "medium" | "high" | "critical";
+export type Mode = "monitor" | "enforce";
+
+/**
+ * Known event types. Any string matching ^[a-z0-9_]+(\.[a-z0-9_]+)*$ is accepted (use `custom.<name>`
+ * for your own); these are the ones the platform's rules and views understand.
+ */
+export type EventType =
+  | "auth.login.succeeded"
+  | "auth.login.failed"
+  | "auth.logout"
+  | "auth.signup"
+  | "auth.magic_link.requested"
+  | "auth.otp.failed"
+  | "auth.captcha.failed"
+  | "auth.token.invalid"
+  | "auth.password_reset.requested"
+  | "auth.password_reset.succeeded"
+  | "auth.password_reset.failed"
+  | "auth.password.changed"
+  | "auth.2fa.succeeded"
+  | "auth.2fa.failed"
+  | "auth.2fa.enabled"
+  | "auth.2fa.disabled"
+  | "auth.2fa.locked"
+  | "auth.passkey.added"
+  | "auth.passkey.removed"
+  | "auth.session.created"
+  | "auth.session.revoked"
+  | "auth.session.refresh_failed"
+  | "access.denied"
+  | "access.unauthenticated"
+  | "rate.limited"
+  | "input.rejected"
+  | "admin.action"
+  | "api.abuse"
+  | "api.key.invalid"
+  | "api.key.revoked"
+  | "api.scope.denied"
+  | "webhook.signature_invalid"
+  | "redirect.rejected"
+  | "data.export"
+  | (string & {});
+
+/** One event as sent to the platform. */
+export type WireEvent = {
+  id: string;
+  type: string;
+  timestamp: string;
+  outcome?: Outcome;
+  severity?: Severity;
+  actor?: { id?: string; emailHash?: string };
+  ip?: string;
+  userAgent?: string;
+  route?: string;
+  method?: string;
+  status?: number;
+  service?: string;
+  environment?: string;
+  attributes?: Record<string, unknown>;
+};
+
+/** What the app passes when recording an event. `email` is hashed (SHA-256) before it leaves the process. */
+export type EventFields = {
+  userId?: string;
+  email?: string;
+  ip?: string | null;
+  userAgent?: string | null;
+  route?: string;
+  method?: string;
+  status?: number;
+  outcome?: Outcome;
+  severity?: Severity;
+  /** Small, non-sensitive details. Never passwords, tokens, request bodies or raw emails. Max 8 KB as JSON. */
+  attributes?: Record<string, unknown>;
+};
+
+export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
+
+/** Rules the SDK evaluates in-process. The policy may carry more (platform rules); the SDK ignores those. */
+export type LocalRule = "brute_force_ip" | "brute_force_account" | "authz_probe" | "harvest" | "hammering";
+
+export type PolicyEntry = { kind: "ip" | "cidr" | "account"; value: string; expiresAt?: string | null; reason?: string };
+
+/** GET /v1/policy. */
+export type Policy = {
+  version: number;
+  mode: Mode;
+  refreshSeconds: number;
+  rules: Record<string, RuleConfig>;
+  blocklist: PolicyEntry[];
+  allowlist: PolicyEntry[];
+  stepUp: PolicyEntry[];
+};
+
+/** Result of `check` / `guard`. */
+export type Decision = {
+  allowed: boolean;
+  /** Why it was denied (or would have been, see wouldBlock). */
+  reason?: "blocklist" | "rule";
+  rule?: string;
+  retryAfterSeconds?: number;
+  /** Monitor mode: a local rule would have blocked this request. */
+  wouldBlock?: boolean;
+  /** The policy asks for a step-up (re-authentication / second factor) for this account. */
+  stepUp?: boolean;
+};
+
+/** A local rule tripped. Reported as a `detection.<rule>` event. */
+export type Detection = {
+  rule: LocalRule;
+  subject: { kind: "ip" | "account"; id: string };
+  count: number;
+  limit: number;
+  windowSeconds: number;
+  blockSeconds: number;
+  /** True when this detection starts a block (enforced in enforce mode, would-be in monitor mode). */
+  blocks: boolean;
+};
+
+export type Sink = (events: WireEvent[]) => void | Promise<void>;
+
+export type Logger = { warn: (message: string, meta?: Record<string, unknown>) => void };
