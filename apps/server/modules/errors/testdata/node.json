@@ -1,0 +1,44 @@
+{
+  "exception": {
+    "values": [
+      {
+        "type": "Error",
+        "value": "connect ECONNREFUSED 10.0.0.12:5432",
+        "stacktrace": {
+          "frames": [
+            {"filename": "node:net", "module": "net", "function": "TCPConnectWrap.afterConnect [as oncomplete]", "lineno": 1607, "colno": 16, "in_app": false},
+            {"filename": "/srv/app/src/db.js", "module": "db", "function": "connect", "lineno": 21, "colno": 11, "in_app": true,
+             "pre_context": ["", "async function connect() {", "  try {", "    await pool.connect()", "  } catch (cause) {", "    log.warn('db down')"],
+             "context_line": "    throw new Error('connect ECONNREFUSED 10.0.0.12:5432')",
+             "post_context": ["  }", "}", "", "module.exports = { connect }", "", "// end", "x"]}
+          ]
+        },
+        "mechanism": {"type": "chained", "source": "cause", "exception_id": 1, "parent_id": 0, "handled": true}
+      },
+      {
+        "type": "Error",
+        "value": "Failed to load user 8f14e45f-ceea-467a-9575-1c2f3b4d5e6f",
+        "stacktrace": {
+          "frames": [
+            {"filename": "node:internal/process/task_queues", "module": "task_queues", "function": "process.processTicksAndRejections", "lineno": 95, "colno": 5, "in_app": false},
+            {"filename": "/srv/app/src/users.js", "module": "users", "function": "loadUser", "lineno": 44, "colno": 9, "in_app": true, "vars": {"userId": "8f14e45f", "apiKey": "sk_live_123"}}
+          ]
+        },
+        "mechanism": {"type": "generic", "handled": true, "exception_id": 0}
+      }
+    ]
+  },
+  "event_id": "a3c1e2d4-b5f6-4789-8abc-def012345678",
+  "level": "error",
+  "platform": "node",
+  "timestamp": 1763800100.25,
+  "server_name": "api-7f9c",
+  "release": "api@2.0.0",
+  "environment": "production",
+  "transaction": "GET /users/:id",
+  "sdk": {"name": "sentry.javascript.node", "version": "8.42.0"},
+  "contexts": {"runtime": {"name": "node", "version": "v22.11.0"}, "os": {"name": "linux"}, "app": {"app_memory": 81223680}},
+  "modules": {"express": "4.21.1", "pg": "8.13.1"},
+  "breadcrumbs": [{"timestamp": 1763800099.5, "category": "console", "level": "warn", "message": "db down"}],
+  "extra": {"attempt": 3, "credentials": {"user": "app"}}
+}

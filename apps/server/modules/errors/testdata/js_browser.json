@@ -1,0 +1,37 @@
+{
+  "exception": {
+    "values": [
+      {
+        "type": "TypeError",
+        "value": "Cannot read properties of undefined (reading 'id')",
+        "stacktrace": {
+          "frames": [
+            {"filename": "https://app.example.com/assets/vendor-3f2a9c1b.js", "function": "Object.invokeGuardedCallback", "in_app": false, "lineno": 1, "colno": 48211},
+            {"filename": "https://app.example.com/assets/index-DkQxAbCd.js?v=7", "function": "HTMLButtonElement.onClick", "in_app": true, "lineno": 12, "colno": 3301},
+            {"filename": "https://app.example.com/assets/index-DkQxAbCd.js?v=7", "function": "saveProfile", "in_app": true, "lineno": 12, "colno": 1877}
+          ]
+        },
+        "mechanism": {"type": "onerror", "handled": false}
+      }
+    ]
+  },
+  "level": "error",
+  "platform": "javascript",
+  "event_id": "5d1f3a7c9b2e4f60a1b2c3d4e5f60718",
+  "timestamp": 1763800000.512,
+  "environment": "staging",
+  "release": "web@1.4.2",
+  "sdk": {"name": "sentry.javascript.react", "version": "8.42.0", "integrations": ["InboundFilters", "Breadcrumbs"], "packages": [{"name": "npm:@sentry/react", "version": "8.42.0"}]},
+  "request": {
+    "url": "https://app.example.com/settings/profile?tab=general",
+    "headers": {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)", "Referer": "https://app.example.com/"}
+  },
+  "breadcrumbs": [
+    {"timestamp": 1763799998.1, "category": "navigation", "data": {"from": "/", "to": "/settings/profile"}},
+    {"timestamp": 1763799999.9, "category": "ui.click", "message": "button#save"},
+    {"timestamp": 1763800000.2, "type": "http", "category": "fetch", "level": "error", "data": {"method": "PUT", "url": "/api/profile", "status_code": 500, "token": "abc"}}
+  ],
+  "contexts": {"trace": {"trace_id": "0af7651916cd43dd8448eb211c80319c", "span_id": "b7ad6b7169203331"}, "browser": {"name": "Chrome", "version": "131.0.0"}},
+  "tags": {"feature": "profile", "beta": true},
+  "user": {"id": "42", "ip_address": "{{auto}}"}
+}
