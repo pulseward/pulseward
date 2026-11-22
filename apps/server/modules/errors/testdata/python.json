@@ -1,0 +1,47 @@
+{
+  "level": "error",
+  "exception": {
+    "values": [
+      {
+        "module": null,
+        "type": "ZeroDivisionError",
+        "value": "division by zero",
+        "mechanism": {"type": "django", "handled": false},
+        "stacktrace": {
+          "frames": [
+            {"filename": "django/core/handlers/exception.py", "abs_path": "/usr/lib/python3.12/site-packages/django/core/handlers/exception.py", "function": "inner", "module": "django.core.handlers.exception", "lineno": 55, "in_app": false},
+            {"filename": "shop/views.py", "abs_path": "/srv/shop/shop/views.py", "function": "checkout", "module": "shop.views", "lineno": 88, "in_app": true,
+             "pre_context": ["def checkout(request):", "    cart = request.cart"], "context_line": "    avg = cart.total / cart.count", "post_context": ["    return render(request, 'ok.html')"],
+             "vars": {"request": "<WSGIRequest: POST '/checkout/'>", "cart": {"count": 0, "card_number": "4111111111111111"}, "password": "hunter2"}}
+          ]
+        }
+      }
+    ]
+  },
+  "event_id": "0123456789abcdef0123456789abcdef",
+  "timestamp": "2025-11-22T10:00:00.123456Z",
+  "contexts": {"runtime": {"name": "CPython", "version": "3.12.7"}, "trace": {"trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "00f067aa0ba902b7"}},
+  "transaction": "/checkout/",
+  "transaction_info": {"source": "route"},
+  "breadcrumbs": {"values": [
+    {"ty": "log", "level": "info", "category": "django.request", "message": "POST /checkout/", "timestamp": "2025-11-22T09:59:59.000001Z", "data": {}, "type": "default"},
+    {"type": "query", "category": "query", "message": "SELECT 1", "timestamp": "2025-11-22T09:59:59.5Z", "data": {"db.system": "postgresql"}}
+  ]},
+  "extra": {"sys.argv": ["manage.py", "runserver"]},
+  "modules": {"django": "5.1.3", "sentry-sdk": "2.19.0"},
+  "release": "shop@3f2a9c1",
+  "environment": "prod",
+  "server_name": "web-1",
+  "sdk": {"name": "sentry.python.django", "version": "2.19.0", "packages": [{"name": "pypi:sentry-sdk", "version": "2.19.0"}], "integrations": ["django"]},
+  "platform": "python",
+  "request": {
+    "url": "https://shop.example.com/checkout/",
+    "query_string": "step=2&coupon=X",
+    "method": "POST",
+    "env": {"SERVER_NAME": "localhost", "SERVER_PORT": "8000"},
+    "headers": {"Host": "shop.example.com", "Cookie": "sessionid=abc", "Authorization": "Bearer xyz", "Content-Type": "application/x-www-form-urlencoded"},
+    "data": {"email": "a@b.example", "password": "hunter2", "items": [{"sku": "A1", "secret_note": "x"}]}
+  },
+  "user": {"id": "7", "email": "a@b.example"},
+  "tags": [["browser", "Firefox"], ["url", "/checkout/"]]
+}

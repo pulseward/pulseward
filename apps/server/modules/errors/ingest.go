@@ -1,20 +1,265 @@
 package errors
 
 import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/andybalholm/brotli"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
+// Sentry protocol ingestion (https://develop.sentry.dev/sdk/data-model/envelopes/).
+// The SDK builds the endpoint from the DSN https://<key>@host/ingest/errors/<projectId> as
+// https://host/ingest/errors/api/<projectId>/envelope/. The key identifies the project; the
+// projectId in the URL is ignored.
+
+const (
+	maxCompressedBody = 20 << 20
+	maxBody           = 50 << 20 // decompressed
+)
+
+var (
+	errTooLarge    = kernel.Errorf(http.StatusRequestEntityTooLarge, "too_large", "Request body too large.")
+	errBadEncoding = kernel.Errorf(http.StatusUnsupportedMediaType, "unsupported_encoding", "Unsupported Content-Encoding.")
+	errBadBody     = kernel.Errorf(http.StatusBadRequest, "bad_body", "Request body could not be decompressed.")
+	errBadEnvelope = kernel.Errorf(http.StatusBadRequest, "bad_envelope", "Malformed envelope.")
+	errBadEvent    = kernel.Errorf(http.StatusBadRequest, "bad_event", "Event is not a JSON object.")
+	errNoProject   = kernel.Errorf(http.StatusNotFound, "not_found", "Not found.")
+	errRateLimited = kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too many events, retry later.")
+
+	limits = newLimiter()
+)
+
 // registerIngest mounts the Sentry protocol endpoints under /ingest/errors.
 func (m *Module) registerIngest(r *kernel.Router) {
-	r.IngestWith("POST", "/api/{projectId}/envelope/", sentryKey, m.envelope)
+	for _, p := range []string{"/api/{projectId}/envelope", "/api/{projectId}/envelope/"} {
+		r.IngestWith("POST", p, sentryKey, m.envelope)
+	}
+	for _, p := range []string{"/api/{projectId}/store", "/api/{projectId}/store/"} {
+		r.IngestWith("POST", p, sentryKey, m.store)
+	}
 }
 
-// sentryKey finds the DSN public key: X-Sentry-Auth header, sentry_key query parameter, or the
-// envelope header's dsn.
-func sentryKey(r *http.Request) string { return r.URL.Query().Get("sentry_key") }
+// sentryKey finds the DSN public key: X-Sentry-Auth (or Authorization: Sentry ...) header,
+// sentry_key query parameter, or the envelope header's dsn (tunnel setups). For the last one it
+// reads the body and puts the decompressed bytes back, without Content-Encoding.
+func sentryKey(r *http.Request) string {
+	for _, h := range []string{r.Header.Get("X-Sentry-Auth"), r.Header.Get("Authorization")} {
+		if rest, ok := strings.CutPrefix(h, "Sentry "); ok {
+			for part := range strings.SplitSeq(rest, ",") {
+				if k, v, _ := strings.Cut(strings.TrimSpace(part), "="); k == "sentry_key" && v != "" {
+					return v
+				}
+			}
+		}
+	}
+	if k := r.URL.Query().Get("sentry_key"); k != "" {
+		return k
+	}
+	if !strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/envelope") {
+		return ""
+	}
+	body, err := readBody(r)
+	r.Body = io.NopCloser(bytes.NewReader(body)) // empty on error: the request is rejected without a key anyway
+	r.Header.Del("Content-Encoding")
+	r.ContentLength = int64(len(body))
+	if err != nil {
+		return ""
+	}
+	line, _, _ := bytes.Cut(body, []byte("\n"))
+	var hdr map[string]any
+	if json.Unmarshal(line, &hdr) != nil {
+		return ""
+	}
+	u, err := url.Parse(str(hdr["dsn"]))
+	if err != nil || u.User == nil {
+		return ""
+	}
+	return u.User.Username()
+}
+
+// readBody reads and decompresses the request body within the size limits.
+func readBody(r *http.Request) ([]byte, error) {
+	enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
+	switch enc {
+	case "", "identity":
+		return readMax(r.Body, maxBody)
+	case "gzip", "x-gzip", "deflate", "br":
+	default:
+		return nil, errBadEncoding
+	}
+	comp, err := readMax(r.Body, maxCompressedBody)
+	if err != nil {
+		return nil, err
+	}
+	var b []byte
+	switch enc {
+	case "br":
+		b, err = readMax(brotli.NewReader(bytes.NewReader(comp)), maxBody)
+	case "deflate": // HTTP deflate is zlib-wrapped, but some clients send raw deflate
+		var zr io.Reader
+		if zr, err = zlib.NewReader(bytes.NewReader(comp)); err == nil {
+			b, err = readMax(zr, maxBody)
+		}
+		if err != nil && err != errTooLarge {
+			b, err = readMax(flate.NewReader(bytes.NewReader(comp)), maxBody)
+		}
+	default:
+		var gr io.Reader
+		if gr, err = gzip.NewReader(bytes.NewReader(comp)); err == nil {
+			b, err = readMax(gr, maxBody)
+		}
+	}
+	if err == errTooLarge {
+		return nil, err
+	}
+	if err != nil {
+		return nil, errBadBody
+	}
+	return b, nil
+}
+
+// readMax reads all of rd, or fails with errTooLarge past limit bytes.
+func readMax(rd io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(rd, limit+1))
+	if int64(len(b)) > limit {
+		return nil, errTooLarge
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+	return b, nil
+}
+
+type item struct {
+	typ     string
+	payload []byte
+}
+
+// parseEnvelope splits an envelope into its header and items. An item's payload is exactly
+// `length` bytes if its header has one, else everything up to the next newline.
+func parseEnvelope(b []byte) (map[string]any, []item, error) {
+	line, rest, _ := bytes.Cut(b, []byte("\n"))
+	var hdr map[string]any
+	if err := json.Unmarshal(line, &hdr); err != nil || hdr == nil {
+		return nil, nil, errBadEnvelope
+	}
+	var items []item
+	for {
+		rest = bytes.TrimLeft(rest, "\r\n") // empty lines between and after items
+		if len(rest) == 0 {
+			return hdr, items, nil
+		}
+		line, rest, _ = bytes.Cut(rest, []byte("\n"))
+		var ih map[string]any
+		if err := json.Unmarshal(line, &ih); err != nil || ih == nil {
+			return nil, nil, errBadEnvelope
+		}
+		it := item{typ: str(ih["type"])}
+		if it.typ == "" {
+			return nil, nil, errBadEnvelope
+		}
+		if l, ok := ih["length"]; ok && l != nil {
+			n, ok := l.(float64)
+			if !ok || n < 0 || n != math.Trunc(n) || n > float64(len(rest)) {
+				return nil, nil, errBadEnvelope
+			}
+			it.payload, rest = rest[:int(n)], rest[int(n):]
+			if len(rest) > 0 && rest[0] != '\n' && rest[0] != '\r' {
+				return nil, nil, errBadEnvelope
+			}
+		} else {
+			it.payload, rest, _ = bytes.Cut(rest, []byte("\n"))
+		}
+		items = append(items, it)
+	}
+}
 
 func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
-	return kernel.Errorf(http.StatusNotImplemented, "not_implemented", "Not implemented yet.")
+	if !validProjectID(r) {
+		return errNoProject
+	}
+	body, err := readBody(r)
+	if err != nil {
+		return err
+	}
+	hdr, items, err := parseEnvelope(body)
+	if err != nil {
+		return err
+	}
+	id := eventID(hdr["event_id"])
+	for _, it := range items {
+		if it.typ != "event" {
+			continue // transactions, sessions, attachments, client reports, ...: accepted and dropped
+		}
+		if id, err = m.ingestEvent(w, r, it.payload, str(hdr["event_id"])); err != nil {
+			return err
+		}
+	}
+	if id == "" {
+		kernel.WriteJSON(w, http.StatusOK, map[string]any{})
+		return nil
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]string{"id": id})
+	return nil
+}
+
+// store is the legacy endpoint: the body is one event.
+func (m *Module) store(w http.ResponseWriter, r *http.Request) error {
+	if !validProjectID(r) {
+		return errNoProject
+	}
+	body, err := readBody(r)
+	if err != nil {
+		return err
+	}
+	id, err := m.ingestEvent(w, r, body, "")
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]string{"id": id})
+	return nil
+}
+
+func validProjectID(r *http.Request) bool {
+	_, err := strconv.ParseUint(r.PathValue("projectId"), 10, 64)
+	return err == nil
+}
+
+// ingestEvent rate-limits, normalizes, scrubs, groups and stores one event payload.
+func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []byte, fallbackID string) (string, error) {
+	proj := kernel.ProjectFrom(r.Context())
+	now := time.Now().UTC()
+	if ok, wait := limits.allow(proj.ID, now); !ok {
+		secs := strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))
+		w.Header().Set("Retry-After", secs)
+		w.Header().Set("X-Sentry-Rate-Limits", secs+"::organization")
+		return "", errRateLimited
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(payload, &raw); err != nil || raw == nil {
+		return "", errBadEvent
+	}
+	n := normalize(raw, fallbackID, now)
+	scrub(&n.Event)
+	data, err := fit(&n.Event)
+	if err != nil {
+		return "", err
+	}
+	if err := m.save(r.Context(), proj.ID, &n, data); err != nil {
+		return "", err
+	}
+	return n.EventID, nil
 }
