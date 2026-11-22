@@ -35,7 +35,7 @@ var sample = message{
 	Org:  kernel.Org{ID: "o1", Slug: "acme", Name: "Acme"},
 	Time: time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC),
 	Notification: kernel.Notification{
-		Source: "errors", Event: "issue.new", Severity: kernel.SeverityError,
+		Source: "errors", Event: "issue.new_issue", Severity: kernel.SeverityError,
 		Title: "New issue WEB-42: TypeError: a < b & c", Body: "app.js in run",
 		URL:     "https://pw.example/acme/errors/issues/WEB-42",
 		Fields:  [][2]string{{"Level", "error"}, {"Environment", "production"}, {"Release", ""}, {"Events", "3"}},
@@ -530,11 +530,11 @@ func TestNotifyAndWorker(t *testing.T) {
 	}
 	body, h := e.rc.bodies[2], e.rc.headers[2]
 	var got webhookBody
-	if err := json.Unmarshal(body, &got); err != nil || got.Event != "issue.new" || got.Source != "errors" || got.Org.Slug != o.Slug ||
+	if err := json.Unmarshal(body, &got); err != nil || got.Event != "issue.new_issue" || got.Source != "errors" || got.Org.Slug != o.Slug ||
 		got.Project == nil || got.Project.Slug != "web" || got.ID == "" || len(got.Fields) != 3 || e.rc.paths[2] != "/in/s3cret" {
 		t.Fatalf("delivered %s", body)
 	}
-	if h.Get("X-Pulseward-Event") != "issue.new" || h.Get("X-Pulseward-Delivery") != got.ID {
+	if h.Get("X-Pulseward-Event") != "issue.new_issue" || h.Get("X-Pulseward-Delivery") != got.ID {
 		t.Fatalf("headers: %v", h)
 	}
 	// The receiver can verify the signature over the raw body.
