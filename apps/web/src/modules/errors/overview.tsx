@@ -1,0 +1,83 @@
+import { Link, useNavigate } from "react-router";
+import { Alert } from "@a31labs/rax/alert";
+import { Button } from "@a31labs/rax/button";
+import { DataTable } from "@a31labs/rax/data-table";
+import { EmptyState } from "@a31labs/rax/empty-state";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { EventsChart, fmt, linkButton, useApi, useErrors } from "./lib";
+import { issueColumns } from "./issues";
+import type { Overview } from "./types";
+
+export function OverviewPage() {
+  const e = useErrors();
+  const navigate = useNavigate();
+  const res = useApi<Overview>(e.api("/overview"));
+  const d = res.data;
+  const noData = d && d.unresolved === 0 && d.events24h === 0 && d.topIssues.length === 0;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader title="Overview" />
+      {res.error && (
+        <Alert tone="danger" title="Could not load the overview">
+          {res.error.message}{" "}
+          <Button size="sm" onClick={res.reload}>
+            Retry
+          </Button>
+        </Alert>
+      )}
+      {noData ? (
+        <Panel>
+          <EmptyState
+            title="No errors yet"
+            description={
+              e.can("errors.settings.manage")
+                ? "Point your app's Sentry SDK at Pulseward and errors show up here."
+                : "Ask an admin of this project to connect your app's Sentry SDK to Pulseward."
+            }
+            action={
+              e.can("errors.settings.manage") && (
+                <Link to={e.href("/settings")} className={linkButton.primary}>
+                  Connect your app
+                </Link>
+              )
+            }
+          />
+        </Panel>
+      ) : (
+        !res.error && (
+          <>
+            <StatGrid>
+              <Stat label="Unresolved issues" value={d ? fmt(d.unresolved) : "–"} />
+              <Stat label="New issues, last 24 hours" value={d ? fmt(d.newIssues24h) : "–"} />
+              <Stat label="Events, last 24 hours" value={d ? fmt(d.events24h) : "–"} />
+            </StatGrid>
+            <Panel title="Events, last 24 hours">
+              <EventsChart buckets={d?.hourly} unit="hour" label="Events, last 24 hours" />
+            </Panel>
+            <DataTable
+              label="Top issues"
+              title="Top issues"
+              description="Unresolved issues with the most events in the last 24 hours."
+              actions={
+                <Link to={e.href("/issues")} className={linkButton.ghostSm}>
+                  All issues
+                </Link>
+              }
+              rows={d?.topIssues ?? []}
+              columns={issueColumns(e.shortId)}
+              getRowId={(i) => i.id}
+              state={res.state}
+              pageSize={1000}
+              rowHref={(i) => e.href(`/issues/${i.number}`)}
+              onRowNavigate={(h) => navigate(h)}
+              empty={{ title: "No unresolved issues", description: "Nothing needs attention right now." }}
+            />
+          </>
+        )
+      )}
+    </div>
+  );
+}

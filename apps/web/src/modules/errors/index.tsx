@@ -1,14 +1,6 @@
 import { Bug } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
-// Pages load on first visit, so a module adds nothing to the initial bundle.
-const placeholder = (title: string) => ({
-  lazy: async () => {
-    const { Placeholder } = await import("./pages");
-    return { element: <Placeholder title={title} /> };
-  },
-});
-
 export const errors: ModuleDef = {
   id: "errors",
   label: "Errors",
@@ -25,11 +17,13 @@ export const errors: ModuleDef = {
   // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
   // The key alone identifies the project; the trailing project ID only has to be numeric.
   ingest: { connection: (key, origin) => [{ label: "DSN", value: `${origin.replace("://", `://${key}@`)}/ingest/errors/1` }] },
+  // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
-    { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },
-    { path: "issues", ...placeholder("Issues") },
-    { path: "events", ...placeholder("Events") },
-    { path: "releases", ...placeholder("Releases") },
-    { path: "settings", ...placeholder("Settings") },
+    { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },
+    { path: "issues", lazy: async () => ({ Component: (await import("./issues")).IssuesPage }) },
+    { path: "issues/:number", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
+    { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
+    { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
+    { path: "settings", lazy: async () => ({ Component: (await import("./settings")).SettingsPage }) },
   ],
 };
