@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,6 +253,34 @@ func TestCanMatrix(t *testing.T) {
 	} {
 		if got, err := e.ten.Can(ctx, userP(viewer), c.perm, org, c.proj); err != nil || got != c.want {
 			t.Errorf("viewer grant %s project=%v: got %v %v, want %v", c.perm, c.proj != nil, got, err, c.want)
+		}
+	}
+
+	// ProjectsWith: by role all projects, by a project grant only that project, none without access.
+	slugs := func(uid, perm string) []string {
+		ps, err := e.ten.ProjectsWith(ctx, userP(uid), perm, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Slug)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, c := range []struct {
+		uid, perm string
+		want      []string
+	}{
+		{viewer, "demo.items.view", []string{"api", "web"}},
+		{viewer, "demo.secret.read", []string{"web"}},
+		{users[kernel.RoleMember], "demo.secret.read", nil},
+		{owner, "demo.secret.read", []string{"api", "web"}},
+		{viewer, "demo.unknown.view", nil},
+	} {
+		if got := slugs(c.uid, c.perm); !slices.Equal(got, c.want) {
+			t.Errorf("ProjectsWith %s: got %v, want %v", c.perm, got, c.want)
 		}
 	}
 

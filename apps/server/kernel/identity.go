@@ -89,6 +89,9 @@ type Tenancy interface {
 	// Can is THE permission check. project nil = org-wide permission.
 	// It must return false (not an error) for non-members, so callers can answer 404.
 	Can(ctx context.Context, p Principal, perm string, org Org, project *Project) (bool, error)
+	// ProjectsWith lists org's projects on which p holds the project-scoped perm (by role or
+	// grant), ordered by name. Empty for non-members; ErrTwoFactorRequired like Can.
+	ProjectsWith(ctx context.Context, p Principal, perm string, org Org) ([]Project, error)
 	// InvitationEmail returns the invited email for a pending, unexpired invitation token,
 	// or ErrNotFound. Auth uses it to allow invite-only sign-up.
 	InvitationEmail(ctx context.Context, token string) (string, error)
@@ -101,6 +104,7 @@ const (
 	keyPrincipal ctxKey = iota
 	keyOrg
 	keyProject
+	keyProjects
 	keyMeta
 )
 
@@ -126,6 +130,23 @@ func OrgFrom(ctx context.Context) Org { o, _ := ctx.Value(keyOrg).(Org); return 
 
 // ProjectFrom returns the project resolved from the route ({project}) or the API key.
 func ProjectFrom(ctx context.Context) Project { p, _ := ctx.Value(keyProject).(Project); return p }
+
+// ProjectsFrom returns the projects an OrgWide route covers: those the user may see with the
+// route's permission, narrowed by ?project=<slug> (repeatable). Never empty inside a handler.
+func ProjectsFrom(ctx context.Context) []Project {
+	p, _ := ctx.Value(keyProjects).([]Project)
+	return p
+}
+
+// ProjectIDs is ProjectsFrom as IDs, for `WHERE project_id = ANY($1)`.
+func ProjectIDs(ctx context.Context) []string {
+	ps := ProjectsFrom(ctx)
+	ids := make([]string, len(ps))
+	for i, p := range ps {
+		ids[i] = p.ID
+	}
+	return ids
+}
 
 func MetaFrom(ctx context.Context) RequestMeta { m, _ := ctx.Value(keyMeta).(RequestMeta); return m }
 

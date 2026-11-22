@@ -123,3 +123,7 @@ func TestMigrations(t *testing.T) {
 		}
 	}
 }
+
+func (fakeCore) ProjectsWith(context.Context, kernel.Principal, string, kernel.Org) ([]kernel.Project, error) {
+	return nil, nil
+}

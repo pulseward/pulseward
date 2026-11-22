@@ -50,6 +50,17 @@ func (fakeCore) Can(_ context.Context, p Principal, perm string, org Org, projec
 	return p.UserID == "u1" && perm == "demo.items.view" && project != nil && project.Slug == "web", nil
 }
 
+// ProjectsWith: u1 sees "web" and "api" in acme (api only by perm demo.items.view), u2 none.
+func (f fakeCore) ProjectsWith(ctx context.Context, p Principal, perm string, org Org) ([]Project, error) {
+	if org.Slug == "strict" && !p.TwoFactor {
+		return nil, ErrTwoFactorRequired
+	}
+	if p.UserID != "u1" || perm != "demo.items.view" || org.Slug != "acme" {
+		return nil, nil
+	}
+	return []Project{{ID: "p-api", OrgID: org.ID, Slug: "api"}, {ID: "p-web", OrgID: org.ID, Slug: "web"}}, nil
+}
+
 func (fakeCore) InvitationEmail(context.Context, string) (string, error) { return "", ErrNotFound }
 
 type demo struct{ register func(r *Router) }
@@ -89,6 +100,10 @@ func TestRouter(t *testing.T) {
 		r.User("POST", "/things", ok)
 		r.Org("GET", "/settings", "demo.settings.manage", ok)
 		r.Project("GET", "/items", "demo.items.view", ok)
+		r.OrgWide("GET", "/all", "demo.items.view", func(w http.ResponseWriter, r *http.Request) error {
+			WriteJSON(w, 200, map[string]any{"org": OrgFrom(r.Context()).Slug, "projects": ProjectIDs(r.Context())})
+			return nil
+		})
 		r.Ingest("POST", "/events", ok)
 		r.Upload("POST", "/upload", BearerKey, ok)
 		r.UploadAt("POST", "/api/0/demo-upload", BearerKey, ok)
@@ -121,6 +136,11 @@ func TestRouter(t *testing.T) {
 		{"ingest with upload key", "POST", "/ingest/demo/events", "", "Bearer k-up", "", 401, "invalid_key"},
 		{"ingest preflight needs no key", "OPTIONS", "/ingest/demo/events", "", "", "", 204, ""},
 		{"ingest custom key location", "POST", "/ingest/demo/custom?key=k1", "", "", "", 200, `"project":"web"`},
+		{"org-wide: all visible projects", "GET", "/api/v1/orgs/acme/demo/all", "u1", "", "", 200, `"projects":["p-api","p-web"]`},
+		{"org-wide: project filter", "GET", "/api/v1/orgs/acme/demo/all?project=web&project=web", "u1", "", "", 200, `"projects":["p-web"]`},
+		{"org-wide: hidden project", "GET", "/api/v1/orgs/acme/demo/all?project=secret", "u1", "", "", 404, "not_found"},
+		{"org-wide: signed out", "GET", "/api/v1/orgs/acme/demo/all", "", "", "", 401, ""},
+		{"org-wide: 2fa", "GET", "/api/v1/orgs/strict/demo/all", "u1", "", "", 403, "two_factor_required"},
 		{"org requiring 2fa", "GET", "/api/v1/orgs/strict/projects/web/demo/items", "u1", "", "", 403, "two_factor_required"},
 	}
 	for _, c := range cases {
@@ -151,6 +171,7 @@ func TestRouterRejectsMistakes(t *testing.T) {
 	for name, reg := range map[string]func(r *Router){
 		"unregistered permission":      func(r *Router) { r.Project("GET", "/x", "demo.nope.view", ok) },
 		"org permission on project":    func(r *Router) { r.Project("GET", "/x", "demo.settings.manage", ok) },
+		"org permission on org-wide":   func(r *Router) { r.OrgWide("GET", "/x", "demo.settings.manage", ok) },
 		"path without leading slash":   func(r *Router) { r.Public("GET", "x", ok) },
 		"UploadAt under /api/v1":       func(r *Router) { r.UploadAt("POST", "/api/v1/x", BearerKey, ok) },
 		"UploadAt under /ingest":       func(r *Router) { r.UploadAt("POST", "/ingest/x", BearerKey, ok) },

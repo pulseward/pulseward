@@ -193,3 +193,7 @@ func (e *env) setupAdmin() *client {
 	c.must(200, `"ok"`, "POST", "/api/v1/auth/setup", map[string]string{"name": "Admin", "email": "admin@example.com", "password": pw})
 	return c
 }
+
+func (fakeTenancy) ProjectsWith(context.Context, kernel.Principal, string, kernel.Org) ([]kernel.Project, error) {
+	return nil, nil
+}

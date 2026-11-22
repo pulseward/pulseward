@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
@@ -159,6 +160,57 @@ func (r *Router) Project(method, path, perm string, h HandlerFunc) {
 		panic(fmt.Sprintf("%s: project route uses org-scoped permission %q", r.info.ID, perm))
 	}
 	r.handle(method, "/api/v1/orgs/{org}/projects/{project}"+r.base(), path, r.p.session(r.p.org(perm, true, r.run(h))))
+}
+
+// OrgWide mounts a product route across an organization's projects:
+// /api/v1/orgs/{org}/<module>/... with a project-scoped permission. The handler gets the projects
+// the user holds perm on (kernel.ProjectsFrom / ProjectIDs), narrowed by ?project=<slug>
+// (repeatable). A user without perm on any project, or asking for a project they may not see,
+// gets 404. Product views use this; Project routes remain for per-project settings.
+func (r *Router) OrgWide(method, path, perm string, h HandlerFunc) {
+	r.mustPerm(perm)
+	if p, _ := r.p.Perms.Get(perm); p.Scope != ScopeProject {
+		panic(fmt.Sprintf("%s: org-wide route uses org-scoped permission %q", r.info.ID, perm))
+	}
+	r.handle(method, "/api/v1/orgs/{org}"+r.base(), path, r.p.session(r.p.orgWide(perm, r.run(h))))
+}
+
+func (p *Platform) orgWide(perm string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		pr, _ := PrincipalFrom(ctx)
+		org, err := p.tenancy.Org(ctx, r.PathValue("org"))
+		if err != nil {
+			p.tenantErr(w, err)
+			return
+		}
+		all, err := p.tenancy.ProjectsWith(ctx, pr, perm, org)
+		if err != nil {
+			p.tenantErr(w, err)
+			return
+		}
+		projects := all
+		if want := r.URL.Query()["project"]; len(want) > 0 {
+			projects = nil
+			for _, slug := range want {
+				i := slices.IndexFunc(all, func(x Project) bool { return x.Slug == slug })
+				if i < 0 {
+					WriteError(w, errNotFound)
+					return
+				}
+				if !slices.ContainsFunc(projects, func(x Project) bool { return x.Slug == slug }) {
+					projects = append(projects, all[i])
+				}
+			}
+		}
+		if len(projects) == 0 {
+			WriteError(w, errNotFound)
+			return
+		}
+		ctx = context.WithValue(ctx, keyOrg, org)
+		ctx = context.WithValue(ctx, keyProjects, projects)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // Ingest mounts a route authenticated by a project API key in "Authorization: Bearer <key>".

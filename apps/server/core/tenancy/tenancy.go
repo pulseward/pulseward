@@ -177,6 +177,47 @@ func (m *Module) Can(ctx context.Context, p kernel.Principal, perm string, org k
 	return m.perms.RoleHas(role, perm) || granted, nil
 }
 
+// ProjectsWith implements kernel.Tenancy: the org's projects where p holds the project-scoped
+// perm by role, by an org-wide grant, or by a grant for that project.
+func (m *Module) ProjectsWith(ctx context.Context, p kernel.Principal, perm string, org kernel.Org) ([]kernel.Project, error) {
+	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) {
+		return nil, nil
+	}
+	if _, ok := m.perms.Get(perm); !ok {
+		return nil, nil
+	}
+	var (
+		requireTwoFactor bool
+		role             kernel.Role
+	)
+	err := m.deps.Pool.QueryRow(ctx, `SELECT o.require_two_factor, ms.role FROM tenancy.organizations o
+		JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2 WHERE o.id = $1`, org.ID, p.UserID).Scan(&requireTwoFactor, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("projects with permission: %w", err)
+	}
+	if requireTwoFactor && !p.TwoFactor {
+		return nil, kernel.ErrTwoFactorRequired
+	}
+	byRole := m.perms.RoleHas(role, perm)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.org_id::text, p.slug, p.name FROM tenancy.projects p
+		WHERE p.org_id = $1 AND ($2 OR EXISTS (
+			SELECT 1 FROM tenancy.grants g WHERE g.org_id = p.org_id AND g.user_id = $3 AND g.permission = $4
+			  AND (g.project_id IS NULL OR g.project_id = p.id)))
+		ORDER BY p.name, p.slug`, org.ID, byRole, p.UserID, perm)
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (kernel.Project, error) {
+		var x kernel.Project
+		err := r.Scan(&x.ID, &x.OrgID, &x.Slug, &x.Name)
+		return x, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("projects with permission: %w", err)
+	}
+	return out, nil
+}
+
 func (m *Module) InvitationEmail(ctx context.Context, token string) (string, error) {
 	var email string
 	err := m.deps.Pool.QueryRow(ctx, `SELECT email FROM tenancy.invitations

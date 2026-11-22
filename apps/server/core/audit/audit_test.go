@@ -172,3 +172,7 @@ func TestAuditLog(t *testing.T) {
 		t.Errorf("bad limit: %d", code)
 	}
 }
+
+func (fakeCore) ProjectsWith(context.Context, kernel.Principal, string, kernel.Org) ([]kernel.Project, error) {
+	return nil, nil
+}
