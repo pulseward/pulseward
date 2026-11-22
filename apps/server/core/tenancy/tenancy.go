@@ -1,25 +1,37 @@
 // Package tenancy is the core tenancy and access module: organizations, projects, environments,
 // memberships with predefined roles, individual permission grants, invitations and project API keys.
 // It implements kernel.Tenancy (including THE permission check, Can) and kernel.KeyAuthenticator.
-//
-// STUB: knows no tenants and denies everything until implemented.
 package tenancy
 
 import (
 	"context"
+	"crypto/sha256"
+	"embed"
+	"errors"
+	"fmt"
 	"io/fs"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
+//go:embed migrations/*.sql
+var migrations embed.FS
+
 type Module struct {
-	deps  kernel.Deps
-	perms *kernel.Registry
-	users kernel.Directory
+	deps    kernel.Deps
+	perms   *kernel.Registry
+	users   kernel.Directory
+	modules []kernel.Module
 }
 
 // SetDirectory wires the user directory (auth); called once at startup.
 func (m *Module) SetDirectory(d kernel.Directory) { m.users = d }
+
+// SetModules hands over the added modules, for the module labels of the permission catalog.
+func (m *Module) SetModules(mods []kernel.Module) { m.modules = mods }
 
 func New(deps kernel.Deps, perms *kernel.Registry) *Module {
 	return &Module{deps: deps, perms: perms}
@@ -28,22 +40,151 @@ func New(deps kernel.Deps, perms *kernel.Registry) *Module {
 func (m *Module) Info() kernel.Info {
 	return kernel.Info{ID: "tenancy", Label: "Organizations", Core: true}
 }
-func (m *Module) Migrations() fs.FS                { return nil }
-func (m *Module) Permissions() []kernel.Permission { return nil }
-func (m *Module) Register(r *kernel.Router) error  { return nil }
 
-func (m *Module) Org(context.Context, string) (kernel.Org, error) {
-	return kernel.Org{}, kernel.ErrNotFound
+func (m *Module) Migrations() fs.FS {
+	sub, _ := fs.Sub(migrations, "migrations")
+	return sub
 }
-func (m *Module) Project(context.Context, kernel.Org, string) (kernel.Project, error) {
-	return kernel.Project{}, kernel.ErrNotFound
+
+func (m *Module) Permissions() []kernel.Permission {
+	return []kernel.Permission{
+		{Key: "tenancy.org.view", Label: "View the organization and its projects", Scope: kernel.ScopeOrg, MinRole: kernel.RoleViewer},
+		{Key: "tenancy.project.view", Label: "View the project and its environments", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
+		{Key: "tenancy.org.manage", Label: "Edit organization settings", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
+			Sensitive: "Can require two-factor authentication for every member", Requires: []string{"tenancy.org.view"}},
+		{Key: "tenancy.org.delete", Label: "Delete the organization", Scope: kernel.ScopeOrg,
+			Sensitive: "Deletes every project and all of its data", Requires: []string{"tenancy.org.view"}},
+		{Key: "tenancy.members.view", Label: "View members", Scope: kernel.ScopeOrg, MinRole: kernel.RoleMember},
+		{Key: "tenancy.members.manage", Label: "Invite and remove members, change roles and permissions", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
+			Sensitive: "Can pass on every permission the holder has", Requires: []string{"tenancy.members.view"}},
+		{Key: "tenancy.projects.manage", Label: "Create, rename and delete projects", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
+			Sensitive: "Deleting a project deletes all of its data", Requires: []string{"tenancy.org.view"}},
+		{Key: "tenancy.environments.manage", Label: "Create, rename and delete environments", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
+			Requires: []string{"tenancy.project.view"}},
+		{Key: "tenancy.keys.manage", Label: "Create and revoke API keys", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
+			Sensitive: "API keys can send data into the project", Requires: []string{"tenancy.project.view"}},
+	}
 }
-func (m *Module) Can(context.Context, kernel.Principal, string, kernel.Org, *kernel.Project) (bool, error) {
-	return false, nil
+
+func (m *Module) Register(r *kernel.Router) error {
+	r.User("GET", "/orgs", m.h(m.listOrgs))
+	r.User("POST", "/orgs", m.h(m.createOrg))
+	r.Public("GET", "/invitations/{token}", m.h(m.getInvitation))
+	r.User("POST", "/invitations/{token}/accept", m.h(m.acceptInvitation))
+
+	r.Org("GET", "", "tenancy.org.view", m.h(m.getOrg))
+	r.Org("PATCH", "", "tenancy.org.manage", m.h(m.updateOrg))
+	r.Org("DELETE", "", "tenancy.org.delete", m.h(m.deleteOrg))
+	r.Org("GET", "/access", "tenancy.org.view", m.h(m.access))
+	r.Org("GET", "/permissions", "tenancy.org.view", m.h(m.catalog))
+	r.Org("DELETE", "/membership", "tenancy.org.view", m.h(m.leave))
+
+	r.Org("GET", "/projects", "tenancy.org.view", m.h(m.listProjects))
+	r.Org("POST", "/projects", "tenancy.projects.manage", m.h(m.createProject))
+	r.Org("PATCH", "/projects/{project}", "tenancy.projects.manage", m.h(m.updateProject))
+	r.Org("DELETE", "/projects/{project}", "tenancy.projects.manage", m.h(m.deleteProject))
+
+	r.Org("GET", "/members", "tenancy.members.view", m.h(m.listMembers))
+	r.Org("PATCH", "/members/{user}", "tenancy.members.manage", m.h(m.changeRole))
+	r.Org("DELETE", "/members/{user}", "tenancy.members.manage", m.h(m.removeMember))
+	r.Org("GET", "/invitations", "tenancy.members.manage", m.h(m.listInvitations))
+	r.Org("POST", "/invitations", "tenancy.members.manage", m.h(m.createInvitation))
+	r.Org("DELETE", "/invitations/{id}", "tenancy.members.manage", m.h(m.revokeInvitation))
+	r.Org("GET", "/grants", "tenancy.members.view", m.h(m.listGrants))
+	r.Org("POST", "/grants", "tenancy.members.manage", m.h(m.addGrant))
+	r.Org("DELETE", "/grants/{id}", "tenancy.members.manage", m.h(m.removeGrant))
+
+	r.Project("GET", "/environments", "tenancy.project.view", m.h(m.listEnvironments))
+	r.Project("POST", "/environments", "tenancy.environments.manage", m.h(m.createEnvironment))
+	r.Project("PATCH", "/environments/{env}", "tenancy.environments.manage", m.h(m.updateEnvironment))
+	r.Project("DELETE", "/environments/{env}", "tenancy.environments.manage", m.h(m.deleteEnvironment))
+	r.Project("GET", "/keys", "tenancy.keys.manage", m.h(m.listKeys))
+	r.Project("POST", "/keys", "tenancy.keys.manage", m.h(m.createKey))
+	r.Project("DELETE", "/keys/{key}", "tenancy.keys.manage", m.h(m.revokeKey))
+	return nil
 }
-func (m *Module) InvitationEmail(context.Context, string) (string, error) {
-	return "", kernel.ErrNotFound
+
+// h logs unexpected (non-API) errors once; the router turns them into a bare 500.
+func (m *Module) h(fn kernel.HandlerFunc) kernel.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		err := fn(w, r)
+		var apiErr *kernel.APIError
+		if err != nil && !errors.As(err, &apiErr) {
+			m.deps.Log.Error("tenancy", "route", r.Pattern, "err", err)
+		}
+		return err
+	}
 }
-func (m *Module) ResolveKey(context.Context, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
-	return kernel.Principal{}, kernel.Org{}, kernel.Project{}, kernel.ErrUnauthenticated
+
+func (m *Module) Org(ctx context.Context, slug string) (kernel.Org, error) {
+	var o kernel.Org
+	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, slug, name FROM tenancy.organizations WHERE slug = $1`, slug).
+		Scan(&o.ID, &o.Slug, &o.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return o, kernel.ErrNotFound
+	}
+	return o, err
 }
+
+func (m *Module) Project(ctx context.Context, org kernel.Org, slug string) (kernel.Project, error) {
+	p := kernel.Project{OrgID: org.ID}
+	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, slug, name FROM tenancy.projects WHERE org_id = $1 AND slug = $2`, org.ID, slug).
+		Scan(&p.ID, &p.Slug, &p.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, kernel.ErrNotFound
+	}
+	return p, err
+}
+
+// Can is THE permission check. One query per call, nothing cached across requests.
+func (m *Module) Can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project) (bool, error) {
+	// Keys are ingestion-only; instance admins get no implicit org access.
+	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) {
+		return false, nil
+	}
+	if _, ok := m.perms.Get(perm); !ok {
+		return false, nil
+	}
+	var projectID *string
+	if project != nil {
+		if project.OrgID != org.ID {
+			return false, nil
+		}
+		projectID = &project.ID
+	}
+	var (
+		requireTwoFactor, granted bool
+		role                      kernel.Role
+	)
+	// A project grant only matches when a project is given ($4 NULL never equals project_id).
+	err := m.deps.Pool.QueryRow(ctx, `
+		SELECT o.require_two_factor, ms.role, EXISTS (
+			SELECT 1 FROM tenancy.grants g
+			WHERE g.org_id = o.id AND g.user_id = ms.user_id AND g.permission = $3
+			  AND (g.project_id IS NULL OR g.project_id = $4::uuid))
+		FROM tenancy.organizations o
+		JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2
+		WHERE o.id = $1`, org.ID, p.UserID, perm, projectID).Scan(&requireTwoFactor, &role, &granted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("permission check: %w", err)
+	}
+	if requireTwoFactor && !p.TwoFactor {
+		return false, kernel.ErrTwoFactorRequired
+	}
+	return m.perms.RoleHas(role, perm) || granted, nil
+}
+
+func (m *Module) InvitationEmail(ctx context.Context, token string) (string, error) {
+	var email string
+	err := m.deps.Pool.QueryRow(ctx, `SELECT email FROM tenancy.invitations
+		WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()`, hash(token)).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", kernel.ErrNotFound
+	}
+	return email, err
+}
+
+func hash(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }

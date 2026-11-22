@@ -1,0 +1,800 @@
+package tenancy
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/a31labs/pulseward/apps/server/core/auth"
+	"github.com/a31labs/pulseward/apps/server/internal/db"
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// fakeAuth signs requests in as the user in X-Test-User; X-Test-2FA: 1 marks 2FA as passed.
+type fakeAuth struct{}
+
+func (fakeAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
+	id := r.Header.Get("X-Test-User")
+	if id == "" {
+		return kernel.Principal{}, kernel.ErrUnauthenticated
+	}
+	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: r.Header.Get("X-Test-2FA") == "1"}, nil
+}
+
+type recorder struct {
+	mu     sync.Mutex
+	events []kernel.AuditEvent
+}
+
+func (r *recorder) Record(_ context.Context, e kernel.AuditEvent) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+}
+
+func (r *recorder) find(action, targetID string) *kernel.AuditEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.events) - 1; i >= 0; i-- {
+		if r.events[i].Action == action && (targetID == "" || r.events[i].TargetID == targetID) {
+			return &r.events[i]
+		}
+	}
+	return nil
+}
+
+// demo is a product module whose permissions cover every MinRole and scope.
+type demo struct{}
+
+func (demo) Info() kernel.Info             { return kernel.Info{ID: "demo", Label: "Demo"} }
+func (demo) Migrations() fs.FS             { return nil }
+func (demo) Register(*kernel.Router) error { return nil }
+func (demo) Permissions() []kernel.Permission {
+	return []kernel.Permission{
+		{Key: "demo.items.view", Label: "View items", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
+		{Key: "demo.items.edit", Label: "Edit items", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"demo.items.view"}},
+		{Key: "demo.settings.manage", Label: "Manage settings", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin},
+		{Key: "demo.secret.read", Label: "Read secrets", Scope: kernel.ScopeProject, Sensitive: "secrets"},
+	}
+}
+
+type env struct {
+	t    *testing.T
+	h    http.Handler
+	ten  *Module
+	pool *pgxpool.Pool
+	aud  *recorder
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	aud := &recorder{}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud}
+	mux := http.NewServeMux()
+	p := kernel.NewPlatform(deps, mux)
+	ten := New(deps, p.Perms)
+	au := auth.New(deps, ten)
+	ten.SetDirectory(au)
+	p.SetCore(fakeAuth{}, ten, ten)
+	if err := p.Add(au, ten, demo{}); err != nil {
+		t.Fatal(err)
+	}
+	ten.SetModules(p.Modules())
+	if err := p.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register(); err != nil {
+		t.Fatal(err)
+	}
+	return &env{t: t, h: mux, ten: ten, pool: pool, aud: aud}
+}
+
+func uniq() string { return strings.ToLower(rand.Text()[:10]) }
+
+// user inserts a user (the auth module is a stub) and returns its ID.
+func (e *env) user(email string) string {
+	e.t.Helper()
+	if email == "" {
+		email = uniq() + "@example.com"
+	}
+	var id string
+	if err := e.pool.QueryRow(context.Background(), `INSERT INTO auth.users (email, name) VALUES ($1, $2) RETURNING id::text`,
+		email, "User "+email).Scan(&id); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+type resp struct {
+	code int
+	body map[string]any
+	raw  string
+}
+
+// do sends a request as user ("" = signed out; a "+2fa" suffix marks 2FA as passed) with an optional JSON body.
+func (e *env) do(method, path, user string, body ...any) resp {
+	e.t.Helper()
+	rd := bytes.NewReader(nil)
+	if len(body) > 0 && body[0] != nil {
+		b, _ := json.Marshal(body[0])
+		rd = bytes.NewReader(b)
+	}
+	user, twoFactor := strings.CutSuffix(user, "+2fa")
+	req := httptest.NewRequest(method, path, rd)
+	req.Header.Set("X-Requested-With", "pulseward")
+	if user != "" {
+		req.Header.Set("X-Test-User", user)
+	}
+	if twoFactor {
+		req.Header.Set("X-Test-2FA", "1")
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	out := resp{code: rec.Code, raw: rec.Body.String()}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out.body)
+	return out
+}
+
+func (e *env) want(r resp, code int) resp {
+	e.t.Helper()
+	if r.code != code {
+		e.t.Fatalf("got %d %s, want %d", r.code, r.raw, code)
+	}
+	return r
+}
+
+// org creates an org owned by owner (with one project "web") and returns its slug and ID.
+func (e *env) org(owner string) (slug, id string) {
+	e.t.Helper()
+	slug = "t-" + uniq()
+	r := e.want(e.do("POST", "/api/v1/orgs", owner, map[string]string{"name": "Org " + slug, "slug": slug}), 201)
+	id = r.body["org"].(map[string]any)["id"].(string)
+	e.want(e.do("POST", "/api/v1/orgs/"+slug+"/projects", owner, map[string]string{"name": "Web", "slug": "web"}), 201)
+	return slug, id
+}
+
+func (e *env) addMember(orgID, userID string, role kernel.Role) {
+	e.t.Helper()
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO tenancy.memberships (org_id, user_id, role) VALUES ($1, $2, $3)`,
+		orgID, userID, role); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) project(orgSlug, slug string) kernel.Project {
+	e.t.Helper()
+	o, err := e.ten.Org(context.Background(), orgSlug)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	p, err := e.ten.Project(context.Background(), o, slug)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return p
+}
+
+func userP(id string) kernel.Principal {
+	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}
+}
+
+func TestCanMatrix(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	e.want(e.do("POST", "/api/v1/orgs/"+slug+"/projects", owner, map[string]string{"name": "API", "slug": "api"}), 201)
+	org := kernel.Org{ID: orgID, Slug: slug}
+	web, api := e.project(slug, "web"), e.project(slug, "api")
+
+	users := map[kernel.Role]string{kernel.RoleOwner: owner}
+	for _, role := range []kernel.Role{kernel.RoleViewer, kernel.RoleMember, kernel.RoleAdmin} {
+		users[role] = e.user("")
+		e.addMember(orgID, users[role], role)
+	}
+	minRoles := map[string]kernel.Role{"demo.items.view": kernel.RoleViewer, "demo.items.edit": kernel.RoleMember,
+		"demo.settings.manage": kernel.RoleAdmin, "demo.secret.read": ""}
+	for role, uid := range users {
+		for perm, min := range minRoles {
+			want := role == kernel.RoleOwner || (min != "" && role.Rank() >= min.Rank())
+			for _, proj := range []*kernel.Project{nil, &web} {
+				got, err := e.ten.Can(ctx, userP(uid), perm, org, proj)
+				if err != nil || got != want {
+					t.Errorf("%s %s project=%v: got %v %v, want %v", role, perm, proj != nil, got, err, want)
+				}
+			}
+		}
+		if ok, _ := e.ten.Can(ctx, userP(uid), "demo.unknown.view", org, nil); ok {
+			t.Errorf("%s: unknown permission allowed", role)
+		}
+	}
+
+	viewer := users[kernel.RoleViewer]
+	// Org-wide grant.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission) VALUES ($1, $2, 'demo.settings.manage')`, orgID, viewer); err != nil {
+		t.Fatal(err)
+	}
+	// Project grant in web only.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission, project_id) VALUES ($1, $2, 'demo.secret.read', $3)`, orgID, viewer, web.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		perm string
+		proj *kernel.Project
+		want bool
+	}{
+		{"demo.settings.manage", nil, true},
+		{"demo.secret.read", &web, true},
+		{"demo.secret.read", &api, false},
+		{"demo.secret.read", nil, false}, // a project grant never satisfies an org-wide check
+	} {
+		if got, err := e.ten.Can(ctx, userP(viewer), c.perm, org, c.proj); err != nil || got != c.want {
+			t.Errorf("viewer grant %s project=%v: got %v %v, want %v", c.perm, c.proj != nil, got, err, c.want)
+		}
+	}
+
+	outsider := e.user("")
+	if _, err := e.pool.Exec(ctx, `UPDATE auth.users SET instance_admin = true WHERE id = $1`, outsider); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]kernel.Principal{
+		"non-member":     userP(outsider),
+		"instance admin": {Kind: kernel.PrincipalUser, UserID: outsider, InstanceAdmin: true},
+		"api key":        {Kind: kernel.PrincipalKey, KeyID: "k"},
+		"empty":          {},
+	} {
+		if got, err := e.ten.Can(ctx, p, "demo.items.view", org, &web); got || err != nil {
+			t.Errorf("%s: got %v %v, want false", name, got, err)
+		}
+	}
+	// A project of another org never matches.
+	otherSlug, _ := e.org(e.user(""))
+	other := e.project(otherSlug, "web")
+	if got, _ := e.ten.Can(ctx, userP(owner), "demo.items.view", org, &other); got {
+		t.Error("project of another org accepted")
+	}
+
+	// 2FA requirement.
+	if _, err := e.pool.Exec(ctx, `UPDATE tenancy.organizations SET require_two_factor = true WHERE id = $1`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ten.Can(ctx, userP(viewer), "demo.items.view", org, &web); !errors.Is(err, kernel.ErrTwoFactorRequired) {
+		t.Errorf("member without 2FA: err %v, want ErrTwoFactorRequired", err)
+	}
+	if got, err := e.ten.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: viewer, TwoFactor: true}, "demo.items.view", org, &web); !got || err != nil {
+		t.Errorf("member with 2FA: got %v %v", got, err)
+	}
+	if got, err := e.ten.Can(ctx, userP(outsider), "demo.items.view", org, &web); got || err != nil {
+		t.Errorf("non-member in 2FA org: got %v %v, want false nil", got, err)
+	}
+	r := e.do("GET", "/api/v1/orgs/"+slug, viewer)
+	if r.code != 403 || !strings.Contains(r.raw, "two_factor_required") {
+		t.Errorf("HTTP without 2FA: %d %s", r.code, r.raw)
+	}
+	e.want(e.do("GET", "/api/v1/orgs/"+slug, viewer+"+2fa"), 200)
+}
+
+func TestGrantRules(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	admin, viewer, member := e.user(""), e.user(""), e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	e.addMember(orgID, viewer, kernel.RoleViewer)
+	e.addMember(orgID, member, kernel.RoleMember)
+	grants := "/api/v1/orgs/" + slug + "/grants"
+
+	// Requires expansion: edit brings view along.
+	r := e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.items.edit", "project": "web"}), 201)
+	got := map[string]bool{}
+	for _, g := range r.body["grants"].([]any) {
+		g := g.(map[string]any)
+		got[g["permission"].(string)] = true
+		if g["project"].(map[string]any)["slug"] != "web" {
+			t.Errorf("grant not scoped to web: %v", g)
+		}
+	}
+	if !got["demo.items.edit"] || !got["demo.items.view"] || len(got) != 2 {
+		t.Errorf("expanded grants = %v", got)
+	}
+	if ev := e.aud.find("tenancy.grant.added", viewer); ev == nil || ev.Meta["project"] != "web" || ev.ProjectID == "" {
+		t.Errorf("audit grant.added = %+v", ev)
+	}
+	// Granting again adds nothing.
+	r = e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.items.edit", "project": "web"}), 201)
+	if n := len(r.body["grants"].([]any)); n != 0 {
+		t.Errorf("duplicate grant added %d rows", n)
+	}
+	// Access endpoint reflects the project grant only inside the project.
+	acc := e.want(e.do("GET", "/api/v1/orgs/"+slug+"/access?project=web", viewer), 200)
+	if !strings.Contains(acc.raw, `"demo.items.edit"`) {
+		t.Errorf("project access misses grant: %s", acc.raw)
+	}
+	acc = e.want(e.do("GET", "/api/v1/orgs/"+slug+"/access", viewer), 200)
+	if strings.Contains(acc.raw, `"demo.items.edit"`) || acc.body["role"] != "viewer" {
+		t.Errorf("org access shows project grant: %s", acc.raw)
+	}
+	// ScopeOrg permissions cannot be granted per project.
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.settings.manage", "project": "web"}), 422)
+	// Unknown permission, unknown project, non-member.
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.nope.view"}), 422)
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.items.view", "project": "nope"}), 422)
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": e.user(""), "permission": "demo.items.view"}), 422)
+	// Escalation: an admin does not hold the owner-only permission, so cannot grant it.
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": viewer, "permission": "demo.secret.read"}), 403)
+	// The owner can.
+	e.want(e.do("POST", grants, owner, map[string]string{"userId": viewer, "permission": "demo.secret.read"}), 201)
+	// A member holding members.manage by grant still cannot pass on what they lack.
+	e.want(e.do("POST", grants, owner, map[string]string{"userId": member, "permission": "tenancy.members.manage"}), 201)
+	e.want(e.do("POST", grants, member, map[string]string{"userId": viewer, "permission": "demo.settings.manage"}), 403)
+	e.want(e.do("POST", grants, member, map[string]string{"userId": viewer, "permission": "demo.items.edit"}), 201)
+	// ...nor promote themselves (escalation through roles).
+	e.want(e.do("PATCH", "/api/v1/orgs/"+slug+"/members/"+member, member, map[string]string{"role": "admin"}), 403)
+
+	// Removing: the admin cannot remove the owner-only grant, the owner can.
+	r = e.want(e.do("GET", grants+"?user="+viewer, admin), 200)
+	var secretID string
+	for _, g := range r.body["grants"].([]any) {
+		if g := g.(map[string]any); g["permission"] == "demo.secret.read" {
+			secretID = g["id"].(string)
+		}
+	}
+	e.want(e.do("DELETE", grants+"/"+secretID, admin), 403)
+	e.want(e.do("DELETE", grants+"/"+secretID, owner), 204)
+	if ev := e.aud.find("tenancy.grant.removed", viewer); ev == nil || ev.Meta["permission"] != "demo.secret.read" {
+		t.Errorf("audit grant.removed = %+v", ev)
+	}
+	e.want(e.do("DELETE", grants+"/"+secretID, owner), 404)
+
+	// Catalog: grouped by module with labels.
+	cat := e.want(e.do("GET", "/api/v1/orgs/"+slug+"/permissions", viewer), 200)
+	if !strings.Contains(cat.raw, `"module":"demo","label":"Demo"`) || !strings.Contains(cat.raw, `"label":"Organizations"`) {
+		t.Errorf("catalog = %s", cat.raw)
+	}
+}
+
+func TestRoleRules(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	admin, viewer := e.user(""), e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	e.addMember(orgID, viewer, kernel.RoleViewer)
+	members := "/api/v1/orgs/" + slug + "/members/"
+
+	e.want(e.do("PATCH", members+viewer, admin, map[string]string{"role": "owner"}), 403) // only owners assign owner
+	e.want(e.do("PATCH", members+owner, admin, map[string]string{"role": "admin"}), 403)  // nor remove it
+	e.want(e.do("DELETE", members+owner, admin), 403)
+	e.want(e.do("PATCH", members+viewer, admin, map[string]string{"role": "galaxy"}), 422)
+	e.want(e.do("PATCH", members+viewer, admin, map[string]string{"role": "member"}), 200)
+	if ev := e.aud.find("tenancy.member.role_changed", viewer); ev == nil || ev.Meta["old"] != kernel.RoleViewer || ev.Meta["new"] != kernel.RoleMember {
+		t.Errorf("audit role_changed = %+v", ev)
+	}
+
+	// The last owner cannot be demoted, removed or leave.
+	e.want(e.do("PATCH", members+owner, owner, map[string]string{"role": "admin"}), 422)
+	e.want(e.do("DELETE", members+owner, owner), 422)
+	e.want(e.do("DELETE", "/api/v1/orgs/"+slug+"/membership", owner), 422)
+
+	// With a second owner both work.
+	e.want(e.do("PATCH", members+admin, owner, map[string]string{"role": "owner"}), 200)
+	e.want(e.do("DELETE", "/api/v1/orgs/"+slug+"/membership", owner), 204)
+	e.want(e.do("GET", "/api/v1/orgs/"+slug, owner), 404)
+	e.want(e.do("PATCH", members+admin, admin, map[string]string{"role": "member"}), 422) // admin is now the last owner
+
+	// Removing a member drops their grants too.
+	e.want(e.do("POST", "/api/v1/orgs/"+slug+"/grants", admin, map[string]string{"userId": viewer, "permission": "demo.settings.manage"}), 201)
+	e.want(e.do("DELETE", members+viewer, admin), 204)
+	var n int
+	_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM tenancy.grants WHERE org_id = $1`, orgID).Scan(&n)
+	if n != 0 {
+		t.Errorf("%d grants left after removal", n)
+	}
+	e.want(e.do("DELETE", members+viewer, admin), 404)
+
+	// Member list is enriched from the directory.
+	r := e.want(e.do("GET", "/api/v1/orgs/"+slug+"/members", admin), 200)
+	if !strings.Contains(r.raw, `"email":"`) || !strings.Contains(r.raw, `"role":"owner"`) {
+		t.Errorf("members = %s", r.raw)
+	}
+}
+
+func TestOrgsProjectsEnvironments(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	for _, s := range []string{"login", "new", "invite", "settings", "api", "reset-password", "healthz"} {
+		r := e.want(e.do("POST", "/api/v1/orgs", owner, map[string]string{"name": "X", "slug": s}), 422)
+		if !strings.Contains(r.raw, "reserved") {
+			t.Errorf("slug %s: %s", s, r.raw)
+		}
+	}
+	for _, s := range []string{"", "a", "Upper", "under_score", strings.Repeat("a", 41), "sp ace"} {
+		e.want(e.do("POST", "/api/v1/orgs", owner, map[string]string{"name": "X", "slug": s}), 422)
+	}
+	e.want(e.do("POST", "/api/v1/orgs", owner, map[string]string{"name": " ", "slug": "t-" + uniq()}), 422)
+	slug, orgID := e.org(owner)
+	r := e.want(e.do("POST", "/api/v1/orgs", owner, map[string]string{"name": "Dup", "slug": slug}), 422)
+	if !strings.Contains(r.raw, "already taken") {
+		t.Errorf("duplicate slug: %s", r.raw)
+	}
+	if ev := e.aud.find("tenancy.org.created", orgID); ev == nil {
+		t.Error("org.created not audited")
+	}
+	r = e.want(e.do("GET", "/api/v1/orgs", owner), 200)
+	if !strings.Contains(r.raw, `"slug":"`+slug+`","name":"Org `+slug+`","role":"owner"`) {
+		t.Errorf("orgs = %s", r.raw)
+	}
+	base := "/api/v1/orgs/" + slug
+	e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "S", "slug": "settings"}), 422)
+	e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "Web again", "slug": "web"}), 422)
+
+	// Default environments.
+	r = e.want(e.do("GET", base+"/projects/web/environments", owner), 200)
+	var slugs []string
+	for _, x := range r.body["environments"].([]any) {
+		slugs = append(slugs, x.(map[string]any)["slug"].(string))
+	}
+	if strings.Join(slugs, ",") != "production,staging,development" {
+		t.Errorf("environments = %v", slugs)
+	}
+	r = e.want(e.do("POST", base+"/projects/web/environments", owner, map[string]string{"name": "QA", "slug": "qa"}), 201)
+	envID := r.body["environment"].(map[string]any)["id"].(string)
+	e.want(e.do("POST", base+"/projects/web/environments", owner, map[string]string{"name": "QA", "slug": "qa"}), 422)
+	e.want(e.do("PATCH", base+"/projects/web/environments/"+envID, owner, map[string]string{"name": "Quality"}), 200)
+	e.want(e.do("PATCH", base+"/projects/web/environments/not-a-uuid", owner, map[string]string{"name": "Q"}), 404)
+	e.want(e.do("DELETE", base+"/projects/web/environments/"+envID, owner), 204)
+	if e.aud.find("tenancy.environment.deleted", envID) == nil {
+		t.Error("environment.deleted not audited")
+	}
+
+	// Viewers see environments but cannot change them.
+	viewer := e.user("")
+	e.addMember(orgID, viewer, kernel.RoleViewer)
+	e.want(e.do("GET", base+"/projects/web/environments", viewer), 200)
+	e.want(e.do("POST", base+"/projects/web/environments", viewer, map[string]string{"name": "X", "slug": "xx"}), 404)
+	e.want(e.do("PATCH", base, viewer, map[string]string{"name": "Hacked"}), 404)
+
+	// Project rename and delete.
+	e.want(e.do("PATCH", base+"/projects/web", owner, map[string]string{"name": "Website", "slug": "site"}), 200)
+	e.want(e.do("GET", base+"/projects/site/environments", owner), 200)
+	e.want(e.do("DELETE", base+"/projects/site", owner), 204)
+	e.want(e.do("GET", base+"/projects/site/environments", owner), 404)
+
+	// Org update: requiring 2FA needs 2FA yourself.
+	e.want(e.do("PATCH", base, owner, map[string]any{"requireTwoFactor": true}), 422)
+	r = e.want(e.do("PATCH", base, owner+"+2fa", map[string]any{"requireTwoFactor": true, "name": "Renamed"}), 200)
+	if r.body["name"] != "Renamed" || r.body["requireTwoFactor"] != true {
+		t.Errorf("updated org = %s", r.raw)
+	}
+	// Only owners delete.
+	admin := e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	e.want(e.do("DELETE", base, admin+"+2fa"), 404)
+	e.want(e.do("DELETE", base, owner+"+2fa"), 204)
+	e.want(e.do("GET", base, owner+"+2fa"), 404)
+}
+
+func TestInvitations(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	admin := e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	inv := "/api/v1/orgs/" + slug + "/invitations"
+	email := uniq() + "@example.com"
+
+	e.want(e.do("POST", inv, admin, map[string]string{"email": email, "role": "owner"}), 403) // above own role
+	e.want(e.do("POST", inv, admin, map[string]string{"email": "nope", "role": "member"}), 422)
+	r := e.want(e.do("POST", inv, admin, map[string]string{"email": email, "role": "member"}), 201)
+	token := r.body["token"].(string)
+	if ev := e.aud.find("tenancy.member.invited", ""); ev == nil || strings.Contains(strings.ToLower(ev.TargetID+ev.Action), token) {
+		t.Errorf("audit invited = %+v", ev)
+	}
+	if got, err := e.ten.InvitationEmail(ctx, token); err != nil || got != email {
+		t.Errorf("InvitationEmail = %q %v", got, err)
+	}
+	r = e.want(e.do("GET", "/api/v1/invitations/"+token, ""), 200)
+	if r.body["email"] != email || r.body["role"] != "member" || r.body["orgName"] != "Org "+slug {
+		t.Errorf("public invitation = %s", r.raw)
+	}
+	e.want(e.do("GET", "/api/v1/invitations/wrong", ""), 404)
+	r = e.want(e.do("GET", inv, admin), 200)
+	if !strings.Contains(r.raw, email) || strings.Contains(r.raw, token) {
+		t.Errorf("invitation list = %s", r.raw)
+	}
+
+	// Email mismatch.
+	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", e.user("")), 403)
+	// Signed out.
+	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", ""), 401)
+	// Matching email (case-insensitive) joins with the invited role.
+	invitee := e.user(strings.ToUpper(email))
+	r = e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", invitee), 200)
+	if org := r.body["org"].(map[string]any); org["slug"] != slug || org["role"] != "member" {
+		t.Errorf("accepted org = %s", r.raw)
+	}
+	if e.aud.find("tenancy.member.joined", invitee) == nil {
+		t.Error("member.joined not audited")
+	}
+	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", invitee), 404) // used up
+	if _, err := e.ten.InvitationEmail(ctx, token); !errors.Is(err, kernel.ErrNotFound) {
+		t.Errorf("accepted InvitationEmail err = %v", err)
+	}
+	// Inviting an existing member.
+	e.want(e.do("POST", inv, admin, map[string]string{"email": email, "role": "viewer"}), 422)
+
+	// Expiry.
+	email2 := uniq() + "@example.com"
+	r = e.want(e.do("POST", inv, admin, map[string]string{"email": email2, "role": "viewer"}), 201)
+	token2, id2 := r.body["token"].(string), r.body["invitation"].(map[string]any)["id"].(string)
+	if _, err := e.pool.Exec(ctx, `UPDATE tenancy.invitations SET expires_at = now() - interval '1 second' WHERE id = $1`, id2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ten.InvitationEmail(ctx, token2); !errors.Is(err, kernel.ErrNotFound) {
+		t.Errorf("expired InvitationEmail err = %v", err)
+	}
+	e.want(e.do("GET", "/api/v1/invitations/"+token2, ""), 404)
+	e.want(e.do("POST", "/api/v1/invitations/"+token2+"/accept", e.user(email2)), 404)
+
+	// Revoke.
+	r = e.want(e.do("POST", inv, admin, map[string]string{"email": uniq() + "@example.com", "role": "viewer"}), 201)
+	id3 := r.body["invitation"].(map[string]any)["id"].(string)
+	e.want(e.do("DELETE", inv+"/"+id3, admin), 204)
+	e.want(e.do("GET", "/api/v1/invitations/"+r.body["token"].(string), ""), 404)
+}
+
+func TestAPIKeys(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	keys := "/api/v1/orgs/" + slug + "/projects/web/keys"
+	e.want(e.do("POST", keys, owner, map[string]string{"name": ""}), 422)
+	r := e.want(e.do("POST", keys, owner, map[string]string{"name": "Backend"}), 201)
+	secret := r.body["secret"].(string)
+	key := r.body["key"].(map[string]any)
+	if !strings.HasPrefix(secret, "pwk_") || len(secret) != 36 || !strings.HasPrefix(secret, key["prefix"].(string)) {
+		t.Fatalf("secret %q, key %v", secret, key)
+	}
+	ev := e.aud.find("tenancy.key.created", key["id"].(string))
+	if ev == nil || ev.Meta["prefix"] != key["prefix"] {
+		t.Errorf("audit key.created = %+v", ev)
+	}
+	for _, v := range ev.Meta {
+		if v == secret {
+			t.Error("audit meta contains the key")
+		}
+	}
+
+	pr, org, proj, err := e.ten.ResolveKey(ctx, secret)
+	if err != nil || pr.Kind != kernel.PrincipalKey || pr.KeyID != key["id"] || org.ID != orgID || proj.Slug != "web" || proj.OrgID != orgID {
+		t.Fatalf("ResolveKey = %+v %+v %+v %v", pr, org, proj, err)
+	}
+	r = e.want(e.do("GET", keys, owner), 200)
+	if strings.Contains(r.raw, secret) || !strings.Contains(r.raw, `"lastUsedAt":"`) {
+		t.Errorf("key list = %s", r.raw)
+	}
+	other := "x"
+	if secret[35] == 'x' {
+		other = "y"
+	}
+	for _, bad := range []string{"", "pwk_short", secret[:35] + other, "xyz_" + secret[4:]} {
+		if _, _, _, err := e.ten.ResolveKey(ctx, bad); !errors.Is(err, kernel.ErrUnauthenticated) {
+			t.Errorf("ResolveKey(%q) err = %v", bad, err)
+		}
+	}
+	// Keys never pass the permission check.
+	if ok, _ := e.ten.Can(ctx, pr, "demo.items.view", org, &proj); ok {
+		t.Error("key principal passed Can")
+	}
+
+	// Members without keys.manage cannot see keys.
+	member := e.user("")
+	e.addMember(orgID, member, kernel.RoleMember)
+	e.want(e.do("GET", keys, member), 404)
+
+	e.want(e.do("DELETE", keys+"/"+key["id"].(string), owner), 204)
+	if _, _, _, err := e.ten.ResolveKey(ctx, secret); !errors.Is(err, kernel.ErrUnauthenticated) {
+		t.Errorf("revoked key err = %v", err)
+	}
+	e.want(e.do("DELETE", keys+"/"+key["id"].(string), owner), 404)
+	if ev := e.aud.find("tenancy.key.revoked", key["id"].(string)); ev == nil || ev.Meta["prefix"] != key["prefix"] {
+		t.Errorf("audit key.revoked = %+v", ev)
+	}
+}
+
+// TestCrossTenant: a member of org A reaches nothing of org B, by slug or by guessed IDs.
+func TestCrossTenant(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.user(""), e.user("")
+	a, _ := e.org(alice)
+	b, bID := e.org(bob)
+	bobFriend := e.user("")
+	e.addMember(bID, bobFriend, kernel.RoleViewer)
+
+	// B's resources.
+	r := e.want(e.do("POST", "/api/v1/orgs/"+b+"/projects/web/keys", bob, map[string]string{"name": "k"}), 201)
+	bKey := r.body["key"].(map[string]any)["id"].(string)
+	r = e.want(e.do("POST", "/api/v1/orgs/"+b+"/invitations", bob, map[string]string{"email": uniq() + "@example.com", "role": "viewer"}), 201)
+	bInv := r.body["invitation"].(map[string]any)["id"].(string)
+	r = e.want(e.do("POST", "/api/v1/orgs/"+b+"/grants", bob, map[string]string{"userId": bobFriend, "permission": "demo.settings.manage"}), 201)
+	bGrant := r.body["grants"].([]any)[0].(map[string]any)["id"].(string)
+	r = e.want(e.do("GET", "/api/v1/orgs/"+b+"/projects/web/environments", bob), 200)
+	bEnv := r.body["environments"].([]any)[0].(map[string]any)["id"].(string)
+
+	ob := "/api/v1/orgs/" + b
+	for _, c := range []struct{ method, path string }{
+		{"GET", ob}, {"PATCH", ob}, {"DELETE", ob}, {"GET", ob + "/access"}, {"GET", ob + "/permissions"},
+		{"DELETE", ob + "/membership"}, {"GET", ob + "/projects"}, {"POST", ob + "/projects"},
+		{"PATCH", ob + "/projects/web"}, {"DELETE", ob + "/projects/web"},
+		{"GET", ob + "/members"}, {"PATCH", ob + "/members/" + bobFriend}, {"DELETE", ob + "/members/" + bobFriend},
+		{"GET", ob + "/invitations"}, {"POST", ob + "/invitations"}, {"DELETE", ob + "/invitations/" + bInv},
+		{"GET", ob + "/grants"}, {"POST", ob + "/grants"}, {"DELETE", ob + "/grants/" + bGrant},
+		{"GET", ob + "/projects/web/environments"}, {"POST", ob + "/projects/web/environments"},
+		{"PATCH", ob + "/projects/web/environments/" + bEnv}, {"DELETE", ob + "/projects/web/environments/" + bEnv},
+		{"GET", ob + "/projects/web/keys"}, {"POST", ob + "/projects/web/keys"}, {"DELETE", ob + "/projects/web/keys/" + bKey},
+	} {
+		if r := e.do(c.method, c.path, alice, map[string]string{}); r.code != 404 {
+			t.Errorf("%s %s as outsider: %d %s", c.method, c.path, r.code, r.raw)
+		}
+	}
+
+	// B's IDs through A's URLs.
+	oa := "/api/v1/orgs/" + a
+	for _, c := range []struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		{"DELETE", oa + "/grants/" + bGrant, nil, 404},
+		{"DELETE", oa + "/invitations/" + bInv, nil, 404},
+		{"DELETE", oa + "/projects/web/keys/" + bKey, nil, 404},
+		{"PATCH", oa + "/projects/web/environments/" + bEnv, map[string]string{"name": "x"}, 404},
+		{"DELETE", oa + "/projects/web/environments/" + bEnv, nil, 404},
+		{"PATCH", oa + "/members/" + bobFriend, map[string]string{"role": "viewer"}, 404},
+		{"DELETE", oa + "/members/" + bob, nil, 404},
+		{"POST", oa + "/grants", map[string]string{"userId": bob, "permission": "demo.items.view"}, 422},
+	} {
+		if r := e.do(c.method, c.path, alice, c.body); r.code != c.want {
+			t.Errorf("%s %s: %d %s, want %d", c.method, c.path, r.code, r.raw, c.want)
+		}
+	}
+	if r := e.want(e.do("GET", oa+"/grants?user="+bobFriend, alice), 200); len(r.body["grants"].([]any)) != 0 {
+		t.Errorf("A lists B's grants: %s", r.raw)
+	}
+	if r := e.want(e.do("GET", "/api/v1/orgs", alice), 200); strings.Contains(r.raw, b) {
+		t.Errorf("org list leaks B: %s", r.raw)
+	}
+
+	// B is intact.
+	if r := e.want(e.do("GET", ob+"/projects/web/keys", bob), 200); !strings.Contains(r.raw, bKey) || strings.Contains(r.raw, `"revokedAt":"`) {
+		t.Errorf("B keys = %s", r.raw)
+	}
+	if r := e.want(e.do("GET", ob+"/grants", bob), 200); !strings.Contains(r.raw, bGrant) {
+		t.Errorf("B grants = %s", r.raw)
+	}
+	if r := e.want(e.do("GET", ob+"/invitations", bob), 200); !strings.Contains(r.raw, bInv) {
+		t.Errorf("B invitations = %s", r.raw)
+	}
+	if r := e.want(e.do("GET", ob+"/projects/web/environments", bob), 200); !strings.Contains(r.raw, bEnv) {
+		t.Errorf("B environments = %s", r.raw)
+	}
+	if r := e.want(e.do("GET", ob+"/members", bob), 200); !strings.Contains(r.raw, bobFriend) {
+		t.Errorf("B members = %s", r.raw)
+	}
+}
+
+func TestNoSelfGrants(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	admin := e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	grants := "/api/v1/orgs/" + slug + "/grants"
+	e.want(e.do("POST", grants, admin, map[string]string{"userId": admin, "permission": "demo.settings.manage"}), 403)
+	e.want(e.do("POST", grants, owner, map[string]string{"userId": owner, "permission": "demo.items.view", "project": "web"}), 403)
+	// So a demoted admin keeps nothing of the old role.
+	e.want(e.do("PATCH", "/api/v1/orgs/"+slug+"/members/"+admin, owner, map[string]string{"role": "viewer"}), 200)
+	org := kernel.Org{ID: orgID, Slug: slug}
+	if ok, _ := e.ten.Can(context.Background(), userP(admin), "demo.settings.manage", org, nil); ok {
+		t.Error("demoted admin keeps demo.settings.manage")
+	}
+}
+
+// TestInvitationInviterAuthority: an invitation is only as good as its inviter's authority at acceptance.
+func TestInvitationInviterAuthority(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	base := "/api/v1/orgs/" + slug
+	invite := func(by string, role kernel.Role) (token, email string) {
+		email = uniq() + "@example.com"
+		r := e.want(e.do("POST", base+"/invitations", by, map[string]string{"email": email, "role": string(role)}), 201)
+		return r.body["token"].(string), email
+	}
+	accept := func(token, email string) resp {
+		return e.do("POST", "/api/v1/invitations/"+token+"/accept", e.user(email))
+	}
+	pendingCount := func() int {
+		var n int
+		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM tenancy.invitations WHERE org_id = $1 AND accepted_at IS NULL`, orgID).Scan(&n)
+		return n
+	}
+
+	// Still valid inviter.
+	admin := e.user("")
+	e.addMember(orgID, admin, kernel.RoleAdmin)
+	tok, email := invite(admin, kernel.RoleAdmin)
+	e.want(accept(tok, email), 200)
+
+	// Demoted inviter: invitations above the new role are deleted (and audited) at once...
+	tokAdmin, emailAdmin := invite(admin, kernel.RoleAdmin)
+	tokViewer, emailViewer := invite(admin, kernel.RoleViewer)
+	before := pendingCount()
+	e.want(e.do("PATCH", base+"/members/"+admin, owner, map[string]string{"role": "member"}), 200)
+	if got := pendingCount(); got != before-1 {
+		t.Errorf("pending after demotion = %d, want %d", got, before-1)
+	}
+	if ev := e.aud.find("tenancy.invitation.revoked", ""); ev == nil || ev.Meta["reason"] != "inviter_demoted" {
+		t.Errorf("audit invitation.revoked = %+v", ev)
+	}
+	e.want(accept(tokAdmin, emailAdmin), 404)
+	// ...and the rest fail at acceptance because a member no longer holds tenancy.members.manage.
+	r := e.want(accept(tokViewer, emailViewer), 410)
+	if !strings.Contains(r.raw, "invitation_invalid") {
+		t.Errorf("demoted inviter accept = %s", r.raw)
+	}
+
+	// Inviter whose members.manage grant was removed.
+	granted := e.user("")
+	e.addMember(orgID, granted, kernel.RoleMember)
+	r = e.want(e.do("POST", base+"/grants", owner, map[string]string{"userId": granted, "permission": "tenancy.members.manage"}), 201)
+	tok, email = invite(granted, kernel.RoleViewer)
+	for _, g := range r.body["grants"].([]any) {
+		if g := g.(map[string]any); g["permission"] == "tenancy.members.manage" {
+			e.want(e.do("DELETE", base+"/grants/"+g["id"].(string), owner), 204)
+		}
+	}
+	e.want(accept(tok, email), 410)
+
+	// Removed inviter: all of their pending invitations go.
+	admin2 := e.user("")
+	e.addMember(orgID, admin2, kernel.RoleAdmin)
+	tok, email = invite(admin2, kernel.RoleViewer)
+	e.want(e.do("DELETE", base+"/members/"+admin2, owner), 204)
+	if ev := e.aud.find("tenancy.invitation.revoked", ""); ev == nil || ev.Meta["reason"] != "inviter_removed" {
+		t.Errorf("audit invitation.revoked = %+v", ev)
+	}
+	e.want(accept(tok, email), 404)
+	// Even if a row survived (e.g. inserted concurrently), acceptance rechecks membership.
+	email = uniq() + "@example.com"
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.invitations (org_id, email, role, token_hash, invited_by)
+		VALUES ($1, $2, 'viewer', $3, $4)`, orgID, email, hash("manual-"+email), admin2); err != nil {
+		t.Fatal(err)
+	}
+	e.want(accept("manual-"+email, email), 410)
+}
