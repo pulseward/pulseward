@@ -133,3 +133,17 @@ export type ArtifactBundle = {
 };
 
 export type SourceMaps = { bundles: ArtifactBundle[]; quota: number; used: number };
+
+/** User feedback (GET /feedback, /issues/{number}/feedback). issueNumber: the linked event's issue, once received. */
+export type Feedback = {
+  id: string;
+  eventId: string | null;
+  name: string;
+  email: string;
+  comments: string;
+  url: string;
+  source: string;
+  createdAt: string;
+  issueNumber: number | null;
+  issueTitle: string | null;
+};

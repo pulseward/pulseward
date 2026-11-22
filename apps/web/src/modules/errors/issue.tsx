@@ -16,6 +16,7 @@ import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError } from "@/kernel/api";
 import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
+import { IssueFeedbackPanel } from "./feedback";
 import { AssigneeSelect } from "./triage";
 import { EventsChart, fmt, LevelBadge, linkButton, searchTerm, StatusBadge, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
@@ -143,6 +144,7 @@ export function IssuePage() {
             <AssigneeSelect issue={issue} number={number} onChanged={res.reload} />
           </Panel>
           <CommentsPanel number={number} />
+          <IssueFeedbackPanel number={number} />
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[

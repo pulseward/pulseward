@@ -129,3 +129,24 @@ describe("comments", () => {
     expect(screen.queryByLabelText("Add a comment")).toBeNull();
   });
 });
+
+describe("feedback", () => {
+  const fb = { id: "f1", eventId: "a".repeat(32), name: "Ann", email: "ann@example.com", comments: "Checkout broke", url: "", source: "widget", createdAt: "2026-11-22T10:00:00Z", issueNumber: 42, issueTitle: "TypeError: boom" };
+
+  it("lists feedback with its issue and opens the event", async () => {
+    mockApi({ [`${API}/feedback`]: { feedback: [fb, { ...fb, id: "f2", eventId: null, issueNumber: null, issueTitle: null, name: "", email: "", comments: "Nice" }], nextCursor: null } });
+    openPage("/acme/web/errors/feedback");
+    expect(await screen.findByText("Checkout broke")).toBeTruthy();
+    expect(screen.getByText("Ann · ann@example.com")).toBeTruthy();
+    expect(screen.getByText("WEB-42")).toBeTruthy();
+    expect(screen.getByText("Anonymous")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Checkout broke/ }).getAttribute("href")).toBe(`/acme/web/errors/issues/42?event=${"a".repeat(32)}`);
+  });
+
+  it("shows feedback on the issue", async () => {
+    mockApi({ [`${API}/issues/42`]: { issue, environments: [], tags: [], hourly: [], daily: [] }, [`${API}/issues/42/comments`]: { comments: [] }, [`${API}/issues/42/feedback`]: { feedback: [fb] } });
+    openPage("/acme/web/errors/issues/42");
+    expect(await screen.findByText("Checkout broke")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Show the event" })).toBeTruthy();
+  });
+});

@@ -242,7 +242,24 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	}
 	id := eventID(hdr["event_id"])
 	for _, it := range items {
-		if it.typ != "event" {
+		switch it.typ {
+		case "user_report", "feedback":
+			in, ok := userReport(it.payload)
+			if it.typ == "feedback" {
+				in, ok = feedbackEvent(it.payload)
+			}
+			if !ok {
+				return errBadEvent
+			}
+			if err := limitFeedback(w, kernel.ProjectFrom(r.Context()).ID); err != nil {
+				return err
+			}
+			if err := m.saveFeedback(r.Context(), in); err != nil {
+				return err
+			}
+			continue
+		case "event":
+		default:
 			continue // transactions, sessions, attachments, client reports, ...: accepted and dropped
 		}
 		if id, err = m.ingestEvent(w, r, it.payload, str(hdr["event_id"])); err != nil {
