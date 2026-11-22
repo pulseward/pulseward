@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 
-const server = "http://localhost:8080"; // pnpm run server:dev
+const server = process.env.PULSEWARD_API ?? "http://localhost:8080"; // the Go server (pnpm run server:dev)
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
