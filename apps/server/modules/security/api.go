@@ -2,7 +2,9 @@ package security
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +31,7 @@ import (
 //	PATCH /findings/{id} {status?, assignee?}    -> {finding}   (security.findings.manage)
 //	GET   /actions?active&finding&cursor         -> {actions, nextCursor}
 //	GET   /ips/{ip}                              -> IPProfile (ip: address or 32-hex ip hash)
-//	GET   /accounts/{account}                    -> AccountProfile (user ID or email hash)
+//	GET   /accounts/{account}                    -> AccountProfile (user ID, email or email hash; account= filters take an email too)
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view = "security.overview.view"
 	r.OrgWide("GET", "/overview", view, m.overview)
@@ -173,7 +175,7 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 		where += ` AND ip_hash = ` + a.add(h)
 	}
 	if v := q.Get("account"); v != "" {
-		p := a.add(v)
+		p := a.add(accountKey(v))
 		where += ` AND (actor_id = ` + p + ` OR email_hash = ` + p + `)`
 	}
 	if c := q.Get("cursor"); c != "" {
@@ -475,7 +477,7 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 		where += ` AND subject_kind = 'ip' AND subject = ` + a.add(h)
 	}
 	if s := q.Get("account"); s != "" {
-		where += ` AND subject_kind = 'account' AND subject = ` + a.add(s)
+		where += ` AND subject_kind = 'account' AND subject = ` + a.add(accountKey(s))
 	}
 	if s := q.Get("assignee"); s != "" {
 		if s == "me" {
@@ -708,6 +710,16 @@ func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// accountKey is how events store an account: an email as its hash (like the SDK), else the user ID
+// or hash as given. Lets the dashboard address an account by email.
+func accountKey(v string) string {
+	if strings.Contains(v, "@") {
+		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(v))))
+		return hex.EncodeToString(sum[:])
+	}
+	return v
+}
+
 func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	acc := strings.TrimSpace(r.PathValue("account"))
@@ -723,6 +735,7 @@ func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 		Findings    []findingJSON `json:"findings"`
 		Actions     []actionJSON  `json:"actions"`
 	}
+	acc = accountKey(acc)
 	out.Account = acc
 	where := `(actor_id = $3 OR email_hash = $3)`
 	ids, orgID := kernel.ProjectIDs(ctx), kernel.OrgFrom(ctx).ID

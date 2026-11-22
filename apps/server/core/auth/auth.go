@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/a31labs/pulseward/apps/server/internal/clientinfo"
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
@@ -109,6 +111,10 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Public("GET", "/auth/oauth/{provider}/callback", m.oauthCallback)
 
 	r.User("GET", "/account", m.getAccount)
+	// The providers of the configured geolocation data ({sources: [{name, url}]}, empty without a
+	// database), so the dashboard can credit them where it shows geo data. ?ip= adds `location`
+	// (country, region, city, ASN of a public IP; empty fields otherwise) for the IP page.
+	r.User("GET", "/geoip", geoip)
 	r.User("PATCH", "/account", m.patchAccount)
 	r.User("POST", "/account/password", m.changePassword)
 	r.User("POST", "/account/2fa/setup", m.setup2FA)
@@ -123,6 +129,23 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("GET", "/auth/admin/users", m.adminListUsers)
 	r.User("POST", "/auth/admin/users/{id}/disable", m.adminDisableUser)
 	r.User("POST", "/auth/admin/users/{id}/enable", m.adminEnableUser)
+	return nil
+}
+
+func geoip(w http.ResponseWriter, r *http.Request) error {
+	sources := clientinfo.Attribution()
+	if sources == nil {
+		sources = []clientinfo.Source{}
+	}
+	out := map[string]any{"sources": sources}
+	if v := r.URL.Query().Get("ip"); v != "" {
+		ip, err := netip.ParseAddr(v)
+		if err != nil {
+			return kernel.Invalid(map[string]string{"ip": "must be an IP address"})
+		}
+		out["location"] = clientinfo.Lookup(ip, "")
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 

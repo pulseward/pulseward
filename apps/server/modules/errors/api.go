@@ -44,8 +44,11 @@ import (
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
 //	GET    /events?q=                     -> {events: (EventSummary + project, issueNumber, issueTitle)[], nextCursor}
 //	       q: substring of the issue title, the message or the exception value
-//	       tag=key:value (repeatable), ip=, release=: exact matches (also on /issues/{issue}/events)
+//	       tag=key:value (repeatable), ip=, release=, user= (user id, email or username): exact
+//	       matches (also on /issues/{issue}/events)
 //	GET    /releases                      -> {releases: Release[]} (per project, the 100 most recently seen)
+//	GET    /releases/{version}            -> ReleaseDetail (the version in every project in view, 404 if none)
+//	       Issues new in a release: /issues?status=all&q=firstRelease:<version>
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, settings = "errors.overview.view", "errors.settings.manage"
 	r.OrgWide("GET", "/overview", view, m.overview)
@@ -56,6 +59,7 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/issues/{issue}/events/{id}", view, inIssue(m.event))
 	r.OrgWide("GET", "/events", view, func(w http.ResponseWriter, r *http.Request) error { return m.listEvents(w, r, "") })
 	r.OrgWide("GET", "/releases", view, m.releases)
+	r.OrgWide("GET", "/releases/{version}", view, m.releaseDetail)
 }
 
 // Response types not in model.go (types.ts mirrors them).
@@ -121,6 +125,14 @@ type Release struct {
 	LastSeen   time.Time `json:"lastSeen"`
 	EventCount int64     `json:"eventCount"`
 	NewIssues  int64     `json:"newIssues"`
+}
+
+// ReleaseDetail is one version across the projects in view: its per-project rows (all
+// environments), its events per environment and per UTC day (last 30 days; env applies).
+type ReleaseDetail struct {
+	Releases     []Release          `json:"releases"`
+	Environments []IssueEnvironment `json:"environments"`
+	Daily        []Bucket           `json:"daily"`
 }
 
 var (
@@ -591,6 +603,10 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 	if rel := qs.Get("release"); rel != "" {
 		sql += " AND e.release = " + a.add(rel)
 	}
+	if u := qs.Get("user"); u != "" {
+		p := a.add(u)
+		sql += " AND (e.data->'user'->>'id' = " + p + " OR e.data->'user'->>'email' = " + p + " OR e.data->'user'->>'username' = " + p + ")"
+	}
 	sql += keyset(&a, "e.timestamp", "e.id", after) + fmt.Sprintf(" ORDER BY e.timestamp DESC, e.id DESC LIMIT %d", limit+1)
 
 	rows, _ := m.deps.Pool.Query(r.Context(), sql, a...)
@@ -666,6 +682,45 @@ func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("query event: %w", err)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"event": json.RawMessage(data), "prevEventId": prev, "nextEventId": next})
+	return nil
+}
+
+func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
+	ctx, version, env := r.Context(), r.PathValue("version"), r.URL.Query().Get("env")
+	if version == "" || len(version) > 200 {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Release not found.")
+	}
+	var a args
+	p := a.add(kernel.ProjectIDs(ctx))
+	v := a.add(version)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count,
+			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version)
+		FROM errors.releases r WHERE r.project_id = ANY(`+p+`) AND r.version = `+v+` ORDER BY r.last_seen DESC`, a...)
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Release])
+	if err != nil {
+		return fmt.Errorf("query release: %w", err)
+	}
+	if len(list) == 0 {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Release not found.")
+	}
+	d := ReleaseDetail{Releases: list}
+	for i := range d.Releases {
+		d.Releases[i].Project = projectByID(ctx, d.Releases[i].Project).Slug
+	}
+	cond := "e.project_id = ANY(" + p + ") AND e.release = " + v
+	// ponytail: groups the release's events; an events (project_id, release) index if releases get huge.
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT e.environment, count(*), max(e.timestamp) FROM errors.events e WHERE `+cond+`
+		GROUP BY 1 ORDER BY 2 DESC, 1`, a...)
+	if d.Environments, err = pgx.CollectRows(rows, pgx.RowToStructByPos[IssueEnvironment]); err != nil {
+		return fmt.Errorf("query release environments: %w", err)
+	}
+	if env != "" {
+		cond += " AND e.environment = " + a.add(env)
+	}
+	if d.Daily, _, err = m.buckets(ctx, cond, a, "day", 30, time.Now()); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, d)
 	return nil
 }
 

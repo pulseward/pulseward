@@ -15,6 +15,7 @@ import (
 //	assigned:me|none|<user id>        assignee
 //	level:error                       issue level
 //	release:1.2.3                     has an event in that release
+//	firstRelease:1.2.3                first seen in that release (new in it)
 //	environment:production            seen in that environment (alias env:)
 //	user.id: user.email: user.username: user.ip:   has an event from that user
 //	ip:203.0.113.7                    has an event from that client or user IP
@@ -144,6 +145,8 @@ func issueCond(a *args, t term, me string) string {
 		return "i.assignee_id = " + a.add(t.value) + "::uuid"
 	case "level":
 		return "i.level = " + a.add(t.value)
+	case "firstrelease":
+		return "i.first_release = " + a.add(t.value)
 	case "environment":
 		return "EXISTS (SELECT 1 FROM errors.issue_environments x WHERE x.issue_id = i.id AND x.environment = " + a.add(t.value) + ")"
 	}

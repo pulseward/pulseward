@@ -782,4 +782,39 @@ func TestAPIReleases(t *testing.T) {
 	if got := get("?env=nope"); len(got) != 0 {
 		t.Fatalf("unknown env: %+v", got)
 	}
+
+	// One release: its rows, environments and days; issues new in it via firstRelease:.
+	base := "/api/v1/orgs/" + o.slug + "/errors"
+	d := apiGet[ReleaseDetail](e, base+"/releases/1.1", u)
+	if len(d.Releases) != 1 || d.Releases[0].EventCount != 3 || d.Releases[0].NewIssues != 1 || d.Releases[0].Project != "web" {
+		t.Fatalf("release detail: %+v", d.Releases)
+	}
+	if len(d.Environments) != 2 || d.Environments[0].Name != "staging" || d.Environments[0].EventCount != 2 || len(d.Daily) != 30 {
+		t.Fatalf("release environments %+v, %d days", d.Environments, len(d.Daily))
+	}
+	var sum int64
+	for _, b := range apiGet[ReleaseDetail](e, base+"/releases/1.1?env=production", u).Daily {
+		sum += b.Count
+	}
+	if sum != 1 {
+		t.Fatalf("production days sum %d", sum)
+	}
+	e.want("GET", base+"/releases/9.9", u, nil, 404)
+	if got := numbers(apiGet[issuePage](e, base+"/issues?status=all&q=firstRelease:1.1", u).Issues); !slices.Equal(got, []int64{2}) {
+		t.Fatalf("new in 1.1: %v", got)
+	}
+	// Another org's member, and the same version in another org, stay apart.
+	o2 := e.org("web")
+	e.event(e.issue(o2.projects["web"], 1, apiIssue{"X", "", "error", "unresolved"}), now, "production", "1.1", nil)
+	e.want("GET", base+"/releases/1.1", o2.owner, nil, 404)
+	if d := apiGet[ReleaseDetail](e, base+"/releases/1.1", u); d.Releases[0].EventCount != 3 {
+		t.Fatalf("other org leaked: %+v", d.Releases)
+	}
+	// Events of one user (id, email or username).
+	e.event(i3, now, "production", "", func(ev *Event) { ev.User = map[string]any{"id": "u-2", "email": "b@example.com"} })
+	for _, q := range []string{"u-2", "b@example.com"} {
+		if evs := apiGet[eventPage](e, base+"/events?user="+q, u).Events; len(evs) != 1 {
+			t.Fatalf("events of user %s: %d", q, len(evs))
+		}
+	}
 }
