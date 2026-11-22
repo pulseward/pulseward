@@ -126,6 +126,11 @@ describe("helpers", () => {
     ]);
   });
 
+  it("is org-wide; only Connect needs a project", () => {
+    expect(observe.orgWide).toBe(true);
+    expect(observe.nav.filter((n) => n.project).map((n) => n.path)).toEqual(["connect"]);
+  });
+
   it("shows the OTLP endpoint and header for a new key", () => {
     expect(otlpConnection("pwk_x", "https://pw.example")).toEqual([
       { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: "https://pw.example/ingest/observe" },
