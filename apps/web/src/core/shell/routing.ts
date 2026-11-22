@@ -31,27 +31,36 @@ export const store = {
   },
 };
 export const lastOrgKey = "pulseward:org";
-export const lastProjectKey = (org: string) => `pulseward:project:${org}`;
 
-/** Target of "/": the last used org (or the first), then its last used project. */
+/** Target of "/": the last used org, else the first. */
 export function rootTarget(orgs: { slug: string }[], get: (key: string) => string | null): string {
   if (orgs.length === 0) return "/new";
   const last = get(lastOrgKey);
-  const org = orgs.find((o) => o.slug === last)?.slug ?? orgs[0]!.slug;
-  const project = get(lastProjectKey(org));
-  return project ? `/${org}/${project}` : `/${org}`;
+  return `/${orgs.find((o) => o.slug === last)?.slug ?? orgs[0]!.slug}`;
+}
+
+/**
+ * A dashboard link keeping the product view's filters: the project filter (`project`) and the
+ * environment (`env`). null drops a filter.
+ */
+export function withFilters(path: string, f: { project?: string | null; env?: string | null }) {
+  const q = new URLSearchParams();
+  if (f.project) q.set("project", f.project);
+  if (f.env) q.set("env", f.env);
+  const s = q.toString();
+  return s ? `${path}?${s}` : path;
 }
 
 /** Appends the selected environment to a dashboard link, so it survives navigation. */
-export const withEnv = (path: string, env: string | null) => (env ? `${path}?env=${encodeURIComponent(env)}` : path);
+export const withEnv = (path: string, env: string | null) => withFilters(path, { env });
 
 export const visibleModules = (modules: ModuleDef[], can: (p: string) => boolean) => modules.filter((m) => can(m.viewPermission));
 
 export const visibleNav = (m: ModuleDef, can: (p: string) => boolean) => m.nav.filter((n) => !n.permission || can(n.permission));
 
-/** The module and nav entry a path inside /:org/:project points at. */
-export function activeModule(modules: ModuleDef[], pathname: string, org: string, project: string) {
-  const rest = pathname.slice(`/${org}/${project}/`.length).replace(/\/+$/, "");
+/** The module and nav entry a path inside /:org points at (/:org/<module>/...). */
+export function activeModule(modules: ModuleDef[], pathname: string, org: string) {
+  const rest = pathname.slice(`/${org}/`.length).replace(/\/+$/, "");
   const [id, ...sub] = rest.split("/");
   const module = modules.find((m) => m.id === id);
   const subPath = sub.join("/");
@@ -60,4 +69,19 @@ export function activeModule(modules: ModuleDef[], pathname: string, org: string
     .filter((n) => subPath === n.path || (n.path !== "" && subPath.startsWith(n.path + "/")))
     .sort((a, b) => b.path.length - a.path.length)[0];
   return { module, entry };
+}
+
+/**
+ * Where a project-style URL of the old model (/:org/:project/<module>/...) now lives: the org-wide
+ * product view with the project as filter (/:org/<module>/...?project=:project), keeping the
+ * query. /:org/:project alone opens `home` (the first product the user may see) filtered to the
+ * project. null for paths that are not a product view.
+ */
+export function legacyTarget(modules: ModuleDef[], pathname: string, search: string, org: string, project: string, home: string | undefined) {
+  const rest = pathname.slice(`/${org}/${project}`.length).replace(/^\/+|\/+$/g, "");
+  const id = rest.split("/")[0] || home;
+  if (!id || !modules.some((m) => m.id === id)) return null;
+  const q = new URLSearchParams(search);
+  q.set("project", project);
+  return `/${org}/${rest || id}?${q.toString()}`;
 }

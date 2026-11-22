@@ -21,16 +21,28 @@ export type Session = {
 export type Tenant = { id: string; slug: string; name: string };
 export type Role = "viewer" | "member" | "admin" | "owner";
 
-/** The org/project/environment the user is looking at, resolved by the shell from the URL. */
+/**
+ * The org/project/environment the user is looking at, resolved by the shell from the URL.
+ * Product views are org-wide (/:org/<module>/...): `project` is the project filter.
+ */
 export type TenantContext = {
   org: Tenant & { role: Role };
-  /** null on org-level pages (org overview, org settings). */
+  /**
+   * The selected project filter (`?project=<slug>` on product views), or the project of project
+   * settings (/:org/:project/settings). null = all projects the user may see: send no `project`
+   * parameter to OrgWide API routes then; with a project, send `?project=<slug>`.
+   */
   project: Tenant | null;
-  /** Selected environment slug, null = all environments. Kept in the `env` query parameter. */
+  /**
+   * Selected environment slug, null = all environments. Kept in the `env` query parameter. Offered
+   * from the selected project's environments, or from all projects' (merged by slug) when unfiltered.
+   */
   environment: string | null;
   /**
    * THE client-side permission check, mirroring the server's Tenancy.Can for the current org and
-   * project. Only for hiding UI: the server checks every request anyway.
+   * project. Without a project, a project-scoped permission counts when held in at least one
+   * project (the server narrows OrgWide routes to the projects where it is held). Only for hiding
+   * UI: the server checks every request anyway.
    */
   can: (permission: string) => boolean;
   /** Reloads org, projects, environments and permissions, e.g. after a rename or a grant change. */

@@ -5,8 +5,10 @@ export type IssueStatus = "unresolved" | "resolved" | "ignored";
 
 export type Issue = {
   id: string;
-  /** Shown as <PROJECT SLUG>-<number> (e.g. WEB-42), used in URLs. */
+  /** Per project; the short ID <PROJECT SLUG>-<number> (e.g. WEB-42) is the URL key (shortId()). */
   number: number;
+  /** Project slug. */
+  project: string;
   title: string;
   culprit: string;
   type: string;
@@ -25,7 +27,7 @@ export type Issue = {
 };
 
 /** A user as the Errors API shows them (assignee, comment author). `former`: can no longer see the project; name withheld. */
-/** GET /issues/{number}/comments. `author` is null when the user was deleted. */
+/** GET /issues/{issue}/comments. `author` is null when the user was deleted. */
 export type Comment = { id: string; author: Person | null; body: string; createdAt: string; updatedAt: string; mine: boolean };
 
 export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
@@ -62,9 +64,9 @@ export type EventSummary = {
   user: string | null;
 };
 
-export type ProjectEvent = EventSummary & { issueNumber: number; issueTitle: string };
+export type ProjectEvent = EventSummary & { project: string; issueNumber: number; issueTitle: string };
 
-export type Release = { version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number };
+export type Release = { project: string; version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number };
 
 export type Page<K extends string, T> = { [key in K]: T[] } & { nextCursor: string | null };
 
@@ -153,7 +155,7 @@ export type ArtifactBundle = {
 
 export type SourceMaps = { bundles: ArtifactBundle[]; quota: number; used: number };
 
-/** User feedback (GET /feedback, /issues/{number}/feedback). issueNumber: the linked event's issue, once received. */
+/** User feedback (GET /feedback, /issues/{issue}/feedback). issueNumber: the linked event's issue, once received. */
 export type Feedback = {
   id: string;
   eventId: string | null;
@@ -165,4 +167,6 @@ export type Feedback = {
   createdAt: string;
   issueNumber: number | null;
   issueTitle: string | null;
+  /** Project slug. */
+  project: string;
 };

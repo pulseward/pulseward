@@ -10,7 +10,7 @@ import type { Issue } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
 
-const API = "/api/v1/orgs/acme/projects/web/errors";
+const API = "/api/v1/orgs/acme/errors";
 type Call = { method: string; url: string; body?: unknown };
 
 /** Answers fetch by "METHOD path" or path (query ignored) and records every call with its body. */
@@ -35,7 +35,7 @@ function openPage(path: string, permissions: string[] = []) {
     can: (p) => permissions.includes(p),
     refresh: () => {},
   };
-  const router = createMemoryRouter([{ path: "/:org/:project/errors", children: errors.routes }], { initialEntries: [path] });
+  const router = createMemoryRouter([{ path: "/:org/errors", children: errors.routes }], { initialEntries: [path] });
   render(
     <ToastProvider>
       <TenantCtx.Provider value={tenant}>
@@ -53,6 +53,7 @@ afterEach(() => {
 const issue: Issue = {
   id: "i1",
   number: 42,
+  project: "web",
   title: "TypeError: boom",
   culprit: "app.ts in main",
   type: "TypeError",
@@ -71,37 +72,37 @@ const issue: Issue = {
 describe("bulk actions", () => {
   it("resolves the selected issues and reloads", async () => {
     const calls = mockApi({ [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43, assignee: null }], nextCursor: null }, [`PATCH ${API}/issues`]: { updated: 2 } });
-    openPage("/acme/web/errors/issues", ["errors.issues.manage"]);
+    openPage("/acme/errors/issues", ["errors.issues.manage"]);
     expect(await screen.findByText("Ann")).toBeTruthy();
     await userEvent.click(screen.getAllByRole("checkbox")[0]!); // select all
     expect(screen.getByText(/2 issues selected/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull(); // needs errors.settings.manage
     await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ numbers: [42, 43], status: "resolved" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ issues: ["WEB-42", "WEB-43"], status: "resolved" }));
     await waitFor(() => expect(screen.queryByText(/issues selected/)).toBeNull());
     expect(calls.filter((c) => c.method === "GET" && c.url.startsWith(`${API}/issues?`)).length).toBe(2);
   });
 
   it("merges the selected issues after confirming", async () => {
     const calls = mockApi({ [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43 }], nextCursor: null }, [`POST ${API}/issues/merge`]: { issue } });
-    openPage("/acme/web/errors/issues", ["errors.issues.manage"]);
+    openPage("/acme/errors/issues", ["errors.issues.manage"]);
     await screen.findAllByText("Ann");
     await userEvent.click(screen.getAllByRole("checkbox")[0]!);
     await userEvent.click(screen.getByRole("button", { name: "Merge" }));
     await userEvent.click(await screen.findByRole("button", { name: "Merge issues" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ numbers: [42, 43] }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ issues: ["WEB-42", "WEB-43"] }));
   });
 
   it("offers no selection without errors.issues.manage", async () => {
     mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
-    openPage("/acme/web/errors/issues");
+    openPage("/acme/errors/issues");
     expect(await screen.findByText("TypeError: boom")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
   it("shows a former member without a name", async () => {
     mockApi({ [`${API}/issues`]: { issues: [{ ...issue, assignee: { id: "u9", name: "", former: true } }], nextCursor: null } });
-    openPage("/acme/web/errors/issues");
+    openPage("/acme/errors/issues");
     expect(await screen.findByText("Former member")).toBeTruthy();
   });
 });
@@ -112,43 +113,43 @@ describe("comments", () => {
 
   it("lists comments and posts a new one", async () => {
     const calls = mockApi({
-      [`${API}/issues/42`]: detail,
-      [`GET ${API}/issues/42/comments`]: { comments: [comment] },
-      [`POST ${API}/issues/42/comments`]: { comment: { ...comment, id: "c2", body: "On it", mine: true } },
+      [`${API}/issues/WEB-42`]: detail,
+      [`GET ${API}/issues/WEB-42/comments`]: { comments: [comment] },
+      [`POST ${API}/issues/WEB-42/comments`]: { comment: { ...comment, id: "c2", body: "On it", mine: true } },
     });
-    openPage("/acme/web/errors/issues/42", ["errors.issues.manage"]);
+    openPage("/acme/errors/issues/WEB-42", ["errors.issues.manage"]);
     expect(await screen.findByText("Cache again?")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull(); // not mine
     await userEvent.type(screen.getByLabelText("Add a comment"), "On it");
     await userEvent.click(screen.getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ body: "On it" }));
-    await waitFor(() => expect(calls.filter((c) => c.url.startsWith(`${API}/issues/42/comments`) && c.method === "GET").length).toBe(2));
+    await waitFor(() => expect(calls.filter((c) => c.url.startsWith(`${API}/issues/WEB-42/comments`) && c.method === "GET").length).toBe(2));
   });
 
   it("is read-only for viewers", async () => {
-    mockApi({ [`${API}/issues/42`]: detail, [`${API}/issues/42/comments`]: { comments: [] } });
-    openPage("/acme/web/errors/issues/42");
+    mockApi({ [`${API}/issues/WEB-42`]: detail, [`${API}/issues/WEB-42/comments`]: { comments: [] } });
+    openPage("/acme/errors/issues/WEB-42");
     expect(await screen.findByText("No comments yet.")).toBeTruthy();
     expect(screen.queryByLabelText("Add a comment")).toBeNull();
   });
 });
 
 describe("feedback", () => {
-  const fb = { id: "f1", eventId: "a".repeat(32), name: "Ann", email: "ann@example.com", comments: "Checkout broke", url: "", source: "widget", createdAt: "2026-11-22T10:00:00Z", issueNumber: 42, issueTitle: "TypeError: boom" };
+  const fb = { id: "f1", eventId: "a".repeat(32), name: "Ann", email: "ann@example.com", comments: "Checkout broke", url: "", source: "widget", createdAt: "2026-11-22T10:00:00Z", issueNumber: 42, issueTitle: "TypeError: boom", project: "web" };
 
   it("lists feedback with its issue and opens the event", async () => {
     mockApi({ [`${API}/feedback`]: { feedback: [fb, { ...fb, id: "f2", eventId: null, issueNumber: null, issueTitle: null, name: "", email: "", comments: "Nice" }], nextCursor: null } });
-    openPage("/acme/web/errors/feedback");
+    openPage("/acme/errors/feedback");
     expect(await screen.findByText("Checkout broke")).toBeTruthy();
     expect(screen.getByText("Ann · ann@example.com")).toBeTruthy();
     expect(screen.getByText("WEB-42")).toBeTruthy();
     expect(screen.getByText("Anonymous")).toBeTruthy();
-    expect(screen.getByRole("link", { name: /Checkout broke/ }).getAttribute("href")).toBe(`/acme/web/errors/issues/42?event=${"a".repeat(32)}`);
+    expect(screen.getByRole("link", { name: /Checkout broke/ }).getAttribute("href")).toBe(`/acme/errors/issues/WEB-42?project=web&event=${"a".repeat(32)}`);
   });
 
   it("shows feedback on the issue", async () => {
-    mockApi({ [`${API}/issues/42`]: { issue, environments: [], tags: [], hourly: [], daily: [] }, [`${API}/issues/42/comments`]: { comments: [] }, [`${API}/issues/42/feedback`]: { feedback: [fb] } });
-    openPage("/acme/web/errors/issues/42");
+    mockApi({ [`${API}/issues/WEB-42`]: { issue, environments: [], tags: [], hourly: [], daily: [] }, [`${API}/issues/WEB-42/comments`]: { comments: [] }, [`${API}/issues/WEB-42/feedback`]: { feedback: [fb] } });
+    openPage("/acme/errors/issues/WEB-42");
     expect(await screen.findByText("Checkout broke")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Show the event" })).toBeTruthy();
   });

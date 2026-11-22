@@ -51,13 +51,13 @@ function CommentForm({ initial = "", submitLabel, onSubmit, onCancel }: { initia
 }
 
 /** Comments on an issue, oldest first. Members write; authors edit and delete their own; admins delete any. */
-export function CommentsPanel({ number }: { number: string }) {
+export function CommentsPanel({ issueId }: { issueId: string }) {
   const e = useErrors();
-  const path = e.api(`/issues/${number}/comments`);
+  const path = e.issueApi(issueId, "/comments");
   const res = useApi<{ comments: Comment[] }>(path);
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Comment | null>(null);
-  const url = (id: string) => e.api(`/issues/${number}/comments/${id}`);
+  const url = (id: string) => e.issueApi(issueId, `/comments/${id}`);
   const comments = res.data?.comments;
 
   return (

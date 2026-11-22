@@ -50,7 +50,7 @@ describe("source maps page", () => {
       can: () => true,
       refresh: () => {},
     };
-    const router = createMemoryRouter([{ path: "/:org/:project/errors", children: errors.routes }], { initialEntries: ["/acme/web/errors/sourcemaps"] });
+    const router = createMemoryRouter([{ path: "/:org/errors", children: errors.routes }], { initialEntries: ["/acme/errors/sourcemaps"] });
     render(
       <TenantCtx.Provider value={tenant}>
         <RouterProvider router={router} />
