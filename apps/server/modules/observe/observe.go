@@ -92,6 +92,7 @@ func (*Module) Permissions() []kernel.Permission {
 
 func (m *Module) Register(r *kernel.Router) error {
 	m.registerIngest(r)
+	m.registerOther(r)
 	m.registerAPI(r)
 	m.registerAlerts(r)
 	return nil

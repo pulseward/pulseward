@@ -58,13 +58,24 @@ type signal struct {
 	store  func(m *Module, r *http.Request, projectID string, b *batch) error
 	// field number of partial_success.rejected_<items> is always 1; the name differs per signal.
 	rejectedName string
+	// other is set for the non-OTLP protocols (ingest_other.go): they decode and answer themselves.
+	other *protocol
+}
+
+// protocol is a non-OTLP ingestion format sharing export()'s admission, limits and storage.
+type protocol struct {
+	// isJSON picks the JSON body limit and memory factor for the request.
+	isJSON func(r *http.Request) bool
+	// decode turns the body into rows; take charges extra memory (decompressed bytes).
+	decode func(r *http.Request, body []byte, w window, take func(int) error) (*batch, error)
+	ok     func(w http.ResponseWriter, b *batch) error
 }
 
 func (m *Module) registerIngest(r *kernel.Router) {
 	signals := []signal{
-		{"/v1/logs", decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows), (*Module).storeLogs, "rejectedLogRecords"},
-		{"/v1/traces", decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows), (*Module).storeSpans, "rejectedSpans"},
-		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints"},
+		{"/v1/logs", decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows), (*Module).storeLogs, "rejectedLogRecords", nil},
+		{"/v1/traces", decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows), (*Module).storeSpans, "rejectedSpans", nil},
+		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints", nil},
 	}
 	for _, s := range signals {
 		h := func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) }
@@ -91,11 +102,17 @@ func decodeAs[T proto.Message](newMsg func() T, rows func(T, window) *batch) fun
 
 // export handles one OTLP export request of signal s.
 func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error {
-	enc, err := contentType(r)
-	if err != nil {
+	var enc wire
+	var err error
+	if s.other != nil {
+		enc = wireJSON // errors answer as JSON
+	} else if enc, err = contentType(r); err != nil {
 		return err
 	}
 	isJSON := enc == wireJSON
+	if s.other != nil {
+		isJSON = s.other.isJSON(r)
+	}
 	// Admission before the body is read: at most maxProjectInflight requests per project and
 	// maxInflight overall, so neither memory nor slow senders of one tenant can starve others.
 	proj := kernel.ProjectFrom(r.Context())
@@ -135,7 +152,19 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		}
 		return err
 	}
-	b, err := s.decode(body, isJSON, m.window(time.Now()))
+	var b *batch
+	if s.other != nil {
+		b, err = s.other.decode(r, body, m.window(time.Now()), mem.take)
+		if errors.Is(err, errBusy) || errors.Is(err, errProjectMem) {
+			return status(w, enc, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+		}
+		var ae *kernel.APIError
+		if errors.As(err, &ae) {
+			return status(w, enc, ae.Status, ae.Message, 0)
+		}
+	} else {
+		b, err = s.decode(body, isJSON, m.window(time.Now()))
+	}
 	if err != nil {
 		return status(w, enc, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
 	}
@@ -153,6 +182,9 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		if err != nil {
 			return err
 		}
+	}
+	if s.other != nil {
+		return s.other.ok(w, b)
 	}
 	return exportResponse(w, enc, s.rejectedName, b.rejected, b.reason)
 }
@@ -202,6 +234,8 @@ func readBody(r *http.Request, limit int64, mem *charge) ([]byte, error) {
 	var rd io.Reader = &capped{r: r.Body, limit: maxCompressedBody}
 	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
 	case "", "identity":
+		rd = &capped{r: r.Body, limit: limit}
+	case "snappy": // Prometheus remote write; decoded by the protocol (ingest_other.go)
 		rd = &capped{r: r.Body, limit: limit}
 	case "gzip", "x-gzip":
 		gz, err := gzip.NewReader(rd)
