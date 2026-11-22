@@ -14,7 +14,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
-import { api, ApiError, projectPath } from "@/kernel/api";
+import { api, ApiError, orgPath, projectPath } from "@/kernel/api";
 import { useApi, useObserve, withProject } from "./lib";
 import type { AlertRule } from "./types";
 
@@ -31,13 +31,6 @@ const SPAN_AGGS = [
 ];
 const METRIC_AGGS = ["avg", "sum", "min", "max", "rate", "increase", "count", "p50", "p95", "p99"].map((v) => ({ value: v, label: v }));
 const OPS = [">", ">=", "<", "<="].map((v) => ({ value: v, label: v }));
-const TYPES = [
-  { value: "slack", label: "Slack" },
-  { value: "discord", label: "Discord" },
-  { value: "teams", label: "Microsoft Teams" },
-  { value: "googlechat", label: "Google Chat" },
-  { value: "generic", label: "Generic webhook (JSON)" },
-];
 
 type Draft = {
   id?: string;
@@ -52,8 +45,11 @@ type Draft = {
   threshold: string;
   windowMinutes: string;
   cooldownMinutes: string;
-  targets: { id?: string; type: string; url: string; host?: string }[];
+  channels: string[];
 };
+
+/** A notification channel of the organization (core/notify). */
+type Channel = { id: string; name: string; type: string; enabled?: boolean };
 
 const page = { logs: "logs", spans: "traces", metrics: "metrics" } as const;
 
@@ -69,6 +65,9 @@ export function AlertsPage() {
   const [params] = useSearchParams();
   const list = useApi<{ rules: AlertRule[] }>(o.api("/alerts", { from: null, to: null }));
   const canManage = o.can("observe.alerts.manage");
+  // The channels live in core/notify; until it is deployed the endpoint may 404.
+  const channels = useApi<{ channels: Channel[] }>(`${orgPath(o.org.slug)}/notify/channels`);
+  const channelName = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name ?? id;
   // "Create alert" links from the list pages bring signal and filters along.
   const fromLink = params.get("signal") as AlertRule["signal"] | null;
   const blank = (): Draft => ({
@@ -83,7 +82,7 @@ export function AlertsPage() {
     threshold: "0",
     windowMinutes: "5",
     cooldownMinutes: "30",
-    targets: [{ type: "slack", url: "" }],
+    channels: [],
   });
   const [draft, setDraft] = useState<Draft | null>(fromLink && canManage && o.project ? blank() : null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -107,7 +106,7 @@ export function AlertsPage() {
       threshold: String(r.threshold),
       windowMinutes: String(r.windowMinutes),
       cooldownMinutes: String(r.cooldownMinutes),
-      targets: r.targets.map((t) => ({ id: t.id, type: t.type, url: "", host: t.host })),
+      channels: r.channels,
     });
   };
   const base = (project: string) => `${projectPath(o.org.slug, project)}/observe/alerts`;
@@ -128,7 +127,7 @@ export function AlertsPage() {
         threshold: Number(draft.threshold),
         windowMinutes: Number(draft.windowMinutes),
         cooldownMinutes: Number(draft.cooldownMinutes),
-        targets: draft.targets.map((t) => ({ id: t.id, type: t.type, url: t.url })),
+        channels: draft.channels,
       };
       await api(draft.id ? `${base(draft.project)}/${draft.id}` : base(draft.project), { method: draft.id ? "PUT" : "POST", body });
       setDraft(null);
@@ -177,6 +176,7 @@ export function AlertsPage() {
           <Badge tone="ok">OK</Badge>
         ),
     },
+    { id: "channels", header: "Channels", cell: (r) => <span className="block max-w-48 truncate">{r.channels.map(channelName).join(", ")}</span> },
     { id: "value", header: "Last value", numeric: true, cell: (r) => (r.lastValue === null ? "–" : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
     { id: "fired", header: "Last fired", sortValue: (r) => r.lastFiredAt ?? "", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : "never") },
     {
@@ -258,33 +258,26 @@ export function AlertsPage() {
               </Field>
             </div>
             <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-              <legend className="mb-2 text-sm font-semibold">Webhooks</legend>
-              {errors.targets && <p className="m-0 text-sm text-danger">{errors.targets}</p>}
-              {draft.targets.map((t, i) => (
-                <div key={i} className="flex flex-col gap-2 sm:flex-row sm:items-start">
-                  <Select
-                    aria-label="Webhook type"
-                    className="sm:w-56"
-                    value={t.type}
-                    onValueChange={(v) => set({ targets: draft.targets.map((x, j) => (j === i ? { ...x, type: v } : x)) })}
-                    items={TYPES}
+              <legend className="mb-2 text-sm font-semibold">Notify</legend>
+              {errors.channels && <p className="m-0 text-sm text-danger">{errors.channels}</p>}
+              {channels.error ? (
+                <Alert tone="info" title="No notification channels yet">
+                  Alerts go to the organization's notification channels (Slack, Discord, Teams, Google Chat, Generic webhook). They could not be loaded: {channels.error.message}
+                </Alert>
+              ) : channels.data && channels.data.channels.length === 0 ? (
+                <Alert tone="info" title="No notification channels yet">
+                  An organization admin adds channels in the organization settings; then pick them here.
+                </Alert>
+              ) : (
+                (channels.data?.channels ?? []).map((c) => (
+                  <Checkbox
+                    key={c.id}
+                    label={`${c.name} (${c.type})${c.enabled === false ? ", disabled" : ""}`}
+                    checked={draft.channels.includes(c.id)}
+                    onCheckedChange={(v) => set({ channels: v === true ? [...draft.channels, c.id] : draft.channels.filter((x) => x !== c.id) })}
                   />
-                  <Field label="" error={errors[`targets.${i}`]} className="min-w-0 flex-1">
-                    <Input
-                      aria-label="Webhook URL"
-                      value={t.url}
-                      placeholder={t.host ? `Stored URL on ${t.host} (enter a new one to replace it)` : "https://hooks.slack.com/services/..."}
-                      onChange={(e) => set({ targets: draft.targets.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)) })}
-                    />
-                  </Field>
-                  <IconButton label="Remove webhook" icon={<Trash2 aria-hidden />} onClick={() => set({ targets: draft.targets.filter((_, j) => j !== i) })} />
-                </div>
-              ))}
-              <div>
-                <Button size="sm" variant="outline" onClick={() => set({ targets: [...draft.targets, { type: "slack", url: "" }] })} disabled={draft.targets.length >= 10}>
-                  Add webhook
-                </Button>
-              </div>
+                ))
+              )}
             </fieldset>
             <Checkbox label="Enabled" checked={draft.enabled} onCheckedChange={(v) => set({ enabled: v === true })} />
             <div className="flex gap-2">

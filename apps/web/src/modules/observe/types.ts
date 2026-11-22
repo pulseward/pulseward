@@ -169,7 +169,7 @@ export type MapNode = { name: string; requests: number; errors: number; p95Ms: n
 export type MapEdge = { source: string; target: string; calls: number; errors: number; p95Ms: number };
 export type ServiceMap = { nodes: MapNode[]; edges: MapEdge[] };
 
-/** An alert rule on a log, span or metric query; webhook URLs are write-only (targets carry the host). */
+/** An alert rule on a log, span or metric query; it notifies notification channels of the organization (core/notify). */
 export type AlertRule = {
   id: string;
   project: string;
@@ -184,7 +184,8 @@ export type AlertRule = {
   threshold: number;
   windowMinutes: number;
   cooldownMinutes: number;
-  targets: { id: string; type: string; host: string }[];
+  /** Notification channel IDs. */
+  channels: string[];
   state: "ok" | "firing" | "error";
   lastValue: number | null;
   lastError: string;

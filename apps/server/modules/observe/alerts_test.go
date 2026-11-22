@@ -1,65 +1,56 @@
 package observe
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
-	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+
+	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-// hooks receives webhook posts; the module's client sends every request there.
-type hooks struct {
-	mu     sync.Mutex
-	bodies []string
-	srv    *httptest.Server
+// notes records notifications; channels "c1" and "c2" exist.
+type notes struct {
+	mu   sync.Mutex
+	sent []kernel.Notification
+	orgs []kernel.Org
+	ids  [][]string
 }
 
-func newHooks(t *testing.T) *hooks {
-	h := &hooks{}
-	h.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		h.mu.Lock()
-		h.bodies = append(h.bodies, r.URL.Path+" "+string(b))
-		h.mu.Unlock()
-	}))
-	t.Cleanup(h.srv.Close)
-	t.Setenv("PULSEWARD_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32)))
-	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example/")
-	prev := newAlertClient
-	newAlertClient = func() *http.Client {
-		addr := h.srv.Listener.Addr().String()
-		return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test server, any host name
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, addr)
-			}}}
+func (n *notes) Notify(_ context.Context, org kernel.Org, ids []string, x kernel.Notification) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.sent, n.orgs, n.ids = append(n.sent, x), append(n.orgs, org), append(n.ids, ids)
+	return nil
+}
+
+func (n *notes) ValidChannels(_ context.Context, _ kernel.Org, ids []string) ([]string, error) {
+	var unknown []string
+	for _, id := range ids {
+		if id != "c1" && id != "c2" {
+			unknown = append(unknown, id)
+		}
 	}
-	t.Cleanup(func() { newAlertClient = prev })
-	return h
+	return unknown, nil
 }
 
-func (h *hooks) take() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := h.bodies
-	h.bodies = nil
+func (n *notes) take() []kernel.Notification {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := n.sent
+	n.sent = nil
 	return out
 }
 
 func TestAlerts(t *testing.T) {
-	h := newHooks(t)
+	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example/")
 	e := newEnv(t)
+	n := &notes{}
+	e.mod.deps.Notify = n
 	p, other := e.project(), e.project()
 	viewer := e.member(p, "viewer")
 	key := e.key(p, "observe")
@@ -67,7 +58,6 @@ func TestAlerts(t *testing.T) {
 	if _, err := e.pool.Exec(context.Background(), `UPDATE observe.alert_rules SET enabled = false`); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = e.pool.Exec(context.Background(), `UPDATE observe.alert_deliveries SET status = 'failed' WHERE status = 'pending'`)
 	send := func(method, path, user string, body any) (int, []byte) {
 		b, _ := json.Marshal(body)
 		code, _, out := e.do(method, path, map[string]string{"X-Test-User": user, "Content-Type": "application/json"}, b)
@@ -75,15 +65,15 @@ func TestAlerts(t *testing.T) {
 	}
 	rules := "/api/v1/orgs/" + p.org + "/projects/" + p.slug + "/observe/alerts"
 	in := map[string]any{"name": "API errors", "enabled": true, "signal": "logs", "filters": "severity=error&service=api", "op": ">=", "threshold": 2,
-		"windowMinutes": 5, "cooldownMinutes": 30, "targets": []map[string]string{{"type": "slack", "url": "https://hooks.example.com/services/T/B/secret"}}}
+		"windowMinutes": 5, "cooldownMinutes": 30, "channels": []string{"c1", "c1"}}
 	if code, b := send("POST", rules, viewer, in); code != 404 {
 		t.Errorf("viewer creates: %d %s", code, b)
 	}
 	for field, bad := range map[string]map[string]any{
-		"op":        {"op": "!="},
-		"targets.0": {"targets": []map[string]string{{"type": "slack", "url": "http://127.0.0.1/x"}}},
-		"filters":   {"filters": "severity=loud"},
-		"agg":       {"signal": "spans", "agg": "median"},
+		"op":       {"op": "!="},
+		"channels": {"channels": []string{"c1", "nope"}},
+		"filters":  {"filters": "severity=loud"},
+		"agg":      {"signal": "spans", "agg": "median"},
 	} {
 		x := map[string]any{}
 		for k, v := range in {
@@ -96,14 +86,18 @@ func TestAlerts(t *testing.T) {
 			t.Errorf("invalid %s: %d %s", field, code, b)
 		}
 	}
+	if code, b := send("POST", rules, p.owner, map[string]any{"name": "x", "signal": "logs", "op": ">", "windowMinutes": 5, "channels": []string{}}); code != 422 ||
+		!strings.Contains(string(b), `"channels"`) {
+		t.Errorf("no channels: %d %s", code, b)
+	}
 	code, b := send("POST", rules, p.owner, in)
 	var created struct{ Rule AlertRule }
 	_ = json.Unmarshal(b, &created)
-	if code != 201 || strings.Contains(string(b), "secret") || created.Rule.Targets[0].Host != "hooks.example.com" {
+	if code != 201 || strings.Join(created.Rule.Channels, ",") != "c1" {
 		t.Fatalf("create: %d %s", code, b)
 	}
 	spanRule := map[string]any{"name": "Slow checkout", "enabled": true, "signal": "spans", "agg": "p95", "filters": "service=api", "op": ">", "threshold": 100,
-		"windowMinutes": 5, "targets": []map[string]string{{"type": "generic", "url": "https://hooks.example.com/generic"}}}
+		"windowMinutes": 5, "channels": []string{"c2"}}
 	if code, b := send("POST", rules, p.owner, spanRule); code != 201 {
 		t.Fatalf("span rule: %d %s", code, b)
 	}
@@ -116,56 +110,51 @@ func TestAlerts(t *testing.T) {
 	if err := e.mod.evaluateDue(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.mod.deliverDue(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got := h.take()
+	got := n.take()
 	if len(got) != 2 {
-		var st, le string
-		_ = e.pool.QueryRow(ctx, "SELECT state, last_error FROM observe.alert_rules WHERE id = $1", created.Rule.ID).Scan(&st, &le)
-		rows, _ := e.pool.Query(ctx, "SELECT status || ' ' || last_error FROM observe.alert_deliveries WHERE project_id = $1", p.id)
-		for rows.Next() {
-			var x string
-			_ = rows.Scan(&x)
-			t.Log(x)
+		t.Fatalf("notifications %+v", got)
+	}
+	byTitle := map[string]kernel.Notification{}
+	for _, x := range got {
+		byTitle[x.Title] = x
+	}
+	logN, spanN := byTitle["Alert firing: API errors"], byTitle["Alert firing: Slow checkout"]
+	if logN.Source != "observe" || logN.Event != "alert.firing" || logN.Severity != kernel.SeverityWarning || !strings.Contains(logN.Body, "logs count over 5 min = 2") ||
+		logN.Project == nil || logN.Project.ID != p.id || logN.Data["value"] != 2.0 || logN.DedupKey != "observe.alert:"+created.Rule.ID ||
+		!strings.HasPrefix(logN.URL, "https://pw.example/"+p.org+"/observe/logs?") || !strings.Contains(logN.URL, "project=web") {
+		t.Errorf("log notification %+v", logN)
+	}
+	if spanN.Data["value"] != 300.0 {
+		t.Errorf("span notification %+v", spanN)
+	}
+	for i, org := range n.orgs {
+		if org.Slug != p.org || org.ID == "" || len(n.ids[i]) != 1 {
+			t.Errorf("notified org %+v channels %v", org, n.ids[i])
 		}
-		t.Fatalf("deliveries %q (state %s %s)", got, st, le)
 	}
-	joined := strings.Join(got, "\n")
-	if !strings.Contains(joined, "/services/T/B/secret ") || !strings.Contains(joined, "Alert firing: API errors (web)") ||
-		!strings.Contains(joined, "logs count over 5 min = 2") || !strings.Contains(joined, `"event":"observe.alert.firing"`) ||
-		!strings.Contains(joined, `"value":300`) || !strings.Contains(joined, "https://pw.example/"+p.org+"/web/observe/traces?") {
-		t.Errorf("payloads %q", got)
-	}
-	// Still firing within the cooldown: nothing; a minute later out of the window: resolved.
+	// Still firing within the cooldown: nothing; out of the window: resolved.
 	if err := e.mod.evaluateDue(ctx, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	_ = e.mod.deliverDue(ctx)
-	if got := h.take(); len(got) != 0 {
-		t.Errorf("cooldown sent %q", got)
+	if got := n.take(); len(got) != 0 {
+		t.Errorf("cooldown sent %+v", got)
 	}
 	if err := e.mod.evaluateDue(ctx, now.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	_ = e.mod.deliverDue(ctx)
-	if got := strings.Join(h.take(), "\n"); strings.Count(got, "resolved") != 2 {
-		t.Errorf("resolved %q", got)
+	if got := n.take(); len(got) != 2 || got[0].Event != "alert.resolved" || got[0].Severity != kernel.SeverityResolved {
+		t.Errorf("resolved %+v", got)
 	}
-	// Listing is org-wide and never shows URLs; another org sees nothing; deliveries are listed.
+	// Listing is org-wide; another org sees nothing.
 	code, b = send("GET", "/api/v1/orgs/"+p.org+"/observe/alerts", viewer, nil)
-	if code != 200 || strings.Contains(string(b), "secret") || !strings.Contains(string(b), `"state":"ok"`) || !strings.Contains(string(b), `"project":"web"`) {
+	if code != 200 || !strings.Contains(string(b), `"state":"ok"`) || !strings.Contains(string(b), `"project":"web"`) || !strings.Contains(string(b), `"channels":["c1"]`) {
 		t.Errorf("list: %d %s", code, b)
 	}
 	if code, b := send("GET", "/api/v1/orgs/"+other.org+"/observe/alerts", other.owner, nil); code != 200 || strings.Contains(string(b), "API errors") {
 		t.Errorf("other org: %d %s", code, b)
 	}
-	if code, b := send("GET", "/api/v1/orgs/"+p.org+"/observe/alerts/"+created.Rule.ID+"/deliveries", viewer, nil); code != 200 || strings.Count(string(b), `"status":"sent"`) != 2 {
-		t.Errorf("deliveries: %d %s", code, b)
-	}
-	// Updating keeps the stored URL by target id; another org cannot touch the rule.
-	in["targets"] = []map[string]string{{"id": created.Rule.Targets[0].ID, "type": "discord"}}
-	if code, b := send("PUT", rules+"/"+created.Rule.ID, p.owner, in); code != 200 || !strings.Contains(string(b), `"type":"discord"`) {
+	in["channels"] = []string{"c2"}
+	if code, b := send("PUT", rules+"/"+created.Rule.ID, p.owner, in); code != 200 || !strings.Contains(string(b), `"channels":["c2"]`) {
 		t.Errorf("update: %d %s", code, b)
 	}
 	if code, _ := send("DELETE", "/api/v1/orgs/"+other.org+"/projects/"+other.slug+"/observe/alerts/"+created.Rule.ID, other.owner, nil); code != 404 {
@@ -174,9 +163,8 @@ func TestAlerts(t *testing.T) {
 	if code, b := send("POST", rules+"/"+created.Rule.ID+"/test", p.owner, nil); code != 200 {
 		t.Errorf("test: %d %s", code, b)
 	}
-	_ = e.mod.deliverDue(ctx)
-	if got := strings.Join(h.take(), "\n"); !strings.Contains(got, "Test alert: API errors") {
-		t.Errorf("test delivery %q", got)
+	if got := n.take(); len(got) != 1 || got[0].Event != "test" || got[0].Title != "Test alert: API errors" {
+		t.Errorf("test notification %+v", got)
 	}
 	if code, _ := send("DELETE", rules+"/"+created.Rule.ID, p.owner, nil); code != 204 {
 		t.Errorf("delete: %d", code)
