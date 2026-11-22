@@ -224,6 +224,7 @@ export function ApiKeysPage() {
   const columns: Column<ApiKey>[] = [
     { id: "name", header: "Name", cell: (k) => k.name, sortValue: (k) => k.name },
     { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => k.module },
+    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>) },
     { id: "prefix", header: "Key", cell: (k) => <code className="font-mono">{k.prefix}…</code> },
     { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc" },
     {
@@ -301,16 +302,20 @@ function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void 
   const products = modules.filter((m) => m.ingest);
   const [name, setName] = useState("");
   const [module, setModule] = useState(products[0]?.id ?? "");
+  const [kind, setKind] = useState<"ingest" | "upload">("ingest");
+  const upload = products.find((m) => m.id === module)?.ingest?.upload;
   const [secret, setSecret] = useState<string | null>(null);
   const act = useAction();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void act.run(async () => {
-      const res = await api<{ secret: string }>(base, { method: "POST", body: { name, module } });
+      const res = await api<{ secret: string }>(base, { method: "POST", body: { name, module, kind: upload ? kind : "ingest" } });
       setSecret(res.secret);
     });
   };
-  const connection = secret ? (products.find((m) => m.id === module)?.ingest?.connection?.(secret, window.location.origin) ?? []) : [];
+  const def = products.find((m) => m.id === module)?.ingest;
+  const connect = upload && kind === "upload" ? upload.connection : def?.connection;
+  const connection = secret ? (connect?.(secret, window.location.origin) ?? []) : [];
   return (
     <Dialog
       open
@@ -348,6 +353,22 @@ function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void 
           <Field label="Product" hint="A key only sends data to this product." error={act.field("module")}>
             <Select value={module} onValueChange={setModule} items={products.map((m) => ({ value: m.id, label: m.label }))} />
           </Field>
+          {upload && (
+            <Field
+              label="Type"
+              hint={kind === "upload" ? "Secret: keep it in CI or server config, never in client code." : "Sends events. Safe to ship in client code."}
+              error={act.field("kind")}
+            >
+              <Select
+                value={kind}
+                onValueChange={(v) => setKind(v as "ingest" | "upload")}
+                items={[
+                  { value: "ingest", label: "Ingest: send events" },
+                  { value: "upload", label: `Upload: ${upload.label}` },
+                ]}
+              />
+            </Field>
+          )}
         </form>
       )}
     </Dialog>

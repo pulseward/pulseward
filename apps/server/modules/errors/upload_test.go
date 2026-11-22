@@ -20,7 +20,9 @@ import (
 
 type smEnv struct {
 	*env
-	slug, user, key, apiKey, otherKey, webID, apiID string
+	slug, user, webID, apiID string
+	key, apiKey, otherKey    string // ingest keys (DSN), web and api project; another module's key
+	upKey, apiUpKey          string // upload keys
 }
 
 func smSetup(t *testing.T) *smEnv {
@@ -32,6 +34,11 @@ func smSetup(t *testing.T) *smEnv {
 		WHERE p.id = $1`, webID).Scan(&s.slug, &s.user, &s.apiID); err != nil {
 		t.Fatal(err)
 	}
+	newKey := func(project string) string {
+		r := e.api("POST", "/api/v1/orgs/"+s.slug+"/projects/"+project+"/keys", s.user, map[string]string{"name": "ci", "module": "errors", "kind": "upload"})
+		return r["secret"].(string)
+	}
+	s.upKey, s.apiUpKey = newKey("web"), newKey("api")
 	return s
 }
 
@@ -104,12 +111,12 @@ func TestUploadAuth(t *testing.T) {
 	for _, c := range []struct {
 		path, key string
 		code      int
-	}{{opts, "", 401}, {opts, s.otherKey, 401}, {opts, "pwk_" + strings.Repeat("x", 32), 401}, {"other-org/chunk-upload/", s.key, 404}, {opts + "x", s.key, 404}} {
+	}{{opts, "", 401}, {opts, s.key, 401}, {opts, s.otherKey, 401}, {opts, "pwk_" + strings.Repeat("x", 32), 401}, {"other-org/chunk-upload/", s.upKey, 404}, {opts + "x", s.upKey, 404}} {
 		if r := s.sentry("GET", c.path, c.key, "", nil); r.code != c.code {
 			t.Errorf("GET %s with %q: %d %s, want %d", c.path, c.key, r.code, r.body, c.code)
 		}
 	}
-	r := s.sentry("GET", opts, s.key, "", nil)
+	r := s.sentry("GET", opts, s.upKey, "", nil)
 	var o map[string]any
 	_ = json.Unmarshal([]byte(r.body), &o)
 	if r.code != 200 || o["url"] != "http://example.com/ingest/errors/sentry/api/0/organizations/"+opts || o["hashAlgorithm"] != "sha1" ||
@@ -117,11 +124,11 @@ func TestUploadAuth(t *testing.T) {
 		t.Fatalf("options %d %s", r.code, r.body)
 	}
 	b, _ := json.Marshal(map[string]any{"checksum": sha(nil), "chunks": []string{sha(nil)}, "projects": []string{"api"}})
-	if r := s.sentry("POST", s.slug+"/artifactbundle/assemble/", s.key, "", b); r.code != 403 {
+	if r := s.sentry("POST", s.slug+"/artifactbundle/assemble/", s.upKey, "", b); r.code != 403 {
 		t.Errorf("other project: %d %s", r.code, r.body)
 	}
 	b, _ = json.Marshal(map[string]any{"checksum": sha(nil), "chunks": []string{sha(nil)}, "projects": []string{}})
-	if r := s.sentry("POST", s.slug+"/artifactbundle/assemble/", s.key, "", b); r.code != 403 {
+	if r := s.sentry("POST", s.slug+"/artifactbundle/assemble/", s.upKey, "", b); r.code != 403 {
 		t.Errorf("no project: %d %s", r.code, r.body)
 	}
 }
@@ -135,31 +142,31 @@ func TestUploadAssemble(t *testing.T) {
 	c1, c2 := raw[:half], raw[half:]
 	body := map[string]any{"checksum": sha(raw), "chunks": []string{sha(c1), sha(c2)}, "version": "web@1", "dist": "d"}
 
-	if res := s.assemble(s.key, body); res.State != "not_found" || !slices.Equal(res.MissingChunks, []string{sha(c1), sha(c2)}) {
+	if res := s.assemble(s.upKey, body); res.State != "not_found" || !slices.Equal(res.MissingChunks, []string{sha(c1), sha(c2)}) {
 		t.Fatalf("before upload: %+v", res)
 	}
-	if r := s.chunks(s.key, false, c1); r.code != 200 {
+	if r := s.chunks(s.upKey, false, c1); r.code != 200 {
 		t.Fatal(r)
 	}
-	if r := s.chunks(s.key, true, c1, c2); r.code != 200 { // c1 again: deduplicated
+	if r := s.chunks(s.upKey, true, c1, c2); r.code != 200 { // c1 again: deduplicated
 		t.Fatal(r)
 	}
 	if n := s.count(`SELECT count(*) FROM errors.upload_chunks WHERE project_id = $1`, s.webID); n != 2 {
 		t.Fatalf("chunks stored: %d", n)
 	}
-	if res := s.assemble(s.apiKey, map[string]any{"checksum": sha(raw), "chunks": []string{sha(c1)}, "projects": []string{"api"}}); res.State != "not_found" {
+	if res := s.assemble(s.apiUpKey, map[string]any{"checksum": sha(raw), "chunks": []string{sha(c1)}, "projects": []string{"api"}}); res.State != "not_found" {
 		t.Fatalf("chunks are per project: %+v", res) // the api project cannot use web's chunks
 	}
 
 	// One assemble at a time: a second one is told to poll.
 	assembleSlot <- struct{}{}
-	res := s.assemble(s.key, body)
+	res := s.assemble(s.upKey, body)
 	<-assembleSlot
 	if res.State != "assembling" {
 		t.Fatalf("busy: %+v", res)
 	}
 
-	if res := s.assemble(s.key, body); res.State != "ok" || res.Detail != nil {
+	if res := s.assemble(s.upKey, body); res.State != "ok" || res.Detail != nil {
 		t.Fatalf("assemble: %+v", res)
 	}
 	var release, dist, bundleID string
@@ -177,7 +184,7 @@ func TestUploadAssemble(t *testing.T) {
 	if n := s.count(`SELECT count(*) FROM errors.artifact_files WHERE project_id = $1 AND debug_id IS NOT NULL AND data IS NOT NULL`, s.webID); n != 1 {
 		t.Errorf("files: %d", n)
 	}
-	if res := s.assemble(s.key, body); res.State != "ok" { // already assembled
+	if res := s.assemble(s.upKey, body); res.State != "ok" { // already assembled
 		t.Fatalf("again: %+v", res)
 	}
 	if n := s.count(`SELECT count(*) FROM errors.artifact_bundles WHERE project_id = $1`, s.webID); n != 1 {
@@ -186,14 +193,14 @@ func TestUploadAssemble(t *testing.T) {
 
 	// Errors.
 	junk := []byte("not a zip")
-	s.chunks(s.key, false, junk)
-	if res := s.assemble(s.key, map[string]any{"checksum": sha(junk), "chunks": []string{sha(junk)}}); res.State != "error" || res.Detail == nil {
+	s.chunks(s.upKey, false, junk)
+	if res := s.assemble(s.upKey, map[string]any{"checksum": sha(junk), "chunks": []string{sha(junk)}}); res.State != "error" || res.Detail == nil {
 		t.Errorf("junk: %+v", res)
 	}
-	if res := s.assemble(s.key, map[string]any{"checksum": sha(raw), "chunks": []string{sha(junk)}}); res.State != "ok" {
+	if res := s.assemble(s.upKey, map[string]any{"checksum": sha(raw), "chunks": []string{sha(junk)}}); res.State != "ok" {
 		t.Errorf("known checksum: %+v", res)
 	}
-	if res := s.assemble(s.key, map[string]any{"checksum": sha([]byte("x")), "chunks": []string{sha(junk)}}); res.State != "error" ||
+	if res := s.assemble(s.upKey, map[string]any{"checksum": sha([]byte("x")), "chunks": []string{sha(junk)}}); res.State != "error" ||
 		!strings.Contains(*res.Detail, "checksum") {
 		t.Errorf("mismatch: %+v", res)
 	}
@@ -202,7 +209,7 @@ func TestUploadAssemble(t *testing.T) {
 	w, _ := mw.CreateFormFile("file", sha([]byte("other")))
 	_, _ = w.Write([]byte("content"))
 	_ = mw.Close()
-	if r := s.sentry("POST", s.slug+"/chunk-upload/", s.key, mw.FormDataContentType(), buf.Bytes()); r.code != 400 {
+	if r := s.sentry("POST", s.slug+"/chunk-upload/", s.upKey, mw.FormDataContentType(), buf.Bytes()); r.code != 400 {
 		t.Errorf("wrong chunk name: %d %s", r.code, r.body)
 	}
 }
@@ -237,7 +244,7 @@ func TestSymbolicateDebugID(t *testing.T) {
 	s := smSetup(t)
 	const id = "aaaaaaaa-0000-4000-8000-000000000001"
 	mp, _ := os.ReadFile("testdata/sourcemaps/a.min.js.map")
-	s.upload(s.key, testBundle(t, nil, testFile{"_/_/" + id + "-0.js.map", "~/" + id + "-0.js.map", "source_map", map[string]string{"debug-id": id}, mp}), "")
+	s.upload(s.upKey, testBundle(t, nil, testFile{"_/_/" + id + "-0.js.map", "~/" + id + "-0.js.map", "source_map", map[string]string{"debug-id": id}, mp}), "")
 
 	file := "https://app.example.com/assets/a.min.js"
 	ev := jsEvent("a", file, "", map[string]any{"images": []any{map[string]any{"type": "sourcemap", "code_file": file, "debug_id": strings.ToUpper(id)}}})
@@ -277,7 +284,7 @@ func TestSymbolicateRelease(t *testing.T) {
 	s := smSetup(t)
 	js, _ := os.ReadFile("testdata/sourcemaps/b.min.js")
 	mp, _ := os.ReadFile("testdata/sourcemaps/b.min.js.map")
-	s.upload(s.key, testBundle(t, map[string]string{"release": "shop@2"},
+	s.upload(s.upKey, testBundle(t, map[string]string{"release": "shop@2"},
 		testFile{"_/_/assets/b.min.js", "~/assets/b.min.js", "minified_source", map[string]string{"Sourcemap": "b.min.js.map"}, js},
 		testFile{"_/_/assets/b.min.js.map", "~/assets/b.min.js.map", "source_map", nil, mp}), "")
 
@@ -300,7 +307,7 @@ func TestSymbolicateGroupingAcrossBuilds(t *testing.T) {
 	for _, b := range []string{"a", "b"} {
 		mp, _ := os.ReadFile("testdata/sourcemaps/" + b + ".min.js.map")
 		js, _ := os.ReadFile("testdata/sourcemaps/" + b + ".min.js")
-		s.upload(s.key, testBundle(t, nil,
+		s.upload(s.upKey, testBundle(t, nil,
 			testFile{"_/_/assets/app.js", "~/assets/app-" + b + ".js", "minified_source", map[string]string{"Sourcemap": "app-" + b + ".js.map"}, js},
 			testFile{"_/_/assets/app.js.map", "~/assets/app-" + b + ".js.map", "source_map", nil, mp}), "web@"+b)
 	}
@@ -322,7 +329,7 @@ func TestSymbolicateGroupingAcrossBuilds(t *testing.T) {
 func TestSourcemapAPI(t *testing.T) {
 	s := smSetup(t)
 	mp, _ := os.ReadFile("testdata/sourcemaps/a.min.js.map")
-	s.upload(s.key, testBundle(t, nil,
+	s.upload(s.upKey, testBundle(t, nil,
 		testFile{"_/_/a.js", "~/a.js", "minified_source", map[string]string{"debug-id": "aaaaaaaa-0000-4000-8000-000000000002"}, []byte("x")},
 		testFile{"_/_/a.js.map", "~/a.js.map", "source_map", map[string]string{"debug-id": "aaaaaaaa-0000-4000-8000-000000000002"}, mp}), "web@1")
 	base := "/api/v1/orgs/" + s.slug + "/projects/web/errors/sourcemaps"

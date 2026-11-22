@@ -91,7 +91,7 @@ export function SourceMapsPage() {
   const [deleting, setDeleting] = useState<ArtifactBundle | null>(null);
   const origin = window.location.origin;
   const env = `SENTRY_URL=${origin}/ingest/errors/sentry
-SENTRY_AUTH_TOKEN=<an Errors API key of this project>
+SENTRY_AUTH_TOKEN=<an Errors upload key of this project>
 SENTRY_ORG=${e.org.slug}
 SENTRY_PROJECT=${e.project.slug}`;
 
@@ -134,13 +134,14 @@ SENTRY_PROJECT=${e.project.slug}`;
         <div className="flex flex-col gap-5">
           <CodeBlock title=".env" code={env} />
           <p className="m-0">
-            Upload with a separate Errors API key that never ships to the browser, so you can revoke it on its own. Builds inject debug IDs that tie each
-            file to its source map; without them, files are matched by release and URL.
+            Create an <strong>Upload key</strong> for source maps in the project&apos;s API keys and keep it secret (CI only). The DSN key cannot upload:
+            it ships in your browser bundle. Builds inject debug IDs that tie each file to its source map; without them, files are matched by release
+            and URL.
           </p>
           {e.can("tenancy.keys.manage") && (
             <div>
               <Link to={e.projectHref("/settings/keys")} className={linkButton.secondary}>
-                Manage API keys
+                Create an Upload key
               </Link>
             </div>
           )}

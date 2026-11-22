@@ -24,8 +24,9 @@ import (
 )
 
 // Source map upload: the artifact bundle part of the Sentry API, as sentry-cli (2.x and 3.x) and
-// the bundler plugins use it. Configure SENTRY_URL=<pulseward>/ingest/errors/sentry, an errors API
-// key as SENTRY_AUTH_TOKEN, and the org and project slugs; sentry-cli appends /api/0/...
+// the bundler plugins use it. Configure SENTRY_URL=<pulseward>/ingest/errors/sentry, an Errors upload
+// key (kernel.KeyUpload; the public DSN ingest key is rejected) as SENTRY_AUTH_TOKEN, and the org
+// and project slugs; sentry-cli appends /api/0/...
 //
 //	GET  .../organizations/{org}/chunk-upload/             -> chunk options
 //	POST .../organizations/{org}/chunk-upload/             multipart parts "file" or "file_gzip",
@@ -45,6 +46,8 @@ const (
 	maxChunkRequest  = 32 << 20
 	maxBundle        = 100 << 20 // uploaded zip
 	maxMapFile       = 64 << 20  // one source map, uncompressed
+	maxBundleStored  = 256 << 20 // all source maps of one bundle, uncompressed
+	maxBundleFiles   = 10000     // manifest entries
 	projectQuota     = 1 << 30   // stored source maps and pending chunks per project
 	chunkOrphanAge   = 24 * time.Hour
 )
@@ -59,13 +62,13 @@ var (
 
 func (m *Module) registerUpload(r *kernel.Router) {
 	base := sentryAPI + "/organizations/{org}"
-	r.Ingest("GET", base+"/chunk-upload/{$}", m.chunkOptions)
-	r.Ingest("POST", base+"/chunk-upload/{$}", m.uploadChunks)
-	r.Ingest("POST", base+"/artifactbundle/assemble/{$}", m.assemble)
+	r.Upload("GET", base+"/chunk-upload/{$}", kernel.BearerKey, m.chunkOptions)
+	r.Upload("POST", base+"/chunk-upload/{$}", kernel.BearerKey, m.uploadChunks)
+	r.Upload("POST", base+"/artifactbundle/assemble/{$}", kernel.BearerKey, m.assemble)
 	// The bundler plugins create and finalize a release around the upload. Releases here come from
 	// events, so these only answer what the clients expect; nothing is stored.
-	r.Ingest("POST", base+"/releases/{$}", m.releaseStub)
-	r.Ingest("PUT", base+"/releases/{version}/{$}", m.releaseStub)
+	r.Upload("POST", base+"/releases/{$}", kernel.BearerKey, m.releaseStub)
+	r.Upload("PUT", base+"/releases/{version}/{$}", kernel.BearerKey, m.releaseStub)
 }
 
 func (m *Module) releaseStub(w http.ResponseWriter, r *http.Request) error {
@@ -263,17 +266,16 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 	if exists {
 		return assembled(w, "ok", nil, "")
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT checksum, data FROM errors.upload_chunks WHERE project_id = $1 AND checksum = ANY($2)`,
+	// Which chunks are here: checksums only, the data is loaded while holding the slot.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT checksum FROM errors.upload_chunks WHERE project_id = $1 AND checksum = ANY($2)`,
 		proj.ID, in.Chunks)
-	have := map[string][]byte{}
-	var sum string
-	var data []byte
-	if _, err := pgx.ForEachRow(rows, []any{&sum, &data}, func() error { have[sum] = data; return nil }); err != nil {
-		return fmt.Errorf("load chunks: %w", err)
+	present, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("find chunks: %w", err)
 	}
 	var missing []string
 	for _, c := range in.Chunks {
-		if _, ok := have[c]; !ok && !slices.Contains(missing, c) {
+		if !slices.Contains(present, c) && !slices.Contains(missing, c) {
 			missing = append(missing, c)
 		}
 	}
@@ -286,9 +288,21 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return assembled(w, "assembling", nil, "")
 	}
+	have := map[string][]byte{}
+	var sum string
+	var data []byte
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT checksum, data FROM errors.upload_chunks WHERE project_id = $1 AND checksum = ANY($2)`,
+		proj.ID, in.Chunks)
+	if _, err := pgx.ForEachRow(rows, []any{&sum, &data}, func() error { have[sum] = data; return nil }); err != nil {
+		return fmt.Errorf("load chunks: %w", err)
+	}
 	var buf bytes.Buffer
 	for _, c := range in.Chunks {
-		buf.Write(have[c])
+		d, ok := have[c]
+		if !ok { // deleted meanwhile (assembled by a concurrent request, or cleaned up)
+			return assembled(w, "not_found", []string{c}, "")
+		}
+		buf.Write(d)
 	}
 	have = nil // the chunks are in buf now
 	if buf.Len() > maxBundle {
@@ -297,25 +311,25 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 	if s := sha1.Sum(buf.Bytes()); hex.EncodeToString(s[:]) != in.Checksum { //nolint:gosec // protocol checksum
 		return assembled(w, "error", nil, "bundle checksum does not match its chunks")
 	}
-	b, err := readBundle(buf.Bytes())
+	used, err := m.usage(ctx, proj.ID)
+	if err != nil {
+		return err
+	}
+	// The chunks are replaced by the stored maps: the maps may use what the chunks free up.
+	b, err := readBundle(buf.Bytes(), min(maxBundleStored, projectQuota-used+int64(buf.Len())))
 	if err != nil {
 		return assembled(w, "error", nil, err.Error())
 	}
 	if in.Version != "" || in.Dist != "" {
 		b.release, b.dist = in.Version, in.Dist
 	}
-	used, err := m.usage(ctx, proj.ID)
-	if err != nil {
-		return err
-	}
-	if used-int64(buf.Len())+b.stored > projectQuota { // the chunks are replaced by the stored maps
-		return assembled(w, "error", nil, errQuota.Message)
-	}
 	if err := m.storeBundle(ctx, proj, in.Checksum, int64(buf.Len()), in.Chunks, b); err != nil {
 		return err
 	}
 	return assembled(w, "ok", nil, "")
 }
+
+var errBundleBudget = stderrors.New("source maps exceed the space left in this project's quota (or 256 MiB per bundle)")
 
 type bundleFile struct {
 	url, typ, debugID, sourcemap string
@@ -329,8 +343,9 @@ type bundle struct {
 }
 
 // readBundle reads an artifact bundle: a zip (optionally behind symbolic's 8-byte "SYSB" header)
-// with manifest.json {"files": {path: {type, url, headers}}, debug_id, release, dist, ...}.
-func readBundle(raw []byte) (*bundle, error) {
+// with manifest.json {"files": {path: {type, url, headers}}, debug_id, release, dist, ...}. The
+// source maps kept may total at most budget bytes (uncompressed), so a zip bomb stops early.
+func readBundle(raw []byte, budget int64) (*bundle, error) {
 	if bytes.HasPrefix(raw, []byte("SYSB")) && len(raw) >= 8 {
 		raw = raw[8:]
 	}
@@ -346,7 +361,7 @@ func readBundle(raw []byte) (*bundle, error) {
 		defer f.Close()
 		b, err := readMax(f, limit)
 		if stderrors.Is(err, errTooLarge) {
-			return nil, fmt.Errorf("bundle: %s is larger than %d MiB", name, limit>>20)
+			return nil, fmt.Errorf("bundle: %s is larger than %d MiB: %w", name, limit>>20, err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("bundle: %s: %w", name, err)
@@ -370,6 +385,9 @@ func readBundle(raw []byte) (*bundle, error) {
 	if err := json.Unmarshal(mb, &man); err != nil {
 		return nil, fmt.Errorf("bundle: manifest.json: %w", err)
 	}
+	if len(man.Files) > maxBundleFiles {
+		return nil, fmt.Errorf("bundle has more than %d files", maxBundleFiles)
+	}
 	b := &bundle{id: clip(man.DebugID), release: man.Release, dist: man.Dist}
 	paths := make([]string, 0, len(man.Files))
 	for p := range man.Files {
@@ -391,7 +409,14 @@ func readBundle(raw []byte) (*bundle, error) {
 			}
 		}
 		if f.typ == "source_map" {
-			if f.data, err = read(p, maxMapFile); err != nil {
+			left := budget - b.stored
+			if left <= 0 {
+				return nil, errBundleBudget
+			}
+			if f.data, err = read(p, min(maxMapFile, left)); err != nil {
+				if left < maxMapFile && stderrors.Is(err, errTooLarge) {
+					return nil, errBundleBudget
+				}
 				return nil, err
 			}
 			b.stored += int64(len(f.data))

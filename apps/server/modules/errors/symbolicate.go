@@ -214,8 +214,8 @@ func (m *Module) mapFor(ctx context.Context, projectID, debugID, release, dist, 
 			return sm, nil
 		}
 		sm, err := m.loadMap(ctx, projectID, key, func() (string, string, []byte, error) {
-			// ponytail: the oldest bundle wins a debug ID, so a later upload (with a public DSN key)
-			// cannot replace the map of a build. Debug IDs are content hashes: collisions are not legit.
+			// The oldest bundle wins a debug ID, so a later upload cannot replace the map of a build.
+			// Debug IDs are content hashes: collisions are not legit.
 			return m.mapRow(ctx, `SELECT f.bundle_id::text, f.url, f.data FROM errors.artifact_files f
 				JOIN errors.artifact_bundles b ON b.id = f.bundle_id
 				WHERE f.project_id = $1 AND f.debug_id = $2 AND f.type = 'source_map' AND f.data IS NOT NULL

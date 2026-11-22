@@ -1,4 +1,4 @@
-import { Bug, CircleAlert, FileCode, LayoutDashboard, List, Settings, Tag } from "lucide-react";
+import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, Settings, Tag } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 export const errors: ModuleDef = {
@@ -12,12 +12,23 @@ export const errors: ModuleDef = {
     { label: "Issues", path: "issues", icon: CircleAlert },
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
     { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage" },
     { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage" },
   ],
   // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
   // The key alone identifies the project; the trailing project ID only has to be numeric.
-  ingest: { connection: (key, origin) => [{ label: "DSN", value: `${origin.replace("://", `://${key}@`)}/ingest/errors/1` }] },
+  ingest: {
+    connection: (key, origin) => [{ label: "DSN", value: `${origin.replace("://", `://${key}@`)}/ingest/errors/1` }],
+    upload: {
+      label: "source maps",
+      // sentry-cli and the Sentry bundler plugins append /api/0/... to SENTRY_URL.
+      connection: (key, origin) => [
+        { label: "SENTRY_URL", value: `${origin}/ingest/errors/sentry` },
+        { label: "SENTRY_AUTH_TOKEN", value: key },
+      ],
+    },
+  },
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },
@@ -25,6 +36,7 @@ export const errors: ModuleDef = {
     { path: "issues/:number", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
     { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
     { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
+    { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
     { path: "sourcemaps", lazy: async () => ({ Component: (await import("./sourcemaps")).SourceMapsPage }) },
     { path: "settings", lazy: async () => ({ Component: (await import("./settings")).SettingsPage }) },
   ],

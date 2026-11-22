@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -154,7 +155,7 @@ func TestReadBundle(t *testing.T) {
 		testFile{"_/_/a.js.map", "~/a.js.map", "source_map", map[string]string{"debug-id": "aaaaaaaabbbbccccddddeeeeeeeeeeee"}, []byte(`{"version":3}`)},
 		testFile{"_/_/skip", "", "source", nil, nil},
 	)
-	b, err := readBundle(raw)
+	b, err := readBundle(raw, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +170,7 @@ func TestReadBundle(t *testing.T) {
 		t.Errorf("map %+v", f)
 	}
 	for _, bad := range [][]byte{[]byte("not a zip"), testBundle(t, nil)} {
-		if _, err := readBundle(bad); err == nil {
+		if _, err := readBundle(bad, 1<<20); err == nil {
 			t.Error("want error")
 		}
 	}
@@ -206,5 +207,29 @@ func TestMapCache(t *testing.T) {
 	}
 	if _, ok := c.get("p2-c"); !ok {
 		t.Error("dropProject dropped another project")
+	}
+}
+
+func TestReadBundleLimits(t *testing.T) {
+	// A zip bomb: two maps of 1 MiB zeros compress to a few KiB each; the budget counts uncompressed bytes.
+	zeros := bytes.Repeat([]byte{0}, 1<<20)
+	bomb := testBundle(t, nil,
+		testFile{"a.map", "~/a.map", "source_map", nil, zeros},
+		testFile{"b.map", "~/b.map", "source_map", nil, zeros})
+	if len(bomb) > 64<<10 {
+		t.Fatalf("bomb is %d bytes", len(bomb))
+	}
+	if _, err := readBundle(bomb, 3<<20/2); err != errBundleBudget {
+		t.Errorf("over budget: %v", err)
+	}
+	if b, err := readBundle(bomb, 2<<20); err != nil || b.stored != 2<<20 {
+		t.Errorf("within budget: %v", err)
+	}
+	files := make([]testFile, maxBundleFiles+1)
+	for i := range files {
+		files[i] = testFile{fmt.Sprintf("f%d", i), fmt.Sprintf("~/f%d.js", i), "source", nil, nil}
+	}
+	if _, err := readBundle(testBundle(t, nil, files...), 1<<20); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Errorf("too many files: %v", err)
 	}
 }
