@@ -79,6 +79,8 @@ func (m *Module) registerUpload(r *kernel.Router) {
 		// from events, so these only answer what the clients expect; nothing is stored.
 		at("POST", "/releases/{$}", m.releaseStub)
 		at("PUT", "/releases/{version}/{$}", m.releaseStub)
+		// sentry-cli releases deploys VERSION new -e ENV: acknowledged so CI steps pass; not stored.
+		at("POST", "/releases/{version}/deploys/{$}", m.deployStub)
 	}
 }
 
@@ -100,6 +102,25 @@ func (m *Module) releaseStub(w http.ResponseWriter, r *http.Request) error {
 	p := kernel.ProjectFrom(r.Context())
 	kernel.WriteJSON(w, status, map[string]any{"version": version, "shortVersion": version, "dateCreated": time.Now().UTC(),
 		"dateReleased": nil, "projects": []map[string]string{{"slug": p.Slug, "name": p.Name}}})
+	return nil
+}
+
+func (m *Module) deployStub(w http.ResponseWriter, r *http.Request) error {
+	if err := orgMatches(r); err != nil {
+		return err
+	}
+	var in struct {
+		Environment string `json:"environment"`
+		Name        string `json:"name"`
+		URL         string `json:"url"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, kernel.MaxBody)).Decode(&in)
+	if in.Environment == "" {
+		return kernel.Invalid(map[string]string{"environment": "is required"})
+	}
+	now := time.Now().UTC()
+	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"id": "1", "environment": in.Environment, "name": in.Name, "url": in.URL,
+		"dateStarted": now, "dateFinished": now})
 	return nil
 }
 

@@ -123,6 +123,13 @@ func TestUploadAuth(t *testing.T) {
 		!slices.Contains(o["accept"].([]any), any("artifact_bundles")) {
 		t.Fatalf("options %d %s", r.code, r.body)
 	}
+	if r := s.sentry("POST", s.slug+"/releases/1.0/deploys/", s.upKey, "application/json", []byte(`{"environment":"production"}`)); r.code != 201 ||
+		!strings.Contains(r.body, `"environment":"production"`) {
+		t.Errorf("deploy: %d %s", r.code, r.body)
+	}
+	if r := s.sentry("POST", s.slug+"/releases/1.0/deploys/", s.key, "application/json", []byte(`{"environment":"production"}`)); r.code != 401 {
+		t.Errorf("deploy with ingest key: %d", r.code)
+	}
 	b, _ := json.Marshal(map[string]any{"checksum": sha(nil), "chunks": []string{sha(nil)}, "projects": []string{"api"}})
 	if r := s.sentry("POST", s.slug+"/artifactbundle/assemble/", s.upKey, "", b); r.code != 403 {
 		t.Errorf("other project: %d %s", r.code, r.body)
