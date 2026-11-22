@@ -59,3 +59,18 @@ func TestScrub(t *testing.T) {
 		t.Errorf("user context scrubbed: %v", ev.User)
 	}
 }
+
+func TestScrubURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://user:secret@example.com/a?x=1":           "https://[Filtered]@example.com/a?x=1",
+		"https://example.com/cb#access_token=abc&state=1": "https://example.com/cb#access_token=[Filtered]&state=1",
+		"https://example.com/a?h=Bearer%20abcdef":         "https://example.com/a?h=[Filtered]",
+		"https://example.com/a?next=x@y#section":          "https://example.com/a?next=x@y#section",
+		"https://example.com/plain":                       "https://example.com/plain",
+		"/relative?password=hunter2":                      "/relative?password=[Filtered]",
+	} {
+		if got := scrubURL(in); got != want {
+			t.Errorf("scrubURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

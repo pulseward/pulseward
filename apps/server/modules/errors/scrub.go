@@ -90,22 +90,40 @@ func scrubQuery(q string) string {
 		case sensitiveKey.MatchString(name):
 			parts[i] = k + "=" + filtered
 		case hasValue:
-			parts[i] = k + "=" + scrubString(v)
+			// Check the decoded value too: "Bearer%20abc" must not slip past credentialRe.
+			if dec, err := url.QueryUnescape(v); err == nil && credentialRe.MatchString(dec) {
+				parts[i] = k + "=" + filtered
+			} else {
+				parts[i] = k + "=" + scrubString(v)
+			}
 		}
 	}
 	return strings.Join(parts, "&")
 }
 
-// scrubURL scrubs the query part of a URL.
+// scrubURL drops userinfo (user:password@) and scrubs the query and a k=v fragment
+// (OAuth implicit flows put tokens there).
 func scrubURL(u string) string {
-	rest, frag, hasFrag := strings.Cut(u, "#")
-	base, q, ok := strings.Cut(rest, "?")
-	if !ok {
-		return u
+	if scheme, rest, ok := strings.Cut(u, "://"); ok {
+		end := strings.IndexAny(rest, "/?#")
+		if end < 0 {
+			end = len(rest)
+		}
+		if at := strings.LastIndex(rest[:end], "@"); at >= 0 {
+			u = scheme + "://" + filtered + "@" + rest[at+1:]
+		}
 	}
-	out := base + "?" + scrubQuery(q)
+	rest, frag, hasFrag := strings.Cut(u, "#")
+	base, q, hasQuery := strings.Cut(rest, "?")
+	out := base
+	if hasQuery {
+		out += "?" + scrubQuery(q)
+	}
 	if hasFrag {
+		if strings.Contains(frag, "=") {
+			frag = scrubQuery(frag)
+		}
 		out += "#" + frag
 	}
-	return out
+	return scrubString(out)
 }

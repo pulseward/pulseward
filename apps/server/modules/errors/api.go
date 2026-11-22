@@ -122,9 +122,9 @@ var (
 	errIssueNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Issue not found.")
 	errEventNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Event not found.")
 
-	numberRe = regexp.MustCompile(`^[0-9]{1,18}$`)
-	hex32Re  = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
-	uuidRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	issueNumberRe = regexp.MustCompile(`^[0-9]{1,18}$`)
+	hex32Re       = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	uuidExactRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 	statuses = []string{"unresolved", "resolved", "ignored"}
 	levels   = []string{"fatal", "error", "warning", "info", "debug"}
@@ -160,7 +160,7 @@ func page(qs url.Values, isTime bool, bad map[string]string) (limit int, after [
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	v, id, ok := strings.Cut(string(raw), "|")
-	if err != nil || !ok || !uuidRe.MatchString(id) {
+	if err != nil || !ok || !uuidExactRe.MatchString(id) {
 		bad["cursor"] = "is invalid"
 		return limit, nil
 	}
@@ -254,7 +254,7 @@ func (m *Module) loadIssue(r *http.Request) (Issue, error) {
 
 func issueNumber(r *http.Request) (int64, bool) {
 	s := r.PathValue("number")
-	if !numberRe.MatchString(s) {
+	if !issueNumberRe.MatchString(s) {
 		return 0, false
 	}
 	n, err := strconv.ParseInt(s, 10, 64)
