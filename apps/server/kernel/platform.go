@@ -173,7 +173,7 @@ func (r *Router) Ingest(method, path string, h HandlerFunc) {
 // read cookies: the key is the only credential. Preflight requests are answered without a key.
 func (r *Router) IngestWith(method, path string, extract func(*http.Request) string, h HandlerFunc) {
 	prefix := "/ingest/" + r.info.ID
-	r.handle(method, prefix, path, cors(r.p.key(r.info.ID, extract, r.run(h))))
+	r.handle(method, prefix, path, cors(r.p.key(r.info.ID, KeyIngest, extract, r.run(h))))
 	if !r.p.preflight[prefix+path] {
 		r.p.preflight[prefix+path] = true
 		r.handle("OPTIONS", prefix, path, cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -183,6 +183,12 @@ func (r *Router) IngestWith(method, path string, extract func(*http.Request) str
 			w.WriteHeader(http.StatusNoContent)
 		})))
 	}
+}
+
+// Upload mounts a route under /ingest/<module> that only accepts the module's secret upload keys
+// (KeyUpload), e.g. source map uploads from sentry-cli. No CORS: uploads come from servers and CI.
+func (r *Router) Upload(method, path string, extract func(*http.Request) string, h HandlerFunc) {
+	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(r.info.ID, KeyUpload, extract, r.run(h)))
 }
 
 func cors(next http.Handler) http.Handler {
@@ -317,14 +323,14 @@ func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
 	WriteError(w, err)
 }
 
-func (p *Platform) key(module string, extract func(*http.Request) string, next http.Handler) http.Handler {
+func (p *Platform) key(module string, kind KeyKind, extract func(*http.Request) string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := extract(r)
 		if raw == "" {
 			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
 			return
 		}
-		pr, org, proj, err := p.keys.ResolveKey(r.Context(), module, raw)
+		pr, org, proj, err := p.keys.ResolveKey(r.Context(), module, kind, raw)
 		if errors.Is(err, ErrUnauthenticated) {
 			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
 			return

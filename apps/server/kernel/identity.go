@@ -62,12 +62,22 @@ type Authenticator interface {
 }
 
 // KeyAuthenticator is implemented by the tenancy module (it owns project API keys).
+// KeyKind says what a project API key may do. Ingest keys can end up in public places (a Sentry
+// DSN in a browser bundle), so they only send data. Upload keys are secret (CI, sentry-cli) and
+// may write artifacts such as source maps.
+type KeyKind string
+
+const (
+	KeyIngest KeyKind = "ingest"
+	KeyUpload KeyKind = "upload"
+)
+
 type KeyAuthenticator interface {
-	// ResolveKey resolves a raw project API key issued for module to its project, or returns
+	// ResolveKey resolves a raw project API key issued for module and kind to its project, or returns
 	// ErrUnauthenticated. A key only opens the ingest routes of its own module: a public Sentry DSN
 	// key must not be able to feed the security module.
 	// Where the key sits in the request is the router's (or the ingest route's) business.
-	ResolveKey(ctx context.Context, module, raw string) (Principal, Org, Project, error)
+	ResolveKey(ctx context.Context, module string, kind KeyKind, raw string) (Principal, Org, Project, error)
 }
 
 // Tenancy is implemented by the tenancy module: tenants and the single permission check.
