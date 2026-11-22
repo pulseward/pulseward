@@ -20,10 +20,9 @@ import (
 // such message and the trailers grpc-status and grpc-message. The messages are the same protobuf
 // as OTLP/HTTP, so export() serves both; only framing and status codes differ.
 //
-// The services are mounted at /ingest/observe/<service>/Export. gRPC clients cannot add a path
-// prefix, so serving them directly needs the kernel proposal in AGENTS.md (IngestAt for absolute
-// paths and cleartext HTTP/2 on the server); until then a reverse proxy with HTTP/2 (TLS or h2c to
-// the backend) rewrites /opentelemetry.proto.collector.* to /ingest/observe/opentelemetry.proto.collector.*.
+// The services are mounted at their absolute gRPC paths (kernel IngestAt), and the server speaks
+// cleartext HTTP/2 (cmd/pulseward), so an OTLP/gRPC exporter pointed at the server's address
+// reaches them directly; behind a TLS reverse proxy it needs HTTP/2 to the backend (h2c).
 
 var grpcServices = map[string]string{
 	"/v1/logs":    "/opentelemetry.proto.collector.logs.v1.LogsService/Export",

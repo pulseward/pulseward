@@ -110,6 +110,7 @@ func (p *Platform) Run(ctx context.Context) error {
 //	Org      /api/v1/orgs/{org}[/<id>]<path>                        perm checked org-wide
 //	Project  /api/v1/orgs/{org}/projects/{project}[/<id>]<path>     perm checked in the project
 //	Ingest   /ingest/<id><path>                                     project API key
+//	IngestAt <absolute path>                                        project API key (ingest)
 //
 // [/<id>] is omitted for core modules. Unsafe methods on session routes require the header
 // X-Requested-With: pulseward (CSRF: a cross-site form cannot set it, and CORS is never enabled).
@@ -251,6 +252,17 @@ func (r *Router) UploadAt(method, path string, extract func(*http.Request) strin
 		panic(fmt.Sprintf("%s: UploadAt path %q must be absolute and outside /api/v1 and /ingest", r.info.ID, path))
 	}
 	r.handle(method, "", path, r.p.key(r.info.ID, KeyUpload, extract, r.run(h)))
+}
+
+// IngestAt is IngestWith at an absolute path outside /api/v1 and /ingest, for protocols whose
+// clients cannot add a path prefix (OTLP/gRPC calls /opentelemetry.proto.collector.*/Export).
+// It takes the module's ingest keys; no CORS (such clients are not browsers). ServeMux panics on
+// overlapping routes.
+func (r *Router) IngestAt(method, path string, extract func(*http.Request) string, h HandlerFunc) {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/ingest/") {
+		panic(fmt.Sprintf("%s: IngestAt path %q must be absolute and outside /api/v1 and /ingest", r.info.ID, path))
+	}
+	r.handle(method, "", path, r.p.key(r.info.ID, KeyIngest, extract, r.run(h)))
 }
 
 func cors(next http.Handler) http.Handler {

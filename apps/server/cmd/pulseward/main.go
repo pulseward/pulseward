@@ -89,11 +89,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	srv := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           httpserver.New(log, pool, mux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux))
 	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() {
@@ -115,4 +111,13 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// newServer serves HTTP/1.1 and cleartext HTTP/2 (h2c, prior knowledge), so gRPC clients such as
+// OTLP/gRPC exporters reach the server directly; behind a TLS proxy, HTTP/2 comes via ALPN there.
+func newServer(addr string, h http.Handler) *http.Server {
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, Protocols: new(http.Protocols)}
+	srv.Protocols.SetHTTP1(true)
+	srv.Protocols.SetUnencryptedHTTP2(true)
+	return srv
 }
