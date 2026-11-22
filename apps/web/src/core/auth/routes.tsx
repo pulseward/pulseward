@@ -1,4 +1,5 @@
 import { Navigate, type RouteObject } from "react-router";
+import { InstanceAdminPage } from "./account/admin";
 import { AccountLayout } from "./account/layout";
 import { LinkedAccountsPage } from "./account/linked";
 import { ProfilePage } from "./account/profile";
@@ -22,7 +23,8 @@ export const authRoutes: RouteObject[] = [
   },
 ];
 
-/** Signed-in, tenant-independent pages under /account: profile, password, 2FA, linked accounts, sessions. */
+/** Signed-in, tenant-independent pages under /account: profile, password, 2FA, linked accounts, sessions, and for
+ * instance admins the instance's users (admin). */
 export const accountRoutes: RouteObject[] = [
   {
     element: <AccountLayout />,
@@ -32,6 +34,7 @@ export const accountRoutes: RouteObject[] = [
       { path: "security", element: <SecurityPage /> },
       { path: "linked", element: <LinkedAccountsPage /> },
       { path: "sessions", element: <SessionsPage /> },
+      { path: "admin", element: <InstanceAdminPage /> },
     ],
   },
 ];

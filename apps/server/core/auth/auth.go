@@ -120,6 +120,9 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("GET", "/account/sessions", m.listSessions)
 	r.User("DELETE", "/account/sessions/{id}", m.deleteSession)
 	r.User("POST", "/auth/admin/users/{id}/reset-link", m.adminResetLink)
+	r.User("GET", "/auth/admin/users", m.adminListUsers)
+	r.User("POST", "/auth/admin/users/{id}/disable", m.adminDisableUser)
+	r.User("POST", "/auth/admin/users/{id}/enable", m.adminEnableUser)
 	return nil
 }
 
@@ -133,11 +136,11 @@ func (m *Module) Authenticate(r *http.Request) (kernel.Principal, error) {
 	ctx := r.Context()
 	var p kernel.Principal
 	var lastSeen time.Time
-	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at,
+	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at, s.method,
 			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
 		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
-		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
-		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.TwoFactor)
+		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND u.disabled_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
+		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.Method, &p.TwoFactor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
@@ -191,11 +194,21 @@ func (m *Module) userByID(ctx context.Context, id string) (user, error) {
 func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, method string) error {
 	ctx := r.Context()
 	meta := kernel.MetaFrom(ctx)
+	// The one gate for every sign-in path (password, OAuth, after 2FA): disabled users get no session.
+	var disabled bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT disabled_at IS NOT NULL FROM auth.users WHERE id = $1`, userID).Scan(&disabled); err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	if disabled {
+		m.deps.Log.Warn("sign-in failed", "method", method, "reason", "disabled", "user_id", userID)
+		m.auditFailed(ctx, userID, method, "disabled")
+		return errDisabled
+	}
 	tok, hash := newToken()
 	var sid string
-	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent)
-		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5) RETURNING id::text`,
-		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512)).Scan(&sid)
+	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent, method)
+		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6) RETURNING id::text`,
+		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512), method).Scan(&sid)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
@@ -211,6 +224,13 @@ func (m *Module) audit(ctx context.Context, userID string, e kernel.AuditEvent) 
 		ctx = kernel.WithPrincipal(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: userID})
 	}
 	m.deps.Audit.Record(ctx, e)
+}
+
+// auditFailed records a failed sign-in into an existing account. The actor is unknown (system):
+// whoever tried is not necessarily the account owner. Rate limits bound the volume.
+func (m *Module) auditFailed(ctx context.Context, userID, method, reason string) {
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "auth.user.sign_in_failed", TargetType: "user", TargetID: userID,
+		Meta: map[string]any{"method": method, "reason": reason}})
 }
 
 func (m *Module) setCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {

@@ -49,4 +49,7 @@ type Deps struct {
 	Pool  *pgxpool.Pool
 	Log   *slog.Logger
 	Audit Auditor
+	// Notify delivers alerts to the org's notification channels (core/notify). Never nil: main
+	// sets kernel.NopNotifier until a real one is wired.
+	Notify Notifier
 }

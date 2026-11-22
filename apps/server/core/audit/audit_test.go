@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a31labs/pulseward/apps/server/internal/db"
 	"github.com/a31labs/pulseward/apps/server/kernel"
@@ -60,7 +61,9 @@ func uuid() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-func TestAuditLog(t *testing.T) {
+// newEnv mounts the audit module on fake core services; orgs "a" and "b".
+func newEnv(t *testing.T) (m *Module, mux *http.ServeMux, orgA, orgB string) {
+	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("TEST_DATABASE_URL not set")
@@ -71,12 +74,12 @@ func TestAuditLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	orgA, orgB := uuid(), uuid()
+	orgA, orgB = uuid(), uuid()
 	core := fakeCore{orgs: map[string]string{"a": orgA, "b": orgB}}
 	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler)}
-	m := New(deps)
+	m = New(deps)
 	m.SetDirectory(fakeDir{})
-	mux := http.NewServeMux()
+	mux = http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	p.SetCore(core, core, core)
 	if err := p.Add(m); err != nil {
@@ -88,6 +91,12 @@ func TestAuditLog(t *testing.T) {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
+	return m, mux, orgA, orgB
+}
+
+func TestAuditLog(t *testing.T) {
+	ctx := context.Background()
+	m, mux, orgA, orgB := newEnv(t)
 
 	userCtx := func(id string) context.Context {
 		c := kernel.WithPrincipal(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id})
@@ -175,4 +184,116 @@ func TestAuditLog(t *testing.T) {
 
 func (fakeCore) ProjectsWith(context.Context, kernel.Principal, string, kernel.Org) ([]kernel.Project, error) {
 	return nil, nil
+}
+
+func TestAuditFiltersExportAccountEvents(t *testing.T) {
+	ctx := context.Background()
+	m, mux, orgA, _ := newEnv(t)
+	member, outsider, late := uuid(), uuid(), uuid()
+	joined := time.Now().Add(-time.Hour)
+	m.SetMembers(func(_ context.Context, orgID string) (map[string]time.Time, error) {
+		if orgID != orgA {
+			return nil, nil
+		}
+		return map[string]time.Time{member: joined, late: time.Now().Add(time.Hour)}, nil
+	})
+	as := func(id string) context.Context {
+		return kernel.WithPrincipal(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id})
+	}
+	m.Record(as(member), kernel.AuditEvent{Action: "auth.user.signed_in", TargetType: "user", TargetID: member})
+	m.Record(as(outsider), kernel.AuditEvent{Action: "auth.user.signed_in", TargetType: "user", TargetID: outsider})
+	m.Record(as(late), kernel.AuditEvent{Action: "auth.user.signed_in", TargetType: "user", TargetID: late}) // before joining
+	m.Record(as("admin"), kernel.AuditEvent{Action: "auth.user.disabled", TargetType: "user", TargetID: member})
+	m.Record(as(member), kernel.AuditEvent{Action: "errors.thing.done", TargetType: "user", TargetID: member}) // no org, not auth.*
+	m.Record(as(member), kernel.AuditEvent{Action: "tenancy.member.invited", OrgID: orgA, TargetType: "invitation", TargetID: "inv1",
+		Meta: map[string]any{"note": "=HYPERLINK(1)"}})
+
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/api/v1/orgs/a"+path, nil)
+		req.Header.Set("X-Test-User", "admin")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	actions := func(path string) []string {
+		var pg struct {
+			Events []struct{ Action, TargetID string }
+		}
+		rec := get(path)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &pg)
+		var out []string
+		for _, e := range pg.Events {
+			out = append(out, e.Action)
+		}
+		return out
+	}
+	if got := strings.Join(actions("/audit"), ","); got != "tenancy.member.invited,auth.user.disabled,auth.user.signed_in" {
+		t.Errorf("org log with account events = %s", got)
+	}
+	if got := actions("/audit?target=" + member); len(got) != 2 {
+		t.Errorf("target filter = %v", got)
+	}
+	future := time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	if got := actions("/audit?from=" + future); len(got) != 0 {
+		t.Errorf("from filter = %v", got)
+	}
+	if got := actions("/audit?to=" + future + "&action=tenancy."); len(got) != 1 {
+		t.Errorf("to filter = %v", got)
+	}
+	if got := actions("/audit?target=inv1"); len(got) != 1 {
+		t.Errorf("target = %v", got)
+	}
+	if rec := get("/audit?id=nope"); rec.Code != 422 {
+		t.Errorf("bad id: %d", rec.Code)
+	}
+	if rec := get("/audit?from=yesterday"); rec.Code != 422 {
+		t.Errorf("bad from: %d", rec.Code)
+	}
+
+	rec := get("/audit/export?format=csv&action=tenancy.")
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/csv") ||
+		!strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("csv export: %d %v", rec.Code, rec.Header())
+	}
+	lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "time,action,") || !strings.Contains(lines[1], "tenancy.member.invited") {
+		t.Errorf("csv = %q", rec.Body.String())
+	}
+	rec = get("/audit/export?format=json")
+	var js struct {
+		Events    []map[string]any
+		Truncated bool
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &js); rec.Code != 200 || err != nil || len(js.Events) != 4 || js.Truncated {
+		t.Errorf("json export: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get("/audit/export?format=xml"); rec.Code != 422 {
+		t.Errorf("bad format: %d", rec.Code)
+	}
+	// Exports are audited.
+	if got := actions("/audit?action=audit.log.exported"); len(got) != 2 {
+		t.Errorf("export audit entries = %v", got)
+	}
+	if csvSafe("=1+1") != "'=1+1" || csvSafe("-x") != "'-x" || csvSafe("ok") != "ok" {
+		t.Error("csvSafe")
+	}
+}
+
+func TestAuditRetention(t *testing.T) {
+	m, _, orgA, _ := newEnv(t)
+	ctx := context.Background()
+	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO audit.events (org_id, actor_type, action, created_at) VALUES
+		($1, 'system', 'old.one.done', now() - interval '400 days'), ($1, 'system', 'new.one.done', now())`, orgA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.retain(ctx, time.Now().AddDate(0, 0, -365)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM audit.events WHERE org_id = $1`, orgA).Scan(&n); err != nil || n != 1 {
+		t.Errorf("after retention: %d %v", n, err)
+	}
 }

@@ -53,7 +53,7 @@ func run(log *slog.Logger) error {
 	defer pool.Close()
 
 	mux := http.NewServeMux()
-	deps := kernel.Deps{Pool: pool, Log: log}
+	deps := kernel.Deps{Pool: pool, Log: log, Notify: kernel.NopNotifier{}}
 	aud := audit.New(deps)
 	deps.Audit = aud
 	p := kernel.NewPlatform(deps, mux)
@@ -63,6 +63,7 @@ func run(log *slog.Logger) error {
 	au := auth.New(deps, ten, authCfg)
 	ten.SetDirectory(au)
 	aud.SetDirectory(au)
+	aud.SetMembers(ten.MembersSince)
 	p.SetCore(au, ten, ten)
 	errs := errorsmodule.New(deps)
 	errs.SetCore(au, ten)

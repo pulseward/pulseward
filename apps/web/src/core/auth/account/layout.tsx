@@ -1,6 +1,7 @@
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Tabs } from "@a31labs/rax/tabs";
+import { useSession } from "@/kernel/context";
 
 const tabs = [
   { value: "profile", label: "Profile" },
@@ -12,12 +13,14 @@ const tabs = [
 export function AccountLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const current = tabs.find((t) => pathname.startsWith(`/account/${t.value}`))?.value ?? "profile";
+  const { user } = useSession();
+  const items = user?.instanceAdmin ? [...tabs, { value: "admin", label: "Instance users" }] : tabs;
+  const current = items.find((t) => pathname.startsWith(`/account/${t.value}`))?.value ?? "profile";
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title="Account" />
-      <Tabs value={current} onValueChange={(v) => navigate(`/account/${v}`)} items={tabs} />
-      <div className="flex flex-col gap-6 max-w-3xl">
+      <Tabs value={current} onValueChange={(v) => navigate(`/account/${v}`)} items={items} />
+      <div className={`flex flex-col gap-6 ${pathname.startsWith("/account/admin") ? "" : "max-w-3xl"}`}>
         <Outlet />
       </div>
     </div>

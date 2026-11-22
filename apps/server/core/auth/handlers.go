@@ -261,6 +261,9 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 			reason = "unknown_account"
 		}
 		m.deps.Log.Warn("sign-in failed", "method", "password", "reason", reason, "user_id", id)
+		if known {
+			m.auditFailed(ctx, id, "password", reason)
+		}
 		return errBadLogin
 	}
 	return m.firstFactorPassed(w, r, id, "password", twoFactor)
@@ -332,6 +335,7 @@ func (m *Module) login2FA(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !valid {
 		m.deps.Log.Warn("sign-in failed", "method", method, "reason", "wrong_second_factor", "user_id", userID)
+		m.auditFailed(ctx, userID, method, "wrong_second_factor")
 		return errWrongCode
 	}
 	tag, err := m.deps.Pool.Exec(ctx, `DELETE FROM auth.pending_logins WHERE token_hash = $1`, hash)
