@@ -1,4 +1,4 @@
-import { Bug, CircleAlert, LayoutDashboard, List, Settings, Tag } from "lucide-react";
+import { Bug, CircleAlert, FileCode, LayoutDashboard, List, Settings, Tag } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 export const errors: ModuleDef = {
@@ -12,6 +12,7 @@ export const errors: ModuleDef = {
     { label: "Issues", path: "issues", icon: CircleAlert },
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
+    { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage" },
     { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage" },
   ],
   // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
@@ -24,6 +25,7 @@ export const errors: ModuleDef = {
     { path: "issues/:number", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
     { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
     { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
+    { path: "sourcemaps", lazy: async () => ({ Component: (await import("./sourcemaps")).SourceMapsPage }) },
     { path: "settings", lazy: async () => ({ Component: (await import("./settings")).SettingsPage }) },
   ],
 };

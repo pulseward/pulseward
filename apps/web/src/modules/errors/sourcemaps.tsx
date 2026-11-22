@@ -1,0 +1,171 @@
+import { useState } from "react";
+import { Link } from "react-router";
+import { FileCode, Terminal, Trash2 } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { CodeBlock } from "@a31labs/rax/code-block";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { IconButton } from "@a31labs/rax/icon-button";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { Progress } from "@a31labs/rax/progress";
+import { RelativeTime } from "@a31labs/rax/relative-time";
+import { TabPanel, Tabs } from "@a31labs/rax/tabs";
+import { api } from "@/kernel/api";
+import { fmt, linkButton, useApi, useErrors } from "./lib";
+import type { ArtifactBundle, SourceMaps } from "./types";
+
+const bytes = (n: number) =>
+  n < 1024
+    ? `${n} B`
+    : n < 1024 ** 2
+      ? `${(n / 1024).toFixed(1)} KiB`
+      : n < 1024 ** 3
+        ? `${(n / 1024 ** 2).toFixed(1)} MiB`
+        : `${(n / 1024 ** 3).toFixed(1)} GiB`;
+
+const SETUPS = [
+  {
+    value: "vite",
+    label: "Vite",
+    title: "vite.config.ts",
+    code: () => `npm install --save-dev @sentry/vite-plugin
+
+import { defineConfig } from "vite";
+import { sentryVitePlugin } from "@sentry/vite-plugin";
+
+export default defineConfig({
+  build: { sourcemap: "hidden" },
+  plugins: [
+    sentryVitePlugin({
+      url: process.env.SENTRY_URL,
+      authToken: process.env.SENTRY_AUTH_TOKEN,
+      org: process.env.SENTRY_ORG,
+      project: process.env.SENTRY_PROJECT,
+      release: { name: process.env.RELEASE },
+      sourcemaps: { filesToDeleteAfterUpload: ["./dist/**/*.map"] },
+      telemetry: false,
+    }),
+  ],
+});`,
+  },
+  {
+    value: "webpack",
+    label: "webpack",
+    title: "webpack.config.js",
+    code: () => `npm install --save-dev @sentry/webpack-plugin
+
+const { sentryWebpackPlugin } = require("@sentry/webpack-plugin");
+
+module.exports = {
+  devtool: "hidden-source-map",
+  plugins: [
+    sentryWebpackPlugin({
+      url: process.env.SENTRY_URL,
+      authToken: process.env.SENTRY_AUTH_TOKEN,
+      org: process.env.SENTRY_ORG,
+      project: process.env.SENTRY_PROJECT,
+      telemetry: false,
+    }),
+  ],
+};`,
+  },
+  {
+    value: "cli",
+    label: "sentry-cli",
+    title: "Shell",
+    code: (origin: string) => `# The standalone sentry-cli binary only accepts a server root as URL:
+# route ${origin}/api/0/ to /ingest/errors/sentry/api/0/ in your reverse proxy.
+export SENTRY_URL=${origin}
+
+npx @sentry/cli sourcemaps inject ./dist
+npx @sentry/cli sourcemaps upload --release "$RELEASE" ./dist`,
+  },
+];
+
+/** Uploaded source map bundles and how to upload them. */
+export function SourceMapsPage() {
+  const e = useErrors();
+  const res = useApi<SourceMaps>(e.api("/sourcemaps"));
+  const [tab, setTab] = useState(SETUPS[0]!.value);
+  const [deleting, setDeleting] = useState<ArtifactBundle | null>(null);
+  const origin = window.location.origin;
+  const env = `SENTRY_URL=${origin}/ingest/errors/sentry
+SENTRY_AUTH_TOKEN=<an Errors API key of this project>
+SENTRY_ORG=${e.org.slug}
+SENTRY_PROJECT=${e.project.slug}`;
+
+  const columns: Column<ArtifactBundle>[] = [
+    { id: "createdAt", header: "Uploaded", cell: (b) => <RelativeTime date={b.createdAt} />, sortValue: (b) => b.createdAt, firstSort: "desc" },
+    { id: "release", header: "Release", cell: (b) => (b.release ? <span className="font-mono break-all">{b.release}</span> : null), sortValue: (b) => b.release || null },
+    { id: "dist", header: "Dist", cell: (b) => (b.dist ? <span className="font-mono">{b.dist}</span> : null) },
+    { id: "files", header: "Files", numeric: true, cell: (b) => fmt(b.files), sortValue: (b) => b.files },
+    { id: "debugIds", header: "Debug IDs", numeric: true, cell: (b) => fmt(b.debugIds), sortValue: (b) => b.debugIds },
+    { id: "size", header: "Size", numeric: true, cell: (b) => bytes(b.size), sortValue: (b) => b.size },
+    { id: "lastUsedAt", header: "Last used", cell: (b) => <RelativeTime date={b.lastUsedAt} />, sortValue: (b) => b.lastUsedAt, firstSort: "desc" },
+    {
+      id: "actions",
+      header: "Actions",
+      cell: (b) => <IconButton variant="ghost" size="sm" icon={<Trash2 aria-hidden />} label={`Delete bundle uploaded ${new Date(b.createdAt).toLocaleString()}`} onClick={() => setDeleting(b)} />,
+    },
+  ];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader icon={<FileCode />} title="Source maps" />
+      <DataTable
+        title="Uploaded bundles"
+        description="Stack traces of minified JavaScript are mapped back to your source code when the event arrives. Bundles unused for the retention period are deleted."
+        actions={
+          res.data && (
+            <Progress className="w-56" label="Storage" value={res.data.used} max={res.data.quota} valueLabel={`${bytes(res.data.used)} of ${bytes(res.data.quota)}`} />
+          )
+        }
+        label="Uploaded bundles"
+        rows={res.data?.bundles ?? []}
+        columns={columns}
+        getRowId={(b) => b.id}
+        state={res.state}
+        error={res.error?.message}
+        onRetry={res.reload}
+        empty={{ title: "No source maps yet", description: "Upload them from your build with the Sentry bundler plugin or sentry-cli, see below." }}
+      />
+      <Panel icon={<Terminal />} title="Upload from your build" description="Use the official Sentry tooling. Set these variables in your build or CI:">
+        <div className="flex flex-col gap-5">
+          <CodeBlock title=".env" code={env} />
+          <p className="m-0">
+            Upload with a separate Errors API key that never ships to the browser, so you can revoke it on its own. Builds inject debug IDs that tie each
+            file to its source map; without them, files are matched by release and URL.
+          </p>
+          {e.can("tenancy.keys.manage") && (
+            <div>
+              <Link to={e.projectHref("/settings/keys")} className={linkButton.secondary}>
+                Manage API keys
+              </Link>
+            </div>
+          )}
+          <Tabs value={tab} onValueChange={setTab} items={SETUPS.map(({ value, label }) => ({ value, label }))}>
+            {SETUPS.map((s) => (
+              <TabPanel key={s.value} value={s.value} className="pt-4">
+                <CodeBlock title={s.title} code={s.code(origin)} />
+              </TabPanel>
+            ))}
+          </Tabs>
+        </div>
+      </Panel>
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        title="Delete this bundle?"
+        description={`Its ${deleting?.files ?? 0} files are deleted for good. Events received afterwards from builds that used it stay minified until you upload it again.`}
+        confirmLabel="Delete bundle"
+        onConfirm={async () => {
+          await api(e.api(`/sourcemaps/${deleting!.id}`), { method: "DELETE" });
+          setDeleting(null);
+          res.reload();
+        }}
+      />
+      {res.data && res.data.used > res.data.quota * 0.9 && <Alert tone="warn">Storage is almost full. Delete old bundles to make room for new uploads.</Alert>}
+    </div>
+  );
+}

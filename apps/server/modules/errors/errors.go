@@ -40,8 +40,13 @@ func (*Module) Permissions() []kernel.Permission {
 func (m *Module) Register(r *kernel.Router) error {
 	m.registerIngest(r)
 	m.registerAPI(r)
+	m.registerUpload(r)
+	m.registerSourcemapAPI(r)
 	return nil
 }
 
-// Run deletes events past the retention period.
-func (m *Module) Run(ctx context.Context) error { return m.runRetention(ctx) }
+// Run deletes events and source maps past the retention period.
+func (m *Module) Run(ctx context.Context) error {
+	go m.runSourcemapRetention(ctx)
+	return m.runRetention(ctx)
+}
