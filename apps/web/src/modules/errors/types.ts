@@ -19,7 +19,11 @@ export type Issue = {
   eventCount: number;
   firstRelease: string;
   lastRelease: string;
+  assignee: Person | null;
 };
+
+/** A user as the Errors API shows them (assignee, comment author). `former`: can no longer see the project; name withheld. */
+export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
 
 export type Bucket = { t: string; count: number };
 

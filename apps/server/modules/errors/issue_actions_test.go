@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,12 +29,16 @@ func TestAPIAssignAndBulk(t *testing.T) {
 	e.want("PATCH", b+"/issues/1", member, map[string]any{}, 422)
 	var r struct{ Issue Issue }
 	_ = json.Unmarshal(e.want("PATCH", b+"/issues/1", member, map[string]any{"assignee": viewer}, 200), &r)
-	if r.Issue.Assignee == nil || r.Issue.Assignee.ID != viewer || r.Issue.Assignee.Email == "" || r.Issue.Status != "unresolved" {
+	if r.Issue.Assignee == nil || r.Issue.Assignee.ID != viewer || r.Issue.Assignee.Name != "Test" || r.Issue.Assignee.Former || r.Issue.Status != "unresolved" {
 		t.Fatalf("assignee %+v", r.Issue)
 	}
 	d := apiGet[IssueDetail](e, b+"/issues/1", viewer)
 	if d.Issue.Assignee == nil || d.Issue.Assignee.ID != viewer {
 		t.Fatalf("detail assignee %+v", d.Issue.Assignee)
+	}
+	// Viewers cannot list members, so issue responses never carry emails.
+	if raw := e.want("GET", b+"/issues?q=is:assigned", viewer, nil, 200); strings.Contains(string(raw), "@example.com") {
+		t.Fatalf("email in issue list: %s", raw)
 	}
 
 	q := func(user, s string) []int64 {
@@ -53,6 +58,21 @@ func TestAPIAssignAndBulk(t *testing.T) {
 	if got := q(member, "assigned:"+viewer); !slices.Equal(got, []int64{1}) {
 		t.Fatalf("assigned:<id> %v", got)
 	}
+	_ = json.Unmarshal(e.want("PATCH", b+"/issues/3", member, map[string]any{"assignee": "me"}, 200), &r)
+	if r.Issue.Assignee == nil || r.Issue.Assignee.ID != member {
+		t.Fatalf("assign to me %+v", r.Issue.Assignee)
+	}
+	e.want("PATCH", b+"/issues/3", member, map[string]any{"assignee": ""}, 200)
+
+	// A member who left keeps the assignment but is shown as a former member, without name.
+	gone := e.member(o, kernel.RoleMember)
+	e.want("PATCH", b+"/issues/2", member, map[string]any{"assignee": gone}, 200)
+	e.exec(`DELETE FROM tenancy.memberships WHERE user_id = $1`, gone)
+	d = apiGet[IssueDetail](e, b+"/issues/2", member)
+	if a := d.Issue.Assignee; a == nil || !a.Former || a.Name != "" {
+		t.Fatalf("former assignee %+v", a)
+	}
+	e.want("PATCH", b+"/issues/2", member, map[string]any{"assignee": ""}, 200)
 
 	// Bulk: numbers of another project are not touched (number 1 exists there too).
 	var u struct{ Updated int }

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags, UserRound } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button } from "@a31labs/rax/button";
@@ -15,6 +15,7 @@ import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError } from "@/kernel/api";
 import { EventSections } from "./event";
+import { AssigneeSelect } from "./triage";
 import { EventsChart, fmt, LevelBadge, linkButton, searchTerm, StatusBadge, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
@@ -136,6 +137,9 @@ export function IssuePage() {
           <EventViewer number={number} />
         </div>
         <div className="flex min-w-0 flex-col gap-6">
+          <Panel icon={<UserRound />} title="Assignee">
+            <AssigneeSelect issue={issue} number={number} onChanged={res.reload} />
+          </Panel>
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[

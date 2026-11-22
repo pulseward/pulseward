@@ -64,6 +64,7 @@ const issue: Issue = {
   eventCount: 17,
   firstRelease: "1.0.0",
   lastRelease: "1.2.0",
+  assignee: null,
 };
 
 describe("issue list", () => {

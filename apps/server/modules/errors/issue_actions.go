@@ -1,6 +1,7 @@
 package errors
 
 import (
+	"cmp"
 	"context"
 	stderrors "errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 //	PATCH  /issues {numbers, ...IssueUpdate}     -> {updated: n}          errors.issues.manage
 //	DELETE /issues?numbers=1,2,3                 -> {deleted: n}          errors.settings.manage
 //
-// IssueUpdate is {status?, assignee?}: assignee is a user ID, "" unassigns, absent keeps it. The
+// IssueUpdate is {status?, assignee?}: assignee is a user ID or "me", "" unassigns, absent keeps it. The
 // assignee must be able to see the project (errors.overview.view). A bulk call takes 1 to 100
 // issue numbers of the current project; unknown numbers are skipped. Deletes are audited
 // (errors.issue.deleted per issue); triage is not.
@@ -38,27 +39,54 @@ func (m *Module) registerIssueActions(r *kernel.Router) {
 	r.Project("DELETE", "/issues", "errors.settings.manage", m.bulkDelete)
 }
 
-// people returns the users with the given IDs; unknown users get an entry with only the ID.
+// people returns the users with the given IDs as Persons. Users who can no longer see the project
+// come back as Former, without name or avatar.
+// ponytail: one permission check per distinct user; a kernel batch check if pages show many people.
 func (m *Module) people(ctx context.Context, ids []string) (map[string]Person, error) {
 	out := map[string]Person{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	var users map[string]kernel.UserInfo
-	if m.dir != nil {
-		var err error
-		if users, err = m.dir.Users(ctx, ids); err != nil {
-			return nil, fmt.Errorf("directory: %w", err)
+	var visible []string
+	for _, id := range ids {
+		if _, done := out[id]; done {
+			continue
+		}
+		out[id] = Person{ID: id, Former: true}
+		ok, err := m.canSee(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			visible = append(visible, id)
 		}
 	}
-	for _, id := range ids {
-		u := users[id]
-		out[id] = Person{ID: id, Name: u.Name, Email: u.Email, AvatarURL: u.AvatarURL}
+	if len(visible) == 0 || m.dir == nil {
+		return out, nil
+	}
+	users, err := m.dir.Users(ctx, visible)
+	if err != nil {
+		return nil, fmt.Errorf("directory: %w", err)
+	}
+	for _, id := range visible {
+		if u, ok := users[id]; ok {
+			out[id] = Person{ID: id, Name: cmp.Or(u.Name, "Unnamed member"), AvatarURL: u.AvatarURL}
+		}
 	}
 	return out, nil
 }
 
-// validate checks u and returns per-field messages (prefix is the JSON path of u).
+// canSee reports whether user id may see the current project's issues.
+func (m *Module) canSee(ctx context.Context, id string) (bool, error) {
+	if m.tenancy == nil || !uuidExactRe.MatchString(id) {
+		return false, nil
+	}
+	p := kernel.ProjectFrom(ctx)
+	ok, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}, "errors.overview.view", kernel.OrgFrom(ctx), &p)
+	if err != nil && !stderrors.Is(err, kernel.ErrTwoFactorRequired) {
+		return false, fmt.Errorf("check access: %w", err)
+	}
+	return ok, nil
+}
+
+// validate checks u (resolving assignee "me") and adds per-field messages to bad.
 func (m *Module) validate(ctx context.Context, u issueUpdate, bad map[string]string) error {
 	if u.Status == nil && u.Assignee == nil {
 		bad["status"] = "set status or assignee"
@@ -69,14 +97,13 @@ func (m *Module) validate(ctx context.Context, u issueUpdate, bad map[string]str
 	if u.Assignee == nil || *u.Assignee == "" {
 		return nil
 	}
-	ok := uuidExactRe.MatchString(*u.Assignee) && m.tenancy != nil
-	if ok {
-		p := kernel.ProjectFrom(ctx)
-		var err error
-		ok, err = m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: *u.Assignee}, "errors.overview.view", kernel.OrgFrom(ctx), &p)
-		if err != nil && !stderrors.Is(err, kernel.ErrTwoFactorRequired) {
-			return fmt.Errorf("check assignee: %w", err)
-		}
+	if *u.Assignee == "me" {
+		pr, _ := kernel.PrincipalFrom(ctx)
+		*u.Assignee = pr.UserID
+	}
+	ok, err := m.canSee(ctx, *u.Assignee)
+	if err != nil {
+		return err
 	}
 	if !ok {
 		bad["assignee"] = "must be a member who can see this project"

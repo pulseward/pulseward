@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { TenantCtx, type TenantContext } from "@/kernel/context";
+import { errors } from "./index";
+import type { Issue } from "./types";
+
+configure({ asyncUtilTimeout: 5000 });
+
+const API = "/api/v1/orgs/acme/projects/web/errors";
+type Call = { method: string; url: string; body?: unknown };
+
+/** Answers fetch by "METHOD path" or path (query ignored) and records every call with its body. */
+export function mockApi(replies: Record<string, unknown>) {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const path = url.split("?")[0]!;
+    const body = replies[`${method} ${path}`] ?? replies[path];
+    if (body === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 });
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  return calls;
+}
+
+export function openPage(path: string, permissions: string[] = []) {
+  const tenant: TenantContext = {
+    org: { id: "o1", slug: "acme", name: "Acme", role: "member" },
+    project: { id: "p1", slug: "web", name: "Web" },
+    environment: null,
+    can: (p) => permissions.includes(p),
+    refresh: () => {},
+  };
+  const router = createMemoryRouter([{ path: "/:org/:project/errors", children: errors.routes }], { initialEntries: [path] });
+  render(
+    <TenantCtx.Provider value={tenant}>
+      <RouterProvider router={router} />
+    </TenantCtx.Provider>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+export const issue: Issue = {
+  id: "i1",
+  number: 42,
+  title: "TypeError: boom",
+  culprit: "app.ts in main",
+  type: "TypeError",
+  level: "error",
+  platform: "javascript",
+  status: "unresolved",
+  firstSeen: "2026-11-20T10:00:00Z",
+  lastSeen: "2026-11-22T10:00:00Z",
+  eventCount: 3,
+  firstRelease: "",
+  lastRelease: "",
+  assignee: { id: "u1", name: "Ann" },
+};
+
+describe("bulk actions", () => {
+  it("resolves the selected issues and reloads", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43, assignee: null }], nextCursor: null }, [`PATCH ${API}/issues`]: { updated: 2 } });
+    openPage("/acme/web/errors/issues", ["errors.issues.manage"]);
+    expect(await screen.findByText("Ann")).toBeTruthy();
+    await userEvent.click(screen.getAllByRole("checkbox")[0]!); // select all
+    expect(screen.getByText(/2 issues selected/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull(); // needs errors.settings.manage
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ numbers: [42, 43], status: "resolved" }));
+    await waitFor(() => expect(screen.queryByText(/issues selected/)).toBeNull());
+    expect(calls.filter((c) => c.method === "GET" && c.url.startsWith(`${API}/issues?`)).length).toBe(2);
+  });
+
+  it("offers no selection without errors.issues.manage", async () => {
+    mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
+    openPage("/acme/web/errors/issues");
+    expect(await screen.findByText("TypeError: boom")).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("shows a former member without a name", async () => {
+    mockApi({ [`${API}/issues`]: { issues: [{ ...issue, assignee: { id: "u9", name: "", former: true } }], nextCursor: null } });
+    openPage("/acme/web/errors/issues");
+    expect(await screen.findByText("Former member")).toBeTruthy();
+  });
+});
