@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,7 +43,7 @@ type Module struct {
 	limits    *limiter
 	writers   chan struct{}
 	mem       *semaphore.Weighted // bytes, see memBudget
-	alerts    alertConfig
+	baseURL   string              // PULSEWARD_BASE_URL, for links in notifications
 
 	mu         sync.Mutex
 	inflight   map[string]int   // requests per project
@@ -61,7 +62,7 @@ func New(deps kernel.Deps) *Module {
 		inflight:   map[string]int{},
 		projectMem: map[string]int64{},
 		mem:        semaphore.NewWeighted(memBudget),
-		alerts:     loadAlertConfig(),
+		baseURL:    strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
 	}
 }
 
@@ -98,11 +99,9 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run keeps partitions created ahead and drops the ones past retention, evaluates alert rules
-// and delivers their webhooks.
+// Run keeps partitions created ahead and drops the ones past retention, evaluates alert rules.
 func (m *Module) Run(ctx context.Context) error {
 	go m.runAlerts(ctx)
-	go m.runDeliveries(ctx)
 	return m.runPartitions(ctx)
 }
 

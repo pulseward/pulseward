@@ -110,6 +110,7 @@ func TestRouter(t *testing.T) {
 		r.Ingest("POST", "/events", ok)
 		r.Upload("POST", "/upload", BearerKey, ok)
 		r.UploadAt("POST", "/api/0/demo-upload", BearerKey, ok)
+		r.IngestAt("POST", "/demo.Service/Export", BearerKey, ok)
 		r.IngestWith("POST", "/custom", func(r *http.Request) string { return r.URL.Query().Get("key") }, ok)
 	})
 	cases := []struct {
@@ -135,6 +136,10 @@ func TestRouter(t *testing.T) {
 		{"upload with upload key", "POST", "/ingest/demo/upload", "", "Bearer k-up", "", 200, `"project":"web"`},
 		{"upload at root with upload key", "POST", "/api/0/demo-upload", "", "Bearer k-up", "", 200, `"project":"web"`},
 		{"upload at root with ingest key", "POST", "/api/0/demo-upload", "", "Bearer k1", "", 401, "invalid_key"},
+		{"ingest at root with ingest key", "POST", "/demo.Service/Export", "", "Bearer k1", "", 200, `"project":"web"`},
+		{"ingest at root with upload key", "POST", "/demo.Service/Export", "", "Bearer k-up", "", 401, "invalid_key"},
+		{"ingest at root with another module's key", "POST", "/demo.Service/Export", "", "Bearer k-other", "", 401, "invalid_key"},
+		{"ingest at root without key", "POST", "/demo.Service/Export", "", "", "", 401, "invalid_key"},
 		{"upload with ingest key", "POST", "/ingest/demo/upload", "", "Bearer k1", "", 401, "invalid_key"},
 		{"ingest with upload key", "POST", "/ingest/demo/events", "", "Bearer k-up", "", 401, "invalid_key"},
 		{"ingest preflight needs no key", "OPTIONS", "/ingest/demo/events", "", "", "", 204, ""},
@@ -179,6 +184,9 @@ func TestRouterRejectsMistakes(t *testing.T) {
 		"path without leading slash":   func(r *Router) { r.Public("GET", "x", ok) },
 		"UploadAt under /api/v1":       func(r *Router) { r.UploadAt("POST", "/api/v1/x", BearerKey, ok) },
 		"UploadAt under /ingest":       func(r *Router) { r.UploadAt("POST", "/ingest/x", BearerKey, ok) },
+		"IngestAt under /api/v1":       func(r *Router) { r.IngestAt("POST", "/api/v1/x", BearerKey, ok) },
+		"IngestAt under /ingest":       func(r *Router) { r.IngestAt("POST", "/ingest/x", BearerKey, ok) },
+		"IngestAt relative":            func(r *Router) { r.IngestAt("POST", "x", BearerKey, ok) },
 		"conflicting route (ServeMux)": func(r *Router) { r.Public("GET", "/a", ok); r.Public("GET", "/a", ok) },
 	} {
 		t.Run(name, func(t *testing.T) {

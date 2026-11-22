@@ -77,7 +77,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: nopAudit{}}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: nopAudit{}, Notify: kernel.NopNotifier{}}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := tenancy.New(deps, p.Perms)

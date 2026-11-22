@@ -80,7 +80,7 @@ func (m *Module) registerIngest(r *kernel.Router) {
 	for _, s := range signals {
 		h := func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) }
 		r.Ingest("POST", s.path, h)
-		r.Ingest("POST", grpcServices[s.path], h)
+		r.IngestAt("POST", grpcServices[s.path], kernel.BearerKey, h) // gRPC metadata "authorization: Bearer <key>"
 	}
 }
 

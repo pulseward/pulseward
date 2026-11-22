@@ -18,6 +18,9 @@ export const observe: ModuleDef = {
   description: "Logs, traces and metrics over OpenTelemetry (OTLP).",
   icon: Activity,
   viewPermission: "observe.overview.view",
+  // Every page works across projects; Connect (keys) is per project. Alert rules are listed
+  // org-wide; creating one needs a project (the page asks for it).
+  orgWide: true,
   nav: [
     { label: "Overview", path: "", icon: LayoutDashboard },
     { label: "Logs", path: "logs", icon: ScrollText },
@@ -26,7 +29,7 @@ export const observe: ModuleDef = {
     { label: "Services", path: "services", icon: Boxes },
     { label: "Service map", path: "servicemap", icon: Network },
     { label: "Alerts", path: "alerts", icon: BellRing },
-    { label: "Connect", path: "connect", icon: Plug },
+    { label: "Connect", path: "connect", icon: Plug, project: true },
   ],
   ingest: { connection: otlpConnection },
   // Pages load on first visit, so a module adds nothing to the initial bundle.

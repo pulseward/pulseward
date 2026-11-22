@@ -126,6 +126,11 @@ describe("helpers", () => {
     ]);
   });
 
+  it("is org-wide; only Connect needs a project", () => {
+    expect(observe.orgWide).toBe(true);
+    expect(observe.nav.filter((n) => n.project).map((n) => n.path)).toEqual(["connect"]);
+  });
+
   it("shows the OTLP endpoint and header for a new key", () => {
     expect(otlpConnection("pwk_x", "https://pw.example")).toEqual([
       { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: "https://pw.example/ingest/observe" },
@@ -306,18 +311,19 @@ describe("alerts page", () => {
   it("lists rules org-wide and creates one from a list page's filters in the project", async () => {
     const rule = {
       id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5,
-      windowMinutes: 5, cooldownMinutes: 30, targets: [{ id: "t1", type: "slack", host: "hooks.slack.com" }], state: "firing", lastValue: 7, lastError: "",
+      windowMinutes: 5, cooldownMinutes: 30, channels: ["c1"], state: "firing", lastValue: 7, lastError: "",
       lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z",
     };
-    const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] } });
+    const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] }, "/api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }, { id: "c2", name: "Pager", type: "alphorn" }] } });
     open("/acme/web/observe/alerts?signal=logs&filters=service%3Dapi");
     expect(await screen.findByText("Firing")).toBeTruthy();
     expect(screen.getByRole("link", { name: /count of logs \(severity=error\) >= 5 in 5 min/ }).getAttribute("href")).toContain("/observe/logs?");
     // The form opened prefilled from the link.
     expect((screen.getByDisplayValue("service=api") as HTMLInputElement).value).toBe("service=api");
     await userEvent.type(screen.getByLabelText("Name"), "Api logs");
-    await userEvent.type(screen.getByLabelText("Webhook URL"), "https://hooks.slack.com/services/x");
+    expect(screen.getAllByText("Ops Slack").length).toBeGreaterThan(0); // the rule's channel by name
+    await userEvent.click(screen.getByRole("checkbox", { name: "Pager (alphorn)" }));
     await userEvent.click(screen.getByRole("button", { name: "Create rule" }));
-    await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"'))).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"') && c.includes('"channels":["c2"]'))).toBe(true));
   });
 });

@@ -96,11 +96,11 @@ describe("navigation", () => {
     await waitFor(() => expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page"));
   });
 
-  it("asks for a project before rendering a module that is not org-wide yet", async () => {
+  it("asks for a project before rendering a per-project page", async () => {
     mockApi(acme(["observe.overview.view"]));
-    open("/beta/observe/logs?env=prod");
+    open("/beta/observe/connect?env=prod");
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/observe/logs?env=prod&project=web");
+    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/observe/connect?env=prod&project=web");
   });
 
   it("filters an org-wide product by the projects the user can see in it", async () => {

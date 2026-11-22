@@ -61,7 +61,7 @@ func TestGRPC(t *testing.T) {
 	srv.Config.Protocols.SetUnencryptedHTTP2(true)
 	srv.Start()
 	defer srv.Close()
-	base := srv.URL + "/ingest/observe"
+	base := srv.URL // the absolute gRPC paths, as clients call them
 
 	reply, st, _ := grpcCall(t, base, grpcServices["/v1/logs"], key, logsOf("grpc-svc", "prod", logRecord(time.Now(), 9, "via grpc", nil)), true)
 	if st != "0" || !bytes.Equal(reply, []byte{0, 0, 0, 0, 0}) {
@@ -94,7 +94,7 @@ func TestGRPC(t *testing.T) {
 	}
 	e.mod.limits = newLimiter(defaultRate)
 	// A malformed message is INVALID_ARGUMENT.
-	req, _ := http.NewRequest("POST", base+grpcServices["/v1/logs"], strings.NewReader("\x00\x00\x00\x00\x03\xff\xff\xff"))
+	req, _ := http.NewRequest("POST", grpcServices["/v1/logs"], strings.NewReader("\x00\x00\x00\x00\x03\xff\xff\xff"))
 	req.Header.Set("Content-Type", "application/grpc")
 	req.Header.Set("Authorization", "Bearer "+key)
 	rec := httptest.NewRecorder()
