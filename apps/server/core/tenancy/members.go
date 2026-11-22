@@ -1,0 +1,437 @@
+package tenancy
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// --- access and catalog ---
+
+// access returns the caller's effective permission keys org-wide, or in ?project=<slug>.
+func (m *Module) access(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	var projectID *string
+	if slug := r.URL.Query().Get("project"); slug != "" {
+		p, err := m.Project(ctx, org, slug)
+		if err != nil {
+			return notFound(err)
+		}
+		projectID = &p.ID
+	}
+	uid := principal(r).UserID
+	var role kernel.Role
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT role FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`,
+		org.ID, uid).Scan(&role); err != nil {
+		return notFound(err)
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT permission FROM tenancy.grants
+		WHERE org_id = $1 AND user_id = $2 AND (project_id IS NULL OR project_id = $3::uuid)`, org.ID, uid, projectID)
+	granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("access: %w", err)
+	}
+	perms := []string{}
+	for _, p := range m.perms.All() {
+		if m.perms.RoleHas(role, p.Key) || slices.Contains(granted, p.Key) {
+			perms = append(perms, p.Key)
+		}
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"role": role, "permissions": perms})
+	return nil
+}
+
+type permissionJSON struct {
+	Key       string       `json:"key"`
+	Label     string       `json:"label"`
+	Scope     kernel.Scope `json:"scope"`
+	MinRole   kernel.Role  `json:"minRole"` // "" = owner only
+	Sensitive string       `json:"sensitive,omitempty"`
+	Requires  []string     `json:"requires"`
+}
+
+type groupJSON struct {
+	Module      string           `json:"module"`
+	Label       string           `json:"label"`
+	Permissions []permissionJSON `json:"permissions"`
+}
+
+// catalog lists every registered permission grouped by module, in registration order.
+func (m *Module) catalog(w http.ResponseWriter, _ *http.Request) error {
+	labels := map[string]string{}
+	for _, mod := range m.modules {
+		labels[mod.Info().ID] = mod.Info().Label
+	}
+	groups := []*groupJSON{}
+	byModule := map[string]*groupJSON{}
+	for _, p := range m.perms.All() {
+		id, _, _ := strings.Cut(p.Key, ".")
+		g := byModule[id]
+		if g == nil {
+			g = &groupJSON{Module: id, Label: labels[id]}
+			if g.Label == "" {
+				g.Label = id
+			}
+			byModule[id] = g
+			groups = append(groups, g)
+		}
+		g.Permissions = append(g.Permissions, permissionJSON{p.Key, p.Label, p.Scope, p.MinRole, p.Sensitive, append([]string{}, p.Requires...)})
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"roles": kernel.Roles, "groups": groups})
+	return nil
+}
+
+// --- members ---
+
+type memberJSON struct {
+	UserID    string      `json:"userId"`
+	Name      string      `json:"name"`
+	Email     string      `json:"email"`
+	AvatarURL string      `json:"avatarUrl,omitempty"`
+	TwoFactor bool        `json:"twoFactorEnabled"`
+	Role      kernel.Role `json:"role"`
+	JoinedAt  time.Time   `json:"joinedAt"`
+}
+
+func (m *Module) listMembers(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT user_id::text, role, created_at FROM tenancy.memberships
+		WHERE org_id = $1 ORDER BY created_at`, kernel.OrgFrom(ctx).ID)
+	members, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (memberJSON, error) {
+		var x memberJSON
+		return x, row.Scan(&x.UserID, &x.Role, &x.JoinedAt)
+	})
+	if err != nil {
+		return fmt.Errorf("list members: %w", err)
+	}
+	ids := make([]string, len(members))
+	for i, x := range members {
+		ids[i] = x.UserID
+	}
+	users, err := m.users.Users(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("list members: directory: %w", err)
+	}
+	for i := range members {
+		u := users[members[i].UserID]
+		members[i].Name, members[i].Email, members[i].AvatarURL, members[i].TwoFactor = u.Name, u.Email, u.AvatarURL, u.TwoFactor
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"members": members})
+	return nil
+}
+
+var errLastOwner = kernel.Errorf(http.StatusUnprocessableEntity, "last_owner", "The organization needs at least one owner.")
+
+// memberTx runs fn in a transaction holding the org row lock, so concurrent role changes cannot
+// remove the last owner. It passes the actor's and the target's roles (target "" = not a member).
+func (m *Module) memberTx(ctx context.Context, orgID, actorID, targetID string,
+	fn func(tx pgx.Tx, actor, target kernel.Role, owners int) error) error {
+	return pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM tenancy.organizations WHERE id = $1 FOR UPDATE`, orgID); err != nil {
+			return err
+		}
+		var actor, target kernel.Role
+		var owners int
+		err := tx.QueryRow(ctx, `SELECT
+			coalesce((SELECT role FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2), ''),
+			coalesce((SELECT role FROM tenancy.memberships WHERE org_id = $1 AND user_id = $3::uuid), ''),
+			(SELECT count(*) FROM tenancy.memberships WHERE org_id = $1 AND role = 'owner')`,
+			orgID, actorID, targetID).Scan(&actor, &target, &owners)
+		if err != nil {
+			return err
+		}
+		if target == "" {
+			return errNotFound
+		}
+		return fn(tx, actor, target, owners)
+	})
+}
+
+// checkRoleChange enforces the escalation rules: nobody acts on a member above their own role or
+// hands out a role above it, so only owners assign or remove the owner role.
+func checkRoleChange(actor, target, newRole kernel.Role) error {
+	if target.Rank() > actor.Rank() || newRole.Rank() > actor.Rank() {
+		if target == kernel.RoleOwner || newRole == kernel.RoleOwner {
+			return forbidden("Only owners can assign or remove the owner role.")
+		}
+		return forbidden("You cannot manage members above your own role.")
+	}
+	return nil
+}
+
+func (m *Module) changeRole(w http.ResponseWriter, r *http.Request) error {
+	var in struct{ Role kernel.Role }
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if !validRole(in.Role) {
+		return kernel.Invalid(map[string]string{"role": "must be viewer, member, admin or owner"})
+	}
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	target := r.PathValue("user")
+	if !isUUID(target) {
+		return errNotFound
+	}
+	var old kernel.Role
+	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
+		old = cur
+		if err := checkRoleChange(actor, cur, in.Role); err != nil {
+			return err
+		}
+		if cur == kernel.RoleOwner && in.Role != kernel.RoleOwner && owners <= 1 {
+			return errLastOwner
+		}
+		_, err := tx.Exec(ctx, `UPDATE tenancy.memberships SET role = $3 WHERE org_id = $1 AND user_id = $2`, org.ID, target, in.Role)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if old != in.Role {
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.role_changed", OrgID: org.ID, TargetType: "user", TargetID: target,
+			Meta: map[string]any{"old": old, "new": in.Role}})
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"userId": target, "role": in.Role})
+	return nil
+}
+
+func (m *Module) removeMember(w http.ResponseWriter, r *http.Request) error {
+	target := r.PathValue("user")
+	if !isUUID(target) {
+		return errNotFound
+	}
+	return m.remove(w, r, target, true)
+}
+
+// leave removes the caller from the org.
+func (m *Module) leave(w http.ResponseWriter, r *http.Request) error {
+	return m.remove(w, r, principal(r).UserID, false)
+}
+
+func (m *Module) remove(w http.ResponseWriter, r *http.Request, target string, checkRank bool) error {
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	var role kernel.Role
+	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
+		role = cur
+		if checkRank {
+			if err := checkRoleChange(actor, cur, cur); err != nil {
+				return err
+			}
+		}
+		if cur == kernel.RoleOwner && owners <= 1 {
+			return errLastOwner
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, org.ID, target)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.removed", OrgID: org.ID, TargetType: "user", TargetID: target,
+		Meta: map[string]any{"role": role}})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// --- invitations ---
+
+type invitationJSON struct {
+	ID        string      `json:"id"`
+	Email     string      `json:"email"`
+	Role      kernel.Role `json:"role"`
+	InvitedBy *string     `json:"invitedBy"`
+	CreatedAt time.Time   `json:"createdAt"`
+	ExpiresAt time.Time   `json:"expiresAt"`
+}
+
+const invitationColumns = `id::text, email, role, invited_by::text, created_at, expires_at`
+
+func (m *Module) listInvitations(w http.ResponseWriter, r *http.Request) error {
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT `+invitationColumns+` FROM tenancy.invitations
+		WHERE org_id = $1 AND accepted_at IS NULL AND expires_at > now() ORDER BY created_at DESC`, kernel.OrgFrom(r.Context()).ID)
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[invitationJSON])
+	if err != nil {
+		return fmt.Errorf("list invitations: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"invitations": list})
+	return nil
+}
+
+func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Email string
+		Role  kernel.Role
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	in.Email = strings.TrimSpace(in.Email)
+	fields := map[string]string{}
+	if at := strings.IndexByte(in.Email, '@'); at < 1 || at == len(in.Email)-1 || len(in.Email) > 254 || strings.ContainsAny(in.Email, " \t\r\n") {
+		fields["email"] = "must be a valid email address"
+	}
+	if !validRole(in.Role) {
+		fields["role"] = "must be viewer, member, admin or owner"
+	}
+	if len(fields) > 0 {
+		return kernel.Invalid(fields)
+	}
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	uid := principal(r).UserID
+
+	// Members, for the role check and to reject inviting someone who already belongs.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT user_id::text, role FROM tenancy.memberships WHERE org_id = $1`, org.ID)
+	type mem struct {
+		ID   string
+		Role kernel.Role
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowToStructByPos[mem])
+	if err != nil {
+		return fmt.Errorf("invite: %w", err)
+	}
+	ids := make([]string, len(members))
+	var actor kernel.Role
+	for i, x := range members {
+		ids[i] = x.ID
+		if x.ID == uid {
+			actor = x.Role
+		}
+	}
+	if in.Role.Rank() > actor.Rank() {
+		return forbidden("You cannot invite someone with a role above your own.")
+	}
+	users, err := m.users.Users(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("invite: directory: %w", err)
+	}
+	for _, u := range users {
+		if strings.EqualFold(u.Email, in.Email) {
+			return kernel.Invalid(map[string]string{"email": "is already a member"})
+		}
+	}
+
+	token := rand.Text() + rand.Text() // 52 base32 characters, 260 bits
+	var inv invitationJSON
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		// A new invitation replaces a pending one for the same address.
+		if _, err := tx.Exec(ctx, `DELETE FROM tenancy.invitations WHERE org_id = $1 AND lower(email) = lower($2) AND accepted_at IS NULL`,
+			org.ID, in.Email); err != nil {
+			return err
+		}
+		rows, _ := tx.Query(ctx, `INSERT INTO tenancy.invitations (org_id, email, role, token_hash, invited_by)
+			VALUES ($1, $2, $3, $4, $5) RETURNING `+invitationColumns, org.ID, in.Email, in.Role, hash(token), uid)
+		var err error
+		inv, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[invitationJSON])
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("invite: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.invited", OrgID: org.ID, TargetType: "invitation", TargetID: inv.ID,
+		Meta: map[string]any{"role": in.Role}})
+	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"invitation": inv, "token": token})
+	return nil
+}
+
+func (m *Module) revokeInvitation(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	id := r.PathValue("id")
+	if !isUUID(id) {
+		return errNotFound
+	}
+	tag, err := m.deps.Pool.Exec(ctx, `DELETE FROM tenancy.invitations WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL`, id, org.ID)
+	if err != nil {
+		return fmt.Errorf("revoke invitation: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return errNotFound
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.invitation.revoked", OrgID: org.ID, TargetType: "invitation", TargetID: id})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+type pendingInvitation struct {
+	id, orgID, orgSlug, orgName, email string
+	role                               kernel.Role
+}
+
+func (m *Module) pending(ctx context.Context, token string) (pendingInvitation, error) {
+	var p pendingInvitation
+	err := m.deps.Pool.QueryRow(ctx, `SELECT i.id::text, o.id::text, o.slug, o.name, i.email, i.role
+		FROM tenancy.invitations i JOIN tenancy.organizations o ON o.id = i.org_id
+		WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now()`, hash(token)).
+		Scan(&p.id, &p.orgID, &p.orgSlug, &p.orgName, &p.email, &p.role)
+	return p, notFound(err)
+}
+
+func (m *Module) getInvitation(w http.ResponseWriter, r *http.Request) error {
+	p, err := m.pending(r.Context(), r.PathValue("token"))
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"orgName": p.orgName, "email": p.email, "role": p.role})
+	return nil
+}
+
+func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, err := m.pending(ctx, r.PathValue("token"))
+	if err != nil {
+		return err
+	}
+	uid := principal(r).UserID
+	users, err := m.users.Users(ctx, []string{uid})
+	if err != nil {
+		return fmt.Errorf("accept invitation: directory: %w", err)
+	}
+	if u, ok := users[uid]; !ok || !strings.EqualFold(u.Email, p.email) {
+		return forbidden("This invitation was sent to a different email address.")
+	}
+	joined := false
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE tenancy.invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL`, p.id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound // accepted concurrently
+		}
+		// Already a member: keep the current role.
+		tag, err = tx.Exec(ctx, `INSERT INTO tenancy.memberships (org_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+			p.orgID, uid, p.role)
+		joined = tag.RowsAffected() == 1
+		return err
+	})
+	if err != nil {
+		var apiErr *kernel.APIError
+		if errors.As(err, &apiErr) {
+			return err
+		}
+		return fmt.Errorf("accept invitation: %w", err)
+	}
+	if joined {
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.joined", OrgID: p.orgID, TargetType: "user", TargetID: uid,
+			Meta: map[string]any{"role": p.role, "invitation": p.id}})
+	}
+	o, err := m.loadOrg(ctx, p.orgID, uid)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"org": o})
+	return nil
+}

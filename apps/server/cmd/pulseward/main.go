@@ -64,6 +64,7 @@ func run(log *slog.Logger) error {
 	); err != nil {
 		return err
 	}
+	ten.SetModules(p.Modules())
 	if err := p.Migrate(ctx); err != nil {
 		return err
 	}
