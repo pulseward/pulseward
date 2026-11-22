@@ -1,0 +1,125 @@
+package errors
+
+import "time"
+
+// The shared contract between ingestion (ingest*.go), the read API (api*.go) and the dashboard
+// (apps/web/src/modules/errors/types.ts, keep both in sync). Ingestion turns whatever a Sentry SDK
+// sent into an Event and stores it as errors.events.data; the read API returns it unchanged.
+
+// Event is a normalized error event. Optional parts are omitted when empty.
+type Event struct {
+	EventID     string    `json:"eventId"` // 32 hex characters, as the SDK sent it
+	Timestamp   time.Time `json:"timestamp"`
+	ReceivedAt  time.Time `json:"receivedAt"`
+	Level       string    `json:"level"` // fatal, error, warning, info, debug
+	Platform    string    `json:"platform,omitempty"`
+	Environment string    `json:"environment,omitempty"`
+	Release     string    `json:"release,omitempty"`
+	Dist        string    `json:"dist,omitempty"`
+	ServerName  string    `json:"serverName,omitempty"`
+	Transaction string    `json:"transaction,omitempty"`
+	Logger      string    `json:"logger,omitempty"`
+	// Message is the formatted message (logentry.formatted, logentry.message or message).
+	Message string `json:"message,omitempty"`
+	// Exceptions in Sentry order: the last one is the exception that was raised, earlier ones are
+	// its causes.
+	Exceptions  []Exception       `json:"exceptions,omitempty"`
+	Threads     []Thread          `json:"threads,omitempty"` // only threads with a stack trace
+	Breadcrumbs []Breadcrumb      `json:"breadcrumbs,omitempty"`
+	Request     *Request          `json:"request,omitempty"`
+	User        map[string]any    `json:"user,omitempty"`     // id, email, username, ip_address, ...
+	Tags        [][2]string       `json:"tags,omitempty"`     // sorted by key
+	Contexts    map[string]any    `json:"contexts,omitempty"` // os, browser, runtime, device, trace, ...
+	Extra       map[string]any    `json:"extra,omitempty"`
+	SDK         *SDK              `json:"sdk,omitempty"`
+	Fingerprint []string          `json:"fingerprint,omitempty"` // as sent, if any
+	Modules     map[string]string `json:"modules,omitempty"`     // package versions
+}
+
+type Exception struct {
+	Type       string      `json:"type"`
+	Value      string      `json:"value,omitempty"`
+	Module     string      `json:"module,omitempty"`
+	Mechanism  *Mechanism  `json:"mechanism,omitempty"`
+	Stacktrace *Stacktrace `json:"stacktrace,omitempty"`
+}
+
+type Mechanism struct {
+	Type    string `json:"type"`
+	Handled *bool  `json:"handled,omitempty"`
+}
+
+type Thread struct {
+	ID         string      `json:"id,omitempty"`
+	Name       string      `json:"name,omitempty"`
+	Crashed    bool        `json:"crashed,omitempty"`
+	Current    bool        `json:"current,omitempty"`
+	Stacktrace *Stacktrace `json:"stacktrace,omitempty"`
+}
+
+// Stacktrace frames in Sentry order: oldest call first, the frame that raised last.
+type Stacktrace struct {
+	Frames []Frame `json:"frames"`
+}
+
+type Frame struct {
+	Filename    string         `json:"filename,omitempty"`
+	AbsPath     string         `json:"absPath,omitempty"`
+	Module      string         `json:"module,omitempty"`
+	Function    string         `json:"function,omitempty"`
+	Lineno      int            `json:"lineno,omitempty"`
+	Colno       int            `json:"colno,omitempty"`
+	InApp       bool           `json:"inApp"`
+	ContextLine string         `json:"contextLine,omitempty"`
+	PreContext  []string       `json:"preContext,omitempty"`
+	PostContext []string       `json:"postContext,omitempty"`
+	Vars        map[string]any `json:"vars,omitempty"`
+}
+
+type Breadcrumb struct {
+	Timestamp time.Time      `json:"timestamp"`
+	Type      string         `json:"type,omitempty"`
+	Category  string         `json:"category,omitempty"`
+	Level     string         `json:"level,omitempty"`
+	Message   string         `json:"message,omitempty"`
+	Data      map[string]any `json:"data,omitempty"`
+}
+
+type Request struct {
+	Method      string      `json:"method,omitempty"`
+	URL         string      `json:"url,omitempty"`
+	QueryString string      `json:"queryString,omitempty"`
+	Headers     [][2]string `json:"headers,omitempty"`
+	Data        any         `json:"data,omitempty"`
+}
+
+type SDK struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+// Issue is the read API's issue representation.
+type Issue struct {
+	ID           string    `json:"id"`
+	Number       int64     `json:"number"` // shown as <PROJECT SLUG>-<number>, used in URLs
+	Title        string    `json:"title"`
+	Culprit      string    `json:"culprit"`
+	Type         string    `json:"type"`
+	Level        string    `json:"level"`
+	Platform     string    `json:"platform"`
+	Status       string    `json:"status"` // unresolved, resolved, ignored
+	FirstSeen    time.Time `json:"firstSeen"`
+	LastSeen     time.Time `json:"lastSeen"`
+	EventCount   int64     `json:"eventCount"` // in the selected environment, if one is selected
+	FirstRelease string    `json:"firstRelease"`
+	LastRelease  string    `json:"lastRelease"`
+}
+
+// Limits on what is stored per event. Ingestion truncates rather than rejects.
+const (
+	maxEventBytes   = 1 << 20 // normalized JSON
+	maxBreadcrumbs  = 100     // the most recent ones
+	maxFrames       = 250     // keeps the oldest and newest frames
+	maxStringBytes  = 16 << 10
+	maxContextLines = 5 // per side of the context line
+)

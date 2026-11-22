@@ -11,13 +11,13 @@ import (
 
 	"github.com/a31labs/pulseward/apps/server/internal/db"
 	"github.com/a31labs/pulseward/apps/server/kernel"
-	"github.com/a31labs/pulseward/apps/server/modules/errors"
 	"github.com/a31labs/pulseward/apps/server/modules/observe"
 	"github.com/a31labs/pulseward/apps/server/modules/security"
 	"github.com/a31labs/pulseward/apps/server/modules/uptime"
 )
 
-var ids = []string{"errors", "observe", "security", "uptime"}
+// Skeleton modules only. Built-out modules (errors) test themselves against the real core.
+var ids = []string{"observe", "security", "uptime"}
 
 // fakeCore: cookie "s=viewer" is a viewer of org "acme" (project "web"); "s=stranger" is signed in
 // but no member. Permissions follow the registry's MinRole defaults, like the real tenancy.
@@ -62,7 +62,7 @@ func newPlatform(t *testing.T, deps kernel.Deps) (*kernel.Platform, *http.ServeM
 	p := kernel.NewPlatform(deps, mux)
 	core := fakeCore{p.Perms}
 	p.SetCore(core, core, core)
-	if err := p.Add(errors.Module{}, observe.Module{}, security.Module{}, uptime.Module{}); err != nil {
+	if err := p.Add(observe.Module{}, security.Module{}, uptime.Module{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Register(); err != nil { // panics on route conflicts and unregistered permissions

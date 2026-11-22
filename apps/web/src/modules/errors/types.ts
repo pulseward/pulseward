@@ -1,0 +1,104 @@
+// Mirrors apps/server/modules/errors/model.go and the contract in api.go. Keep both in sync.
+
+export type Level = "fatal" | "error" | "warning" | "info" | "debug";
+export type IssueStatus = "unresolved" | "resolved" | "ignored";
+
+export type Issue = {
+  id: string;
+  /** Shown as <PROJECT SLUG>-<number> (e.g. WEB-42), used in URLs. */
+  number: number;
+  title: string;
+  culprit: string;
+  type: string;
+  level: Level;
+  platform: string;
+  status: IssueStatus;
+  firstSeen: string;
+  lastSeen: string;
+  /** In the selected environment, if one is selected. */
+  eventCount: number;
+  firstRelease: string;
+  lastRelease: string;
+};
+
+export type Bucket = { t: string; count: number };
+
+export type Overview = {
+  unresolved: number;
+  newIssues24h: number;
+  events24h: number;
+  /** 24 hourly buckets, oldest first. */
+  hourly: Bucket[];
+  /** Up to 5 unresolved issues with the most events in the last 24 hours. */
+  topIssues: Issue[];
+};
+
+export type IssueDetail = {
+  issue: Issue;
+  environments: { name: string; eventCount: number; lastSeen: string }[];
+  /** Top 10 tag keys with their top 5 values, over the most recent 1000 events. */
+  tags: { key: string; values: { value: string; count: number }[] }[];
+  hourly: Bucket[]; // last 24 hours
+  daily: Bucket[]; // last 30 days
+};
+
+export type EventSummary = {
+  eventId: string;
+  timestamp: string;
+  level: Level;
+  message: string;
+  environment: string;
+  release: string;
+  /** Short label: user id, email, username or IP, whichever comes first. */
+  user: string | null;
+};
+
+export type ProjectEvent = EventSummary & { issueNumber: number; issueTitle: string };
+
+export type Release = { version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number };
+
+export type Page<K extends string, T> = { [key in K]: T[] } & { nextCursor: string | null };
+
+export type Frame = {
+  filename?: string;
+  absPath?: string;
+  module?: string;
+  function?: string;
+  lineno?: number;
+  colno?: number;
+  inApp: boolean;
+  contextLine?: string;
+  preContext?: string[];
+  postContext?: string[];
+  vars?: Record<string, unknown>;
+};
+export type Stacktrace = { frames: Frame[] };
+
+export type ErrorEvent = {
+  eventId: string;
+  timestamp: string;
+  receivedAt: string;
+  level: Level;
+  platform?: string;
+  environment?: string;
+  release?: string;
+  dist?: string;
+  serverName?: string;
+  transaction?: string;
+  logger?: string;
+  message?: string;
+  /** Sentry order: the last one was raised, earlier ones are its causes. Frames: oldest call first. */
+  exceptions?: { type: string; value?: string; module?: string; mechanism?: { type: string; handled?: boolean }; stacktrace?: Stacktrace }[];
+  threads?: { id?: string; name?: string; crashed?: boolean; current?: boolean; stacktrace?: Stacktrace }[];
+  breadcrumbs?: { timestamp: string; type?: string; category?: string; level?: string; message?: string; data?: Record<string, unknown> }[];
+  request?: { method?: string; url?: string; queryString?: string; headers?: [string, string][]; data?: unknown };
+  user?: Record<string, unknown>;
+  tags?: [string, string][];
+  contexts?: Record<string, unknown>;
+  extra?: Record<string, unknown>;
+  sdk?: { name: string; version: string };
+  fingerprint?: string[];
+  modules?: Record<string, string>;
+};
+
+export type EventDetail = { event: ErrorEvent; prevEventId: string | null; nextEventId: string | null };

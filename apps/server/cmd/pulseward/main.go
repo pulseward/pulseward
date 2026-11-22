@@ -69,7 +69,7 @@ func run(log *slog.Logger) error {
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
 		au, ten, aud,
-		errorsmodule.Module{},
+		errorsmodule.New(deps),
 		observe.Module{},
 		security.Module{},
 		uptime.Module{},

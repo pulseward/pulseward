@@ -1,14 +1,14 @@
-// Package errors is the Errors product module: error tracking over the Sentry protocol (issues, events, releases).
+// Package errors is the Errors product module: error tracking over the Sentry protocol. Apps keep
+// the official Sentry SDKs and only point the DSN at Pulseward.
 //
-// Skeleton: it owns its schema, declares its permissions and serves one overview route that
-// proves the round trip (router, tenant resolution, permission check, dashboard). Phase 1 builds
-// it out. Copy this layout for every new module.
+// Files: model.go is the shared contract (normalized event, issue). ingest*.go and retention.go
+// receive and store events (owner: ingestion). api*.go serves the dashboard (owner: read API).
 package errors
 
 import (
+	"context"
 	"embed"
 	"io/fs"
-	"net/http"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -16,38 +16,32 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Module struct{}
+type Module struct {
+	deps kernel.Deps
+}
 
-func (Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }
+func New(deps kernel.Deps) *Module { return &Module{deps: deps} }
 
-func (Module) Migrations() fs.FS {
+func (*Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }
+
+func (*Module) Migrations() fs.FS {
 	sub, _ := fs.Sub(migrations, "migrations")
 	return sub
 }
 
-func (Module) Permissions() []kernel.Permission {
+func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
-		{Key: "errors.overview.view", Label: "View Errors", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
-		{Key: "errors.settings.manage", Label: "Manage Errors settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"errors.overview.view"}},
+		{Key: "errors.overview.view", Label: "View issues and events", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
+		{Key: "errors.issues.manage", Label: "Resolve, ignore and reopen issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"errors.overview.view"}},
+		{Key: "errors.settings.manage", Label: "Manage Errors settings and delete issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Sensitive: "Deleting an issue deletes its events", Requires: []string{"errors.overview.view"}},
 	}
 }
 
-func (Module) Register(r *kernel.Router) error {
-	r.Project("GET", "/overview", "errors.overview.view", overview)
+func (m *Module) Register(r *kernel.Router) error {
+	m.registerIngest(r)
+	m.registerAPI(r)
 	return nil
 }
 
-// overview answers GET /api/v1/orgs/{org}/projects/{project}/errors/overview. The router has already
-// authenticated the user, resolved the project and checked the permission.
-func overview(w http.ResponseWriter, r *http.Request) error {
-	var env *string // null = all environments
-	if e := r.URL.Query().Get("env"); e != "" {
-		env = &e
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{
-		"module":      "errors",
-		"project":     kernel.ProjectFrom(r.Context()).Slug,
-		"environment": env,
-	})
-	return nil
-}
+// Run deletes events past the retention period.
+func (m *Module) Run(ctx context.Context) error { return m.runRetention(ctx) }
