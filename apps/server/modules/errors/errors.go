@@ -18,9 +18,14 @@ import (
 var migrations embed.FS
 
 type Module struct {
-	deps   kernel.Deps
-	alerts alertConfig
+	deps    kernel.Deps
+	alerts  alertConfig
+	dir     kernel.Directory // user names for assignees and comment authors
+	tenancy kernel.Tenancy   // who may be assigned
 }
+
+// SetCore wires the user directory (auth) and tenancy; called once at startup, like audit's SetDirectory.
+func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.tenancy = dir, ten }
 
 func New(deps kernel.Deps) *Module { return &Module{deps: deps, alerts: loadAlertConfig()} }
 
@@ -34,7 +39,7 @@ func (*Module) Migrations() fs.FS {
 func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "errors.overview.view", Label: "View issues and events", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
-		{Key: "errors.issues.manage", Label: "Resolve, ignore and reopen issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"errors.overview.view"}},
+		{Key: "errors.issues.manage", Label: "Resolve, ignore, reopen, assign and merge issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"errors.overview.view"}},
 		{Key: "errors.settings.manage", Label: "Manage Errors settings and delete issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Sensitive: "Deleting an issue deletes its events", Requires: []string{"errors.overview.view"}},
 	}
 }
@@ -42,6 +47,7 @@ func (*Module) Permissions() []kernel.Permission {
 func (m *Module) Register(r *kernel.Router) error {
 	m.registerIngest(r)
 	m.registerAPI(r)
+	m.registerIssueActions(r)
 	m.registerAlertAPI(r)
 	m.registerUpload(r)
 	m.registerSourcemapAPI(r)

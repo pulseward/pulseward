@@ -11,6 +11,8 @@ import (
 // spaces go in double quotes (browser:"Mobile Safari"); a leading ! negates a key:value term.
 //
 //	is:unresolved|resolved|ignored    status (overrides the status parameter)
+//	is:assigned|unassigned            assignment
+//	assigned:me|none|<user id>        assignee
 //	level:error                       issue level
 //	release:1.2.3                     has an event in that release
 //	environment:production            seen in that environment (alias env:)
@@ -82,8 +84,9 @@ func parseSearch(q string) (search, string) {
 				}
 				s.status = v
 				continue
+			case v == "assigned" || v == "unassigned":
 			default:
-				return s, "is: must be unresolved, resolved or ignored"
+				return s, "is: must be unresolved, resolved, ignored, assigned or unassigned"
 			}
 		case "level":
 			if !slices.Contains(levels, v) {
@@ -91,6 +94,10 @@ func parseSearch(q string) (search, string) {
 			}
 		case "env":
 			k = "environment"
+		case "assigned":
+			if v != "me" && v != "none" && !uuidExactRe.MatchString(v) {
+				return s, "assigned: must be me, none or a user ID"
+			}
 		}
 		s.terms = append(s.terms, term{key: k, value: v, neg: neg})
 	}
@@ -105,7 +112,7 @@ func eventCond(a *args, t term) string {
 		return "e.data->'user' @> " + a.add(string(b)) + "::jsonb"
 	}
 	switch t.key {
-	case "level", "environment":
+	case "is", "assigned", "level", "environment":
 		return ""
 	case "release":
 		return "e.release = " + a.add(t.value)
@@ -114,9 +121,23 @@ func eventCond(a *args, t term) string {
 	return "e.data->'tags' @> " + a.add(string(b)) + "::jsonb"
 }
 
-// issueCond is the SQL condition on issues i for an issue-level term, or "".
-func issueCond(a *args, t term) string {
+// issueCond is the SQL condition on issues i for an issue-level term, or "". me is the
+// signed-in user, for assigned:me.
+func issueCond(a *args, t term, me string) string {
 	switch t.key {
+	case "is":
+		if t.value == "assigned" {
+			return "i.assignee_id IS NOT NULL"
+		}
+		return "i.assignee_id IS NULL"
+	case "assigned":
+		switch t.value {
+		case "none":
+			return "i.assignee_id IS NULL"
+		case "me":
+			return "i.assignee_id = " + a.add(me) + "::uuid"
+		}
+		return "i.assignee_id = " + a.add(t.value) + "::uuid"
 	case "level":
 		return "i.level = " + a.add(t.value)
 	case "environment":
@@ -127,10 +148,10 @@ func issueCond(a *args, t term) string {
 
 // where returns the AND-ed conditions of s's terms for the issue list (event terms become
 // subqueries over the project's events, restricted to env if set).
-func (s search) where(a *args, projectArg, env string) string {
+func (s search) where(a *args, projectArg, env, me string) string {
 	var sql string
 	for _, t := range s.terms {
-		c := issueCond(a, t)
+		c := issueCond(a, t, me)
 		if c == "" {
 			c = eventCond(a, t)
 			if env != "" {

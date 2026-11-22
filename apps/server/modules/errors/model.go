@@ -117,6 +117,16 @@ type Issue struct {
 	EventCount   int64     `json:"eventCount"` // in the selected environment, if one is selected
 	FirstRelease string    `json:"firstRelease"`
 	LastRelease  string    `json:"lastRelease"`
+	AssigneeID   *string   `json:"-"`
+	Assignee     *Person   `json:"assignee" db:"-"` // null = unassigned
+}
+
+// Person is a user as the Errors API shows them (assignee, comment author).
+type Person struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
 }
 
 // Limits on what is stored per event. Ingestion truncates rather than rejects.
