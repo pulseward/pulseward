@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags, UserRound, Users } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button } from "@a31labs/rax/button";
@@ -18,8 +18,11 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { eventOnlyMarkdown, issueMarkdown } from "./ai";
 import { ClientPanel } from "./client";
+import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
-import { EventsChart, fmt, LevelBadge, linkButton, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import { IssueFeedbackPanel } from "./feedback";
+import { AssigneeSelect } from "./triage";
+import { EventsChart, fmt, LevelBadge, linkButton, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -140,6 +143,7 @@ export function IssuePage() {
 
       <StatGrid separate>
         <Stat label="Events" value={fmt(issue.eventCount)} icon={<Activity />} />
+        <Stat label="Users" value={fmt(issue.userCount)} icon={<Users />} />
         <Stat label="First seen" value={<RelativeTime date={issue.firstSeen} />} icon={<History />} iconTone="neutral" />
         <Stat label="Last seen" value={<RelativeTime date={issue.lastSeen} />} icon={<Clock />} iconTone="neutral" />
       </StatGrid>
@@ -152,6 +156,11 @@ export function IssuePage() {
           <EventViewer number={number} shortId={shortId} title={issue.title} />
         </div>
         <div className="flex min-w-0 flex-col gap-6">
+          <Panel icon={<UserRound />} title="Assignee">
+            <AssigneeSelect issue={issue} number={number} onChanged={res.reload} />
+          </Panel>
+          <CommentsPanel number={number} />
+          <IssueFeedbackPanel number={number} />
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
@@ -178,7 +187,14 @@ export function IssuePage() {
                       showShare
                       // ponytail: rax BarList rows grow with long labels (grid item min-width: auto); min-w-0 restores the ellipsis.
                       className="[&_li]:min-w-0"
-                      items={t.values.map((v) => ({ label: <span title={v.value}>{v.value}</span>, value: v.count }))}
+                      items={t.values.map((v) => ({
+                        label: (
+                          <Link to={e.href("/issues", { status: "all", q: searchTerm(t.key, v.value) })} title={`Issues with ${t.key} ${v.value}`}>
+                            {v.value}
+                          </Link>
+                        ),
+                        value: v.count,
+                      }))}
                     />
                   </section>
                 ))}

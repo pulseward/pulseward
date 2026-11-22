@@ -19,7 +19,16 @@ export type Issue = {
   eventCount: number;
   firstRelease: string;
   lastRelease: string;
+  /** Distinct affected users (by user id, email, username or IP), all environments. */
+  userCount: number;
+  assignee: Person | null;
 };
+
+/** A user as the Errors API shows them (assignee, comment author). `former`: can no longer see the project; name withheld. */
+/** GET /issues/{number}/comments. `author` is null when the user was deleted. */
+export type Comment = { id: string; author: Person | null; body: string; createdAt: string; updatedAt: string; mine: boolean };
+
+export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
 
 export type Bucket = { t: string; count: number };
 
@@ -143,3 +152,17 @@ export type ArtifactBundle = {
 };
 
 export type SourceMaps = { bundles: ArtifactBundle[]; quota: number; used: number };
+
+/** User feedback (GET /feedback, /issues/{number}/feedback). issueNumber: the linked event's issue, once received. */
+export type Feedback = {
+  id: string;
+  eventId: string | null;
+  name: string;
+  email: string;
+  comments: string;
+  url: string;
+  source: string;
+  createdAt: string;
+  issueNumber: number | null;
+  issueTitle: string | null;
+};

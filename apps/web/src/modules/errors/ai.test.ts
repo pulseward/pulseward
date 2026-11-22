@@ -4,7 +4,7 @@ import type { ErrorEvent, Issue, IssueDetail } from "./types";
 
 const issue: Issue = {
   id: "i1", number: 42, title: "TypeError: x is undefined", culprit: "app.js in save", type: "TypeError", level: "error", platform: "javascript",
-  status: "unresolved", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 17, firstRelease: "web@1.0", lastRelease: "web@1.1",
+  status: "unresolved", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 17, firstRelease: "web@1.0", lastRelease: "web@1.1", userCount: 3, assignee: null,
 };
 
 const event: ErrorEvent = {

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { CircleAlert } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -8,7 +9,8 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
-import { capitalize, fmt, LevelBadge, LEVELS, LoadMore, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { capitalize, errorText, fmt, LevelBadge, LEVELS, LoadMore, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { BulkActions, personName } from "./triage";
 import type { Issue } from "./types";
 
 /** Title with short ID and culprit below; both truncate. */
@@ -30,6 +32,8 @@ export const issueColumns = (shortId: (n: number) => string): Column<Issue>[] =>
   { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} shortId={shortId(i.number)} /> },
   { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} /> },
   { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount) },
+  { id: "users", header: "Users", numeric: true, cell: (i) => fmt(i.userCount) },
+  { id: "assignee", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span> },
   { id: "lastSeen", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} /> },
   { id: "firstSeen", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} /> },
 ];
@@ -61,6 +65,8 @@ export function IssuesPage() {
   const [query, setQuery, q] = useUrlSearch();
 
   const list = useCursorList<Issue>(e.api("/issues", { status, level, q, sort }), "issues");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const canTriage = e.can("errors.issues.manage");
 
   return (
     <div className="flex flex-col gap-4">
@@ -82,7 +88,7 @@ export function IssuesPage() {
           />
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search title or culprit">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search text, is:resolved, release:1.2, browser:Chrome">
         <SegmentedControl
           label="Status"
           value={status}
@@ -102,9 +108,12 @@ export function IssuesPage() {
         label="Issues"
         rows={list.rows}
         columns={issueColumns(e.shortId)}
-        getRowId={(i) => i.id}
+        getRowId={(i) => String(i.number)}
+        selectable={canTriage}
+        selected={selected}
+        onSelectedChange={setSelected}
         state={list.state}
-        error={list.error?.message}
+        error={errorText(list.error, "q")}
         onRetry={list.reload}
         pageSize={1000}
         rowHref={(i) => e.href(`/issues/${i.number}`)}
@@ -116,6 +125,7 @@ export function IssuesPage() {
         }
       />
       <LoadMore list={list} />
+      <BulkActions selected={selected} onClear={() => setSelected(new Set())} onDone={list.reload} />
     </div>
   );
 }

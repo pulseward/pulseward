@@ -1,4 +1,4 @@
-import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, Settings, Tag } from "lucide-react";
+import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Settings, Tag } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 export const errors: ModuleDef = {
@@ -12,6 +12,7 @@ export const errors: ModuleDef = {
     { label: "Issues", path: "issues", icon: CircleAlert },
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
+    { label: "Feedback", path: "feedback", icon: MessageSquareText },
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
     { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage" },
     { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage" },
@@ -36,6 +37,7 @@ export const errors: ModuleDef = {
     { path: "issues/:number", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
     { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
     { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
+    { path: "feedback", lazy: async () => ({ Component: (await import("./feedback")).FeedbackPage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
     { path: "sourcemaps", lazy: async () => ({ Component: (await import("./sourcemaps")).SourceMapsPage }) },
     { path: "settings", lazy: async () => ({ Component: (await import("./settings")).SettingsPage }) },

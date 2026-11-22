@@ -127,7 +127,7 @@ func (m *Module) resolveTargets(in []targetInput, existing []alertTarget, bad ma
 	for i, t := range in {
 		f := "targets." + strconv.Itoa(i) + "."
 		if !slices.Contains(targetTypes, t.Type) {
-			bad[f+"type"] = "must be slack, discord, teams or generic"
+			bad[f+"type"] = "must be slack, discord, teams, googlechat or generic"
 		}
 		var cur *alertTarget
 		if t.ID != "" {

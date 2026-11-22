@@ -32,9 +32,10 @@ import (
 //	GET    /overview                      -> Overview
 //	GET    /issues?status=&level=&q=&sort= -> {issues: Issue[], nextCursor}
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
-//	       q: substring of title or culprit (case-insensitive)
+//	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, <tag>:, free
+//	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status
 //	GET    /issues/{number}               -> IssueDetail (tags over the 1000 most recent events)
-//	PATCH  /issues/{number} {status}      -> {issue: Issue}                   errors.issues.manage
+//	PATCH  /issues/{number}, PATCH/DELETE /issues: issue_actions.go
 //	DELETE /issues/{number}               -> 204, audit errors.issue.deleted  errors.settings.manage
 //	GET    /issues/{number}/events        -> {events: EventSummary[], nextCursor}
 //	GET    /issues/{number}/events/{id}   -> {event: Event, prevEventId, nextEventId}
@@ -44,11 +45,10 @@ import (
 //	       tag=key:value (repeatable), ip=, release=: exact matches (also on /issues/{number}/events)
 //	GET    /releases                      -> {releases: Release[]} (the 100 most recently seen)
 func (m *Module) registerAPI(r *kernel.Router) {
-	const view, manage, settings = "errors.overview.view", "errors.issues.manage", "errors.settings.manage"
+	const view, settings = "errors.overview.view", "errors.settings.manage"
 	r.Project("GET", "/overview", view, m.overview)
 	r.Project("GET", "/issues", view, m.listIssues)
 	r.Project("GET", "/issues/{number}", view, m.issueDetail)
-	r.Project("PATCH", "/issues/{number}", manage, m.updateIssue)
 	r.Project("DELETE", "/issues/{number}", settings, m.deleteIssue)
 	r.Project("GET", "/issues/{number}/events", view, m.issueEvents)
 	r.Project("GET", "/issues/{number}/events/{id}", view, m.event)
@@ -222,7 +222,7 @@ func issueSQL(a *args, env string, inner bool) string {
 		from += envJoin(a, env, inner)
 	}
 	return "SELECT i.id::text, i.number, i.title, i.culprit, i.type, i.level, i.platform, i.status, " +
-		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release FROM " + from
+		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.user_count, i.assignee_id::text FROM " + from
 }
 
 func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error) {
@@ -230,6 +230,22 @@ func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Issue])
 	if err != nil {
 		return nil, fmt.Errorf("query issues: %w", err)
+	}
+	var ids []string
+	for _, i := range out {
+		if i.AssigneeID != nil {
+			ids = append(ids, *i.AssigneeID)
+		}
+	}
+	people, err := m.people(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if id := out[i].AssigneeID; id != nil {
+			p := people[*id]
+			out[i].Assignee = &p
+		}
 	}
 	return out, nil
 }
@@ -364,16 +380,30 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(bad)
 	}
 
+	sq, qErr := parseSearch(qs.Get("q"))
+	if qErr != "" {
+		bad["q"] = qErr
+	}
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	if sq.status != "" {
+		status = sq.status
+	}
+
 	var a args
-	sql := issueSQL(&a, env, true) + " WHERE i.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID)
+	pa := a.add(kernel.ProjectFrom(r.Context()).ID)
+	sql := issueSQL(&a, env, true) + " WHERE i.project_id = " + pa
 	if status != "all" {
 		sql += " AND i.status = " + a.add(status)
 	}
 	if level != "" {
 		sql += " AND i.level = " + a.add(level)
 	}
-	if q := qs.Get("q"); q != "" {
-		p := a.add(like(q))
+	pr, _ := kernel.PrincipalFrom(r.Context())
+	sql += sq.where(&a, pa, env, pr.UserID)
+	if sq.text != "" {
+		p := a.add(like(sq.text))
 		sql += " AND (i.title ILIKE " + p + " OR i.culprit ILIKE " + p + ")"
 	}
 	col := s.col
@@ -446,35 +476,6 @@ func (m *Module) issueDetail(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, d)
-	return nil
-}
-
-func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
-	n, ok := issueNumber(r)
-	if !ok {
-		return errIssueNotFound
-	}
-	var body struct {
-		Status string `json:"status"`
-	}
-	if err := kernel.DecodeJSON(w, r, &body); err != nil {
-		return err
-	}
-	if !slices.Contains(statuses, body.Status) {
-		return kernel.Invalid(map[string]string{"status": "must be unresolved, resolved or ignored"})
-	}
-	ctx := r.Context()
-	pr, _ := kernel.PrincipalFrom(ctx)
-	// The same status matches no row: a no-op.
-	if _, err := m.deps.Pool.Exec(ctx, `UPDATE errors.issues SET status = $1, status_changed_at = now(), status_changed_by = $2
-		WHERE project_id = $3 AND number = $4 AND status <> $1`, body.Status, pr.UserID, kernel.ProjectFrom(ctx).ID, n); err != nil {
-		return fmt.Errorf("update issue: %w", err)
-	}
-	iss, err := m.loadIssue(r)
-	if err != nil {
-		return err
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"issue": iss})
 	return nil
 }
 

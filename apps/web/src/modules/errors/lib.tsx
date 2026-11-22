@@ -7,7 +7,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
 import { useMode } from "@a31labs/rax/theme-toggle";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { api, projectPath } from "@/kernel/api";
+import { api, ApiError, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import type { Bucket, IssueStatus, Level } from "./types";
 
@@ -204,3 +204,9 @@ export function EventsChart({ buckets, unit, label }: { buckets: Bucket[] | unde
     </figure>
   );
 }
+
+/** One issue search term (server search.go): `key:value`, quoted when the value has spaces or quotes. */
+export const searchTerm = (key: string, value: string) => `${key}:${/[\s"]/.test(value) ? `"${value.replaceAll('"', "")}"` : value}`;
+
+/** The message of a failed request, preferring the server's per-field message for `field`. */
+export const errorText = (err: Error | undefined, field: string) => (err instanceof ApiError && err.fields[field]) || err?.message;

@@ -2,6 +2,7 @@ package errors
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -47,6 +48,13 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 			return fmt.Errorf("upsert release: %w", err)
 		}
 	}
+	if k := userKey(ev.User); k != nil {
+		if _, err := tx.Exec(ctx, `WITH u AS (INSERT INTO errors.issue_users (issue_id, user_key) VALUES ($1, $2)
+				ON CONFLICT DO NOTHING RETURNING 1)
+			UPDATE errors.issues SET user_count = user_count + 1 WHERE id = $1 AND EXISTS (SELECT 1 FROM u)`, issueID, k); err != nil {
+			return fmt.Errorf("count user: %w", err)
+		}
+	}
 	m.enqueueAlerts(ctx, tx, issueID, prev, ev)
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
@@ -69,7 +77,10 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 				status = CASE WHEN status = 'resolved' THEN 'unresolved' ELSE status END,
 				status_changed_at = CASE WHEN status = 'resolved' THEN now() ELSE status_changed_at END,
 				status_changed_by = CASE WHEN status = 'resolved' THEN NULL ELSE status_changed_by END
-			WHERE project_id = $1 AND fingerprint = $2 RETURNING id::text, old.status`,
+			WHERE project_id = $1 AND id = COALESCE(
+				(SELECT issue_id FROM errors.issue_aliases WHERE project_id = $1 AND fingerprint = $2),
+				(SELECT id FROM errors.issues WHERE project_id = $1 AND fingerprint = $2))
+			RETURNING id::text, old.status`,
 			projectID, fp, ev.ReceivedAt, t, c, typ, ev.Level, ev.Release).Scan(&id, &prev)
 		return id, prev, err
 	}
@@ -103,4 +114,20 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 		return "", "", fmt.Errorf("insert issue: %w", err)
 	}
 	return id, "", nil
+}
+
+// userKey identifies the event's user for the affected-users count: the SHA-256 of the first of
+// id, email, username and IP (migration 0008 computes the same for old events), nil without a user.
+func userKey(u map[string]any) []byte {
+	for _, f := range [...]string{"id", "email", "username", "ip_address"} {
+		if v := prim(u[f]); v != "" {
+			prefix := f
+			if f == "ip_address" {
+				prefix = "ip"
+			}
+			h := sha256.Sum256([]byte(prefix + ":" + v))
+			return h[:]
+		}
+	}
+	return nil
 }

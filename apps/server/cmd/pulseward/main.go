@@ -64,12 +64,14 @@ func run(log *slog.Logger) error {
 	ten.SetDirectory(au)
 	aud.SetDirectory(au)
 	p.SetCore(au, ten, ten)
+	errs := errorsmodule.New(deps)
+	errs.SetCore(au, ten)
 
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
 		au, ten, aud,
-		errorsmodule.New(deps),
+		errs,
 		observe.New(deps),
 		security.Module{},
 		uptime.Module{},

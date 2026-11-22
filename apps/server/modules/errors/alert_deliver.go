@@ -24,7 +24,7 @@ const (
 	alertHistory     = 7 * 24 * time.Hour
 )
 
-var targetTypes = []string{"slack", "discord", "teams", "generic"}
+var targetTypes = []string{"slack", "discord", "teams", "googlechat", "generic"}
 
 // alertBackoff is the wait after failed attempt n (1-based): 30s, 2m, 8m, 32m.
 func alertBackoff(n int) time.Duration { return 30 * time.Second << (2 * (n - 1)) }
@@ -113,6 +113,25 @@ func formatAlert(typ string, p alertPayload) ([]byte, error) {
 		v = map[string]any{"type": "message", "attachments": []any{
 			map[string]any{"contentType": "application/vnd.microsoft.card.adaptive", "content": card},
 		}}
+	case "googlechat":
+		// Google Chat incoming webhook: text with *bold* and <url|label> links; escape <, > and & so
+		// event text cannot add links or mentions (<users/all>).
+		esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+		text := "*" + esc(title) + "*"
+		if i.URL != "" {
+			text = "<" + i.URL + "|" + esc(title) + ">"
+		}
+		lines := []string{esc(head), text}
+		if i.Culprit != "" {
+			lines = append(lines, esc(i.Culprit))
+		}
+		var ctx []string
+		for _, f := range facts {
+			if f[1] != "" {
+				ctx = append(ctx, f[0]+": "+esc(f[1]))
+			}
+		}
+		v = map[string]any{"text": cut(strings.Join(append(lines, strings.Join(ctx, " · ")), "\n"), 4000)}
 	default:
 		return nil, fmt.Errorf("unknown target type %q", typ)
 	}

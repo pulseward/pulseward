@@ -79,6 +79,29 @@ if err != nil {
 }
 defer sentry.Flush(2 * time.Second)`,
   },
+  {
+    value: "csp",
+    label: "CSP reports",
+    title: "Content Security Policy violation reports (HTTP header)",
+    code: (dsn: string) => {
+      const u = new URL(dsn);
+      return `Content-Security-Policy: default-src 'self'; report-uri ${u.origin}/ingest/errors/api/1/security/?sentry_key=${decodeURIComponent(u.username)}`;
+    },
+  },
+  {
+    value: "feedback",
+    label: "User feedback",
+    title: "User feedback widget (browser)",
+    code: (dsn: string) => `import * as Sentry from "@sentry/browser";
+
+Sentry.init({
+  dsn: "${dsn}",
+  integrations: [Sentry.feedbackIntegration({ colorScheme: "system" })],
+});
+
+// Or ask after an error: the crash report dialog.
+Sentry.showReportDialog({ eventId: Sentry.lastEventId() });`,
+  },
 ];
 
 export function SettingsPage() {

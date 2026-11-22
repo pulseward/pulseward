@@ -110,12 +110,20 @@ func TestFormatAlert(t *testing.T) {
 		t.Fatalf("teams: %s", b)
 	}
 
+	b, _ = formatAlert("googlechat", samplePayload)
+	if gc := decode(t, b); !strings.Contains(gc["text"].(string), "<"+samplePayload.Issue.URL+"|WEB-42: TypeError: a &lt; b &amp; c>") {
+		t.Fatalf("googlechat: %s", b)
+	}
+
 	// Event text cannot inject links, mentions or formatting.
 	evil := samplePayload
 	evil.Issue.Title = "[click](https://evil.example) <!channel> *bold*"
 	b, _ = formatAlert("slack", evil)
 	if strings.Contains(string(b), "<!channel>") {
 		t.Errorf("slack: unescaped mention: %s", b)
+	}
+	if b, _ = formatAlert("googlechat", evil); strings.Contains(string(b), "<!channel>") {
+		t.Errorf("googlechat: unescaped mention: %s", b)
 	}
 	b, _ = formatAlert("teams", evil)
 	if strings.Contains(string(b), "[click](") || strings.Contains(string(b), "<!channel>") || !strings.Contains(string(b), `\\[click\\]`) {
@@ -125,7 +133,7 @@ func TestFormatAlert(t *testing.T) {
 	// Without PULSEWARD_BASE_URL there is no link, and no empty link either.
 	p := samplePayload
 	p.Issue.URL = ""
-	for _, typ := range []string{"slack", "discord", "teams"} {
+	for _, typ := range []string{"slack", "discord", "teams", "googlechat"} {
 		b, _ := formatAlert(typ, p)
 		if strings.Contains(string(b), `"url"`) || strings.Contains(string(b), "<|") {
 			t.Errorf("%s without base URL: %s", typ, b)

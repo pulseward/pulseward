@@ -67,6 +67,8 @@ const issue: Issue = {
   eventCount: 17,
   firstRelease: "1.0.0",
   lastRelease: "1.2.0",
+  userCount: 0,
+  assignee: null,
 };
 
 describe("issue list", () => {
@@ -255,6 +257,6 @@ describe("issue detail", () => {
     const calls2 = mockApi(replies);
     open("/acme/web/errors/issues/42?event=..%2F..%2F..%2Fkeys");
     expect(await screen.findByText("Event not found")).toBeTruthy();
-    expect(calls2.map((c) => c.url)).toEqual([`${API}/issues/42?env=prod`]);
+    expect(calls2.map((c) => c.url).sort()).toEqual([`${API}/issues/42/comments?env=prod`, `${API}/issues/42/feedback?env=prod`, `${API}/issues/42?env=prod`]);
   });
 });

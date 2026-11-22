@@ -76,7 +76,9 @@ func newAPIEnv(t *testing.T) *apiEnv {
 	au := auth.New(deps, ten, auth.Config{SecretKey: bytes.Repeat([]byte{7}, 32), BaseURL: "http://localhost"})
 	ten.SetDirectory(au)
 	p.SetCore(apiAuth{}, ten, ten)
-	if err := p.Add(au, ten, New(deps)); err != nil {
+	em := New(deps)
+	em.SetCore(au, ten)
+	if err := p.Add(au, ten, em); err != nil {
 		t.Fatal(err)
 	}
 	ten.SetModules(p.Modules())

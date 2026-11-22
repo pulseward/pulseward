@@ -133,6 +133,19 @@ type Issue struct {
 	EventCount   int64     `json:"eventCount"` // in the selected environment, if one is selected
 	FirstRelease string    `json:"firstRelease"`
 	LastRelease  string    `json:"lastRelease"`
+	UserCount    int64     `json:"userCount"` // distinct affected users, all environments
+	AssigneeID   *string   `json:"-"`
+	Assignee     *Person   `json:"assignee" db:"-"` // null = unassigned
+}
+
+// Person is a user as the Errors API shows them (assignee, comment author). No email: viewers
+// cannot see the member list. Former: no longer able to see the project (left the org, lost
+// access); name and avatar are withheld.
+type Person struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Former    bool   `json:"former,omitempty"`
 }
 
 // Limits on what is stored per event. Ingestion truncates rather than rejects.
