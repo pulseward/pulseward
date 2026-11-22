@@ -169,7 +169,7 @@ export function AuditPage() {
       header: "Actor",
       cell: (e) =>
         e.actor.type === "user" && e.actor.id ? (
-          <Link to={href("actor", e.actor.id)} onClick={(ev) => ev.stopPropagation()}>
+          <Link className="text-accent-text hover:underline" to={href("actor", e.actor.id)} onClick={(ev) => ev.stopPropagation()}>
             {actorLabel(e)}
           </Link>
         ) : (
@@ -302,13 +302,13 @@ function EntryDrawer({
         <div className="flex flex-col gap-4">
           <KeyValueList
             items={[
-              { key: "Action", value: <Link to={filterHref("action", e.action)}>{e.action}</Link>, mono: true },
+              { key: "Action", value: <Link className="text-accent-text hover:underline" to={filterHref("action", e.action)}>{e.action}</Link>, mono: true },
               {
                 key: "Actor",
                 value:
                   e.actor.type === "user" && e.actor.id ? (
                     <span className="flex flex-col">
-                      <Link to={filterHref("actor", e.actor.id)}>{actorLabel(e)}</Link>
+                      <Link className="text-accent-text hover:underline" to={filterHref("actor", e.actor.id)}>{actorLabel(e)}</Link>
                       {e.actor.email && <Copyable value={e.actor.email} what="email" />}
                       <Copyable value={e.actor.id} what="user ID" mono />
                     </span>
@@ -326,7 +326,7 @@ function EntryDrawer({
                         <span className="flex flex-col">
                           <span>{e.targetType}</span>
                           {e.targetId && (
-                            <Copyable value={e.targetId} what="target ID" mono display={<Link to={filterHref("target", e.targetId)}>{e.targetId}</Link>} />
+                            <Copyable value={e.targetId} what="target ID" mono display={<Link className="text-accent-text hover:underline" to={filterHref("target", e.targetId)}>{e.targetId}</Link>} />
                           )}
                         </span>
                       ),

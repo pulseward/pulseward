@@ -218,7 +218,7 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
           </Field>
           {without2FA > 0 && (
             <Alert tone={v.requireTwoFactor ? "danger" : "warn"}>
-              <Link to={`/${tenant.slug}/settings/members?twofactor=off`}>
+              <Link className="underline" to={`/${tenant.slug}/settings/members?twofactor=off`}>
                 {without2FA} {without2FA === 1 ? "member has" : "members have"} no two-factor authentication
               </Link>
               {v.requireTwoFactor ? " and cannot open this organization until they enable it." : " and would lose access if you require it."}
