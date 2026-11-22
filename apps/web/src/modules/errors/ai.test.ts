@@ -32,7 +32,11 @@ const event: ErrorEvent = {
 describe("errors Markdown", () => {
   it("describes an issue with its event", () => {
     const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [{ key: "browser", values: [{ value: "Chrome 131", count: 9 }] }], hourly: [], daily: [] };
-    const t = issueMarkdown("Web", "WEB-42", detail, event);
+    const full = issueMarkdown("Web", "WEB-42", detail, event);
+    // The raw JSON comes last and carries the whole event.
+    const [t = "", raw = ""] = full.split("## Raw event JSON");
+    expect(raw).toContain('"eventId"');
+    expect(raw).not.toMatch(/Cookie|Authorization/);
     expect(t.split("\n")[0]).toBe("An error from Web captured by Pulseward (Sentry-compatible). Help me find the root cause and a fix.");
     expect(t).toContain("# Issue WEB-42: TypeError: x is undefined");
     expect(t).toContain("- **Environments**: prod (17 events)");
