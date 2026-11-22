@@ -196,7 +196,7 @@ export function MonitorPage() {
           ) : (
             <>
               <StatGrid>
-                <Stat label="Uptime 24h" value={fmtPct(stats?.uptime["24h"])} hint={`${stats?.checks ?? 0} checks`} />
+                <Stat label="Uptime 24h" value={fmtPct(stats?.uptime["24h"])} hint={`${stats?.checks ?? 0} ${stats?.checks === 1 ? "check" : "checks"}`} />
                 <Stat label="Uptime 7d" value={fmtPct(stats?.uptime["7d"])} />
                 <Stat label="Uptime 30d" value={fmtPct(stats?.uptime["30d"])} />
                 <Stat label="Uptime 1y" value={fmtPct(stats?.uptime["1y"])} />
@@ -400,9 +400,9 @@ function NotifyPanel({ m }: { m: Monitor }) {
   if (!eff) return null;
   const name = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name ?? `${id} (deleted or hidden)`;
   const mode = { default: "Uses the default channels", add: "Default channels plus its own", only: "Only its own channels", none: "Muted: sends no alerts" }[m.notifyMode];
-  const source = { project: "the project's alert rule", org: "the organization's defaults", none: "nothing yet (no defaults set)" }[eff.source];
+  const source = { project: "Default channels come from the project's alert rule.", org: "Default channels come from the organization's defaults.", none: "No default channels are set yet." }[eff.source];
   return (
-    <Panel title="Notifications" description={`${mode}. Defaults come from ${source}.`}>
+    <Panel title="Notifications" description={`${mode}. ${source}`}>
       <div className="flex flex-col gap-2 text-sm">
         {eff.channels.length === 0 ? (
           <p className="m-0 text-ink-2">No channel gets alerts of this monitor.</p>

@@ -540,6 +540,9 @@ func TestNotificationRouting(t *testing.T) {
 	if code != 422 {
 		t.Fatalf("unknown default channel: %d", code)
 	}
+	e.must(200, "PUT", "/api/v1/orgs/"+p.org+"/uptime/alerts/default", p.owner, map[string]any{"channelIds": []string{}, "onDegraded": true})
+	e.must(200, "PUT", p.projectAPI("/alerts"), p.owner, map[string]any{"onDegraded": true})
+	e.must(204, "DELETE", p.projectAPI("/alerts"), p.owner, nil)
 	e.must(200, "PUT", "/api/v1/orgs/"+p.org+"/uptime/alerts/default", p.owner, map[string]any{"channelIds": []string{"org"}, "onDegraded": true, "onRecovery": true})
 	sentTo := func(body map[string]any) string {
 		t.Helper()

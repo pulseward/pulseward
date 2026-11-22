@@ -139,7 +139,7 @@ func (m *Module) ruleInput(w http.ResponseWriter, r *http.Request) (alertRule, e
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return in, err
 	}
-	in.ChannelIDs = slices.Compact(slices.Sorted(slices.Values(nonNil(in.ChannelIDs))))
+	in.ChannelIDs = nonNil(slices.Compact(slices.Sorted(slices.Values(in.ChannelIDs))))
 	bad := map[string]string{}
 	if in.RemindMinutes < 0 || in.RemindMinutes > 1440 {
 		bad["remindMinutes"] = "must be between 0 (off) and 1440"

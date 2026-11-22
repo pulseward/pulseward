@@ -209,6 +209,7 @@ export function MonitorsPage() {
         {tagOptions.length > 0 && (
           <Combobox
             aria-label="Tags"
+            className="w-full sm:w-56"
             multiple
             value={f.tags}
             onValueChange={(v) => set("tag", v as string[])}
@@ -424,7 +425,7 @@ function MonitorRow(p: {
       </span>
       <span className="col-start-2 flex items-center gap-2 lg:col-start-auto lg:justify-end">
         {spark.length > 1 && <Sparkline data={spark} width={64} height={20} label={`${m.name} response times, latest ${fmtMs(m.lastResponseMs)}`} />}
-        <span className="text-sm tabular-nums text-ink-2">{fmtMs(m.lastResponseMs)}</span>
+        <span className="text-sm whitespace-nowrap tabular-nums text-ink-2">{fmtMs(m.lastResponseMs)}</span>
         <CertBadge expires={m.tlsExpiresAt} />
       </span>
     </li>

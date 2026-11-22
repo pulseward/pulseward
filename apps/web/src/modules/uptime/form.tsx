@@ -227,7 +227,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                 <Select value={parentId || "-"} onValueChange={(v) => setParentId(v === "-" ? "" : (v ?? ""))} items={[{ value: "-", label: "No group" }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} />
               </Field>
               <Field label="Tags" hint="Enter or comma adds a tag, e.g. prod or team:api." error={sf.tags}>
-                <TagInput value={tags} onValueChange={setTags} max={20} suggestions={knownTags.data?.tags.map((t) => t.name)} placeholder="prod" />
+                <TagInput value={tags} onValueChange={setTags} max={20} suggestions={knownTags.data?.tags.map((t) => t.name)} placeholder={tags.length ? "" : "prod"} />
               </Field>
             </div>
           </div>
@@ -437,10 +437,8 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               )}
               {fs.http && (
                 <>
+                  <Checkbox label="Follow redirects" checked={!!c.followRedirects} onCheckedChange={(v) => set("followRedirects", v)} />
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="flex items-end pb-2">
-                      <Checkbox label="Follow redirects" checked={!!c.followRedirects} onCheckedChange={(v) => set("followRedirects", v)} />
-                    </div>
                     {c.followRedirects && (
                       <Field label="Max redirects" hint="each hop passes the same address checks" error={sf["config.maxRedirects"]}>
                         <Input type="number" inputMode="numeric" value={str(c.maxRedirects)} onChange={(e) => set("maxRedirects", num(e.target.value))} placeholder="10" />

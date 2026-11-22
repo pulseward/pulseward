@@ -86,7 +86,7 @@ export function StatusPageView({ page }: { page: PublicPage }) {
             {g.monitors.map((m, mi) => (
               <li key={mi} className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="min-w-0 flex-1 font-semibold break-words">{m.name}</span>
+                  <span className="min-w-0 basis-full font-semibold break-words sm:basis-0 sm:flex-1">{m.name}</span>
                   {m.certDays !== undefined && (
                     <span className="text-sm text-ink-2 tabular-nums">{m.certDays < 0 ? "certificate expired" : `certificate ${m.certDays} days`}</span>
                   )}
