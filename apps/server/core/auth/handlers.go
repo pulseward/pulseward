@@ -121,7 +121,7 @@ func (m *Module) setup(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allow("setup:ip:"+kernel.MetaFrom(ctx).IP, limitSignup) || !m.allow("setup:email:"+normEmail(in.Email), limitPerEmail) {
+	if !m.allowIP(r, "setup", limitSignup) || !m.allow("setup:email:"+normEmail(in.Email), limitPerEmail) {
 		return errRateLimited
 	}
 	if in.Invite != "" {
@@ -194,7 +194,7 @@ func (m *Module) register(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allow("register:ip:"+kernel.MetaFrom(ctx).IP, limitSignup) || !m.allow("register:email:"+normEmail(in.Email), limitPerEmail) {
+	if !m.allowIP(r, "register", limitSignup) || !m.allow("register:email:"+normEmail(in.Email), limitPerEmail) {
 		return errRateLimited
 	}
 	if err := in.validate(); err != nil {
@@ -238,7 +238,7 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	email := normEmail(in.Email)
-	if !m.allow("login:ip:"+kernel.MetaFrom(ctx).IP, limitPerIP) || !m.allow("login:email:"+email, limitPerEmail) {
+	if !m.allowIP(r, "login", limitPerIP) || !m.allow("login:email:"+email, limitPerEmail) {
 		return errRateLimited
 	}
 	var id string
@@ -305,7 +305,7 @@ func (m *Module) login2FA(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allow("2fa:ip:"+kernel.MetaFrom(ctx).IP, limitPerIP) {
+	if !m.allowIP(r, "2fa", limitPerIP) {
 		return errRateLimited
 	}
 	c, err := r.Cookie(twoFactorCookie)
@@ -368,7 +368,7 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	if !m.allow("reset:ip:"+kernel.MetaFrom(ctx).IP, limitPerIP) {
+	if !m.allowIP(r, "reset", limitPerIP) {
 		return errRateLimited
 	}
 	var in struct {

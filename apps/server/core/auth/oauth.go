@@ -63,8 +63,7 @@ func providersFromEnv() ([]ProviderConfig, error) {
 		env string
 	}{
 		{ProviderConfig{ID: "google", Label: "Google", Issuer: "https://accounts.google.com"}, "PULSEWARD_OAUTH_GOOGLE"},
-		{ProviderConfig{ID: "microsoft", Label: "Microsoft", Issuer: "https://login.microsoftonline.com/" + url.PathEscape(tenant) + "/v2.0",
-			IssuerTemplate: "https://login.microsoftonline.com/{tid}/v2.0"}, "PULSEWARD_OAUTH_MICROSOFT"},
+		{microsoftConfig(tenant), "PULSEWARD_OAUTH_MICROSOFT"},
 		{ProviderConfig{ID: "github", Label: "GitHub", AuthURL: github.Endpoint.AuthURL, TokenURL: github.Endpoint.TokenURL,
 			APIBase: "https://api.github.com"}, "PULSEWARD_OAUTH_GITHUB"},
 	}
@@ -93,6 +92,18 @@ func providersFromEnv() ([]ProviderConfig, error) {
 		}
 	}
 	return out, nil
+}
+
+// microsoftConfig: the multi-tenant aliases discover a templated issuer, so the token's iss is checked
+// against its own tid. A specific tenant (its tenant ID) gets the strict issuer check, so tokens
+// from any other tenant are rejected.
+func microsoftConfig(tenant string) ProviderConfig {
+	pc := ProviderConfig{ID: "microsoft", Label: "Microsoft", Issuer: "https://login.microsoftonline.com/" + url.PathEscape(tenant) + "/v2.0"}
+	switch tenant {
+	case "common", "organizations", "consumers":
+		pc.IssuerTemplate = "https://login.microsoftonline.com/{tid}/v2.0"
+	}
+	return pc
 }
 
 type provider struct {

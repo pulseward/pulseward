@@ -201,6 +201,24 @@ func TestMicrosoftIssuer(t *testing.T) {
 	c.must(200, `"email":"m@example.com"`, "GET", "/api/v1/account", nil)
 }
 
+// A specific tenant gets the strict issuer check: tokens from other tenants are rejected.
+func TestMicrosoftSingleTenant(t *testing.T) {
+	idp := newFakeIdP(t, "/t1/v2.0")
+	e := newEnv(t, nil, func(c *Config) {
+		c.OpenSignup = true
+		c.Providers = []ProviderConfig{{ID: "microsoft", Label: "Microsoft", Issuer: idp.issuer(), ClientID: idp.clientID, ClientSecret: "s"}}
+	})
+	e.setupAdmin()
+	other := map[string]any{"sub": "m-1", "tid": "t2", "iss": idp.srv.URL + "/t2/v2.0", "email": "m@example.com", "xms_edov": true}
+	if loc := idp.signIn(t, e.client(), "microsoft", "", other); loc != "/login?error=oauth_failed" {
+		t.Fatalf("token from another tenant accepted: %s", loc)
+	}
+	own := map[string]any{"sub": "m-1", "tid": "t1", "email": "m@example.com", "xms_edov": true}
+	if loc := idp.signIn(t, e.client(), "microsoft", "", own); loc != "/" {
+		t.Fatalf("own tenant: %s", loc)
+	}
+}
+
 func TestGitHub(t *testing.T) {
 	mux := http.NewServeMux()
 	gh := httptest.NewServer(mux)

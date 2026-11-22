@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -70,11 +71,63 @@ func TestLimiter(t *testing.T) {
 	if !l.allow("k", 3, time.Minute) {
 		t.Fatal("window did not slide")
 	}
-	l.maxKeys = 2
-	l.allow("a", 1, time.Minute)
-	l.allow("b", 1, time.Minute)
-	if len(l.hits) > 2 {
-		t.Fatalf("limiter grew past its cap: %d keys", len(l.hits))
+}
+
+func TestLimiterFloodKeepsBlockedKeys(t *testing.T) {
+	l := newLimiter()
+	l.maxKeys = 3
+	now := time.Unix(0, 0)
+	l.now = func() time.Time { return now }
+	l.allow("attacker", 1, time.Hour)
+	if l.allow("attacker", 1, time.Hour) {
+		t.Fatal("not blocked")
+	}
+	for i := range 100 { // spray unique keys
+		l.allow(fmt.Sprintf("spray-%d", i), 5, time.Hour)
+	}
+	if len(l.keys) > 3 {
+		t.Fatalf("limiter grew past its cap: %d keys", len(l.keys))
+	}
+	if l.allow("attacker", 1, time.Hour) {
+		t.Fatal("flooding unblocked a blocked key")
+	}
+
+	// Every key blocked: a newcomer is rejected rather than evicting one.
+	full := newLimiter()
+	full.maxKeys = 2
+	full.now = l.now
+	for _, k := range []string{"a", "b"} {
+		full.allow(k, 1, time.Hour)
+	}
+	if full.allow("c", 1, time.Hour) || full.allow("a", 1, time.Hour) {
+		t.Fatal("blocked key forgotten")
+	}
+
+	// Expired keys are reclaimed.
+	now = now.Add(2 * time.Hour)
+	if !full.allow("c", 1, time.Hour) || len(full.keys) != 1 {
+		t.Fatalf("expired keys not reclaimed: %d keys", len(full.keys))
+	}
+}
+
+func TestIPKey(t *testing.T) {
+	if ipKey("2001:db8:1:2:aaaa::1") != ipKey("2001:db8:1:2:bbbb::9") {
+		t.Error("same /64 in different buckets")
+	}
+	if ipKey("2001:db8:1:2::1") == ipKey("2001:db8:1:3::1") {
+		t.Error("different /64 share a bucket")
+	}
+	if ipKey("203.0.113.7") != "203.0.113.7" || ipKey("::ffff:203.0.113.7") != "::ffff:203.0.113.7" {
+		t.Error("IPv4 changed")
+	}
+}
+
+func TestMicrosoftConfig(t *testing.T) {
+	for tenant, multi := range map[string]bool{"common": true, "organizations": true, "consumers": true,
+		"8eaef023-2b34-4da1-9baa-8bc8c9d6a490": false} {
+		if got := microsoftConfig(tenant).IssuerTemplate != ""; got != multi {
+			t.Errorf("tenant %s: templated issuer %v, want %v", tenant, got, multi)
+		}
 	}
 }
 
