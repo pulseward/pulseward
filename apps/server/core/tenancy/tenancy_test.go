@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -23,7 +24,8 @@ import (
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-// fakeAuth signs requests in as the user in X-Test-User; X-Test-2FA: 1 marks 2FA as passed.
+// fakeAuth signs requests in as the user in X-Test-User; X-Test-2FA: 1 marks 2FA as passed;
+// X-Test-Method is the session's sign-in method.
 type fakeAuth struct{}
 
 func (fakeAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
@@ -31,7 +33,8 @@ func (fakeAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
 	if id == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
-	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: r.Header.Get("X-Test-2FA") == "1"}, nil
+	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: r.Header.Get("X-Test-2FA") == "1",
+		Method: r.Header.Get("X-Test-Method")}, nil
 }
 
 type recorder struct {
@@ -143,6 +146,7 @@ func (e *env) do(method, path, user string, body ...any) resp {
 		rd = bytes.NewReader(b)
 	}
 	user, twoFactor := strings.CutSuffix(user, "+2fa")
+	user, signIn, _ := strings.Cut(user, "#") // "<id>#oauth:google": the session's sign-in method
 	req := httptest.NewRequest(method, path, rd)
 	req.Header.Set("X-Requested-With", "pulseward")
 	if user != "" {
@@ -150,6 +154,9 @@ func (e *env) do(method, path, user string, body ...any) resp {
 	}
 	if twoFactor {
 		req.Header.Set("X-Test-2FA", "1")
+	}
+	if signIn != "" {
+		req.Header.Set("X-Test-Method", signIn)
 	}
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
@@ -547,8 +554,14 @@ func TestOrgsProjectsEnvironments(t *testing.T) {
 	// Only owners delete.
 	admin := e.user("")
 	e.addMember(orgID, admin, kernel.RoleAdmin)
-	e.want(e.do("DELETE", base, admin+"+2fa"), 404)
-	e.want(e.do("DELETE", base, owner+"+2fa"), 204)
+	e.want(e.do("DELETE", base, admin+"+2fa", map[string]string{"confirm": slug}), 404)
+	// The slug must be typed to confirm.
+	e.want(e.do("DELETE", base, owner+"+2fa"), 400)
+	e.want(e.do("DELETE", base, owner+"+2fa", map[string]string{"confirm": "nope"}), 422)
+	e.want(e.do("DELETE", base, owner+"+2fa", map[string]string{"confirm": slug}), 204)
+	if e.aud.find("tenancy.org.deleted", orgID) == nil {
+		t.Error("org deletion not audited")
+	}
 	e.want(e.do("GET", base, owner+"+2fa"), 404)
 }
 
@@ -870,4 +883,59 @@ func TestInvitationInviterAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.want(accept("manual-"+email, email), 410)
+}
+
+func TestSignInAndDomainPolicies(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	member := e.user("")
+	e.addMember(orgID, member, kernel.RoleMember)
+	base := "/api/v1/orgs/" + slug
+
+	// The caller's own method must stay allowed (no self-lockout); values are validated.
+	r := e.want(e.do("PATCH", base, owner+"#password", map[string]any{"allowedSignIn": []string{"google"}}), 422)
+	if !strings.Contains(r.raw, "allowedSignIn") {
+		t.Fatal(r.raw)
+	}
+	e.want(e.do("PATCH", base, owner+"#oauth:google", map[string]any{"allowedSignIn": []string{"Bad Value"}}), 422)
+	r = e.want(e.do("PATCH", base, owner+"#oauth:google", map[string]any{"allowedSignIn": []string{"Google", "google"},
+		"allowedEmailDomains": []string{"Example.com"}}), 200)
+	if fmt.Sprint(r.body["allowedSignIn"]) != "[google]" || fmt.Sprint(r.body["allowedEmailDomains"]) != "[example.com]" {
+		t.Fatalf("normalized: %v", r.body)
+	}
+	if ev := e.aud.find("tenancy.org.updated", orgID); ev == nil || fmt.Sprint(ev.Meta["allowedSignIn"]) != "[google]" {
+		t.Errorf("audit: %+v", ev)
+	}
+
+	// Enforced at the permission check: password sessions are out, Google sessions in, org routes and org-wide routes alike.
+	r = e.want(e.do("GET", base, member+"#password"), 403)
+	if r.body["error"].(map[string]any)["code"] != "sign_in_method_required" {
+		t.Fatal(r.raw)
+	}
+	e.want(e.do("GET", base+"/projects", member), 403) // unknown method (session from before methods were recorded)
+	e.want(e.do("GET", base, member+"#oauth:google"), 200)
+	if _, err := e.ten.ProjectsWith(context.Background(), kernel.Principal{Kind: kernel.PrincipalUser, UserID: member, Method: "password"},
+		"demo.items.view", kernel.Org{ID: orgID, Slug: slug}); !errors.Is(err, kernel.ErrSignInMethod) {
+		t.Errorf("ProjectsWith: %v", err)
+	}
+	// Non-members still get 404, not a hint that the org exists.
+	e.want(e.do("GET", base, e.user("")+"#password"), 404)
+
+	// Invitations only go to allowed domains; acceptance re-checks the current policy.
+	gs := owner + "#oauth:google"
+	r = e.want(e.do("POST", base+"/invitations", gs, map[string]string{"email": "x@other.org", "role": "member"}), 422)
+	if !strings.Contains(r.raw, "example.com") {
+		t.Fatal(r.raw)
+	}
+	invitee := e.user("bob-" + uniq() + "@example.com")
+	var email string
+	e.pool.QueryRow(context.Background(), `SELECT email FROM auth.users WHERE id = $1`, invitee).Scan(&email)
+	r = e.want(e.do("POST", base+"/invitations", gs, map[string]string{"email": email, "role": "member"}), 201)
+	token := r.body["token"].(string)
+	e.want(e.do("PATCH", base, gs, map[string]any{"allowedEmailDomains": []string{"example.org"}}), 200)
+	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", invitee), 403)
+	e.want(e.do("PATCH", base, gs, map[string]any{"allowedEmailDomains": []string{}, "allowedSignIn": []string{}}), 200)
+	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", invitee), 200)
+	e.want(e.do("GET", base, member+"#password"), 200)
 }

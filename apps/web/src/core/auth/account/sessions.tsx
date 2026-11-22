@@ -7,7 +7,10 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
 
-type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string };
+type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; method: string };
+
+/** "password" / "oauth:google" as shown to people; "" for sessions from before methods were recorded. */
+export const methodLabel = (m: string) => (m === "password" ? "Password" : m.startsWith("oauth:") ? m.slice(6) : "Unknown");
 
 export function SessionsPage() {
   const session = useSession();
@@ -56,6 +59,7 @@ export function SessionsPage() {
       ),
       sortValue: (r) => r.userAgent,
     },
+    { id: "method", header: "Signed in with", cell: (r) => methodLabel(r.method), sortValue: (r) => r.method },
     { id: "lastSeen", header: "Last active", cell: (r) => <RelativeTime date={r.lastSeenAt} />, sortValue: (r) => r.lastSeenAt, firstSort: "desc" },
     { id: "created", header: "Signed in", cell: (r) => <RelativeTime date={r.createdAt} />, sortValue: (r) => r.createdAt, firstSort: "desc" },
     {

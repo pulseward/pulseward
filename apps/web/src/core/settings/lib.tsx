@@ -10,7 +10,17 @@ import { ApiError, api } from "@/kernel/api";
 import type { Role } from "@/kernel/context";
 
 // API shapes of core/tenancy and core/audit.
-export type Org = { id: string; slug: string; name: string; role: Role; requireTwoFactor: boolean };
+export type Org = {
+  id: string;
+  slug: string;
+  name: string;
+  role: Role;
+  requireTwoFactor: boolean;
+  /** Allowed sign-in methods ("password", provider IDs); empty = any. */
+  allowedSignIn: string[];
+  /** Email domains invitations may go to; empty = any. */
+  allowedEmailDomains: string[];
+};
 export type Project = { id: string; slug: string; name: string };
 export type Environment = { id: string; slug: string; name: string };
 export type Member = {

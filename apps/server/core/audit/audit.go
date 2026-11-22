@@ -5,10 +5,13 @@ package audit
 import (
 	"context"
 	"embed"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,14 +26,29 @@ import (
 var migrations embed.FS
 
 type Module struct {
-	deps  kernel.Deps
-	users kernel.Directory
+	deps    kernel.Deps
+	users   kernel.Directory
+	members func(ctx context.Context, orgID string) (map[string]time.Time, error)
+	// retention: days to keep events (PULSEWARD_AUDIT_RETENTION_DAYS, default 365); 0 keeps them forever.
+	retention int
 }
 
 // SetDirectory wires the user directory (auth); called once at startup.
 func (m *Module) SetDirectory(d kernel.Directory) { m.users = d }
 
-func New(deps kernel.Deps) *Module { return &Module{deps: deps} }
+// SetMembers wires the org member lookup (tenancy: user ID -> joined at), so the org log can show
+// members' account events. Called once at startup; without it the log shows org events only.
+func (m *Module) SetMembers(f func(ctx context.Context, orgID string) (map[string]time.Time, error)) {
+	m.members = f
+}
+
+func New(deps kernel.Deps) *Module {
+	days := defaultRetention
+	if d, err := strconv.Atoi(os.Getenv("PULSEWARD_AUDIT_RETENTION_DAYS")); err == nil {
+		days = max(0, d)
+	}
+	return &Module{deps: deps, retention: days}
+}
 
 func (m *Module) Info() kernel.Info { return kernel.Info{ID: "audit", Label: "Audit log", Core: true} }
 
@@ -48,6 +66,7 @@ func (m *Module) Permissions() []kernel.Permission {
 
 func (m *Module) Register(r *kernel.Router) error {
 	r.Org("GET", "/audit", "audit.log.view", m.list)
+	r.Org("GET", "/audit/export", "audit.log.view", m.export)
 	return nil
 }
 
@@ -103,9 +122,97 @@ var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 const (
 	defaultLimit = 50
 	maxLimit     = 200
+	exportLimit  = 10000
 )
 
-// list: GET /api/v1/orgs/{org}/audit?before=<id>&action=<prefix>&actor=<userId>&limit=, newest first.
+// filter is the parsed query of list and export.
+type filter struct {
+	id, before, actor, action, target *string
+	from, to                          *time.Time
+}
+
+func parseFilter(q url.Values) (filter, error) {
+	var f filter
+	fields := map[string]string{}
+	opt := func(k string) *string {
+		if s := q.Get(k); s != "" {
+			return &s
+		}
+		return nil
+	}
+	f.id, f.before, f.actor, f.target = opt("id"), opt("before"), opt("actor"), opt("target")
+	for k, v := range map[string]*string{"id": f.id, "before": f.before} {
+		if v != nil && !uuidRe.MatchString(*v) {
+			fields[k] = "must be an event ID"
+		}
+	}
+	if s := q.Get("action"); s != "" {
+		// Prefix match; escape LIKE wildcards in the input.
+		s = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+		f.action = &s
+	}
+	for k, dst := range map[string]**time.Time{"from": &f.from, "to": &f.to} {
+		if s := q.Get(k); s != "" {
+			t, err := time.Parse(time.RFC3339, s)
+			if err != nil {
+				fields[k] = "must be an RFC 3339 timestamp"
+				continue
+			}
+			*dst = &t
+		}
+	}
+	if len(fields) > 0 {
+		return f, kernel.Invalid(fields)
+	}
+	return f, nil
+}
+
+// query returns up to limit events of the current org matching f, newest first. Besides the org's
+// own events it includes account events (auth.*, no org) of current members since they joined:
+// sign-ins, 2FA and password changes, and what an instance admin did to their account.
+func (m *Module) query(ctx context.Context, f filter, limit int) ([]eventJSON, error) {
+	org := kernel.OrgFrom(ctx)
+	var ids []string
+	var since []time.Time
+	if m.members != nil {
+		ms, err := m.members(ctx, org.ID)
+		if err != nil {
+			return nil, fmt.Errorf("members: %w", err)
+		}
+		for id, t := range ms {
+			ids, since = append(ids, id), append(since, t)
+		}
+	}
+	// Keyset pagination on (created_at, id). The cursor only gives a position; rows are filtered anyway.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT e.id::text, e.action, e.actor_type, e.actor_id, e.project_id::text,
+			e.target_type, e.target_id, e.meta, e.ip, e.user_agent, e.created_at
+		FROM audit.events e
+		WHERE (e.org_id = $1 OR (e.org_id IS NULL AND e.action LIKE 'auth.%' AND EXISTS (
+				SELECT 1 FROM unnest($9::text[], $10::timestamptz[]) AS mb(id, since)
+				WHERE e.created_at >= mb.since AND ((e.actor_type = 'user' AND e.actor_id = mb.id)
+					OR (e.target_type = 'user' AND e.target_id = mb.id)))))
+		  AND ($2::text IS NULL OR (e.created_at, e.id) < (SELECT c.created_at, c.id FROM audit.events c WHERE c.id = $2::uuid))
+		  AND ($3::text IS NULL OR (e.actor_type = 'user' AND e.actor_id = $3))
+		  AND ($4::text IS NULL OR e.action LIKE $4)
+		  AND ($6::text IS NULL OR e.target_id = $6)
+		  AND ($7::timestamptz IS NULL OR e.created_at >= $7)
+		  AND ($8::timestamptz IS NULL OR e.created_at < $8)
+		  AND ($11::uuid IS NULL OR e.id = $11)
+		ORDER BY e.created_at DESC, e.id DESC
+		LIMIT $5`, org.ID, f.before, f.actor, f.action, limit, f.target, f.from, f.to, ids, since, f.id)
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (eventJSON, error) {
+		var e eventJSON
+		return e, row.Scan(&e.ID, &e.Action, &e.Actor.Type, &e.Actor.ID, &e.ProjectID,
+			&e.TargetType, &e.TargetID, &e.Meta, &e.IP, &e.UserAgent, &e.CreatedAt)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("audit query: %w", err)
+	}
+	return events, nil
+}
+
+// list: GET /api/v1/orgs/{org}/audit?id=&before=<id>&action=<prefix>&actor=<userId>&target=<id>&from=&to=&limit=,
+// newest first.
 func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	ctx := r.Context()
@@ -117,40 +224,13 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 		}
 		limit = min(n, maxLimit)
 	}
-	var before, actor, action *string
-	if s := q.Get("before"); s != "" {
-		if !uuidRe.MatchString(s) {
-			return kernel.Invalid(map[string]string{"before": "must be an event ID"})
-		}
-		before = &s
-	}
-	if s := q.Get("actor"); s != "" {
-		actor = &s
-	}
-	if s := q.Get("action"); s != "" {
-		// Prefix match; escape LIKE wildcards in the input.
-		s = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
-		action = &s
-	}
-	// Keyset pagination on (created_at, id); the cursor is an event ID of the same org.
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT e.id::text, e.action, e.actor_type, e.actor_id, e.project_id::text,
-			e.target_type, e.target_id, e.meta, e.ip, e.user_agent, e.created_at
-		FROM audit.events e
-		WHERE e.org_id = $1
-		  AND ($2::text IS NULL OR (e.created_at, e.id) < (
-			SELECT c.created_at, c.id FROM audit.events c WHERE c.org_id = $1 AND c.id = $2::uuid))
-		  AND ($3::text IS NULL OR (e.actor_type = 'user' AND e.actor_id = $3))
-		  AND ($4::text IS NULL OR e.action LIKE $4)
-		ORDER BY e.created_at DESC, e.id DESC
-		LIMIT $5`, kernel.OrgFrom(ctx).ID, before, actor, action, limit+1)
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (eventJSON, error) {
-		var e eventJSON
-		return e, row.Scan(&e.ID, &e.Action, &e.Actor.Type, &e.Actor.ID, &e.ProjectID,
-			&e.TargetType, &e.TargetID, &e.Meta, &e.IP, &e.UserAgent, &e.CreatedAt)
-	})
+	f, err := parseFilter(q)
 	if err != nil {
-		m.deps.Log.Error("audit list", "err", err)
-		return fmt.Errorf("audit list: %w", err)
+		return err
+	}
+	events, err := m.query(ctx, f, limit+1)
+	if err != nil {
+		return err
 	}
 	var next *string
 	if len(events) > limit {
@@ -158,11 +238,77 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 		next = &events[limit-1].ID
 	}
 	if err := m.enrich(ctx, events); err != nil {
-		m.deps.Log.Error("audit list: directory", "err", err)
-		return fmt.Errorf("audit list: %w", err)
+		return fmt.Errorf("audit list: directory: %w", err)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"events": events, "next": next})
 	return nil
+}
+
+// export: GET /api/v1/orgs/{org}/audit/export?format=csv|json&<list filters>, newest first, at most
+// exportLimit events (narrow the time range for more). The export itself is audited.
+func (m *Module) export(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	q := r.URL.Query()
+	format := q.Get("format")
+	if format != "csv" && format != "json" {
+		return kernel.Invalid(map[string]string{"format": "must be csv or json"})
+	}
+	f, err := parseFilter(q)
+	if err != nil {
+		return err
+	}
+	events, err := m.query(ctx, f, exportLimit)
+	if err != nil {
+		return err
+	}
+	if err := m.enrich(ctx, events); err != nil {
+		return fmt.Errorf("audit export: directory: %w", err)
+	}
+	org := kernel.OrgFrom(ctx)
+	m.Record(ctx, kernel.AuditEvent{Action: "audit.log.exported", OrgID: org.ID, TargetType: "org", TargetID: org.ID,
+		Meta: map[string]any{"format": format, "count": len(events), "filters": exportFilters(q)}})
+	name := fmt.Sprintf("audit-%s-%s.%s", org.Slug, time.Now().UTC().Format("20060102-150405"), format)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	if format == "json" {
+		kernel.WriteJSON(w, http.StatusOK, map[string]any{"events": events, "truncated": len(events) == exportLimit})
+		return nil
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"time", "action", "actor_type", "actor_id", "actor_name", "actor_email", "project_id",
+		"target_type", "target_id", "meta", "ip", "user_agent", "id"})
+	for _, e := range events {
+		_ = cw.Write([]string{e.CreatedAt.UTC().Format(time.RFC3339), e.Action, e.Actor.Type, e.Actor.ID, csvSafe(e.Actor.Name),
+			csvSafe(e.Actor.Email), deref(e.ProjectID), e.TargetType, csvSafe(e.TargetID), csvSafe(string(e.Meta)), e.IP,
+			csvSafe(e.UserAgent), e.ID})
+	}
+	cw.Flush()
+	return cw.Error()
+}
+
+func exportFilters(q url.Values) map[string]string {
+	out := map[string]string{}
+	for _, k := range []string{"action", "actor", "target", "from", "to"} {
+		if v := q.Get(k); v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// csvSafe defuses spreadsheet formulas in user-controlled cells (CSV injection).
+func csvSafe(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // enrich adds names and emails of user actors.
