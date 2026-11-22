@@ -40,16 +40,17 @@ export type CheckInput = {
  * Memory is bounded per structure, and flooding one can never lift a block: windows (`hits`,
  * per rule and subject), request counts for hammering (`requests`, own map so a flood of
  * requests cannot push out account lockouts) and harvest sets (`records`) evict their oldest
- * keys when full, while active blocks live in `blocks`, which only drops expired entries. When
- * `blocks` is full of active blocks, the one ending soonest is dropped to make room (newest
- * blocks win; an attacker needs maxKeys fresh blocked subjects to get there). IPv6 subjects are
+ * keys when full, while active blocks live in `blocks`, one table per class (account, ip,
+ * hammering) with a budget of maxKeys each, so a flood of one class can only ever evict blocks of
+ * the same class. Expired blocks go first. IPv6 subjects are
  * keyed by their /64, since one host usually controls a whole /64.
  */
 export class Engine {
   private hits = new Map<string, Hits>();
   private requests = new Map<string, Hits>();
   private records = new Map<string, Records>();
-  private blocks = new Map<string, number>(); // "<rule>|<kind>|<key>" -> blocked until (ms)
+  // "<rule>|<kind>|<key>" -> blocked until (ms), per class: see blockClass.
+  private blocks = { account: new Map<string, number>(), ip: new Map<string, number>(), hammering: new Map<string, number>() };
   private nextSweepAt = 0;
   policy: Policy = DEFAULT_POLICY;
 
@@ -77,23 +78,32 @@ export class Engine {
     return matches(this.policy.allowlist, ip, accounts, now) !== undefined;
   }
 
+  private blockTable(key: string): Map<string, number> {
+    const [rule, kind] = key.split("|");
+    return rule === "hammering" ? this.blocks.hammering : kind === "ip" ? this.blocks.ip : this.blocks.account;
+  }
+
   private blockedUntil(key: string, now: number): number {
-    const until = this.blocks.get(key) ?? 0;
+    const until = this.blockTable(key).get(key) ?? 0;
     return until > now ? until : 0;
   }
 
   private block(key: string, until: number, now: number) {
-    this.blocks.delete(key);
-    if (this.blocks.size >= this.maxKeys) {
-      for (const [k, u] of this.blocks) if (u <= now) this.blocks.delete(k);
-      if (this.blocks.size >= this.maxKeys) {
+    const table = this.blockTable(key);
+    table.delete(key);
+    if (table.size >= this.maxKeys) {
+      for (const [k, u] of table) if (u <= now) table.delete(k);
+      if (table.size >= this.maxKeys) {
+        // ponytail: a class full of active blocks drops its soonest-ending one (in-memory ceiling,
+        // reached only after maxKeys subjects each failed `limit` times); platform-side policy
+        // blocks (Pulseward findings -> blocklist) are the durable layer above it.
         let soonest: string | undefined;
         let min = Infinity;
-        for (const [k, u] of this.blocks) if (u < min) [soonest, min] = [k, u];
-        if (soonest !== undefined) this.blocks.delete(soonest);
+        for (const [k, u] of table) if (u < min) [soonest, min] = [k, u];
+        if (soonest !== undefined) table.delete(soonest);
       }
     }
-    this.blocks.set(key, until);
+    table.set(key, until);
   }
 
   /** One event against a counting rule; returns a detection when it starts a block. */
@@ -187,20 +197,20 @@ export class Engine {
       const key = `${r}|${subject.kind}|${subjectKey(subject)}`;
       this.hits.delete(key);
       this.requests.delete(key);
-      this.blocks.delete(key);
+      this.blockTable(key).delete(key);
     }
     if (subject.kind === "account") this.records.delete(subject.id);
   }
 
   /** Number of tracked keys (for tests and diagnostics). */
   get size() {
-    return this.hits.size + this.requests.size + this.records.size + this.blocks.size;
+    return this.hits.size + this.requests.size + this.records.size + this.blocks.account.size + this.blocks.ip.size + this.blocks.hammering.size;
   }
 
   /** Number of active blocks (for tests and diagnostics). */
   activeBlocks(now = Date.now()) {
     let n = 0;
-    for (const u of this.blocks.values()) if (u > now) n++;
+    for (const t of Object.values(this.blocks)) for (const u of t.values()) if (u > now) n++;
     return n;
   }
 
@@ -214,7 +224,7 @@ export class Engine {
       }
     }
     for (const [k, r] of this.records) if (r.resetAt <= now) this.records.delete(k);
-    for (const [k, u] of this.blocks) if (u <= now) this.blocks.delete(k);
+    for (const t of Object.values(this.blocks)) for (const [k, u] of t) if (u <= now) t.delete(k);
   }
 }
 

@@ -59,6 +59,17 @@ describe("counting rules", () => {
     expect(e.decide({ accounts: ["d"] }, T + 10).allowed).toBe(false);
   });
 
+  it("flooding IP blocks never removes an account block", () => {
+    const e = new Engine({ brute_force_account: { limit: 1 }, brute_force_ip: { limit: 1, blockSeconds: 7200 }, hammering: { limit: 1 } }, "enforce", 10);
+    e.hit("brute_force_account", acct("victim"), T);
+    for (let i = 0; i < 500; i++) {
+      e.hit("brute_force_ip", ip(`10.2.${i >> 8}.${i & 255}`), T + 1);
+      e.hit("hammering", ip(`10.3.${i >> 8}.${i & 255}`), T + 1);
+    }
+    expect(e.decide({ accounts: ["victim"] }, T + 2)).toMatchObject({ allowed: false, rule: "brute_force_account" });
+    expect(e.activeBlocks(T + 2)).toBe(21);
+  });
+
   it("keys IPv6 addresses by /64 so rotating the host part does not escape", () => {
     const e = new Engine({ brute_force_ip: { limit: 3 } }, "enforce");
     e.hit("brute_force_ip", ip("2001:db8:1:2::1"), T);
