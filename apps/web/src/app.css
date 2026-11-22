@@ -2,5 +2,7 @@
 @import "tailwindcss";
 @import "@a31labs/rax/tailwind.css";
 
-/* Accent: rax "teal" preset (contrast-verified in rax). */
-:root { --rax-h: 175; --rax-c: 0.13; --rax-al: 0.5; --rax-al-dark: 0.72; }
+/* Accent: a golden yellow, based on the contrast-verified rax "yellow" preset (h 88, c 0.16) with a
+   slightly warmer hue and a richer dark-mode tone. Dark text on the accent in both modes. Neutrals
+   take the accent hue, so dark mode gets a warm near-black. Dark is the default mode (index.html). */
+:root { --rax-h: 92; --rax-c: 0.17; --rax-al: 0.8; --rax-al-dark: 0.86; --rax-accent-ink-l: 0.16; --rax-accent-ink-l-dark: 0.16; }

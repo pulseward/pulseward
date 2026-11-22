@@ -1,4 +1,4 @@
-import { Radar } from "lucide-react";
+import { Globe, HeartPulse, History, Radar, Radio } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 // Pages load on first visit, so a module adds nothing to the initial bundle.
@@ -16,10 +16,10 @@ export const uptime: ModuleDef = {
   icon: Radar,
   viewPermission: "uptime.overview.view",
   nav: [
-    { label: "Monitors", path: "" },
-    { label: "Heartbeats", path: "heartbeats" },
-    { label: "Status pages", path: "status-pages" },
-    { label: "History", path: "history" },
+    { label: "Monitors", path: "", icon: Radio },
+    { label: "Heartbeats", path: "heartbeats", icon: HeartPulse },
+    { label: "Status pages", path: "status-pages", icon: Globe },
+    { label: "History", path: "history", icon: History },
   ],
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },
