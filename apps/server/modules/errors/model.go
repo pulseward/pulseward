@@ -117,6 +117,7 @@ type Issue struct {
 	EventCount   int64     `json:"eventCount"` // in the selected environment, if one is selected
 	FirstRelease string    `json:"firstRelease"`
 	LastRelease  string    `json:"lastRelease"`
+	UserCount    int64     `json:"userCount"` // distinct affected users, all environments
 	AssigneeID   *string   `json:"-"`
 	Assignee     *Person   `json:"assignee" db:"-"` // null = unassigned
 }

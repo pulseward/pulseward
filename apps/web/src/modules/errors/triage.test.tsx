@@ -61,6 +61,7 @@ const issue: Issue = {
   eventCount: 3,
   firstRelease: "",
   lastRelease: "",
+  userCount: 2,
   assignee: { id: "u1", name: "Ann" },
 };
 

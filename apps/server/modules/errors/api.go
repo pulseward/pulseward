@@ -221,7 +221,7 @@ func issueSQL(a *args, env string, inner bool) string {
 		from += envJoin(a, env, inner)
 	}
 	return "SELECT i.id::text, i.number, i.title, i.culprit, i.type, i.level, i.platform, i.status, " +
-		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.assignee_id::text FROM " + from
+		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.user_count, i.assignee_id::text FROM " + from
 }
 
 func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error) {

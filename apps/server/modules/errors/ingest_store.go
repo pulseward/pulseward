@@ -2,6 +2,7 @@ package errors
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 
@@ -45,6 +46,13 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 			ON CONFLICT (project_id, version) DO UPDATE SET last_seen = GREATEST(errors.releases.last_seen, EXCLUDED.last_seen),
 				event_count = errors.releases.event_count + 1`, projectID, ev.Release, ev.ReceivedAt); err != nil {
 			return fmt.Errorf("upsert release: %w", err)
+		}
+	}
+	if k := userKey(ev.User); k != nil {
+		if _, err := tx.Exec(ctx, `WITH u AS (INSERT INTO errors.issue_users (issue_id, user_key) VALUES ($1, $2)
+				ON CONFLICT DO NOTHING RETURNING 1)
+			UPDATE errors.issues SET user_count = user_count + 1 WHERE id = $1 AND EXISTS (SELECT 1 FROM u)`, issueID, k); err != nil {
+			return fmt.Errorf("count user: %w", err)
 		}
 	}
 	m.enqueueAlerts(ctx, tx, issueID, prev, ev)
@@ -103,4 +111,20 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 		return "", "", fmt.Errorf("insert issue: %w", err)
 	}
 	return id, "", nil
+}
+
+// userKey identifies the event's user for the affected-users count: the SHA-256 of the first of
+// id, email, username and IP (migration 0008 computes the same for old events), nil without a user.
+func userKey(u map[string]any) []byte {
+	for _, f := range [...]string{"id", "email", "username", "ip_address"} {
+		if v := prim(u[f]); v != "" {
+			prefix := f
+			if f == "ip_address" {
+				prefix = "ip"
+			}
+			h := sha256.Sum256([]byte(prefix + ":" + v))
+			return h[:]
+		}
+	}
+	return nil
 }

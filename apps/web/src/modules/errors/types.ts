@@ -19,6 +19,8 @@ export type Issue = {
   eventCount: number;
   firstRelease: string;
   lastRelease: string;
+  /** Distinct affected users (by user id, email, username or IP), all environments. */
+  userCount: number;
   assignee: Person | null;
 };
 

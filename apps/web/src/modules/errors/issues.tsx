@@ -30,6 +30,7 @@ export const issueColumns = (shortId: (n: number) => string): Column<Issue>[] =>
   { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} shortId={shortId(i.number)} /> },
   { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} /> },
   { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount) },
+  { id: "users", header: "Users", numeric: true, cell: (i) => fmt(i.userCount) },
   { id: "assignee", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span> },
   { id: "lastSeen", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} /> },
   { id: "firstSeen", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} /> },
