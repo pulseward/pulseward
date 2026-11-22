@@ -103,37 +103,16 @@ CREATE TABLE security.actions (
 CREATE INDEX actions_project_idx ON security.actions (project_id, created_at DESC);
 CREATE INDEX actions_finding_idx ON security.actions (finding_id) WHERE finding_id IS NOT NULL;
 
--- Alert rules: new findings at or above min_severity go to the rule's webhook targets.
+-- Alert rules: new findings at or above min_severity notify the rule's channels (core/notify
+-- delivers; channel IDs belong to the org's notification channels).
 CREATE TABLE security.alert_rules (
     id uuid PRIMARY KEY DEFAULT uuidv7(),
     project_id uuid NOT NULL REFERENCES tenancy.projects (id) ON DELETE CASCADE,
     name text NOT NULL,
     enabled boolean NOT NULL DEFAULT true,
     min_severity text NOT NULL DEFAULT 'medium',
-    -- [{id, type, host, url}]: url is AES-GCM sealed under PULSEWARD_SECRET_KEY, never returned.
-    targets jsonb NOT NULL,
+    channels text[] NOT NULL DEFAULT '{}',
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX alert_rules_project_idx ON security.alert_rules (project_id);
-
--- Outbox: one row per target, sent by the worker (alert.go). Kept 7 days.
-CREATE TABLE security.alert_deliveries (
-    id uuid PRIMARY KEY DEFAULT uuidv7(),
-    project_id uuid NOT NULL REFERENCES tenancy.projects (id) ON DELETE CASCADE,
-    rule_id uuid REFERENCES security.alert_rules (id) ON DELETE CASCADE,
-    finding_id uuid REFERENCES security.findings (id) ON DELETE SET NULL,
-    target_id text NOT NULL,
-    target_type text NOT NULL,
-    target_host text NOT NULL,
-    trigger text NOT NULL CHECK (trigger IN ('finding', 'test')),
-    payload jsonb NOT NULL,
-    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
-    attempts integer NOT NULL DEFAULT 0,
-    next_attempt_at timestamptz NOT NULL DEFAULT now(),
-    last_error text NOT NULL DEFAULT '',
-    created_at timestamptz NOT NULL DEFAULT now(),
-    sent_at timestamptz
-);
-CREATE INDEX alert_deliveries_due_idx ON security.alert_deliveries (next_attempt_at) WHERE status = 'pending';
-CREATE INDEX alert_deliveries_project_idx ON security.alert_deliveries (project_id, created_at DESC);

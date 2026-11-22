@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -73,11 +74,12 @@ func (otherModule) Permissions() []kernel.Permission { return nil }
 func (otherModule) Register(*kernel.Router) error    { return nil }
 
 type env struct {
-	t     *testing.T
-	h     http.Handler
-	pool  *pgxpool.Pool
-	ten   *tenancy.Module
-	audit *recAudit
+	t      *testing.T
+	h      http.Handler
+	pool   *pgxpool.Pool
+	ten    *tenancy.Module
+	audit  *recAudit
+	notify *recNotify
 }
 
 func newEnv(t *testing.T) *env {
@@ -92,8 +94,8 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	aud := &recAudit{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud}
+	aud, nt := &recAudit{}, &recNotify{}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud, Notify: nt}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := tenancy.New(deps, p.Perms)
@@ -112,7 +114,7 @@ func newEnv(t *testing.T) *env {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, h: mux, pool: pool, ten: ten, audit: aud}
+	return &env{t: t, h: mux, pool: pool, ten: ten, audit: aud, notify: nt}
 }
 
 func uniq() string { return strings.ToLower(rand.Text()[:10]) }
@@ -606,23 +608,58 @@ func TestAlerts(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
 	owner := map[string]string{"X-Test-User": p.owner}
-	code, _, body := e.do("POST", p.papi("/alerts/rules"), owner, map[string]any{"name": "Pager", "enabled": true, "minSeverity": "high",
-		"targets": []any{map[string]any{"type": "slack", "url": "https://hooks.example.com/services/secret"}}})
-	if code != 201 || strings.Contains(string(body), "secret") {
+	if code, _, body := e.do("POST", p.papi("/alerts/rules"), owner, map[string]any{"name": "Pager", "enabled": true, "minSeverity": "high", "channels": []string{"nope"}}); code != 422 || !strings.Contains(string(body), "unknown channels") {
+		t.Fatalf("unknown channel: %d %s", code, body)
+	}
+	code, _, body := e.do("POST", p.papi("/alerts/rules"), owner, map[string]any{"name": "Pager", "enabled": true, "minSeverity": "high", "channels": []string{"ch1"}})
+	if code != 201 || !e.audit.has("security.alert_rule.created", "") {
 		t.Fatalf("rule: %d %s", code, body)
 	}
 	for range 10 {
 		e.send(p, failedLogin("203.0.113.120", "alert@x"))
 	}
-	var n int
-	_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM security.alert_deliveries WHERE project_id = $1 AND trigger = 'finding'`, p.id).Scan(&n)
-	if n != 1 {
-		t.Errorf("deliveries: %d", n)
+	got := e.notify.sent()
+	if len(got) != 1 || got[0].Event != "finding.opened" || got[0].Severity != kernel.SeverityError || got[0].Project == nil || got[0].Project.ID != p.id {
+		t.Fatalf("notifications: %+v", got)
 	}
-	b, err := formatAlert("slack", alertPayload{Event: "finding.new", Project: "web", Finding: alertFinding{Title: "<x>", Severity: "high"}})
-	if err != nil || strings.Contains(string(b), "<x>") {
-		t.Errorf("slack format: %s %v", b, err)
+	for _, f := range got[0].Fields {
+		if strings.Contains(f[1], "203.0.113") || strings.Contains(f[1], hashOf("alert@x")) {
+			t.Errorf("notification carries the subject: %v", f)
+		}
 	}
+	// A low severity finding does not reach a high rule.
+	e.send(p, ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.1", "actor": map[string]any{"id": "n1"}}), ev("auth.login.succeeded", map[string]any{"ip": "2001:db8::5", "actor": map[string]any{"id": "n1"}}))
+	if n := len(e.notify.sent()); n != 1 {
+		t.Errorf("low findings notified: %d", n)
+	}
+}
+
+type recNotify struct {
+	mu sync.Mutex
+	ns []kernel.Notification
+}
+
+func (r *recNotify) Notify(_ context.Context, _ kernel.Org, _ []string, n kernel.Notification) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ns = append(r.ns, n)
+	return nil
+}
+
+func (r *recNotify) ValidChannels(_ context.Context, _ kernel.Org, ids []string) ([]string, error) {
+	var bad []string
+	for _, id := range ids {
+		if id != "ch1" && id != "ch2" {
+			bad = append(bad, id)
+		}
+	}
+	return bad, nil
+}
+
+func (r *recNotify) sent() []kernel.Notification {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ns)
 }
 
 // The raw IP a finding keeps is only shown for findings of projects in the request's scope.

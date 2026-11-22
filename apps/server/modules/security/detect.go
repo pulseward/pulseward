@@ -279,15 +279,15 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		if !inserted {
 			return nil
 		}
-		if err := m.enqueueAlerts(ctx, tx, org, proj, findingID); err != nil {
-			return err
-		}
 		var err error
 		auto, err = m.autoBlock(ctx, tx, s, proj, findingID, sev, title, c, ip)
 		return err
 	})
 	if err != nil {
 		return err
+	}
+	if inserted {
+		m.notifyFinding(ctx, org, proj, findingID, auto != nil)
 	}
 	if auto != nil {
 		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: org.ID, ProjectID: proj.ID,

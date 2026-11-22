@@ -5,7 +5,7 @@
 //
 // Files: model.go is the event and policy contract, ingest.go receives events and serves the
 // policy, detect.go holds the platform rules and raises findings, api.go serves the dashboard,
-// actions.go the response actions and policy settings, alert.go the webhook alerts,
+// actions.go the response actions and policy settings, alert.go the alert rules (notification channels),
 // partitions.go creates and drops the day partitions (retention).
 package security
 
@@ -37,7 +37,6 @@ type Module struct {
 	storeIP   bool
 	ipKey     []byte // HMAC key for ip_hash
 	limits    *limiter
-	alerts    alertConfig
 	dir       kernel.Directory // assignee names
 	tenancy   kernel.Tenancy   // who may be assigned
 }
@@ -50,7 +49,6 @@ func New(deps kernel.Deps) *Module {
 		retention: envInt("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention),
 		storeIP:   os.Getenv("PULSEWARD_SECURITY_STORE_IP") == "true",
 		limits:    newLimiter(float64(envInt("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate))),
-		alerts:    loadAlertConfig(),
 	}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the variable at startup.
 	master, _ := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
@@ -98,11 +96,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run keeps the event partitions and sends alerts.
-func (m *Module) Run(ctx context.Context) error {
-	go m.runAlerts(ctx)
-	return m.runPartitions(ctx)
-}
+// Run keeps the event partitions.
+func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
 
 // ipHash is the keyed hash an IP is stored and looked up by (32 hex).
 func (m *Module) ipHash(ip string) string {
