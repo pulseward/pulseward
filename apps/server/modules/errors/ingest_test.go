@@ -153,14 +153,58 @@ func TestSentryKey(t *testing.T) {
 			t.Errorf("%s: got %q", c.name, got)
 		}
 		if c.name == "envelope dsn, gzip" {
-			body, _ := io.ReadAll(r.Body)
-			if string(body) != envelope || r.Header.Get("Content-Encoding") != "" {
-				t.Errorf("body not restored: %q %q", body, r.Header.Get("Content-Encoding"))
+			if body, err := readBody(r); err != nil || string(body) != envelope {
+				t.Errorf("body not replayed: %q %v", body, err)
 			}
 		}
 	}
 	if got := sentryKey(httptest.NewRequest("POST", "/ingest/errors/api/1/envelope/", strings.NewReader("{}\n"))); got != "" {
 		t.Errorf("no key: %q", got)
+	}
+}
+
+// countingReader counts the bytes read from it.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+// Without a header or query key, only the first line (at most maxDSNScan decompressed bytes) is
+// read before authentication: a bomb or a huge body costs nothing until the key is valid.
+func TestSentryKeyPreAuthBound(t *testing.T) {
+	for _, enc := range []string{"gzip", "br", "deflate", ""} {
+		plain := make([]byte, maxBody) // no newline at all
+		body := plain
+		if enc != "" {
+			body = compress(t, enc, plain)
+		}
+		cr := &countingReader{r: bytes.NewReader(body)}
+		r := httptest.NewRequest("POST", "/ingest/errors/api/1/envelope/", nil)
+		r.Body = io.NopCloser(cr)
+		r.Header.Set("Content-Encoding", enc)
+		if got := sentryKey(r); got != "" {
+			t.Errorf("%s: key %q", enc, got)
+		}
+		if limit := maxDSNScan + 64<<10; cr.n > limit { // decoder read-ahead aside, nothing beyond the scan
+			t.Errorf("%s: read %d of %d bytes before auth", enc, cr.n, len(body))
+		}
+	}
+	// The header line found within the cap; the rest of a large body is not read yet.
+	envelope := append([]byte(`{"dsn":"https://pwk_0123456789abcdefghijABCDEFGHIJ01@x/ingest/errors/1"}`+"\n"), make([]byte, maxBody-1000)...)
+	cr := &countingReader{r: bytes.NewReader(envelope)}
+	r := httptest.NewRequest("POST", "/ingest/errors/api/1/envelope/", nil)
+	r.Body = io.NopCloser(cr)
+	if got := sentryKey(r); got != "pwk_0123456789abcdefghijABCDEFGHIJ01" || cr.n > maxDSNScan {
+		t.Errorf("key %q after reading %d bytes", got, cr.n)
+	}
+	if b, err := readBody(r); err != nil || !bytes.Equal(b, envelope) {
+		t.Errorf("replayed body: %d bytes, %v", len(b), err)
 	}
 }
 

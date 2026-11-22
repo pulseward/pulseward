@@ -1,11 +1,13 @@
 package errors
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -28,6 +30,7 @@ import (
 const (
 	maxCompressedBody = 20 << 20
 	maxBody           = 50 << 20 // decompressed
+	maxDSNScan        = 64 << 10 // decompressed bytes read before auth, looking for the envelope header's dsn
 )
 
 var (
@@ -54,7 +57,8 @@ func (m *Module) registerIngest(r *kernel.Router) {
 
 // sentryKey finds the DSN public key: X-Sentry-Auth (or Authorization: Sentry ...) header,
 // sentry_key query parameter, or the envelope header's dsn (tunnel setups). For the last one it
-// reads the body and puts the decompressed bytes back, without Content-Encoding.
+// decompresses only the first line, at most maxDSNScan bytes, before the key is checked; the
+// handler gets the decoded stream (that line, then the rest) and reads the remainder after auth.
 func sentryKey(r *http.Request) string {
 	for _, h := range []string{r.Header.Get("X-Sentry-Auth"), r.Header.Get("Authorization")} {
 		if rest, ok := strings.CutPrefix(h, "Sentry "); ok {
@@ -71,14 +75,17 @@ func sentryKey(r *http.Request) string {
 	if !strings.HasSuffix(strings.TrimSuffix(r.URL.Path, "/"), "/envelope") {
 		return ""
 	}
-	body, err := readBody(r)
-	r.Body = io.NopCloser(bytes.NewReader(body)) // empty on error: the request is rejected without a key anyway
-	r.Header.Del("Content-Encoding")
-	r.ContentLength = int64(len(body))
+	dec, _, err := decoder(r)
 	if err != nil {
 		return ""
 	}
-	line, _, _ := bytes.Cut(body, []byte("\n"))
+	br := bufio.NewReaderSize(dec, maxDSNScan)
+	line, err := br.ReadSlice('\n')
+	if err != nil && err != io.EOF { // no newline within maxDSNScan (bufio.ErrBufferFull), or a broken stream
+		return ""
+	}
+	line = bytes.Clone(line)
+	r.Body = decodedBody{io.MultiReader(bytes.NewReader(line), br), r.Body}
 	var hdr map[string]any
 	if json.Unmarshal(line, &hdr) != nil {
 		return ""
@@ -90,45 +97,79 @@ func sentryKey(r *http.Request) string {
 	return u.User.Username()
 }
 
+// decodedBody is a request body sentryKey already wrapped in its decoder.
+type decodedBody struct {
+	io.Reader
+	io.Closer
+}
+
+// capped fails with errTooLarge once more than limit bytes were read.
+type capped struct {
+	r           io.Reader
+	read, limit int64
+}
+
+func (c *capped) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.read += int64(n); c.read > c.limit {
+		return n, errTooLarge
+	}
+	return n, err
+}
+
+// decoder returns the decompressing reader for the request body (compressed input capped at
+// maxCompressedBody) and whether the body is compressed.
+func decoder(r *http.Request) (io.Reader, bool, error) {
+	if d, ok := r.Body.(decodedBody); ok {
+		return d.Reader, true, nil
+	}
+	raw := &capped{r: r.Body, limit: maxCompressedBody}
+	var dec io.Reader
+	var err error
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
+	case "", "identity":
+		return r.Body, false, nil
+	case "gzip", "x-gzip":
+		dec, err = gzip.NewReader(raw)
+	case "br":
+		dec = brotli.NewReader(raw)
+	case "deflate":
+		// HTTP deflate is zlib-wrapped, but some clients send raw deflate: tell them apart by the zlib header.
+		// ponytail: a raw stream starting with a valid zlib header (about 1 in 500) is misread and gets 400.
+		b := bufio.NewReader(raw)
+		if h, _ := b.Peek(2); len(h) == 2 && h[0]&0x0f == 8 && (uint16(h[0])<<8|uint16(h[1]))%31 == 0 {
+			dec, err = zlib.NewReader(b)
+		} else {
+			dec = flate.NewReader(b)
+		}
+	default:
+		return nil, false, errBadEncoding
+	}
+	if errors.Is(err, errTooLarge) {
+		return nil, true, errTooLarge
+	}
+	if err != nil {
+		return nil, true, errBadBody
+	}
+	return dec, true, nil
+}
+
 // readBody reads and decompresses the request body within the size limits.
 func readBody(r *http.Request) ([]byte, error) {
-	enc := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
-	switch enc {
-	case "", "identity":
-		return readMax(r.Body, maxBody)
-	case "gzip", "x-gzip", "deflate", "br":
-	default:
-		return nil, errBadEncoding
-	}
-	comp, err := readMax(r.Body, maxCompressedBody)
+	dec, compressed, err := decoder(r)
 	if err != nil {
 		return nil, err
 	}
-	var b []byte
-	switch enc {
-	case "br":
-		b, err = readMax(brotli.NewReader(bytes.NewReader(comp)), maxBody)
-	case "deflate": // HTTP deflate is zlib-wrapped, but some clients send raw deflate
-		var zr io.Reader
-		if zr, err = zlib.NewReader(bytes.NewReader(comp)); err == nil {
-			b, err = readMax(zr, maxBody)
-		}
-		if err != nil && err != errTooLarge {
-			b, err = readMax(flate.NewReader(bytes.NewReader(comp)), maxBody)
-		}
-	default:
-		var gr io.Reader
-		if gr, err = gzip.NewReader(bytes.NewReader(comp)); err == nil {
-			b, err = readMax(gr, maxBody)
-		}
-	}
-	if err == errTooLarge {
-		return nil, err
-	}
-	if err != nil {
+	b, err := readMax(dec, maxBody)
+	switch {
+	case err == nil:
+		return b, nil
+	case errors.Is(err, errTooLarge):
+		return nil, errTooLarge
+	case compressed:
 		return nil, errBadBody
 	}
-	return b, nil
+	return nil, err
 }
 
 // readMax reads all of rd, or fails with errTooLarge past limit bytes.

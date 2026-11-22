@@ -1,11 +1,13 @@
 package errors
 
 import (
+	"net/url"
 	"regexp"
 	"strings"
 )
 
-// Server-side scrubbing with Sentry's default rules, applied before anything is stored.
+// Server-side scrubbing with Sentry's default rules, applied before anything is stored. The user
+// context is deliberately left alone: SDKs send it on purpose and it identifies affected users.
 
 var (
 	sensitiveHeaders = map[string]bool{
@@ -13,16 +15,29 @@ var (
 		"x-api-key": true, "x-auth-token": true,
 	}
 	sensitiveKey = regexp.MustCompile(`(?i)password|passwd|secret|token|api_key|apikey|auth|credentials|card|cvv|ssn`)
+	// Values that are credentials whatever their key: bearer tokens, Pulseward keys, JWTs.
+	credentialRe = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+|\bpwk_[A-Za-z0-9]{32}\b|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
 )
 
 func scrub(ev *Event) {
 	if r := ev.Request; r != nil {
 		for i, h := range r.Headers {
-			if sensitiveHeaders[strings.ToLower(h[0])] {
+			if sensitiveHeaders[strings.ToLower(h[0])] || sensitiveKey.MatchString(h[0]) {
 				r.Headers[i][1] = filtered
+			} else {
+				r.Headers[i][1] = scrubString(h[1])
 			}
 		}
+		r.QueryString = scrubQuery(r.QueryString)
+		r.URL = scrubURL(r.URL)
 		r.Data = scrubValue(r.Data)
+	}
+	for i, t := range ev.Tags {
+		if sensitiveKey.MatchString(t[0]) {
+			ev.Tags[i][1] = filtered
+		} else {
+			ev.Tags[i][1] = scrubString(t[1])
+		}
 	}
 	scrubMap(ev.Extra)
 	scrubMap(ev.Contexts)
@@ -45,6 +60,8 @@ func scrubMap(m map[string]any) {
 
 func scrubValue(v any) any {
 	switch x := v.(type) {
+	case string:
+		return scrubString(x)
 	case map[string]any:
 		scrubMap(x)
 	case []any:
@@ -53,4 +70,42 @@ func scrubValue(v any) any {
 		}
 	}
 	return v
+}
+
+func scrubString(s string) string { return credentialRe.ReplaceAllString(s, filtered) }
+
+// scrubQuery filters sensitive parameters of a query string, keeping its order and encoding.
+func scrubQuery(q string) string {
+	if q == "" {
+		return q
+	}
+	parts := strings.Split(q, "&")
+	for i, p := range parts {
+		k, v, hasValue := strings.Cut(p, "=")
+		name, err := url.QueryUnescape(k)
+		if err != nil {
+			name = k
+		}
+		switch {
+		case sensitiveKey.MatchString(name):
+			parts[i] = k + "=" + filtered
+		case hasValue:
+			parts[i] = k + "=" + scrubString(v)
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+// scrubURL scrubs the query part of a URL.
+func scrubURL(u string) string {
+	rest, frag, hasFrag := strings.Cut(u, "#")
+	base, q, ok := strings.Cut(rest, "?")
+	if !ok {
+		return u
+	}
+	out := base + "?" + scrubQuery(q)
+	if hasFrag {
+		out += "#" + frag
+	}
+	return out
 }
