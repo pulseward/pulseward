@@ -38,17 +38,32 @@ func defaultComponents(n *normalized) []string {
 	if len(n.Exceptions) > 0 {
 		for _, e := range n.Exceptions {
 			comps = append(comps, "type:"+e.Type)
-			if fs := frameComponents(e.Stacktrace); len(fs) > 0 {
-				comps = append(comps, fs...)
-			} else {
+			fs := frameComponents(e.Stacktrace)
+			comps = append(comps, fs...)
+			// Without frames the value is all there is; an exception without a type is a message
+			// the SDK wrapped with a synthetic stack (captureMessage), and different messages from
+			// one call site are different problems.
+			if len(fs) == 0 || e.Type == "" {
 				comps = append(comps, "value:"+normalizeValue(e.Value))
 			}
 		}
 		return comps
 	}
 	if t := mainThread(n.Threads); t != nil {
-		return frameComponents(t.Stacktrace)
+		// A message with an attached stack trace: the message tells problems apart, the stack
+		// keeps identical messages from different places apart.
+		return append(frameComponents(t.Stacktrace), messageComponent(n)...)
 	}
+	if n.template != "" {
+		return []string{"message:" + n.template}
+	}
+	if n.Message != "" {
+		return []string{"message:" + normalizeValue(n.Message)}
+	}
+	return nil
+}
+
+func messageComponent(n *normalized) []string {
 	if n.template != "" {
 		return []string{"message:" + n.template}
 	}

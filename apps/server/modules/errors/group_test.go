@@ -56,17 +56,33 @@ func TestGrouping(t *testing.T) {
 		t.Error("different causes grouped")
 	}
 
+	// captureMessage with a synthetic stack (exception without a type): one call site, different
+	// messages are different issues; the same message still groups.
+	if same(exc("", "Nightly report generated", app(3, "jobs.js")), exc("", "Cache miss for tenant settings", app(3, "jobs.js"))) {
+		t.Error("different messages from one call site grouped")
+	}
+	if !same(exc("", "Cache miss for tenant 7", app(3, "jobs.js")), exc("", "Cache miss for tenant 9", app(3, "jobs.js"))) {
+		t.Error("same message split")
+	}
+	// A message with an attached stack (threads): the message counts too.
+	withStack := func(msg string) normalized {
+		st := &Stacktrace{Frames: []Frame{app(3, "jobs.js")}}
+		return normalized{Event: Event{Message: msg, Threads: []Thread{{Current: true, Stacktrace: st}}}}
+	}
+	if same(withStack("report generated"), withStack("cache miss")) {
+		t.Error("different messages with the same attached stack grouped")
+	}
+
 	// Messages: the template, else the normalized message.
 	m1 := normalized{Event: Event{Message: "user 1 failed"}, template: "user %s failed"}
 	m2 := normalized{Event: Event{Message: "user 2 failed"}, template: "user %s failed"}
 	if !same(m1, m2) || !same(normalized{Event: Event{Message: "took 12ms"}}, normalized{Event: Event{Message: "took 30ms"}}) {
 		t.Error("message grouping")
 	}
-	// Threads beat the message.
+	// Thread stacks count next to the message: same message elsewhere is another issue.
 	th := normalized{Event: Event{Message: "a", Threads: []Thread{{Current: true, Stacktrace: &Stacktrace{Frames: []Frame{{Function: "f"}}}}}}}
-	th2 := th
-	th2.Message = "b"
-	if !same(th, th2) {
+	th2 := normalized{Event: Event{Message: "a", Threads: []Thread{{Current: true, Stacktrace: &Stacktrace{Frames: []Frame{{Function: "g"}}}}}}}
+	if same(th, th2) {
 		t.Error("thread stack not used")
 	}
 

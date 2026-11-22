@@ -80,6 +80,7 @@ Every org member holds one predefined role (`viewer` < `member` < `admin` < `own
 - `pnpm run check` - lint (eslint + `go vet`), typecheck, tests, build. Run before reporting work as done. Go tests share one test database, so run them with `go test -p 1 ./...` (packages one at a time).
 - `gofmt -l .` must print nothing.
 - `docker compose up -d` - optional dev Postgres on `localhost:5433` if you have none.
+- Parallel work: agents use sibling git worktrees (`../pulseward-<name>`) with their own database, test database and port. Stop a server by its port (`fuser -k <port>/tcp`), never `pkill pulseward`: other worktrees run the same binary name. Keep scratch files in a directory of your own. Commit only after `pnpm run check` exits 0.
 
 # Basic Behaviour
 
