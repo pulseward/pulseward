@@ -501,3 +501,14 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"org": o})
 	return nil
 }
+
+// MembersSince returns the org's members with the time they joined. The audit module uses it to
+// show members' account events in the org log (wired in cmd/pulseward).
+func (m *Module) MembersSince(ctx context.Context, orgID string) (map[string]time.Time, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT user_id::text, created_at FROM tenancy.memberships WHERE org_id = $1`, orgID)
+	out := map[string]time.Time{}
+	var id string
+	var t time.Time
+	_, err := pgx.ForEachRow(rows, []any{&id, &t}, func() error { out[id] = t; return nil })
+	return out, err
+}

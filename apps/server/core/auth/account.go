@@ -53,6 +53,8 @@ func (m *Module) patchAccount(w http.ResponseWriter, r *http.Request) error {
 		uid, strings.TrimSpace(in.Name)); err != nil {
 		return err
 	}
+	m.audit(r.Context(), uid, kernel.AuditEvent{Action: "auth.user.updated", TargetType: "user", TargetID: uid,
+		Meta: map[string]any{"name": strings.TrimSpace(in.Name)}})
 	return m.getAccount(w, r)
 }
 

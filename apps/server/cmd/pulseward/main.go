@@ -63,6 +63,7 @@ func run(log *slog.Logger) error {
 	au := auth.New(deps, ten, authCfg)
 	ten.SetDirectory(au)
 	aud.SetDirectory(au)
+	aud.SetMembers(ten.MembersSince)
 	p.SetCore(au, ten, ten)
 	errs := errorsmodule.New(deps)
 	errs.SetCore(au, ten)

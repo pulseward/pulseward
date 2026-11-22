@@ -46,13 +46,14 @@ func TestSetupAndLogin(t *testing.T) {
 	c.must(200, `"name":"Renamed"`, "PATCH", "/api/v1/account", map[string]string{"name": "Renamed"})
 	c.must(422, `"name"`, "PATCH", "/api/v1/account", map[string]string{"name": " "})
 
-	for _, a := range []string{"auth.user.created", "auth.user.signed_in"} {
+	for _, a := range []string{"auth.user.created", "auth.user.signed_in", "auth.user.sign_in_failed", "auth.user.updated"} {
 		if !e.audit.has(a) {
 			t.Errorf("audit %s missing", a)
 		}
 	}
 	for i, actor := range e.audit.actors {
-		if actor == "" {
+		// A failed sign-in has no actor: whoever tried is unknown.
+		if actor == "" && e.audit.events[i].Action != "auth.user.sign_in_failed" {
 			t.Errorf("audit event %s without actor", e.audit.events[i].Action)
 		}
 	}

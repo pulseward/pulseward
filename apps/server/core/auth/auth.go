@@ -213,6 +213,13 @@ func (m *Module) audit(ctx context.Context, userID string, e kernel.AuditEvent) 
 	m.deps.Audit.Record(ctx, e)
 }
 
+// auditFailed records a failed sign-in into an existing account. The actor is unknown (system):
+// whoever tried is not necessarily the account owner. Rate limits bound the volume.
+func (m *Module) auditFailed(ctx context.Context, userID, method, reason string) {
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "auth.user.sign_in_failed", TargetType: "user", TargetID: userID,
+		Meta: map[string]any{"method": method, "reason": reason}})
+}
+
 func (m *Module) setCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(maxAge.Seconds()),
 		HttpOnly: true, Secure: m.secure, SameSite: http.SameSiteLaxMode})
