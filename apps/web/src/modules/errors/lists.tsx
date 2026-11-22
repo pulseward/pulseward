@@ -1,14 +1,14 @@
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { ChipGroup } from "@a31labs/rax/chip-group";
 import { List, Tag } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { fmt, LevelBadge, LoadMore, useApi, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { fmt, LevelBadge, LoadMore, shortId, textLink, useApi, useCursorList, useErrors, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
 
-/** Project-wide recent events, newest first. Rows open the event inside its issue. */
+/** Recent events of the projects in view, newest first. Rows open the event inside its issue. */
 export function EventsPage() {
   const e = useErrors();
   const navigate = useNavigate();
@@ -28,7 +28,7 @@ export function EventsPage() {
             {ev.message || ev.issueTitle}
           </span>
           <span className="truncate text-sm font-normal text-ink-2">
-            <span className="font-mono">{e.shortId(ev.issueNumber)}</span>
+            <span className="font-mono">{shortId(ev.project, ev.issueNumber)}</span>
             {ev.message && ev.message !== ev.issueTitle && ` · ${ev.issueTitle}`}
           </span>
         </span>
@@ -67,7 +67,7 @@ export function EventsPage() {
         error={list.error?.message}
         onRetry={list.reload}
         pageSize={1000}
-        rowHref={(ev) => e.href(`/issues/${ev.issueNumber}`, { event: ev.eventId })}
+        rowHref={(ev) => e.href(`/issues/${shortId(ev.project, ev.issueNumber)}`, { event: ev.eventId })}
         onRowNavigate={(h) => navigate(h)}
         empty={q || filters.length ? { title: "No matching events", description: "Try a different search." } : { title: "No events yet", description: "Errors your app sends show up here." }}
       />
@@ -80,7 +80,18 @@ export function ReleasesPage() {
   const e = useErrors();
   const res = useApi<{ releases: Release[] }>(e.api("/releases"));
   const columns: Column<Release>[] = [
-    { id: "version", header: "Version", cell: (r) => <span className="font-mono break-all">{r.version}</span>, sortValue: (r) => r.version },
+    {
+      id: "version",
+      header: "Version",
+      cell: (r) => (
+        <Link to={e.href("/events", { release: r.version, project: r.project })} className={`font-mono break-all ${textLink}`} title="Events of this release">
+          {r.version}
+        </Link>
+      ),
+      sortValue: (r) => r.version,
+    },
+    // Unfiltered, releases of several projects share the list.
+    ...(e.project ? [] : [{ id: "project", header: "Project", cell: (r: Release) => r.project, sortValue: (r: Release) => r.project }]),
     { id: "events", header: "Events", numeric: true, cell: (r) => fmt(r.eventCount), sortValue: (r) => r.eventCount, firstSort: "desc" },
     { id: "newIssues", header: "New issues", numeric: true, cell: (r) => fmt(r.newIssues), sortValue: (r) => r.newIssues, firstSort: "desc" },
     { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc" },
@@ -93,7 +104,7 @@ export function ReleasesPage() {
         label="Releases"
         rows={res.data?.releases ?? []}
         columns={columns}
-        getRowId={(r) => r.version}
+        getRowId={(r) => `${r.project}/${r.version}`}
         state={res.state}
         error={res.error?.message}
         onRetry={res.reload}

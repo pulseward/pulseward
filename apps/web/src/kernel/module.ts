@@ -1,6 +1,16 @@
 import type { LucideIcon } from "lucide-react";
 import type { RouteObject } from "react-router";
 
+/** One figure on the org overview's product card, e.g. "12 unresolved". */
+export type SummaryItem = {
+  label: string;
+  value: number;
+  /** Where the figure leads, relative to /:org/<id> ("issues?status=unresolved"): the rows it counts. */
+  path: string;
+  /** "danger" for figures that need attention when above 0 (e.g. monitors down). */
+  tone?: "danger";
+};
+
 /**
  * A product module's UI (Errors, Observe, Security, Uptime, ...). Each module lives in
  * src/modules/<id>/ and exports one ModuleDef from its index.tsx; src/modules/index.ts lists them.
@@ -16,10 +26,24 @@ export type ModuleDef = {
   icon: LucideIcon;
   /** Permission needed to see the product at all, e.g. "security.overview.view". */
   viewPermission: string;
-  /** Sidebar entries. `path` is relative to /:org/:project/<id> ("" = module home). */
-  nav: { label: string; path: string; icon?: LucideIcon; permission?: string }[];
-  /** Child routes of /:org/:project/<id>. Use lazy imports for anything heavy. */
+  /**
+   * Sidebar entries. `path` is relative to /:org/<id> ("" = module home). `project`: the page is
+   * per-project configuration (alerts, settings); without a project filter the shell asks for one.
+   */
+  nav: { label: string; path: string; icon?: LucideIcon; permission?: string; project?: boolean }[];
+  /** Child routes of /:org/<id>. Use lazy imports for anything heavy. */
   routes: RouteObject[];
+  /**
+   * The module's views are org-wide: they work without a project filter (useTenant().project null
+   * = all projects) and call OrgWide API routes. Until a module sets it, the shell asks for a
+   * project before rendering its pages (migration flag; every module ends up setting it).
+   */
+  orgWide?: boolean;
+  /**
+   * Live figures for the product card on the org overview, across all projects the user may see.
+   * Keep it to one cheap request; errors (e.g. 404 without access) just leave the card without figures.
+   */
+  summary?: (org: string, signal: AbortSignal) => Promise<SummaryItem[]>;
   /**
    * Set when the module accepts data under /ingest/<id>: project settings then offer API keys for
    * it (a key only opens its own module). `connection` lists what to show with a new key, e.g.

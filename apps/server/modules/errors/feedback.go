@@ -49,6 +49,7 @@ type Feedback struct {
 	CreatedAt   time.Time `json:"createdAt"`
 	IssueNumber *int64    `json:"issueNumber"` // the linked event's issue, if it was received
 	IssueTitle  *string   `json:"issueTitle"`
+	Project     string    `json:"project"` // slug (scanned as the project ID)
 }
 
 type feedbackIn struct {
@@ -117,8 +118,8 @@ func limitFeedback(w http.ResponseWriter, projectID string) error {
 }
 
 func (m *Module) registerFeedback(r *kernel.Router) {
-	r.Project("GET", "/feedback", "errors.overview.view", m.listFeedback)
-	r.Project("GET", "/issues/{number}/feedback", "errors.overview.view", m.issueFeedback)
+	r.OrgWide("GET", "/feedback", "errors.overview.view", m.listFeedback)
+	r.OrgWide("GET", "/issues/{issue}/feedback", "errors.overview.view", inIssue(m.issueFeedback))
 	for _, p := range []string{"/api/embed/error-page", "/api/embed/error-page/"} {
 		r.IngestWith("GET", p, dsnKey, m.errorPage)
 		r.IngestWith("POST", p, dsnKey, m.errorPagePost)
@@ -139,11 +140,14 @@ func (m *Module) feedbackRows(ctx context.Context, sql string, a args) ([]Feedba
 	if err != nil {
 		return nil, fmt.Errorf("query feedback: %w", err)
 	}
+	for i := range out {
+		out[i].Project = projectByID(ctx, out[i].Project).Slug
+	}
 	return out, nil
 }
 
 const feedbackSQL = `SELECT f.id::text, replace(f.event_id::text, '-', ''), f.name, f.email, f.comments, f.url, f.source, f.created_at,
-	i.number, i.title FROM errors.user_reports f
+	i.number, i.title, f.project_id::text FROM errors.user_reports f
 	LEFT JOIN errors.events e ON e.project_id = f.project_id AND e.event_id = f.event_id
 	LEFT JOIN errors.issues i ON i.id = e.issue_id `
 
@@ -154,7 +158,7 @@ func (m *Module) listFeedback(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(bad)
 	}
 	var a args
-	sql := feedbackSQL + "WHERE f.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID) +
+	sql := feedbackSQL + "WHERE " + inScope(r.Context(), &a, "f.project_id") +
 		keyset(&a, "f.created_at", "f.id", after) + fmt.Sprintf(" ORDER BY f.created_at DESC, f.id DESC LIMIT %d", limit+1)
 	list, err := m.feedbackRows(r.Context(), sql, a)
 	if err != nil {
@@ -175,7 +179,7 @@ func (m *Module) issueFeedback(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var a args
-	sql := feedbackSQL + "WHERE f.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID) + " AND e.issue_id = " + a.add(id) +
+	sql := feedbackSQL + "WHERE " + inScope(r.Context(), &a, "f.project_id") + " AND e.issue_id = " + a.add(id) +
 		" ORDER BY f.created_at DESC, f.id DESC LIMIT 100"
 	list, err := m.feedbackRows(r.Context(), sql, a)
 	if err != nil {

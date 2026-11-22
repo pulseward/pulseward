@@ -7,40 +7,55 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
 import { useMode } from "@a31labs/rax/theme-toggle";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
-import { api, ApiError, projectPath } from "@/kernel/api";
+import { api, ApiError, orgPath, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import type { Bucket, IssueStatus, Level } from "./types";
 
 /**
- * Paths and links of the current project's Errors module. `api` builds API paths, `href` dashboard
- * links; both carry the selected environment (`env`).
+ * Paths and links of the Errors module. Its views are org-wide: `project` is the project filter
+ * (null = all projects the user may see). `api` builds org-wide API paths and `href` dashboard
+ * links; both carry the filter (`project`) and the environment (`env`). Issues are addressed by
+ * short ID (WEB-42), which names the project: `issueApi` therefore sends no filter.
  */
 export function useErrors() {
   const { org, project, environment, can } = useTenant();
-  if (!project) throw new Error("errors pages outside a project route");
-  const withQuery = (path: string, params: Record<string, string | null | undefined> = {}) => {
+  const withQuery = (path: string, params: Record<string, string | null | undefined> = {}, filter = true) => {
     const q = new URLSearchParams();
+    if (filter && project) q.set("project", project.slug);
     if (environment) q.set("env", environment);
     for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
     const s = q.toString();
     return s ? `${path}?${s}` : path;
   };
-  const apiBase = `${projectPath(org.slug, project.slug)}/errors`;
-  const linkBase = `/${org.slug}/${project.slug}`;
+  const apiBase = `${orgPath(org.slug)}/errors`;
   return {
     org,
     project,
     environment,
     can,
-    apiBase,
+    /** What the view covers, for texts: the project's name or the organization's. */
+    scopeName: project?.name ?? `${org.name} (all projects)`,
+    /** Project routes (alerts, source maps, keys): only on pages that require a project (nav `project`). */
+    projectApi: project ? `${projectPath(org.slug, project.slug)}/errors` : "",
     api: (path: string, params?: Record<string, string | null | undefined>) => withQuery(`${apiBase}${path}`, params),
+    /** API path of an issue (short ID) and its sub-resources, e.g. issueApi("WEB-1", "/events"). */
+    issueApi: (id: string, path = "", params?: Record<string, string | null | undefined>) =>
+      withQuery(`${apiBase}/issues/${encodeURIComponent(id)}${path}`, params, false),
     /** Dashboard link inside the module ("" = module home). */
-    href: (path: string, params?: Record<string, string | null | undefined>) => withQuery(`${linkBase}/errors${path}`, params),
-    /** Dashboard link outside the module, e.g. "/settings/keys". */
-    projectHref: (path: string) => withQuery(`${linkBase}${path}`),
-    shortId: (n: number) => `${project.slug.toUpperCase()}-${n}`,
+    href: (path: string, params?: Record<string, string | null | undefined>) => withQuery(`/${org.slug}/errors${path}`, params),
+    /** Dashboard link to the project settings, e.g. "/settings/keys" (needs a project). */
+    projectHref: (path: string) => (project ? `/${org.slug}/${project.slug}${path}` : `/${org.slug}`),
   };
 }
+
+/** useErrors on per-project pages (nav `project`): the shell asks for a project before rendering them. */
+export function useProjectErrors() {
+  const e = useErrors();
+  if (!e.project) throw new Error("errors page without a project filter");
+  return { ...e, project: e.project };
+}
+
+export { shortId } from "./ai";
 
 // ponytail: copy of core/settings useApi (modules must not import core); proposed as a kernel hook.
 /** GET path (null = skip). Keeps the last data while reloading. */

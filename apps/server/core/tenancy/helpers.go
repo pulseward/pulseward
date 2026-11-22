@@ -22,7 +22,9 @@ var (
 		"login": true, "setup": true, "register": true, "reset-password": true, "account": true, "new": true,
 		"invite": true, "api": true, "ingest": true, "assets": true, "healthz": true, "readyz": true, "settings": true,
 	}
-	reservedProjectSlugs = map[string]bool{"settings": true}
+	// Project slugs that collide with dashboard routes under /:org (product modules are added from
+	// SetModules; the planned ones are listed so slugs stay free before their module lands).
+	reservedProjectSlugs = map[string]bool{"settings": true, "errors": true, "observe": true, "security": true, "uptime": true}
 
 	errNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Not found, or you have no access.")
 )
@@ -34,13 +36,13 @@ func forbidden(msg string) *kernel.APIError {
 }
 
 // slugError returns a validation message for slug, or "".
-func slugError(slug string, reserved map[string]bool) string {
+func slugError(slug string, reserved func(string) bool) string {
 	switch {
 	case slug == "":
 		return "is required"
 	case !slugRe.MatchString(slug):
 		return "must be 2-40 lowercase letters, digits or hyphens"
-	case reserved[slug]:
+	case reserved != nil && reserved(slug):
 		return "is reserved"
 	}
 	return ""

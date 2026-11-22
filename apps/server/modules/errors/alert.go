@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -171,7 +170,7 @@ func (c *alertConfig) issueURL(org, project string, number int64) string {
 	if c.baseURL == "" {
 		return ""
 	}
-	return c.baseURL + "/" + org + "/" + project + "/errors/issues/" + strconv.FormatInt(number, 10)
+	return c.baseURL + "/" + org + "/errors/issues/" + shortID(project, number)
 }
 
 // enqueueAlerts writes the deliveries the stored event triggers. It runs inside the ingest
@@ -240,7 +239,7 @@ func (m *Module) enqueue(ctx context.Context, tx pgx.Tx, issueID, prev string, e
 				&i.FirstSeen, &i.LastSeen, &i.EventCount); err != nil {
 				return fmt.Errorf("load issue: %w", err)
 			}
-			i.ShortID = strings.ToUpper(proj.Slug) + "-" + strconv.FormatInt(i.Number, 10)
+			i.ShortID = shortID(proj.Slug, i.Number)
 			i.URL = m.alerts.issueURL(org.Slug, proj.Slug, i.Number)
 		}
 		p.Event, p.Rule = "issue."+trig, r.Name

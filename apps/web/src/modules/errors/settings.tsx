@@ -12,7 +12,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { api, ApiError, projectPath } from "@/kernel/api";
 import { errors } from "./index";
-import { linkButton, useErrors } from "./lib";
+import { linkButton, useProjectErrors } from "./lib";
 
 /** The DSN for a key, as the errors ModuleDef defines it. */
 const dsnFor = (key: string) => errors.ingest?.connection?.(key, window.location.origin).find((c) => c.label === "DSN")?.value ?? "";
@@ -105,7 +105,7 @@ Sentry.showReportDialog({ eventId: Sentry.lastEventId() });`,
 ];
 
 export function SettingsPage() {
-  const e = useErrors();
+  const e = useProjectErrors();
   const canKeys = e.can("tenancy.keys.manage");
   const [name, setName] = useState("Sentry SDK");
   const [dsn, setDsn] = useState<string | null>(null);

@@ -16,31 +16,38 @@ import (
 // their fingerprints become aliases so new events keep arriving there, and they are deleted.
 // Status, assignee and number are the primary's. There is no unmerge.
 //
-//	POST /issues/merge {numbers: [2..100 issue numbers]} -> {issue: Issue}  errors.issues.manage
+//	POST /issues/merge {issues: [2..100 short IDs of one project]} -> {issue: Issue}  errors.issues.manage
 //	     audit errors.issue.merged (target: the primary, meta: merged numbers)
 
 func (m *Module) registerMerge(r *kernel.Router) {
-	r.Project("POST", "/issues/merge", "errors.issues.manage", m.mergeIssues)
+	r.OrgWide("POST", "/issues/merge", "errors.issues.manage", m.mergeIssues)
 }
 
 func (m *Module) mergeIssues(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Numbers []int64 `json:"numbers"`
+		Issues []string `json:"issues"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if len(in.Numbers) < 2 || len(in.Numbers) > maxBulk {
-		return kernel.Invalid(map[string]string{"numbers": fmt.Sprintf("must list 2 to %d issues", maxBulk)})
+	if len(in.Issues) < 2 || len(in.Issues) > maxBulk {
+		return kernel.Invalid(map[string]string{"issues": fmt.Sprintf("must list 2 to %d issues", maxBulk)})
 	}
 	ctx := r.Context()
-	p := kernel.ProjectFrom(ctx)
+	byProject := resolveShortIDs(ctx, in.Issues)
+	if len(byProject) > 1 {
+		return kernel.Invalid(map[string]string{"issues": "must all be issues of one project"})
+	}
+	var p kernel.Project
+	var numbers []int64
+	for p, numbers = range byProject {
+	}
 	var primary string
 	var primaryNumber int64
 	var merged []int64
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var err error
-		primary, primaryNumber, merged, err = merge(ctx, tx, p.ID, in.Numbers)
+		primary, primaryNumber, merged, err = merge(ctx, tx, p.ID, numbers)
 		return err
 	})
 	if err != nil {
@@ -72,7 +79,7 @@ func merge(ctx context.Context, tx pgx.Tx, projectID string, numbers []int64) (p
 		return "", 0, nil, fmt.Errorf("lock issues: %w", err)
 	}
 	if len(ids) < 2 {
-		return "", 0, nil, kernel.Invalid(map[string]string{"numbers": "must name at least 2 issues of this project"})
+		return "", 0, nil, kernel.Invalid(map[string]string{"issues": "must name at least 2 issues of one project"})
 	}
 	primary, primaryNumber, others := ids[0], merged[0], ids[1:]
 	merged = merged[1:]

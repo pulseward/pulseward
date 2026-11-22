@@ -27,11 +27,11 @@ func TestAPIMerge(t *testing.T) {
 	otherID := e.issue(o.projects["api"], 3, apiIssue{"C", "c", "error", "unresolved"})
 	b := o.base("web") + "/issues/merge"
 
-	e.want("POST", b, viewer, map[string]any{"numbers": []int64{1, 2}}, 404)
-	e.want("POST", b, member, map[string]any{"numbers": []int64{1}}, 422)
-	e.want("POST", b, member, map[string]any{"numbers": []int64{1, 3}}, 422) // 3 is another project's
+	e.want("POST", b, viewer, map[string]any{"issues": []string{"WEB-1", "WEB-2"}}, 404)
+	e.want("POST", b, member, map[string]any{"issues": []string{"WEB-1"}}, 422)
+	e.want("POST", b, member, map[string]any{"issues": []string{"WEB-1", "API-3"}}, 422) // API-3 is another project's
 	var r struct{ Issue Issue }
-	_ = json.Unmarshal(e.want("POST", b, member, map[string]any{"numbers": []int64{1, 2}}, 200), &r)
+	_ = json.Unmarshal(e.want("POST", b, member, map[string]any{"issues": []string{"WEB-1", "WEB-2"}}, 200), &r)
 	// Issue 2 has more events: it absorbs issue 1 and keeps its own status.
 	iss := r.Issue
 	if iss.Number != 2 || iss.EventCount != 3 || iss.UserCount != 2 || iss.Status != "resolved" ||

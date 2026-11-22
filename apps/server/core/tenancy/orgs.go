@@ -68,7 +68,7 @@ func (m *Module) createOrg(w http.ResponseWriter, r *http.Request) error {
 	if e := nameError(in.Name); e != "" {
 		fields["name"] = e
 	}
-	if e := slugError(in.Slug, reservedOrgSlugs); e != "" {
+	if e := slugError(in.Slug, func(s string) bool { return reservedOrgSlugs[s] }); e != "" {
 		fields["slug"] = e
 	}
 	if len(fields) > 0 {
@@ -176,7 +176,7 @@ type nameSlug struct {
 }
 
 // validate checks the fields present; create requires both.
-func (in *nameSlug) validate(create bool, reserved map[string]bool) error {
+func (in *nameSlug) validate(create bool, reserved func(string) bool) error {
 	trim(in.Name)
 	if create {
 		if in.Name == nil {
@@ -219,7 +219,7 @@ func (m *Module) createProject(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if err := in.validate(true, reservedProjectSlugs); err != nil {
+	if err := in.validate(true, m.reservedProject); err != nil {
 		return err
 	}
 	ctx := r.Context()
@@ -261,7 +261,7 @@ func (m *Module) updateProject(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if err := in.validate(false, reservedProjectSlugs); err != nil {
+	if err := in.validate(false, m.reservedProject); err != nil {
 		return err
 	}
 	p := projectJSON{ID: proj.ID}
@@ -296,6 +296,20 @@ func (m *Module) deleteProject(w http.ResponseWriter, r *http.Request) error {
 }
 
 // --- environments (project routes: ProjectFrom is set and belongs to OrgFrom) ---
+
+// orgEnvironments (OrgWide) lists the environments of the projects in scope, merged by slug (the
+// name and ID of the first by position): the environment filter of org-wide product views.
+func (m *Module) orgEnvironments(w http.ResponseWriter, r *http.Request) error {
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT (array_agg(id::text ORDER BY position, created_at))[1], slug,
+			(array_agg(name ORDER BY position, created_at))[1]
+		FROM tenancy.environments WHERE project_id = ANY($1) GROUP BY slug ORDER BY min(position), slug`, kernel.ProjectIDs(r.Context()))
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[environmentJSON])
+	if err != nil {
+		return fmt.Errorf("list environments: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"environments": list})
+	return nil
+}
 
 func (m *Module) listEnvironments(w http.ResponseWriter, r *http.Request) error {
 	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, slug, name FROM tenancy.environments

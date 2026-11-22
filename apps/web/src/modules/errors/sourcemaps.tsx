@@ -12,7 +12,7 @@ import { Progress } from "@a31labs/rax/progress";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { api } from "@/kernel/api";
-import { fmt, linkButton, useApi, useErrors } from "./lib";
+import { fmt, linkButton, useApi, useProjectErrors } from "./lib";
 import type { ArtifactBundle, SourceMaps } from "./types";
 
 const bytes = (n: number) =>
@@ -83,8 +83,8 @@ npx @sentry/cli sourcemaps upload --release "$RELEASE" ./dist`,
 
 /** Uploaded source map bundles and how to upload them. */
 export function SourceMapsPage() {
-  const e = useErrors();
-  const res = useApi<SourceMaps>(e.api("/sourcemaps"));
+  const e = useProjectErrors();
+  const res = useApi<SourceMaps>(`${e.projectApi}/sourcemaps`);
   const [tab, setTab] = useState(SETUPS[0]!.value);
   const [deleting, setDeleting] = useState<ArtifactBundle | null>(null);
   const origin = window.location.origin;
@@ -159,7 +159,7 @@ SENTRY_PROJECT=${e.project.slug}`;
         description={`Its ${deleting?.files ?? 0} files are deleted for good. Events received afterwards from builds that used it stay minified until you upload it again.`}
         confirmLabel="Delete bundle"
         onConfirm={async () => {
-          await api(e.api(`/sourcemaps/${deleting!.id}`), { method: "DELETE" });
+          await api(`${e.projectApi}/sourcemaps/${deleting!.id}`, { method: "DELETE" });
           setDeleting(null);
           res.reload();
         }}

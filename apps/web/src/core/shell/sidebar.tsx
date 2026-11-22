@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Building2, ChevronDown, FolderKanban, KeyRound, LayoutGrid, MonitorSmartphone, Settings, ShieldCheck, UserRound } from "lucide-react";
+import { Building2, ChevronDown, FolderKanban, KeyRound, Layers, LayoutGrid, MonitorSmartphone, Settings, ShieldCheck, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
@@ -10,8 +10,8 @@ import { api } from "@/kernel/api";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
 import { LogoMark } from "./logo";
-import { activeModule, visibleModules, visibleNav, withEnv } from "./routing";
-import { ScopeCtx, type Scope } from "./tenant";
+import { activeModule, visibleModules, visibleNav, withFilters } from "./routing";
+import { projectsWith, ScopeCtx, type Scope } from "./tenant";
 
 const accountNav = [
   { label: "Profile", path: "profile", icon: UserRound },
@@ -20,7 +20,13 @@ const accountNav = [
   { label: "Sessions", path: "sessions", icon: MonitorSmartphone },
 ];
 
-/** The sidebar of the current level: account, organization, or a product (or project settings) in a project. */
+/** The product a project opens with: the first one the user may see there (none: its settings). */
+export function projectHome(scope: Scope, org: string, project: string) {
+  const m = modules.find((m) => scope.permissions.includes(m.viewPermission) || scope.projectPermissions[project]?.includes(m.viewPermission));
+  return m ? withFilters(`/${org}/${m.id}`, { project }) : `/${org}/${project}/settings`;
+}
+
+/** The sidebar of the current level: account, organization (and project settings), or a product. */
 export function navGroups(tenant: TenantContext | null, scope: Scope | null, pathname: string): SidebarGroup[] {
   if (!tenant) {
     return [
@@ -31,30 +37,18 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
   }
   const { org, project, environment: env, can } = tenant;
   const settings = (href: string, label: string) => ({ label, href, icon: <Settings />, current: pathname.startsWith(href) });
-
-  if (!project) {
-    const admin = can("tenancy.members.view") ? [{ label: "Administration", items: [settings(`/${org.slug}/settings`, "Organization settings")] }] : [];
-    return [
-      { items: [{ label: "Overview", href: `/${org.slug}`, icon: <LayoutGrid />, current: pathname === `/${org.slug}` }] },
-      {
-        label: "Projects",
-        collapsible: true,
-        items: (scope?.projects ?? []).map((p) => ({ label: p.name, href: `/${org.slug}/${p.slug}`, icon: <FolderKanban /> })),
-      },
-      ...admin,
-    ];
-  }
-
-  const base = `/${org.slug}/${project.slug}`;
-  const { module, entry } = activeModule(modules, pathname, org.slug, project.slug);
   const projectAdmin =
-    can("tenancy.environments.manage") || can("tenancy.keys.manage") ? [{ label: "Project", items: [settings(`${base}/settings`, "Project settings")] }] : [];
+    project && (can("tenancy.environments.manage") || can("tenancy.keys.manage"))
+      ? [{ label: "Project", items: [settings(`/${org.slug}/${project.slug}/settings`, `${project.name} settings`)] }]
+      : [];
+
+  const { module, entry } = activeModule(modules, pathname, org.slug);
   if (module && can(module.viewPermission)) {
     return [
       {
         items: visibleNav(module, can).map((n) => ({
           label: n.label,
-          href: withEnv(`${base}/${module.id}${n.path ? `/${n.path}` : ""}`, env),
+          href: withFilters(`/${org.slug}/${module.id}${n.path ? `/${n.path}` : ""}`, { project: project?.slug, env }),
           icon: n.icon ? <n.icon /> : undefined,
           current: n === entry,
         })),
@@ -62,50 +56,46 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
       ...projectAdmin,
     ];
   }
-  // Project home and project settings: the products to pick from.
+
+  // Org overview, org settings and project settings: products, projects, administration.
+  const admin = can("tenancy.members.view") ? [{ label: "Administration", items: [settings(`/${org.slug}/settings`, "Organization settings")] }] : [];
   return [
-    { label: "Products", items: visibleModules(modules, can).map((m) => ({ label: m.label, href: withEnv(`${base}/${m.id}`, env), icon: <m.icon /> })) },
+    { items: [{ label: "Overview", href: `/${org.slug}`, icon: <LayoutGrid />, current: pathname === `/${org.slug}` }] },
+    {
+      label: "Products",
+      items: visibleModules(modules, can).map((m) => ({ label: m.label, href: withFilters(`/${org.slug}/${m.id}`, { project: project?.slug }), icon: <m.icon /> })),
+    },
+    {
+      label: "Projects",
+      collapsible: true,
+      items: (scope?.projects ?? []).map((p) => ({ label: p.name, href: scope ? projectHome(scope, org.slug, p.slug) : `/${org.slug}`, icon: <FolderKanban /> })),
+    },
     ...projectAdmin,
+    ...admin,
   ];
 }
 
-/** Brand, then the path Organization / Project / Product / Page as pickers, and the user's controls. */
+/** Brand, then the path Organization / Product / Project filter / Page as pickers, and the user's controls. */
 export function TopBar() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const org = tenant?.org;
-  const project = tenant?.project;
+  const project = tenant?.project ?? null;
   const env = tenant?.environment ?? null;
   const can = tenant?.can ?? (() => false);
-  const active = org && project ? activeModule(modules, pathname, org.slug, project.slug) : { module: undefined, entry: undefined };
+  const active = org ? activeModule(modules, pathname, org.slug) : { module: undefined, entry: undefined };
+  const projectSettings = !!(org && project && pathname.startsWith(`/${org.slug}/${project.slug}/settings`));
 
   let page: string | undefined;
   if (!org) page = pathname.startsWith("/account") ? "Account" : undefined;
   else if (pathname.startsWith(`/${org.slug}/settings`)) page = "Organization settings";
-  else if (project && pathname.startsWith(`/${org.slug}/${project.slug}/settings`)) page = "Project settings";
+  else if (projectSettings) page = "Project settings";
   else if (active.module) page = active.entry?.label ?? active.module.label;
-  else if (!project) page = "Overview";
+  else page = "Overview";
 
   const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];
   if (org && scope) {
-    crumbs.push(
-      <Picker
-        key="project"
-        name="Project"
-        icon={<FolderKanban aria-hidden />}
-        value={project?.name ?? "Select a project"}
-        items={scope.projects.map((p) => ({
-          label: p.name,
-          icon: <FolderKanban aria-hidden />,
-          current: p.slug === project?.slug,
-          // Stay in the same product and environment when switching project.
-          to: withEnv(`/${org.slug}/${p.slug}${active.module ? `/${active.module.id}` : ""}`, env),
-        }))}
-      />,
-    );
-  }
-  if (org && project) {
     const Icon = active.module?.icon ?? LayoutGrid;
     crumbs.push(
       <Picker
@@ -118,8 +108,44 @@ export function TopBar() {
           description: m.description,
           icon: <m.icon aria-hidden />,
           current: m === active.module,
-          to: withEnv(`/${org.slug}/${project.slug}/${m.id}`, env),
+          // Keep the project filter and environment when switching product.
+          to: withFilters(`/${org.slug}/${m.id}`, { project: project?.slug, env }),
         }))}
+      />,
+    );
+  }
+  if (org && scope && active.module) {
+    const m = active.module;
+    // Switching the filter on a detail page (an issue of one project) goes back to its list.
+    const listPath = `/${org.slug}/${m.id}${active.entry?.path ? `/${active.entry.path}` : ""}`;
+    const to = (slug: string | null) => {
+      if (pathname.replace(/\/+$/, "") !== listPath) return withFilters(listPath, { project: slug, env });
+      const q = new URLSearchParams(search);
+      q.delete("cursor");
+      if (slug) q.set("project", slug);
+      else q.delete("project");
+      return q.size ? `${listPath}?${q.toString()}` : listPath;
+    };
+    crumbs.push(
+      <Picker
+        key="project"
+        name="Project"
+        icon={<FolderKanban aria-hidden />}
+        value={project?.name ?? "All projects"}
+        items={[
+          { label: "All projects", icon: <Layers aria-hidden />, current: !project, to: to(null) },
+          ...projectsWith(scope, m.viewPermission).map((p) => ({ label: p.name, icon: <FolderKanban aria-hidden />, current: p.slug === project?.slug, to: to(p.slug) })),
+        ]}
+      />,
+    );
+  } else if (org && scope && projectSettings) {
+    crumbs.push(
+      <Picker
+        key="project"
+        name="Project"
+        icon={<FolderKanban aria-hidden />}
+        value={project!.name}
+        items={scope.projects.map((p) => ({ label: p.name, icon: <FolderKanban aria-hidden />, current: p.slug === project!.slug, to: `/${org.slug}/${p.slug}/settings` }))}
       />,
     );
   }
@@ -132,7 +158,7 @@ export function TopBar() {
       </Link>
       <div className="flex min-w-0 items-center gap-1">
         {crumbs.map((c, i) => (
-          // Below 768px only the innermost picker stays; the sidebar and its back link cover the rest.
+          // Below 768px only the innermost picker stays (in a product: the project filter); the sidebar and its back link cover the rest.
           <span key={i} className={i < crumbs.length - 1 ? "hidden min-w-0 items-center gap-1 md:flex" : "flex min-w-0 items-center gap-1"}>
             {i > 0 && (
               <span aria-hidden className="hidden text-ink-3 md:inline">
