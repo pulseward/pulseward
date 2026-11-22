@@ -295,6 +295,8 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 	}
 	n := normalize(raw, fallbackID, now)
 	scrub(&n.Event)
+	meta := kernel.MetaFrom(r.Context())
+	enrich(&n.Event, raw, meta.IP, meta.UserAgent)
 	data, err := fit(&n.Event)
 	if err != nil {
 		return "", err

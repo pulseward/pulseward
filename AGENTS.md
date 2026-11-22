@@ -28,6 +28,7 @@ Self-hosted developer operations platform: error tracking (Sentry protocol), obs
 - `apps/server/modules/<id>` - product modules (`errors`, `observe`, `security`, `uptime`).
 - `apps/server/cmd/pulseward` - wiring: core first, then product modules, one `p.Add(...)` line each.
 - `apps/server/internal/{config,db,httpserver,webui}` - env config, pool + per-module migration runner, health probes and JSON 404s, embedded dashboard (`webui/dist/.gitkeep` must stay or `go:embed` fails on a fresh clone).
+- `apps/server/internal/clientinfo` - `Lookup(ip, userAgent)`: geolocation from the optional `PULSEWARD_GEOIP_DB` (MaxMind-format .mmdb, e.g. DB-IP Lite, CC BY 4.0: credit "IP Geolocation by DB-IP" where the data is shown) and browser/OS/device from the user agent (LRU-cached). No geo for private/loopback IPs. Shared by modules that record client events (Errors, Security). Errors calls it in `enrich.go` (client IP rules like Sentry's `{{auto}}`, derived contexts and tags, `Event.client`); `PULSEWARD_ERRORS_STORE_IP=false` keeps the derived fields but never the IP.
 - `apps/web/src/kernel` - frontend contract: `api()` client (sends the CSRF header, throws `ApiError` with per-field messages), `ModuleDef`, `useSession()`, `useTenant()` (current org/project/environment and `can()`).
 - `apps/web/src/core/shell` - layout, product switcher, org/project/environment switchers, router assembly (`src/app.tsx`).
 - `apps/web/src/core/auth`, `apps/web/src/core/settings` - auth/account pages and org/project settings, exposed only through their `routes.tsx`.

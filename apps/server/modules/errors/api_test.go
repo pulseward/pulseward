@@ -599,6 +599,25 @@ func TestAPIEvents(t *testing.T) {
 			t.Errorf("events q=%q: %d, want %d", c.q, got, c.want)
 		}
 	}
+
+	// Exact filters: tag, client IP (client.ip or user.ip_address), release.
+	e.event(id2, ts.Add(11*time.Minute), "", "web@2", func(ev *Event) {
+		ev.Tags = [][2]string{{"browser", "Chrome 131"}, {"user", "id:7"}}
+		ev.Client = &Client{IP: "203.0.113.9"}
+	})
+	for _, c := range []struct {
+		q    string
+		want int
+	}{{"tag=browser:Chrome+131", 1}, {"tag=user:id:7", 1}, {"tag=browser:Chrome+131&tag=user:id:8", 0}, {"tag=browser:Firefox", 0},
+		{"ip=203.0.113.9", 1}, {"ip=10.0.0.1", 1}, {"ip=10.0.0.2", 0}, {"release=web@2", 1}} {
+		if got := len(apiGet[eventPage](e, b+"/events?"+c.q, u).Events); got != c.want {
+			t.Errorf("events %s: %d, want %d", c.q, got, c.want)
+		}
+	}
+	if got := len(apiGet[eventPage](e, b+"/issues/2/events?tag=user:id:7", u).Events); got != 1 {
+		t.Errorf("issue events tag filter: %d", got)
+	}
+	e.want("GET", b+"/events?tag=nocolon", u, nil, 422)
 }
 
 func TestAPIOverviewAndDetail(t *testing.T) {

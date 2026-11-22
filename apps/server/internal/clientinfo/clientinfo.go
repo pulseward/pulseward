@@ -1,0 +1,219 @@
+// Package clientinfo derives what is known about a client from its IP address and user agent:
+// geolocation from MaxMind-format databases (PULSEWARD_GEOIP_DB) and browser, OS and device from
+// the user agent. Shared by every module that records client events (Errors, Security).
+package clientinfo
+
+import (
+	"container/list"
+	"log/slog"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/mileusna/useragent"
+	"github.com/oschwald/maxminddb-golang/v2"
+)
+
+// Info is what Lookup found. Fields it could not determine stay empty.
+type Info struct {
+	IP          string `json:"ip,omitempty"`
+	Country     string `json:"country,omitempty"`
+	CountryCode string `json:"countryCode,omitempty"` // ISO 3166-1 alpha-2
+	Region      string `json:"region,omitempty"`
+	City        string `json:"city,omitempty"`
+	ASN         uint32 `json:"asn,omitempty"`
+	ASOrg       string `json:"asOrg,omitempty"`
+
+	Browser        string `json:"browser,omitempty"` // for bots: the bot's name
+	BrowserVersion string `json:"browserVersion,omitempty"`
+	OS             string `json:"os,omitempty"`
+	OSVersion      string `json:"osVersion,omitempty"`
+	DeviceType     string `json:"deviceType,omitempty"` // desktop, mobile, tablet, bot, unknown
+	DeviceBrand    string `json:"deviceBrand,omitempty"`
+	DeviceModel    string `json:"deviceModel,omitempty"`
+	Client         string `json:"client,omitempty"` // the user agent string as sent
+}
+
+const (
+	maxUA      = 512  // longer user agents are cut before parsing and caching
+	cacheSize  = 4096 // parsed user agents kept
+	envGeoIPDB = "PULSEWARD_GEOIP_DB"
+)
+
+var (
+	geoOnce sync.Once
+	geoDBs  []*maxminddb.Reader
+	uaCache = newLRU(cacheSize)
+)
+
+// Lookup returns the geolocation of ip (none for private, loopback and other non-public
+// addresses) and the parsed user agent. Either may be zero.
+func Lookup(ip netip.Addr, userAgent string) Info {
+	geoOnce.Do(func() { geoDBs = openDBs(os.Getenv(envGeoIPDB)) })
+	info := parseUA(userAgent)
+	if ip.IsValid() {
+		ip = ip.Unmap()
+		info.IP = ip.String()
+		if public(ip) {
+			for _, db := range geoDBs {
+				geo(db, ip, &info)
+			}
+		}
+	}
+	return info
+}
+
+// openDBs opens the comma-separated database files (e.g. a city and an ASN database). A file that
+// does not open is logged and skipped: geolocation is optional.
+func openDBs(paths string) []*maxminddb.Reader {
+	var dbs []*maxminddb.Reader
+	for p := range strings.SplitSeq(paths, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		db, err := maxminddb.Open(p)
+		if err != nil {
+			slog.Error("open geoip database", "path", p, "err", err)
+			continue
+		}
+		dbs = append(dbs, db)
+	}
+	return dbs
+}
+
+func public(ip netip.Addr) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate()
+}
+
+// record covers the MaxMind GeoLite2/GeoIP2 City, Country and ASN layouts, which DB-IP's lite
+// databases share.
+type record struct {
+	Country struct {
+		ISOCode string            `maxminddb:"iso_code"`
+		Names   map[string]string `maxminddb:"names"`
+	} `maxminddb:"country"`
+	Subdivisions []struct {
+		Names map[string]string `maxminddb:"names"`
+	} `maxminddb:"subdivisions"`
+	City struct {
+		Names map[string]string `maxminddb:"names"`
+	} `maxminddb:"city"`
+	ASN   uint32 `maxminddb:"autonomous_system_number"`
+	ASOrg string `maxminddb:"autonomous_system_organization"`
+}
+
+// geo fills the fields of info that are still empty from db.
+func geo(db *maxminddb.Reader, ip netip.Addr, info *Info) {
+	var r record
+	if err := db.Lookup(ip).Decode(&r); err != nil {
+		return // not found decodes nothing; a corrupt record is not worth more than no geo
+	}
+	set := func(dst *string, v string) {
+		if *dst == "" {
+			*dst = v
+		}
+	}
+	set(&info.CountryCode, r.Country.ISOCode)
+	set(&info.Country, r.Country.Names["en"])
+	if len(r.Subdivisions) > 0 {
+		set(&info.Region, r.Subdivisions[0].Names["en"])
+	}
+	set(&info.City, r.City.Names["en"])
+	set(&info.ASOrg, r.ASOrg)
+	if info.ASN == 0 {
+		info.ASN = r.ASN
+	}
+}
+
+func parseUA(s string) Info {
+	s = strings.TrimSpace(s)
+	if len(s) > maxUA {
+		s = s[:maxUA]
+	}
+	if s == "" {
+		return Info{}
+	}
+	if info, ok := uaCache.get(s); ok {
+		return info
+	}
+	ua := useragent.Parse(s)
+	info := Info{Client: s, Browser: ua.Name, BrowserVersion: ua.Version, OS: ua.OS, OSVersion: ua.OSVersion, DeviceModel: ua.Device}
+	switch {
+	case ua.Bot:
+		info.DeviceType = "bot"
+	case ua.Tablet:
+		info.DeviceType = "tablet"
+	case ua.Mobile:
+		info.DeviceType = "mobile"
+	case ua.Desktop:
+		info.DeviceType = "desktop"
+	default:
+		info.DeviceType = "unknown"
+	}
+	if v := info.OSVersion; v != "" && (v[0] < '0' || v[0] > '9') {
+		info.OSVersion = "" // "x86_64" on Linux is the architecture
+	}
+	info.DeviceBrand = brand(info)
+	uaCache.put(s, info)
+	return info
+}
+
+// brand guesses the maker from the OS or a well-known model prefix.
+// ponytail: a handful of prefixes; a device database if brands ever matter beyond a label.
+func brand(i Info) string {
+	m := i.DeviceModel
+	switch {
+	case i.OS == useragent.IOS || i.OS == useragent.MacOS || m == "iPhone" || m == "iPad":
+		return "Apple"
+	case strings.HasPrefix(m, "SM-") || strings.HasPrefix(m, "GT-") || strings.HasPrefix(m, "Galaxy"):
+		return "Samsung"
+	case strings.HasPrefix(m, "Pixel"):
+		return "Google"
+	case strings.HasPrefix(m, "Redmi") || strings.HasPrefix(m, "Mi ") || strings.HasPrefix(m, "M2"):
+		return "Xiaomi"
+	case strings.HasPrefix(m, "moto"):
+		return "Motorola"
+	}
+	return ""
+}
+
+// lru is a bounded, mutex-guarded least-recently-used cache of parsed user agents.
+type lru struct {
+	mu    sync.Mutex
+	max   int
+	ll    *list.List // front = most recent; values are *entry
+	items map[string]*list.Element
+}
+
+type entry struct {
+	key  string
+	info Info
+}
+
+func newLRU(n int) *lru { return &lru{max: n, ll: list.New(), items: map[string]*list.Element{}} }
+
+func (c *lru) get(k string) (Info, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.items[k]; ok {
+		c.ll.MoveToFront(e)
+		return e.Value.(*entry).info, true
+	}
+	return Info{}, false
+}
+
+func (c *lru) put(k string, v Info) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.items[k]; ok {
+		c.ll.MoveToFront(e)
+		return
+	}
+	c.items[k] = c.ll.PushFront(&entry{k, v})
+	if c.ll.Len() > c.max {
+		old := c.ll.Back()
+		c.ll.Remove(old)
+		delete(c.items, old.Value.(*entry).key)
+	}
+}
