@@ -944,7 +944,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	}
 	rows, _ = m.deps.Pool.Query(ctx, `SELECT (e->>'time')::timestamptz, (e->>'value')::float8, COALESCE(e->>'traceId', ''), COALESCE(e->>'spanId', ''),
 			COALESCE(e->'attributes', '{}'), t.service, t.project_id::text
-		FROM observe.metric_points t, jsonb_array_elements(t.exemplars) e WHERE `+econd+` ORDER BY t.time DESC LIMIT `+ea.add(maxExemplarRows), ea...)
+		FROM observe.metric_points t, jsonb_array_elements(t.exemplars) e WHERE `+econd+` ORDER BY t.time DESC, (e->>'time')::timestamptz DESC LIMIT `+ea.add(maxExemplarRows), ea...)
 	ex, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Exemplar])
 	if err != nil {
 		return nil, fmt.Errorf("query exemplars: %w", err)
