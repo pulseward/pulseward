@@ -4,7 +4,9 @@ import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { Skeleton } from "@a31labs/rax/skeleton";
-import { Sparkline } from "@a31labs/rax/sparkline";
+import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
+import { useMode } from "@a31labs/rax/theme-toggle";
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { api, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import type { Bucket, IssueStatus, Level } from "./types";
@@ -169,27 +171,28 @@ export const fmt = (n: number) => n.toLocaleString();
 // axis labels does the job until recharts is agreed.
 /** Event counts over time: a full-width line with start/end labels and a text summary. */
 export function EventsChart({ buckets, unit, label }: { buckets: Bucket[] | undefined; unit: "hour" | "day"; label: string }) {
-  if (!buckets) return <Skeleton width="100%" />;
+  // The pale yellow accent is under 3:1 on a light surface: light mode uses chart slot 1 (rax DESIGN.md, Chart).
+  const { resolved } = useMode();
+  if (!buckets) return <Skeleton width="100%" className="h-[180px]" />;
   const total = buckets.reduce((s, b) => s + b.count, 0);
   const peak = buckets.reduce((m, b) => Math.max(m, b.count), 0);
-  const tick = (t: string | undefined) =>
-    t ? new Date(t).toLocaleString(undefined, unit === "hour" ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" }) : "";
+  const tick = (t: string) =>
+    new Date(t).toLocaleString(undefined, unit === "hour" ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
   return (
     <figure className="m-0 flex flex-col gap-2">
-      <Sparkline
-        data={buckets.map((b) => b.count)}
-        width={600}
-        height={96}
-        area
-        preserveAspectRatio="none"
-        // With the pale yellow accent, light mode draws the line in chart slot 1 (rax DESIGN.md, Chart).
-        className="h-24 w-full [[data-mode=light]_&]:text-chart-1 [[data-mode=light]_&_polygon]:fill-current [[data-mode=light]_&_polygon]:opacity-15"
+      <ChartContainer
+        config={{ count: { label: "Events", color: resolved === "light" ? 1 : "accent" } }}
+        height={180}
         label={`${label}: ${fmt(total)} events, peak ${fmt(peak)} per ${unit}`}
-      />
-      <div className="flex justify-between gap-2 text-sm text-ink-2">
-        <span>{tick(buckets[0]?.t)}</span>
-        <span>{buckets.length ? "now" : ""}</span>
-      </div>
+      >
+        <BarChart data={buckets} margin={{ top: 4, right: 4, bottom: 0, left: -16 }}>
+          <CartesianGrid vertical={false} />
+          <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={24} />
+          <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={48} />
+          <ChartTooltip cursor={false} content={<ChartTooltipContent />} labelFormatter={(t) => tick(String(t))} />
+          <Bar dataKey="count" fill={chartVar("count")} radius={[3, 3, 0, 0]} maxBarSize={28} />
+        </BarChart>
+      </ChartContainer>
       <figcaption className="text-sm text-ink-2">
         {fmt(total)} events, peak {fmt(peak)} per {unit}
       </figcaption>
