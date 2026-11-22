@@ -1,0 +1,108 @@
+package safehttp
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+)
+
+func lookupMap(m map[string]string) Lookup {
+	return func(_ context.Context, host string) ([]netip.Addr, error) {
+		if ip, ok := m[host]; ok {
+			return []netip.Addr{netip.MustParseAddr(ip)}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+}
+
+func TestBlocked(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"127.0.0.1": true, "127.8.9.1": true, "::1": true, "10.1.2.3": true, "172.16.0.1": true, "192.168.1.1": true,
+		"169.254.169.254": true, "fe80::1": true, "fd00::1": true, "100.64.0.1": true, "0.0.0.0": true, "::": true,
+		"224.0.0.1": true, "ff02::1": true, "255.255.255.255": true, "::ffff:127.0.0.1": true, "::ffff:10.0.0.1": true,
+		"64:ff9b::a00:1": true,
+		"1.1.1.1":        false, "93.184.215.14": false, "2606:4700:4700::1111": false, "100.128.0.1": false,
+	} {
+		if got := Blocked(netip.MustParseAddr(ip)); got != want {
+			t.Errorf("Blocked(%s) = %v, want %v", ip, got, want)
+		}
+	}
+}
+
+func TestCheckURL(t *testing.T) {
+	for raw, ok := range map[string]bool{
+		"https://hooks.slack.com/services/x": true, "http://example.com/hook": true,
+		"ftp://example.com": false, "file:///etc/passwd": false, "https://": false, "https://localhost/x": false,
+		"https://127.0.0.1/x": false, "https://[::1]/x": false, "https://169.254.169.254/latest": false,
+		"https://user:pw@example.com": false, "https://api.localhost/": false,
+	} {
+		if err := CheckURL(raw); (err == nil) != ok {
+			t.Errorf("CheckURL(%q) = %v, want ok=%v", raw, err, ok)
+		}
+	}
+}
+
+func TestClientBlocksPrivateTargets(t *testing.T) {
+	hit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	port := srv.URL[strings.LastIndex(srv.URL, ":"):]
+	c := NewClient(lookupMap(map[string]string{"rebind.example": "127.0.0.1", "meta.example": "169.254.169.254"}))
+	for _, u := range []string{
+		srv.URL, // 127.0.0.1 literal
+		"http://[::1]" + port,
+		"http://10.0.0.1" + port,
+		"http://169.254.169.254/latest/meta-data",
+		"http://rebind.example" + port, // a name resolving to loopback
+		"http://meta.example/",
+	} {
+		_, err := c.Get(u)
+		if !errors.Is(err, ErrBlocked) {
+			t.Errorf("GET %s: err = %v, want ErrBlocked", u, err)
+		}
+	}
+	if hit {
+		t.Fatal("a blocked request reached the server")
+	}
+	if _, err := c.Get("ftp://example.com/"); err == nil {
+		t.Error("ftp allowed")
+	}
+}
+
+func TestClientAllowsPublicAndCaps(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://127.0.0.1/", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(strings.Repeat("x", MaxBody+100)))
+	}))
+	defer srv.Close()
+	port := srv.URL[strings.LastIndex(srv.URL, ":"):]
+	// The test server listens on loopback: pretend 127.0.0.1 is public, as a real public IP would be.
+	c := newClient(lookupMap(map[string]string{"public.example": "127.0.0.1"}), func(ip netip.Addr) bool {
+		return ip != netip.MustParseAddr("127.0.0.1") && Blocked(ip)
+	})
+	res, err := c.Get("http://public.example" + port + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if len(b) != MaxBody {
+		t.Fatalf("body %d bytes, want cap %d", len(b), MaxBody)
+	}
+	res, err = c.Get("http://public.example" + port + "/redirect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("redirect followed: %d", res.StatusCode)
+	}
+}
