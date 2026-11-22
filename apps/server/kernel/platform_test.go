@@ -11,7 +11,7 @@ import (
 )
 
 // fakeCore: user "u1" (cookie "s=u1") is a member of org "acme" with permission "demo.items.view"
-// in project "web" only. Bearer "k1" is a key of acme/web.
+// in project "web" only. Key "k1" belongs to acme/web. Org "strict" requires 2FA, which u1 lacks.
 type fakeCore struct{}
 
 func (fakeCore) Authenticate(r *http.Request) (Principal, error) {
@@ -21,16 +21,16 @@ func (fakeCore) Authenticate(r *http.Request) (Principal, error) {
 	return Principal{}, ErrUnauthenticated
 }
 
-func (fakeCore) AuthenticateKey(r *http.Request) (Principal, Org, Project, error) {
-	if r.Header.Get("Authorization") == "Bearer k1" {
+func (fakeCore) ResolveKey(_ context.Context, raw string) (Principal, Org, Project, error) {
+	if raw == "k1" {
 		return Principal{Kind: PrincipalKey, KeyID: "k1"}, Org{ID: "o1", Slug: "acme"}, Project{ID: "p1", OrgID: "o1", Slug: "web"}, nil
 	}
 	return Principal{}, Org{}, Project{}, ErrUnauthenticated
 }
 
 func (fakeCore) Org(_ context.Context, slug string) (Org, error) {
-	if slug == "acme" {
-		return Org{ID: "o1", Slug: "acme"}, nil
+	if slug == "acme" || slug == "strict" {
+		return Org{ID: "o-" + slug, Slug: slug}, nil
 	}
 	return Org{}, ErrNotFound
 }
@@ -42,7 +42,10 @@ func (fakeCore) Project(_ context.Context, org Org, slug string) (Project, error
 	return Project{}, ErrNotFound
 }
 
-func (fakeCore) Can(_ context.Context, p Principal, perm string, _ Org, project *Project) (bool, error) {
+func (fakeCore) Can(_ context.Context, p Principal, perm string, org Org, project *Project) (bool, error) {
+	if org.Slug == "strict" && !p.TwoFactor {
+		return false, ErrTwoFactorRequired
+	}
 	return p.UserID == "u1" && perm == "demo.items.view" && project != nil && project.Slug == "web", nil
 }
 
@@ -86,6 +89,7 @@ func TestRouter(t *testing.T) {
 		r.Org("GET", "/settings", "demo.settings.manage", ok)
 		r.Project("GET", "/items", "demo.items.view", ok)
 		r.Ingest("POST", "/events", ok)
+		r.IngestWith("POST", "/custom", func(r *http.Request) string { return r.URL.Query().Get("key") }, ok)
 	})
 	cases := []struct {
 		name, method, path, cookie, auth, xrw string
@@ -105,6 +109,9 @@ func TestRouter(t *testing.T) {
 		{"ingest without key", "POST", "/ingest/demo/events", "", "", "", 401, "invalid_key"},
 		{"ingest with key", "POST", "/ingest/demo/events", "", "Bearer k1", "", 200, `"project":"web"`},
 		{"ingest ignores session", "POST", "/ingest/demo/events", "u1", "", "pulseward", 401, ""},
+		{"ingest with wrong key", "POST", "/ingest/demo/events", "", "Bearer nope", "", 401, "invalid_key"},
+		{"ingest custom key location", "POST", "/ingest/demo/custom?key=k1", "", "", "", 200, `"project":"web"`},
+		{"org requiring 2fa", "GET", "/api/v1/orgs/strict/projects/web/demo/items", "u1", "", "", 403, "two_factor_required"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -176,6 +183,35 @@ func TestRegistry(t *testing.T) {
 	for _, c := range checks {
 		if got := r.RoleHas(c.role, c.perm); got != c.want {
 			t.Errorf("RoleHas(%s, %s) = %v, want %v", c.role, c.perm, got, c.want)
+		}
+	}
+}
+
+func TestClientIP(t *testing.T) {
+	var got string
+	h := func(trust bool) http.Handler {
+		p := &Platform{TrustProxy: trust}
+		return p.meta(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = MetaFrom(r.Context()).IP }))
+	}
+	cases := []struct {
+		trust bool
+		xff   []string
+		want  string
+	}{
+		{false, []string{"6.6.6.6"}, "10.0.0.1"},                  // header ignored without a proxy
+		{true, nil, "10.0.0.1"},                                   // proxy did not set it
+		{true, []string{"6.6.6.6, 203.0.113.7"}, "203.0.113.7"},   // spoofed left entry ignored
+		{true, []string{"6.6.6.6", "203.0.113.7"}, "203.0.113.7"}, // repeated headers: last one wins
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "10.0.0.1:5555"
+		for _, v := range c.xff {
+			req.Header.Add("X-Forwarded-For", v)
+		}
+		h(c.trust).ServeHTTP(httptest.NewRecorder(), req)
+		if got != c.want {
+			t.Errorf("trust=%v xff=%v: ip %q, want %q", c.trust, c.xff, got, c.want)
 		}
 	}
 }

@@ -159,8 +159,24 @@ func (r *Router) Project(method, path, perm string, h HandlerFunc) {
 	r.handle(method, "/api/v1/orgs/{org}/projects/{project}"+r.base(), path, r.p.session(r.p.org(perm, true, run(h))))
 }
 
+// Ingest mounts a route authenticated by a project API key in "Authorization: Bearer <key>".
 func (r *Router) Ingest(method, path string, h HandlerFunc) {
-	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(run(h)))
+	r.IngestWith(method, path, BearerKey, h)
+}
+
+// IngestWith is Ingest with a custom key location, for protocols that carry the key elsewhere
+// (the Sentry protocol uses X-Sentry-Auth or a query parameter). extract returns "" when absent.
+func (r *Router) IngestWith(method, path string, extract func(*http.Request) string, h HandlerFunc) {
+	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(extract, run(h)))
+}
+
+// BearerKey extracts the key from "Authorization: Bearer <key>".
+func BearerKey(r *http.Request) string {
+	k, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(k)
 }
 
 func run(h HandlerFunc) http.Handler {
@@ -184,8 +200,14 @@ func (p *Platform) meta(next http.Handler) http.Handler {
 			ip = r.RemoteAddr
 		}
 		if p.TrustProxy {
-			if f, _, _ := strings.Cut(r.Header.Get("X-Forwarded-For"), ","); strings.TrimSpace(f) != "" {
-				ip = strings.TrimSpace(f)
+			// The rightmost entry is the one our proxy appended; everything left of it is client-supplied.
+			// ponytail: exactly one trusted hop; add a trusted-proxy CIDR list if a CDN ever sits in front.
+			xff := r.Header.Values("X-Forwarded-For")
+			if len(xff) > 0 {
+				parts := strings.Split(xff[len(xff)-1], ",")
+				if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+					ip = last
+				}
 			}
 		}
 		m := RequestMeta{IP: ip, UserAgent: r.UserAgent(), RequestID: r.Header.Get("X-Request-Id")}
@@ -257,13 +279,22 @@ func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
 		WriteError(w, errNotFound)
 		return
 	}
+	if errors.Is(err, ErrTwoFactorRequired) {
+		WriteError(w, Errorf(http.StatusForbidden, "two_factor_required", "This organization requires two-factor authentication."))
+		return
+	}
 	p.Deps.Log.Error("tenancy", "err", err)
 	WriteError(w, err)
 }
 
-func (p *Platform) key(next http.Handler) http.Handler {
+func (p *Platform) key(extract func(*http.Request) string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pr, org, proj, err := p.keys.AuthenticateKey(r)
+		raw := extract(r)
+		if raw == "" {
+			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
+			return
+		}
+		pr, org, proj, err := p.keys.ResolveKey(r.Context(), raw)
 		if errors.Is(err, ErrUnauthenticated) {
 			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
 			return

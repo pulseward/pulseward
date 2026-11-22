@@ -8,7 +8,6 @@ package tenancy
 import (
 	"context"
 	"io/fs"
-	"net/http"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -16,7 +15,11 @@ import (
 type Module struct {
 	deps  kernel.Deps
 	perms *kernel.Registry
+	users kernel.Directory
 }
+
+// SetDirectory wires the user directory (auth); called once at startup.
+func (m *Module) SetDirectory(d kernel.Directory) { m.users = d }
 
 func New(deps kernel.Deps, perms *kernel.Registry) *Module {
 	return &Module{deps: deps, perms: perms}
@@ -41,6 +44,6 @@ func (m *Module) Can(context.Context, kernel.Principal, string, kernel.Org, *ker
 func (m *Module) InvitationEmail(context.Context, string) (string, error) {
 	return "", kernel.ErrNotFound
 }
-func (m *Module) AuthenticateKey(*http.Request) (kernel.Principal, kernel.Org, kernel.Project, error) {
+func (m *Module) ResolveKey(context.Context, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
 	return kernel.Principal{}, kernel.Org{}, kernel.Project{}, kernel.ErrUnauthenticated
 }

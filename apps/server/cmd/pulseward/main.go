@@ -53,6 +53,8 @@ func run(log *slog.Logger) error {
 
 	ten := tenancy.New(deps, p.Perms)
 	au := auth.New(deps, ten)
+	ten.SetDirectory(au)
+	aud.SetDirectory(au)
 	p.SetCore(au, ten, ten)
 
 	// Core modules first (product migrations may reference their tables), then product modules

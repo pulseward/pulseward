@@ -13,6 +13,8 @@ type Principal struct {
 	SessionID     string // set for PrincipalUser
 	KeyID         string // set for PrincipalKey
 	InstanceAdmin bool
+	// TwoFactor: the user has two-factor authentication enabled (and therefore passed it to get this session).
+	TwoFactor bool
 }
 
 type PrincipalKind string
@@ -33,7 +35,25 @@ type Project struct {
 var (
 	ErrUnauthenticated = errors.New("unauthenticated")
 	ErrNotFound        = errors.New("not found")
+	// ErrTwoFactorRequired: the org requires 2FA and the user has not enabled it. Tenancy.Can returns it;
+	// the router answers 403 "two_factor_required" so the dashboard can send the user to enable 2FA.
+	ErrTwoFactorRequired = errors.New("two-factor authentication required")
 )
+
+// UserInfo is the public profile of a user.
+type UserInfo struct {
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	TwoFactor bool   `json:"twoFactorEnabled"`
+}
+
+// Directory is implemented by the auth module: how other modules look up users without reading auth tables.
+type Directory interface {
+	// Users returns the users with the given IDs; unknown IDs are missing from the map.
+	Users(ctx context.Context, ids []string) (map[string]UserInfo, error)
+}
 
 // Authenticator is implemented by the auth module.
 type Authenticator interface {
@@ -43,9 +63,9 @@ type Authenticator interface {
 
 // KeyAuthenticator is implemented by the tenancy module (it owns project API keys).
 type KeyAuthenticator interface {
-	// AuthenticateKey resolves the request's API key (Authorization: Bearer <key>) to its project,
-	// or returns ErrUnauthenticated.
-	AuthenticateKey(r *http.Request) (Principal, Org, Project, error)
+	// ResolveKey resolves a raw project API key to its project, or returns ErrUnauthenticated.
+	// Where the key sits in the request is the router's (or the ingest route's) business.
+	ResolveKey(ctx context.Context, raw string) (Principal, Org, Project, error)
 }
 
 // Tenancy is implemented by the tenancy module: tenants and the single permission check.

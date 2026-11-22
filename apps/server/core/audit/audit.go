@@ -10,7 +10,13 @@ import (
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-type Module struct{ deps kernel.Deps }
+type Module struct {
+	deps  kernel.Deps
+	users kernel.Directory
+}
+
+// SetDirectory wires the user directory (auth); called once at startup.
+func (m *Module) SetDirectory(d kernel.Directory) { m.users = d }
 
 func New(deps kernel.Deps) *Module { return &Module{deps: deps} }
 
