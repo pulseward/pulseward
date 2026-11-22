@@ -21,7 +21,9 @@ import (
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
 
-// registerAPI mounts the dashboard API under /api/v1/orgs/{org}/projects/{project}/errors.
+// registerAPI mounts the org-wide dashboard API under /api/v1/orgs/{org}/errors (scope.go): every
+// route covers the projects the user may see, narrowed by ?project=<slug> (repeatable); rows carry
+// their project slug. {issue} is a short ID (WEB-42) and needs no ?project.
 // Contract (apps/web/src/modules/errors/types.ts mirrors it). Every route takes ?env=<name> to
 // restrict to one environment; unknown environments simply match nothing. With env, issue lists,
 // counts, times and eventCount come from that environment. Lists use keyset pagination:
@@ -34,26 +36,26 @@ import (
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
 //	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, <tag>:, free
 //	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status
-//	GET    /issues/{number}               -> IssueDetail (tags over the 1000 most recent events)
-//	PATCH  /issues/{number}, PATCH/DELETE /issues: issue_actions.go
-//	DELETE /issues/{number}               -> 204, audit errors.issue.deleted  errors.settings.manage
-//	GET    /issues/{number}/events        -> {events: EventSummary[], nextCursor}
-//	GET    /issues/{number}/events/{id}   -> {event: Event, prevEventId, nextEventId}
+//	GET    /issues/{issue}                -> IssueDetail (tags over the 1000 most recent events)
+//	PATCH  /issues/{issue}, PATCH/DELETE /issues: issue_actions.go
+//	DELETE /issues/{issue}                -> 204, audit errors.issue.deleted  errors.settings.manage
+//	GET    /issues/{issue}/events         -> {events: EventSummary[], nextCursor}
+//	GET    /issues/{issue}/events/{id}    -> {event: Event, prevEventId, nextEventId}
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
-//	GET    /events?q=                     -> {events: (EventSummary + issueNumber, issueTitle)[], nextCursor}
+//	GET    /events?q=                     -> {events: (EventSummary + project, issueNumber, issueTitle)[], nextCursor}
 //	       q: substring of the issue title, the message or the exception value
-//	       tag=key:value (repeatable), ip=, release=: exact matches (also on /issues/{number}/events)
-//	GET    /releases                      -> {releases: Release[]} (the 100 most recently seen)
+//	       tag=key:value (repeatable), ip=, release=: exact matches (also on /issues/{issue}/events)
+//	GET    /releases                      -> {releases: Release[]} (per project, the 100 most recently seen)
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, settings = "errors.overview.view", "errors.settings.manage"
-	r.Project("GET", "/overview", view, m.overview)
-	r.Project("GET", "/issues", view, m.listIssues)
-	r.Project("GET", "/issues/{number}", view, m.issueDetail)
-	r.Project("DELETE", "/issues/{number}", settings, m.deleteIssue)
-	r.Project("GET", "/issues/{number}/events", view, m.issueEvents)
-	r.Project("GET", "/issues/{number}/events/{id}", view, m.event)
-	r.Project("GET", "/events", view, func(w http.ResponseWriter, r *http.Request) error { return m.listEvents(w, r, "") })
-	r.Project("GET", "/releases", view, m.releases)
+	r.OrgWide("GET", "/overview", view, m.overview)
+	r.OrgWide("GET", "/issues", view, m.listIssues)
+	r.OrgWide("GET", "/issues/{issue}", view, inIssue(m.issueDetail))
+	r.OrgWide("DELETE", "/issues/{issue}", settings, inIssue(m.deleteIssue))
+	r.OrgWide("GET", "/issues/{issue}/events", view, inIssue(m.issueEvents))
+	r.OrgWide("GET", "/issues/{issue}/events/{id}", view, inIssue(m.event))
+	r.OrgWide("GET", "/events", view, func(w http.ResponseWriter, r *http.Request) error { return m.listEvents(w, r, "") })
+	r.OrgWide("GET", "/releases", view, m.releases)
 }
 
 // Response types not in model.go (types.ts mirrors them).
@@ -107,11 +109,13 @@ type EventSummary struct {
 
 type ProjectEvent struct {
 	EventSummary
+	Project     string `json:"project"`
 	IssueNumber int64  `json:"issueNumber"`
 	IssueTitle  string `json:"issueTitle"`
 }
 
 type Release struct {
+	Project    string    `json:"project"`
 	Version    string    `json:"version"`
 	FirstSeen  time.Time `json:"firstSeen"`
 	LastSeen   time.Time `json:"lastSeen"`
@@ -222,7 +226,7 @@ func issueSQL(a *args, env string, inner bool) string {
 		from += envJoin(a, env, inner)
 	}
 	return "SELECT i.id::text, i.number, i.title, i.culprit, i.type, i.level, i.platform, i.status, " +
-		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.user_count, i.assignee_id::text FROM " + from
+		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.user_count, i.assignee_id::text, i.project_id::text FROM " + from
 }
 
 func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error) {
@@ -231,26 +235,30 @@ func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error
 	if err != nil {
 		return nil, fmt.Errorf("query issues: %w", err)
 	}
-	var ids []string
-	for _, i := range out {
-		if i.AssigneeID != nil {
-			ids = append(ids, *i.AssigneeID)
+	// Assignees are shown as the issue's project sees them (people), one lookup per project.
+	ids := map[string][]string{}
+	for i := range out {
+		out[i].Project = projectByID(ctx, out[i].ProjectID).Slug
+		if a := out[i].AssigneeID; a != nil {
+			ids[out[i].ProjectID] = append(ids[out[i].ProjectID], *a)
 		}
 	}
-	people, err := m.people(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	for i := range out {
-		if id := out[i].AssigneeID; id != nil {
-			p := people[*id]
-			out[i].Assignee = &p
+	for pid, list := range ids {
+		people, err := m.people(ctx, projectByID(ctx, pid), list)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if a := out[i].AssigneeID; a != nil && out[i].ProjectID == pid {
+				p := people[*a]
+				out[i].Assignee = &p
+			}
 		}
 	}
 	return out, nil
 }
 
-// loadIssue returns the current project's issue {number}, or errIssueNotFound.
+// loadIssue returns issue {number} of project(ctx), or errIssueNotFound.
 func (m *Module) loadIssue(r *http.Request) (Issue, error) {
 	n, ok := issueNumber(r)
 	if !ok {
@@ -258,7 +266,7 @@ func (m *Module) loadIssue(r *http.Request) (Issue, error) {
 	}
 	var a args
 	sql := issueSQL(&a, r.URL.Query().Get("env"), false)
-	sql += " WHERE i.project_id = " + a.add(kernel.ProjectFrom(r.Context()).ID) + " AND i.number = " + a.add(n)
+	sql += " WHERE i.project_id = " + a.add(project(r.Context()).ID) + " AND i.number = " + a.add(n)
 	list, err := m.issues(r.Context(), sql, a)
 	if err != nil {
 		return Issue{}, err
@@ -311,12 +319,11 @@ func (m *Module) buckets(ctx context.Context, cond string, a args, unit string, 
 
 func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	ctx, env := r.Context(), r.URL.Query().Get("env")
-	p := kernel.ProjectFrom(ctx)
 	now := time.Now()
 	since := now.Add(-24 * time.Hour)
 	var o Overview
 
-	// ponytail: one pass over the project's issues; split into per-status indexed counts if a
+	// ponytail: one pass over the projects' issues; split into per-status indexed counts if a
 	// project ever holds hundreds of thousands of issues.
 	var a args
 	fs, from := "i.first_seen", "errors.issues i"
@@ -324,13 +331,13 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		fs, from = "ie.first_seen", from+envJoin(&a, env, true)
 	}
 	sql := "SELECT count(*) FILTER (WHERE i.status = 'unresolved'), count(*) FILTER (WHERE " + fs + " >= " + a.add(since) +
-		") FROM " + from + " WHERE i.project_id = " + a.add(p.ID)
+		") FROM " + from + " WHERE " + inScope(ctx, &a, "i.project_id")
 	if err := m.deps.Pool.QueryRow(ctx, sql, a...).Scan(&o.Unresolved, &o.NewIssues24h); err != nil {
 		return fmt.Errorf("count issues: %w", err)
 	}
 
 	a = args{}
-	cond := "e.project_id = " + a.add(p.ID)
+	cond := inScope(ctx, &a, "e.project_id")
 	if env != "" {
 		cond += " AND e.environment = " + a.add(env)
 	}
@@ -341,7 +348,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 
 	sql = issueSQL(&a, env, false) + " JOIN (SELECT e.issue_id, count(*) AS n FROM errors.events e WHERE " + cond +
 		" AND e.timestamp >= " + a.add(since) + " GROUP BY e.issue_id) t ON t.issue_id = i.id" +
-		" WHERE i.project_id = $1 AND i.status = 'unresolved' ORDER BY t.n DESC, i.id DESC LIMIT 5"
+		" WHERE i.project_id = ANY($1) AND i.status = 'unresolved' ORDER BY t.n DESC, i.id DESC LIMIT 5"
 	if o.TopIssues, err = m.issues(ctx, sql, a); err != nil {
 		return err
 	}
@@ -392,8 +399,8 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	var a args
-	pa := a.add(kernel.ProjectFrom(r.Context()).ID)
-	sql := issueSQL(&a, env, true) + " WHERE i.project_id = " + pa
+	pa := a.add(kernel.ProjectIDs(r.Context()))
+	sql := issueSQL(&a, env, true) + " WHERE i.project_id = ANY(" + pa + ")"
 	if status != "all" {
 		sql += " AND i.status = " + a.add(status)
 	}
@@ -485,7 +492,7 @@ func (m *Module) deleteIssue(w http.ResponseWriter, r *http.Request) error {
 		return errIssueNotFound
 	}
 	ctx := r.Context()
-	p := kernel.ProjectFrom(ctx)
+	p := project(ctx)
 	var id, title string
 	// ponytail: one statement cascades all events; batch the event delete if huge issues make it slow.
 	err := m.deps.Pool.QueryRow(ctx, `DELETE FROM errors.issues WHERE project_id = $1 AND number = $2 RETURNING id::text, title`,
@@ -502,7 +509,7 @@ func (m *Module) deleteIssue(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// issueID returns the ID of the current project's issue {number}, or errIssueNotFound.
+// issueID returns the ID of issue {number} of project(ctx), or errIssueNotFound.
 func (m *Module) issueID(r *http.Request) (string, error) {
 	n, ok := issueNumber(r)
 	if !ok {
@@ -510,7 +517,7 @@ func (m *Module) issueID(r *http.Request) (string, error) {
 	}
 	var id string
 	err := m.deps.Pool.QueryRow(r.Context(), `SELECT id::text FROM errors.issues WHERE project_id = $1 AND number = $2`,
-		kernel.ProjectFrom(r.Context()).ID, n).Scan(&id)
+		project(r.Context()).ID, n).Scan(&id)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return "", errIssueNotFound
 	}
@@ -543,7 +550,7 @@ func summaryMessage(typ, value, msg string) string {
 	return s
 }
 
-// listEvents lists the project's events, newest first; only issueID's if set.
+// listEvents lists the events of the projects in scope, newest first; only issueID's if set.
 func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID string) error {
 	qs := r.URL.Query()
 	bad := map[string]string{}
@@ -555,8 +562,8 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 	sql := `SELECT replace(e.event_id::text, '-', ''), e.timestamp, e.level, e.environment, e.release,
 		COALESCE(e.data->'exceptions'->-1->>'type', ''), COALESCE(e.data->'exceptions'->-1->>'value', ''), COALESCE(e.data->>'message', ''),
 		COALESCE(NULLIF(e.data->'user'->>'id', ''), NULLIF(e.data->'user'->>'email', ''), NULLIF(e.data->'user'->>'username', ''), NULLIF(e.data->'user'->>'ip_address', '')),
-		e.id::text, i.number, i.title
-		FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE e.project_id = ` + a.add(kernel.ProjectFrom(r.Context()).ID)
+		e.id::text, e.project_id::text, i.number, i.title
+		FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE ` + inScope(r.Context(), &a, "e.project_id")
 	if issueID != "" {
 		sql += " AND e.issue_id = " + a.add(issueID)
 	}
@@ -590,10 +597,11 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 	events := []ProjectEvent{}
 	var ids []string
 	var e ProjectEvent
-	var typ, value, msg, id string
+	var typ, value, msg, id, pid string
 	if _, err := pgx.ForEachRow(rows, []any{&e.EventID, &e.Timestamp, &e.Level, &e.Environment, &e.Release,
-		&typ, &value, &msg, &e.User, &id, &e.IssueNumber, &e.IssueTitle}, func() error {
+		&typ, &value, &msg, &e.User, &id, &pid, &e.IssueNumber, &e.IssueTitle}, func() error {
 		e.Message = summaryMessage(typ, value, msg)
+		e.Project = projectByID(r.Context(), pid).Slug
 		events = append(events, e)
 		ids = append(ids, id)
 		e.User = nil // the next row must not scan into this row's string
@@ -625,7 +633,7 @@ func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	var a args
-	cond := "project_id = " + a.add(kernel.ProjectFrom(ctx).ID) + " AND issue_id = " + a.add(issueID)
+	cond := "project_id = " + a.add(project(ctx).ID) + " AND issue_id = " + a.add(issueID)
 	if env := r.URL.Query().Get("env"); env != "" {
 		cond += " AND environment = " + a.add(env)
 	}
@@ -664,29 +672,33 @@ func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
 	ctx, env := r.Context(), r.URL.Query().Get("env")
 	var a args
-	p := a.add(kernel.ProjectFrom(ctx).ID)
+	p := a.add(kernel.ProjectIDs(ctx))
 	var sql string
 	if env == "" {
-		sql = `SELECT r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0)
+		sql = `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0)
 			FROM errors.releases r
-			LEFT JOIN (SELECT first_release, count(*) AS count FROM errors.issues WHERE project_id = ` + p + ` GROUP BY first_release) n
-				ON n.first_release = r.version
-			WHERE r.project_id = ` + p + ` ORDER BY r.last_seen DESC, r.version LIMIT 100`
+			LEFT JOIN (SELECT project_id, first_release, count(*) AS count FROM errors.issues WHERE project_id = ANY(` + p + `)
+				GROUP BY project_id, first_release) n ON n.project_id = r.project_id AND n.first_release = r.version
+			WHERE r.project_id = ANY(` + p + `) ORDER BY r.last_seen DESC, r.version LIMIT 100`
 	} else {
-		// ponytail: groups the project's events in env; add an events (project_id, environment, release)
+		// ponytail: groups the projects' events in env; add an events (project_id, environment, release)
 		// index if this gets slow on large projects.
 		e := a.add(env)
-		sql = `SELECT e.release, min(e.timestamp), max(e.timestamp), count(*), COALESCE(max(n.count), 0)
+		sql = `SELECT e.project_id::text, e.release, min(e.timestamp), max(e.timestamp), count(*), COALESCE(max(n.count), 0)
 			FROM errors.events e
-			LEFT JOIN (SELECT i.first_release, count(*) AS count FROM errors.issues i` + envJoin(&a, env, true) + `
-				WHERE i.project_id = ` + p + ` GROUP BY i.first_release) n ON n.first_release = e.release
-			WHERE e.project_id = ` + p + ` AND e.environment = ` + e + ` AND e.release <> ''
-			GROUP BY e.release ORDER BY 3 DESC, 1 LIMIT 100`
+			LEFT JOIN (SELECT i.project_id, i.first_release, count(*) AS count FROM errors.issues i` + envJoin(&a, env, true) + `
+				WHERE i.project_id = ANY(` + p + `) GROUP BY i.project_id, i.first_release) n
+				ON n.project_id = e.project_id AND n.first_release = e.release
+			WHERE e.project_id = ANY(` + p + `) AND e.environment = ` + e + ` AND e.release <> ''
+			GROUP BY e.project_id, e.release ORDER BY 4 DESC, 2 LIMIT 100`
 	}
 	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Release])
 	if err != nil {
 		return fmt.Errorf("query releases: %w", err)
+	}
+	for i := range list {
+		list[i].Project = projectByID(ctx, list[i].Project).Slug // scanned as the project ID
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"releases": list})
 	return nil

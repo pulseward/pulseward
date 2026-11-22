@@ -121,7 +121,7 @@ type SDK struct {
 // Issue is the read API's issue representation.
 type Issue struct {
 	ID           string    `json:"id"`
-	Number       int64     `json:"number"` // shown as <PROJECT SLUG>-<number>, used in URLs
+	Number       int64     `json:"number"` // per project; the short ID <PROJECT SLUG>-<number> is the URL key
 	Title        string    `json:"title"`
 	Culprit      string    `json:"culprit"`
 	Type         string    `json:"type"`
@@ -136,6 +136,8 @@ type Issue struct {
 	UserCount    int64     `json:"userCount"` // distinct affected users, all environments
 	AssigneeID   *string   `json:"-"`
 	Assignee     *Person   `json:"assignee" db:"-"` // null = unassigned
+	ProjectID    string    `json:"-"`
+	Project      string    `json:"project" db:"-"` // project slug: the short ID is <PROJECT>-<number>
 }
 
 // Person is a user as the Errors API shows them (assignee, comment author). No email: viewers
