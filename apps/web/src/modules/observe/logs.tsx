@@ -35,6 +35,7 @@ import {
   useParam,
   useQueryParam,
   serviceItems,
+  alertFilters,
   VolumeChart,
 } from "./lib";
 import type { FieldList, Histogram, LogPage, LogRecord, ServiceSummary } from "./types";
@@ -87,6 +88,11 @@ export function LogsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
+            {o.can("observe.alerts.manage") && o.project && (
+              <Link to={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} className="rax-btn rax-btn--outline rax-btn--sm">
+                Create alert
+              </Link>
+            )}
             <CopyForAI size="sm" getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
           </div>
         }

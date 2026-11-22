@@ -461,3 +461,10 @@ export function ClientSummary({
     </section>
   );
 }
+
+/** A list page's filters (env included, not the time range or project) as an alert rule's filters. */
+export function alertFilters(params: URLSearchParams) {
+  const p = new URLSearchParams(params);
+  for (const k of ["range", "from", "to", "project", "cursor"]) p.delete(k);
+  return p.toString();
+}

@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Waypoints } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -9,7 +9,7 @@ import { Select } from "@a31labs/rax/select";
 import { tracesMarkdown } from "./ai";
 import { SavedViews } from "./views";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
+import { alertFilters, fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import type { ServiceSummary, TraceSummary } from "./types";
 
 const ALL = "*";
@@ -55,6 +55,11 @@ export function TracesPage() {
       <PageHeader icon={<Waypoints />} title="Traces" actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
+            {o.can("observe.alerts.manage") && o.project && (
+              <Link to={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} className="rax-btn rax-btn--outline rax-btn--sm">
+                Create alert
+              </Link>
+            )}
             <CopyForAI size="sm" getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
           </div>
         }

@@ -168,3 +168,28 @@ export type MapNode = { name: string; requests: number; errors: number; p95Ms: n
 /** Calls from source to target: spans of target whose parent span belongs to source. */
 export type MapEdge = { source: string; target: string; calls: number; errors: number; p95Ms: number };
 export type ServiceMap = { nodes: MapNode[]; edges: MapEdge[] };
+
+/** An alert rule on a log, span or metric query; webhook URLs are write-only (targets carry the host). */
+export type AlertRule = {
+  id: string;
+  project: string;
+  name: string;
+  enabled: boolean;
+  signal: "logs" | "spans" | "metrics";
+  /** The list page's query string. */
+  filters: string;
+  metric: string;
+  agg: string;
+  op: ">" | ">=" | "<" | "<=";
+  threshold: number;
+  windowMinutes: number;
+  cooldownMinutes: number;
+  targets: { id: string; type: string; host: string }[];
+  state: "ok" | "firing" | "error";
+  lastValue: number | null;
+  lastError: string;
+  lastEvalAt: string | null;
+  lastFiredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
