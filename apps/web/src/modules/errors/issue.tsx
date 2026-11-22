@@ -80,7 +80,6 @@ export function IssuePage() {
       setBusy(null);
     }
   };
-  const releaseLink = (v: string) => (v ? <Link to={e.href("/issues", { status: "all", q: searchTerm("release", v) })}>{v}</Link> : "–");
   const statusButton = (status: IssueStatus, label: string) => (
     <Button onClick={() => void setStatus(status)} loading={busy === status} disabled={busy !== null && busy !== status}>
       {label}
@@ -140,8 +139,8 @@ export function IssuePage() {
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
-                { key: "First seen in", value: releaseLink(issue.firstRelease), mono: !!issue.firstRelease },
-                { key: "Last seen in", value: releaseLink(issue.lastRelease), mono: !!issue.lastRelease },
+                { key: "First seen in", value: issue.firstRelease || "–", mono: !!issue.firstRelease },
+                { key: "Last seen in", value: issue.lastRelease || "–", mono: !!issue.lastRelease },
               ]}
             />
           </Panel>

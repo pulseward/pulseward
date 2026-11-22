@@ -17,6 +17,7 @@ import (
 //	release:1.2.3                     has an event in that release
 //	environment:production            seen in that environment (alias env:)
 //	user.id: user.email: user.username: user.ip:   has an event from that user
+//	ip:203.0.113.7                    has an event from that client or user IP
 //	<tag>:<value>                     has an event with that tag (browser:Chrome)
 //	anything else                     free text: a substring of the title or culprit
 //
@@ -116,6 +117,9 @@ func eventCond(a *args, t term) string {
 		return ""
 	case "release":
 		return "e.release = " + a.add(t.value)
+	case "ip":
+		p := a.add(t.value)
+		return "(e.data->'client'->>'ip' = " + p + " OR e.data->'user'->>'ip_address' = " + p + ")"
 	}
 	b, _ := json.Marshal([][2]string{{t.key, t.value}})
 	return "e.data->'tags' @> " + a.add(string(b)) + "::jsonb"

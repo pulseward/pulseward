@@ -46,7 +46,7 @@ func TestAPIIssueSearch(t *testing.T) {
 	one := e.issue(p, 1, apiIssue{"TypeError: a", "main", "error", "unresolved"})
 	e.event(one, now, "production", "1.0.0", func(ev *Event) {
 		ev.Tags = [][2]string{{"browser", "Mobile Safari"}}
-		ev.User = map[string]any{"email": "ann@example.com", "id": "42"}
+		ev.User = map[string]any{"email": "ann@example.com", "id": "42", "ip_address": "198.51.100.4"}
 	})
 	two := e.issue(p, 2, apiIssue{"ReferenceError: b", "other", "warning", "resolved"})
 	e.event(two, now, "staging", "2.0.0", func(ev *Event) { ev.Tags = [][2]string{{"browser", "Chrome"}}; ev.User = nil })
@@ -72,6 +72,7 @@ func TestAPIIssueSearch(t *testing.T) {
 		{"user.email:ann@example.com", []int64{1}},
 		{"user.id:42", []int64{1}},
 		{"user.email:bob@example.com", []int64{}},
+		{"ip:198.51.100.4", []int64{1}},
 		{"environment:production level:error", []int64{1}},
 		{"env:staging", []int64{}},
 		{"typeerror", []int64{1}},

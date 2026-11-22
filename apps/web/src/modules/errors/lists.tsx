@@ -1,10 +1,10 @@
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import { List, Tag } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { fmt, LevelBadge, LoadMore, searchTerm, useApi, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { fmt, LevelBadge, LoadMore, useApi, useCursorList, useErrors, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
 
 /** Project-wide recent events, newest first. Rows open the event inside its issue. */
@@ -63,16 +63,7 @@ export function ReleasesPage() {
   const e = useErrors();
   const res = useApi<{ releases: Release[] }>(e.api("/releases"));
   const columns: Column<Release>[] = [
-    {
-      id: "version",
-      header: "Version",
-      cell: (r) => (
-        <Link to={e.href("/issues", { status: "all", q: searchTerm("release", r.version) })} className="font-mono break-all">
-          {r.version}
-        </Link>
-      ),
-      sortValue: (r) => r.version,
-    },
+    { id: "version", header: "Version", cell: (r) => <span className="font-mono break-all">{r.version}</span>, sortValue: (r) => r.version },
     { id: "events", header: "Events", numeric: true, cell: (r) => fmt(r.eventCount), sortValue: (r) => r.eventCount, firstSort: "desc" },
     { id: "newIssues", header: "New issues", numeric: true, cell: (r) => fmt(r.newIssues), sortValue: (r) => r.newIssues, firstSort: "desc" },
     { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc" },
