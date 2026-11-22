@@ -12,6 +12,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -90,13 +91,18 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	if err != nil {
 		return err
 	}
-	// The writer slot is taken before the body is read: memory stays bounded by maxWriters bodies.
-	release, ok := m.acquire(r.Context())
-	if !ok {
-		return status(w, isJSON, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+	// Admission before the body is read: at most maxProjectInflight requests per project and
+	// maxInflight overall, so neither memory nor slow senders of one tenant can starve others.
+	proj := kernel.ProjectFrom(r.Context())
+	done, code := m.admit(proj.ID)
+	if code != 0 {
+		return status(w, isJSON, code, "Too many concurrent requests, retry later.", time.Second)
 	}
-	defer release()
-
+	defer done()
+	// A slow sender holds only its own project's slot, and only until the read deadline.
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(readTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return fmt.Errorf("set read deadline: %w", err)
+	}
 	body, err := readBody(r)
 	if err != nil {
 		var ae *kernel.APIError
@@ -109,12 +115,18 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	if err != nil {
 		return status(w, isJSON, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
 	}
-	proj := kernel.ProjectFrom(r.Context())
 	if len(b.rows) > 0 {
 		if ok, wait := m.limits.allow(proj.ID, len(b.rows), time.Now()); !ok {
 			return status(w, isJSON, http.StatusTooManyRequests, "Rate limit exceeded, retry later.", wait)
 		}
-		if err := s.store(m, r, proj.ID, b); err != nil {
+		// Only fully read and decoded requests wait for one of the maxWriters database slots.
+		release, ok := m.acquire(r.Context())
+		if !ok {
+			return status(w, isJSON, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
+		}
+		err := s.store(m, r, proj.ID, b)
+		release()
+		if err != nil {
 			return err
 		}
 	}
@@ -146,6 +158,8 @@ func (c *capped) Read(p []byte) (int, error) {
 	return n, err
 }
 
+var errReadTimeout = kernel.Errorf(http.StatusRequestTimeout, "timeout", "Request body not received in time.")
+
 var errBadGzip = kernel.Errorf(http.StatusBadRequest, "bad_body", "Request body is not valid gzip.")
 
 // readBody reads the (optionally gzip-compressed) body within the size limits.
@@ -172,6 +186,8 @@ func readBody(r *http.Request) ([]byte, error) {
 		return b, nil
 	case errors.Is(err, errTooLarge):
 		return nil, errTooLarge
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return nil, errReadTimeout
 	case errors.Is(err, gzip.ErrHeader), errors.Is(err, gzip.ErrChecksum), errors.Is(err, io.ErrUnexpectedEOF):
 		return nil, errBadGzip
 	}

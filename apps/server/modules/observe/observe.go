@@ -10,8 +10,10 @@ import (
 	"context"
 	"embed"
 	"io/fs"
+	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
@@ -21,17 +23,26 @@ import (
 var migrations embed.FS
 
 const (
-	defaultRetention = 14
-	defaultRate      = 20000 // items (log records, spans, data points) per second and project
-	maxWriters       = 8     // concurrent export requests being decoded and written
-	writerWait       = 5 * time.Second
+	defaultRetention   = 14
+	defaultRate        = 20000 // items (log records, spans, data points) per second and project
+	maxWriters         = 8     // concurrent database writes of export requests
+	maxInflight        = 64    // export requests being received, decoded or written (memory bound: x maxBody)
+	maxProjectInflight = 4     // of those, per project
+	writerWait         = 5 * time.Second
 )
+
+// readTimeout bounds receiving one request body (a variable for tests).
+var readTimeout = 10 * time.Second
 
 type Module struct {
 	deps      kernel.Deps
 	retention int // days
 	limits    *limiter
 	writers   chan struct{}
+
+	mu       sync.Mutex
+	inflight map[string]int // per project
+	total    int
 }
 
 // New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1) and
@@ -42,6 +53,7 @@ func New(deps kernel.Deps) *Module {
 		retention: envInt("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention),
 		limits:    newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
 		writers:   make(chan struct{}, maxWriters),
+		inflight:  map[string]int{},
 	}
 }
 
@@ -76,6 +88,29 @@ func (m *Module) Register(r *kernel.Router) error {
 
 // Run keeps partitions created ahead and drops the ones past retention.
 func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
+
+// admit counts a request of project in flight. It answers a non-zero HTTP status instead when
+// the project (429) or the server (503) is at its limit; done must be called when finished.
+func (m *Module) admit(project string) (done func(), code int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.inflight[project] >= maxProjectInflight:
+		return nil, http.StatusTooManyRequests
+	case m.total >= maxInflight:
+		return nil, http.StatusServiceUnavailable
+	}
+	m.inflight[project]++
+	m.total++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.inflight[project]--; m.inflight[project] == 0 {
+			delete(m.inflight, project)
+		}
+		m.total--
+	}, 0
+}
 
 // acquire takes a writer slot, waiting up to writerWait.
 func (m *Module) acquire(ctx context.Context) (func(), bool) {

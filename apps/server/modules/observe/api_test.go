@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -653,4 +654,81 @@ func TestPartitions(t *testing.T) {
 			_, _ = e.pool.Exec(ctx, "DROP TABLE IF EXISTS observe."+partitionName(tb, d))
 		}
 	}
+}
+
+// A project sending bodies slowly holds only its own slots, and only until the read deadline:
+// another project's export goes through meanwhile.
+func TestSlowSenders(t *testing.T) {
+	e := newEnv(t)
+	defer func(d time.Duration) { readTimeout = d }(readTimeout)
+	readTimeout = 2 * time.Second
+	srv := httptest.NewServer(e.h)
+	defer srv.Close()
+	slow, fast := e.project(), e.project()
+	slowKey, fastKey := e.key(slow, "observe"), e.key(fast, "observe")
+
+	send := func(key string, body io.Reader) (*http.Response, error) {
+		req, _ := http.NewRequest("POST", srv.URL+"/ingest/observe/v1/logs", body)
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/x-protobuf")
+		return http.DefaultClient.Do(req)
+	}
+	type result struct {
+		code int
+		err  error
+	}
+	results := make(chan result, maxProjectInflight)
+	var pipes []*io.PipeWriter
+	for range maxProjectInflight {
+		pr, pw := io.Pipe()
+		pipes = append(pipes, pw)
+		go func() {
+			res, err := send(slowKey, pr)
+			if err != nil {
+				results <- result{err: err}
+				return
+			}
+			res.Body.Close()
+			results <- result{code: res.StatusCode}
+		}()
+	}
+	defer func() {
+		for _, pw := range pipes {
+			pw.Close()
+		}
+	}()
+	// Wait until the slow requests are in flight.
+	deadline := time.Now().Add(time.Second)
+	for {
+		e.mod.mu.Lock()
+		n := e.mod.inflight[slow.id]
+		e.mod.mu.Unlock()
+		if n == maxProjectInflight || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	body, _ := proto.Marshal(logsOf("api", "prod", logRecord(time.Now(), 9, "fast", nil)))
+	start := time.Now()
+	res, err := send(fastKey, bytes.NewReader(body))
+	if err != nil || res.StatusCode != 200 || time.Since(start) > time.Second {
+		t.Fatalf("other project blocked: %v %v after %v", err, res, time.Since(start))
+	}
+	res.Body.Close()
+	// One more request of the slow project is refused right away.
+	res, err = send(slowKey, bytes.NewReader(body))
+	if err != nil || res.StatusCode != 429 || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("over the project limit: %v %v", err, res)
+	}
+	res.Body.Close()
+	// The read deadline ends the slow requests.
+	for range maxProjectInflight {
+		if r := <-results; r.err == nil && r.code != 408 {
+			t.Errorf("slow request: %d", r.code)
+		}
+	}
+	if res, err = send(slowKey, bytes.NewReader(body)); err != nil || res.StatusCode != 200 {
+		t.Fatalf("slots not released: %v %v", err, res)
+	}
+	res.Body.Close()
 }
