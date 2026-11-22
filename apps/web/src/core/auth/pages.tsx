@@ -9,6 +9,7 @@ import { Separator } from "@a31labs/rax/separator";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
+import { Logo } from "@/core/shell/logo";
 import { oauthStart, safeRedirect, useAction, type Provider } from "./lib";
 
 /** Standalone centered layout for the public auth pages (no app shell). */
@@ -18,7 +19,7 @@ export function AuthLayout() {
       <div className="fixed top-3 right-3">
         <ThemeToggle />
       </div>
-      <p className="text-xl font-bold text-ink">Pulseward</p>
+      <Logo size={28} />
       <div className="w-full max-w-md">
         <Outlet />
       </div>

@@ -9,6 +9,7 @@ import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
+import { LogoMark } from "./logo";
 import { activeModule, visibleModules, visibleNav, withEnv } from "./routing";
 import { ScopeCtx, type Scope } from "./tenant";
 
@@ -126,7 +127,7 @@ export function TopBar() {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
       <Link to="/" className="mr-2 flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2" aria-label="Pulseward home">
-        <span aria-hidden className="size-5 rounded-ctl bg-accent" />
+        <LogoMark className="text-accent" />
         <span className="hidden sm:inline">Pulseward</span>
       </Link>
       <div className="flex min-w-0 items-center gap-1">
