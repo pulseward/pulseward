@@ -1,99 +1,79 @@
-import { useContext, useState, type MouseEvent, type ReactNode } from "react";
-import { Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
-import { Menu as MenuIcon } from "lucide-react";
-import { Breadcrumbs } from "@a31labs/rax/breadcrumbs";
-import { Drawer } from "@a31labs/rax/drawer";
-import { IconButton } from "@a31labs/rax/icon-button";
+import { useContext, type ReactNode } from "react";
+import { Link, Outlet, useLocation, useSearchParams } from "react-router";
+import { ChevronLeft } from "lucide-react";
 import { Select } from "@a31labs/rax/select";
+import { SidebarShell, type SidebarLinkProps } from "@a31labs/rax/sidebar-shell";
 import { TenantCtx, useSession } from "@/kernel/context";
-import { modules } from "@/modules";
-import { activeModule, withEnv } from "./routing";
-import { Sidebar } from "./sidebar";
+import { navGroups, TopBar } from "./sidebar";
 import { ScopeCtx } from "./tenant";
 
 const ALL = "*"; // Select value for "all environments"; never a valid slug
 
+// The shell's links go through the router (no page reloads).
+const routerLink = ({ href, children, ...p }: SidebarLinkProps) => (
+  <Link to={href} {...p}>
+    {children}
+  </Link>
+);
+
+const backLink = "inline-flex items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
+
 /**
- * The signed-in frame: sidebar (a drawer below 768px), header with breadcrumbs and the environment
- * switcher, and the page. `children` replaces the routed page (loading and error states).
+ * The signed-in frame: a top bar with the context pickers (organization / project / product / page)
+ * and the user menu, a sidebar with the current level's navigation (a drawer below 1024px), and the
+ * page. `children` replaces the routed page (loading and error states).
  */
 export function Frame({ children }: { children?: ReactNode }) {
-  const location = useLocation();
   const { user } = useSession();
-  // The drawer belongs to the location it was opened on, so any navigation closes it.
-  const [drawerAt, setDrawerAt] = useState<string | null>(null);
-  // Signed out (only /invite/:token gets here): the page without navigation.
-  if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
-  return (
-    <div className="min-h-dvh bg-bg md:flex">
-      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-line bg-surface md:block">
-        <Sidebar />
-      </aside>
-      <div className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-line bg-surface px-4 md:hidden">
-        <IconButton variant="ghost" label="Open navigation" icon={<MenuIcon aria-hidden />} onClick={() => setDrawerAt(location.key)} />
-        <span className="font-semibold">Pulseward</span>
-      </div>
-      <Drawer side="left" title="Pulseward" open={drawerAt === location.key} onOpenChange={(o) => setDrawerAt(o ? location.key : null)} className="md:hidden">
-        <Sidebar />
-      </Drawer>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Header />
-        <main className="flex-1 px-4 py-6 md:px-8">{children ?? <Outlet />}</main>
-      </div>
-    </div>
-  );
-}
-
-/** Breadcrumbs Org / Project / Product / Page, plus the environment switcher on project pages. */
-function Header() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
   const { pathname } = useLocation();
-  const navigate = useNavigate();
-  const [, setParams] = useSearchParams();
-  if (!tenant || !scope) return null;
+  // Signed out (only /invite/:token gets here): the page without navigation.
+  if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
 
-  const { org, project, environment } = tenant;
-  const crumbs: { label: string; href?: string }[] = [{ label: org.name, href: `/${org.slug}` }];
-  if (pathname.startsWith(`/${org.slug}/settings`)) crumbs.push({ label: "Settings" });
-  if (project) {
-    const base = `/${org.slug}/${project.slug}`;
-    crumbs.push({ label: project.name, href: withEnv(base, environment) });
-    const { module, entry } = activeModule(modules, pathname, org.slug, project.slug);
-    if (pathname.startsWith(`${base}/settings`)) crumbs.push({ label: "Project settings" });
-    if (module) {
-      crumbs.push({ label: module.label, href: withEnv(`${base}/${module.id}`, environment) });
-      if (entry && entry.path !== "") crumbs.push({ label: entry.label });
-    }
+  const org = tenant?.org;
+  let navStart: ReactNode;
+  if (!org) {
+    navStart = (
+      <Link to="/" className={backLink}>
+        <ChevronLeft aria-hidden className="size-4" />
+        Back to Pulseward
+      </Link>
+    );
+  } else if (tenant.project || pathname.startsWith(`/${org.slug}/settings`)) {
+    navStart = (
+      <div className="flex flex-col gap-3">
+        <Link to={`/${org.slug}`} className={backLink}>
+          <ChevronLeft aria-hidden className="size-4" />
+          <span className="truncate">{org.name}</span>
+        </Link>
+        {tenant.project && scope && <EnvironmentSelect environments={scope.environments} current={tenant.environment} />}
+      </div>
+    );
   }
-  delete crumbs[crumbs.length - 1]!.href; // the current page is not a link
-
-  // rax Breadcrumbs renders plain anchors; route their clicks through the router (no page reload).
-  const onClick = (e: MouseEvent) => {
-    const a = (e.target as HTMLElement).closest("a");
-    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    navigate(a.getAttribute("href")!);
-  };
 
   return (
-    <header className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-4 py-1.5 md:px-8">
-      <Breadcrumbs items={crumbs} onClick={onClick} className="min-w-0" />
-      {project && (
-        <Select
-          aria-label="Environment"
-          className="w-full sm:w-56"
-          value={environment ?? ALL}
-          items={[{ value: ALL, label: "All environments" }, ...scope.environments.map((e) => ({ value: e.slug, label: e.name }))]}
-          onValueChange={(v) =>
-            setParams((p) => {
-              if (v === ALL) p.delete("env");
-              else p.set("env", v);
-              return p;
-            })
-          }
-        />
-      )}
-    </header>
+    <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} renderLink={routerLink} collapsible>
+      {children ?? <Outlet />}
+    </SidebarShell>
+  );
+}
+
+/** The selected environment, kept in the `env` query parameter. */
+function EnvironmentSelect({ environments, current }: { environments: { slug: string; name: string }[]; current: string | null }) {
+  const [, setParams] = useSearchParams();
+  return (
+    <Select
+      aria-label="Environment"
+      value={current ?? ALL}
+      items={[{ value: ALL, label: "All environments" }, ...environments.map((e) => ({ value: e.slug, label: e.name }))]}
+      onValueChange={(v) =>
+        setParams((p) => {
+          if (v === ALL) p.delete("env");
+          else p.set("env", v);
+          return p;
+        })
+      }
+    />
   );
 }

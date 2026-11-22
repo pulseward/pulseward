@@ -1,4 +1,4 @@
-import { ShieldCheck } from "lucide-react";
+import { Ban, FileLock, LayoutDashboard, List, Plug, Radar, ShieldCheck, TriangleAlert } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 // Pages load on first visit, so a module adds nothing to the initial bundle.
@@ -16,13 +16,13 @@ export const security: ModuleDef = {
   icon: ShieldCheck,
   viewPermission: "security.overview.view",
   nav: [
-    { label: "Overview", path: "" },
-    { label: "Events", path: "events" },
-    { label: "Detections", path: "detections" },
-    { label: "Findings", path: "findings" },
-    { label: "Actions", path: "actions" },
-    { label: "Policies", path: "policies" },
-    { label: "Integrations", path: "integrations" },
+    { label: "Overview", path: "", icon: LayoutDashboard },
+    { label: "Events", path: "events", icon: List },
+    { label: "Detections", path: "detections", icon: Radar },
+    { label: "Findings", path: "findings", icon: TriangleAlert },
+    { label: "Actions", path: "actions", icon: Ban },
+    { label: "Policies", path: "policies", icon: FileLock },
+    { label: "Integrations", path: "integrations", icon: Plug },
   ],
   ingest: {},
   routes: [

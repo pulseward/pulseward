@@ -1,4 +1,4 @@
-import { Activity } from "lucide-react";
+import { Activity, Boxes, ChartLine, LayoutDashboard, LayoutGrid, ScrollText, Waypoints } from "lucide-react";
 import type { ModuleDef } from "@/kernel/module";
 
 // Pages load on first visit, so a module adds nothing to the initial bundle.
@@ -16,12 +16,12 @@ export const observe: ModuleDef = {
   icon: Activity,
   viewPermission: "observe.overview.view",
   nav: [
-    { label: "Overview", path: "" },
-    { label: "Logs", path: "logs" },
-    { label: "Traces", path: "traces" },
-    { label: "Metrics", path: "metrics" },
-    { label: "Dashboards", path: "dashboards" },
-    { label: "Services", path: "services" },
+    { label: "Overview", path: "", icon: LayoutDashboard },
+    { label: "Logs", path: "logs", icon: ScrollText },
+    { label: "Traces", path: "traces", icon: Waypoints },
+    { label: "Metrics", path: "metrics", icon: ChartLine },
+    { label: "Dashboards", path: "dashboards", icon: LayoutGrid },
+    { label: "Services", path: "services", icon: Boxes },
   ],
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },

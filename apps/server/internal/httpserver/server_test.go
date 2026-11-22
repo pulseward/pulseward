@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -37,11 +38,18 @@ func TestSPA(t *testing.T) {
 // Builds the real mux: ServeMux panics on conflicting patterns at registration, so this catches them.
 func TestRoutes(t *testing.T) {
 	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux()) // nil pool: these routes never touch the database
-	for path, want := range map[string]int{"/healthz": 200, "/api/v1/unknown": 404, "/ingest/x": 404, "/": 200} {
+	for path, want := range map[string]int{"/healthz": 200, "/api/v1/unknown": 404, "/ingest/x": 404} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != want {
 			t.Errorf("%s: got %d, want %d", path, rec.Code, want)
 		}
+	}
+	// "/" reaches the dashboard handler, not the JSON 404. Its status depends on whether the
+	// dashboard was built into webui/dist (TestSPA covers the handler with a fake file system).
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		t.Errorf("/: got the API 404 instead of the dashboard")
 	}
 }

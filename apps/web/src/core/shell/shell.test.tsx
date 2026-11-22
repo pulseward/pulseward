@@ -66,15 +66,15 @@ describe("navigation", () => {
   it("shows only permitted products and keeps the environment across product switches", async () => {
     mockApi(acme(["observe.overview.view", "uptime.overview.view"]));
     const at = open("/beta/web/observe?env=prod");
-    await waitFor(() =>
-      expect(screen.getByRole("navigation", { name: "Main" }).querySelector('[aria-current="true"]')?.textContent).toBe("Observe"),
-    );
-    expect(screen.queryByRole("link", { name: "Errors" })).toBeNull();
+    // The top bar names the product; its picker lists only permitted products.
+    const picker = await screen.findByRole("button", { name: "Product: Observe" });
     expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/web/observe/logs?env=prod");
     // The module round trip: the overview page shows its API response.
     expect(await screen.findByText("Production")).toBeTruthy();
 
-    await userEvent.click(screen.getByRole("link", { name: "Uptime" }));
+    await userEvent.click(picker);
+    expect(screen.queryByRole("menuitem", { name: /Errors/ })).toBeNull();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Uptime/ }));
     await waitFor(() => expect(at()).toBe("/beta/web/uptime?env=prod"));
     // The module's pages load lazily, so its nav may render a tick after the URL changed.
     await waitFor(() => expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page"));

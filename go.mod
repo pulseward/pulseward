@@ -3,6 +3,7 @@ module github.com/a31labs/pulseward
 go 1.27.4
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/crypto v0.59.0
