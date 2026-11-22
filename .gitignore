@@ -1,5 +1,6 @@
 node_modules/
 /dist/
+packages/*/dist/
 .env
 *.log
 # Dashboard build embedded by the Go server; .gitkeep stays tracked so go:embed works on a fresh clone.

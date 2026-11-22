@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_POLICY, Engine, inCidr, matches, parseIp } from "./engine.js";
+import type { Policy } from "./types.js";
+
+const T = 1_700_000_000_000;
+const ip = (id: string) => ({ kind: "ip" as const, id });
+const acct = (id: string) => ({ kind: "account" as const, id });
+const policy = (p: Partial<Policy>): Policy => ({ ...DEFAULT_POLICY, version: 1, ...p });
+
+describe("counting rules", () => {
+  it("brute_force_ip trips at the limit inside the window and blocks once", () => {
+    const e = new Engine({}, "enforce");
+    for (let i = 0; i < 19; i++) expect(e.hit("brute_force_ip", ip("1.2.3.4"), T + i)).toBeNull();
+    const d = e.hit("brute_force_ip", ip("1.2.3.4"), T + 19);
+    expect(d).toMatchObject({ rule: "brute_force_ip", count: 20, limit: 20, blocks: true, blockSeconds: 3600 });
+    expect(e.hit("brute_force_ip", ip("1.2.3.4"), T + 20)).toBeNull(); // already blocked: reported once
+    expect(e.decide({ ip: "1.2.3.4" }, T + 21)).toMatchObject({ allowed: false, reason: "rule", rule: "brute_force_ip", retryAfterSeconds: 3600 });
+    expect(e.decide({ ip: "1.2.3.4" }, T + 19 + 3600_000)).toEqual({ allowed: true });
+  });
+
+  it("hits outside the sliding window do not count", () => {
+    const e = new Engine();
+    for (let i = 0; i < 9; i++) e.hit("brute_force_account", acct("a"), T + i * 1000);
+    expect(e.hit("brute_force_account", acct("a"), T + 600_500)).toBeNull(); // the first hit slid out: 9 in the window
+    expect(e.hit("brute_force_account", acct("a"), T + 600_600)).toMatchObject({ count: 10 });
+  });
+
+  it("authz_probe and hammering use their own limits and app overrides", () => {
+    const e = new Engine({ hammering: { limit: 3 } });
+    expect(e.hit("hammering", ip("9.9.9.9"), T)).toBeNull();
+    e.hit("hammering", ip("9.9.9.9"), T);
+    expect(e.hit("hammering", ip("9.9.9.9"), T)).toMatchObject({ rule: "hammering", limit: 3, blockSeconds: 300 });
+    for (let i = 0; i < 29; i++) expect(e.hit("authz_probe", acct("u1"), T)).toBeNull();
+    expect(e.hit("authz_probe", acct("u1"), T)).toMatchObject({ rule: "authz_probe" });
+  });
+
+  it("policy rules override defaults and can disable a rule", () => {
+    const e = new Engine();
+    e.setPolicy(policy({ rules: { brute_force_ip: { enabled: true, limit: 2, windowSeconds: 60, blockSeconds: 10 }, hammering: { enabled: false, limit: 1, windowSeconds: 1, blockSeconds: 1 } } }));
+    e.hit("brute_force_ip", ip("1.1.1.1"), T);
+    expect(e.hit("brute_force_ip", ip("1.1.1.1"), T)).toMatchObject({ limit: 2, blockSeconds: 10 });
+    expect(e.hit("hammering", ip("1.1.1.1"), T)).toBeNull();
+  });
+
+  it("memory stays bounded: the oldest keys are evicted", () => {
+    const e = new Engine({}, "monitor", 100);
+    for (let i = 0; i < 1000; i++) e.hit("hammering", ip(`10.0.${i >> 8}.${i & 255}`), T);
+    expect(e.size).toBe(100);
+  });
+
+  it("idle entries are swept after their window", () => {
+    const e = new Engine();
+    e.hit("hammering", ip("1.1.1.1"), T);
+    e.hit("hammering", ip("2.2.2.2"), T + 120_000); // next sweep runs here
+    expect(e.size).toBe(1);
+  });
+});
+
+describe("harvest", () => {
+  it("alerts once at 60%, blocks at the limit until the window ends", () => {
+    const e = new Engine({ harvest: { limit: 10 } }, "enforce");
+    const keys = (from: number, n: number) => Array.from({ length: n }, (_, i) => `m:${from + i}`);
+    expect(e.addRecords("u", keys(0, 5), T)).toBeNull();
+    expect(e.addRecords("u", keys(0, 5), T)).toBeNull(); // the same records again: not distinct
+    expect(e.addRecords("u", keys(5, 1), T)).toMatchObject({ rule: "harvest", count: 6, blocks: false });
+    expect(e.addRecords("u", keys(6, 2), T)).toBeNull();
+    expect(e.addRecords("u", keys(8, 5), T + 1000)).toMatchObject({ count: 10, blocks: true, blockSeconds: 86_399 });
+    expect(e.decide({ accounts: ["u"] }, T + 2000)).toMatchObject({ allowed: false, rule: "harvest" });
+    expect(e.decide({ accounts: ["u"] }, T + 86_400_000)).toEqual({ allowed: true });
+  });
+
+  it("alertOnly never blocks", () => {
+    const e = new Engine({ harvest: { limit: 3 } }, "enforce");
+    expect(e.addRecords("staff", ["a", "b", "c"], T, true)).toMatchObject({ blocks: false, count: 3 });
+    expect(e.decide({ accounts: ["staff"] }, T)).toEqual({ allowed: true });
+  });
+});
+
+describe("decide", () => {
+  const tripped = (mode: "monitor" | "enforce") => {
+    const e = new Engine({ brute_force_ip: { limit: 1 } }, mode);
+    e.hit("brute_force_ip", ip("5.5.5.5"), T);
+    return e;
+  };
+
+  it("monitor mode never blocks on local rules but says it would", () => {
+    expect(tripped("monitor").decide({ ip: "5.5.5.5" }, T)).toMatchObject({ allowed: true, wouldBlock: true, rule: "brute_force_ip" });
+  });
+
+  it("the policy mode replaces the configured default once a policy arrived", () => {
+    const e = tripped("monitor");
+    e.setPolicy(policy({ mode: "enforce" }));
+    expect(e.decide({ ip: "5.5.5.5" }, T).allowed).toBe(false);
+  });
+
+  it("rules restricts which local blocks apply", () => {
+    const e = tripped("enforce");
+    expect(e.decide({ ip: "5.5.5.5", rules: ["hammering"] }, T).allowed).toBe(true);
+    expect(e.decide({ ip: "5.5.5.5", rules: ["brute_force_ip"] }, T).allowed).toBe(false);
+  });
+
+  it("blocklist blocks in monitor mode too, honours expiry, matches CIDRs and accounts", () => {
+    const e = new Engine();
+    e.setPolicy(
+      policy({
+        blocklist: [
+          { kind: "ip", value: "7.7.7.7", expiresAt: new Date(T + 60_000).toISOString() },
+          { kind: "cidr", value: "2001:db8::/32" },
+          { kind: "account", value: "hash-1" },
+        ],
+      }),
+    );
+    expect(e.decide({ ip: "7.7.7.7" }, T)).toEqual({ allowed: false, reason: "blocklist", retryAfterSeconds: 60 });
+    expect(e.decide({ ip: "7.7.7.7" }, T + 60_000).allowed).toBe(true);
+    expect(e.decide({ ip: "2001:db8:1::5" }, T).allowed).toBe(false);
+    expect(e.decide({ ip: "2001:db9::5" }, T).allowed).toBe(true);
+    expect(e.decide({ accounts: ["u", "hash-1"] }, T).allowed).toBe(false);
+  });
+
+  it("the allowlist wins over everything and stops counting", () => {
+    const e = new Engine({ brute_force_ip: { limit: 1 } }, "enforce");
+    e.setPolicy(policy({ mode: "enforce", allowlist: [{ kind: "cidr", value: "10.0.0.0/8" }], blocklist: [{ kind: "ip", value: "10.1.1.1" }] }));
+    expect(e.hit("brute_force_ip", ip("10.1.1.1"), T)).toBeNull();
+    expect(e.decide({ ip: "10.1.1.1" }, T)).toEqual({ allowed: true });
+  });
+
+  it("stepUp flags an account without denying it", () => {
+    const e = new Engine();
+    e.setPolicy(policy({ stepUp: [{ kind: "account", value: "u9" }] }));
+    expect(e.decide({ accounts: ["u9"] }, T)).toEqual({ allowed: true, stepUp: true });
+  });
+
+  it("clear lifts a local block", () => {
+    const e = tripped("enforce");
+    e.clear(ip("5.5.5.5"));
+    expect(e.decide({ ip: "5.5.5.5" }, T).allowed).toBe(true);
+  });
+});
+
+describe("ip parsing", () => {
+  it("parses v4, v6 and mapped addresses", () => {
+    expect(parseIp("1.2.3.4")).toEqual({ v: 4, n: 0x01020304n });
+    expect(parseIp("::ffff:1.2.3.4")).toEqual({ v: 4, n: 0x01020304n });
+    expect(parseIp("::1")).toEqual({ v: 6, n: 1n });
+    expect(parseIp("[2001:db8::1]")?.v).toBe(6);
+    expect(parseIp("fe80::1%eth0")?.v).toBe(6);
+    for (const bad of ["1.2.3", "256.1.1.1", "1::2::3", "gggg::", "1:2:3:4:5:6:7:8:9", ""]) expect(parseIp(bad)).toBeNull();
+  });
+
+  it("matches CIDRs per family", () => {
+    expect(inCidr(parseIp("192.168.1.77")!, "192.168.1.0/24")).toBe(true);
+    expect(inCidr(parseIp("192.168.2.1")!, "192.168.1.0/24")).toBe(false);
+    expect(inCidr(parseIp("192.168.2.1")!, "0.0.0.0/0")).toBe(true);
+    expect(inCidr(parseIp("::ffff:10.0.0.1")!, "10.0.0.0/8")).toBe(true);
+    expect(inCidr(parseIp("10.0.0.1")!, "::/0")).toBe(false);
+    expect(inCidr(parseIp("10.0.0.1")!, "10.0.0.0/33")).toBe(false);
+    expect(matches([{ kind: "ip", value: "::ffff:1.2.3.4" }], "1.2.3.4", [], T)).toBeDefined();
+  });
+});

@@ -1,0 +1,26 @@
+{
+  "name": "@a31labs/pulseward-security",
+  "version": "0.1.0",
+  "description": "Pulseward security SDK: security events, local real-time detection and blocking, policy sync. Next.js adapter at /next.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "sideEffects": false,
+  "engines": { "node": ">=20" },
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./next": { "types": "./dist/next.d.ts", "default": "./dist/next.js" },
+    "./INTEGRATION_PROMPT.md": "./INTEGRATION_PROMPT.md"
+  },
+  "files": ["dist", "README.md", "INTEGRATION_PROMPT.md"],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepack": "pnpm run build"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.1"
+  }
+}
