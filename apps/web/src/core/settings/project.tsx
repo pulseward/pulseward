@@ -10,11 +10,13 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
+import { Select } from "@a31labs/rax/select";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api, orgPath, projectPath } from "@/kernel/api";
 import { useTenant, type Tenant } from "@/kernel/context";
+import { modules } from "@/modules";
 import { ErrorAlert, NameSlugDialog, NameSlugFields, SettingsNav, useAction, useApi, type ApiKey, type Environment } from "./lib";
 
 /** The current project; project settings routes only render inside /:org/:project. */
@@ -221,6 +223,7 @@ export function ApiKeysPage() {
 
   const columns: Column<ApiKey>[] = [
     { id: "name", header: "Name", cell: (k) => k.name, sortValue: (k) => k.name },
+    { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => k.module },
     { id: "prefix", header: "Key", cell: (k) => <code className="font-mono">{k.prefix}…</code> },
     { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc" },
     {
@@ -254,7 +257,7 @@ export function ApiKeysPage() {
       <DataTable
         label="API keys"
         title="API keys"
-        description="Keys let your applications send data to this project. They cannot read anything."
+        description="Keys let your applications send data to one product of this project. They cannot read anything."
         rows={res.data?.keys ?? []}
         columns={columns}
         getRowId={(k) => k.id}
@@ -295,16 +298,19 @@ export function ApiKeysPage() {
 }
 
 function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void }) {
+  const products = modules.filter((m) => m.ingest);
   const [name, setName] = useState("");
+  const [module, setModule] = useState(products[0]?.id ?? "");
   const [secret, setSecret] = useState<string | null>(null);
   const act = useAction();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void act.run(async () => {
-      const res = await api<{ secret: string }>(base, { method: "POST", body: { name } });
+      const res = await api<{ secret: string }>(base, { method: "POST", body: { name, module } });
       setSecret(res.secret);
     });
   };
+  const connection = secret ? (products.find((m) => m.id === module)?.ingest?.connection?.(secret, window.location.origin) ?? []) : [];
   return (
     <Dialog
       open
@@ -329,12 +335,18 @@ function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void 
         <div className="flex flex-col gap-5">
           <Alert tone="warn">Copy the key now. It is shown only once and cannot be recovered.</Alert>
           <CopyField label="API key" value={secret} />
+          {connection.map((c) => (
+            <CopyField key={c.label} label={c.label} value={c.value} />
+          ))}
         </div>
       ) : (
         <form id="key-form" onSubmit={submit} className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />
           <Field label="Name" hint="Where the key is used, e.g. the application or server." error={act.field("name")}>
             <Input value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} />
+          </Field>
+          <Field label="Product" hint="A key only sends data to this product." error={act.field("module")}>
+            <Select value={module} onValueChange={setModule} items={products.map((m) => ({ value: m.id, label: m.label }))} />
           </Field>
         </form>
       )}

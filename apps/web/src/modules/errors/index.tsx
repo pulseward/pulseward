@@ -22,6 +22,9 @@ export const errors: ModuleDef = {
     { label: "Releases", path: "releases" },
     { label: "Settings", path: "settings", permission: "errors.settings.manage" },
   ],
+  // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
+  // The key alone identifies the project; the trailing project ID only has to be numeric.
+  ingest: { connection: (key, origin) => [{ label: "DSN", value: `${origin.replace("://", `://${key}@`)}/ingest/errors/1` }] },
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },
     { path: "issues", ...placeholder("Issues") },

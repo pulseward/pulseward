@@ -27,10 +27,12 @@ type Platform struct {
 	authn   Authenticator
 	keys    KeyAuthenticator
 	tenancy Tenancy
+
+	preflight map[string]bool // ingest paths that already answer OPTIONS
 }
 
 func NewPlatform(deps Deps, mux *http.ServeMux) *Platform {
-	return &Platform{Deps: deps, Perms: NewRegistry(), mux: mux}
+	return &Platform{Deps: deps, Perms: NewRegistry(), mux: mux, preflight: map[string]bool{}}
 }
 
 // SetCore wires the core implementations. Must be called before Register.
@@ -166,8 +168,28 @@ func (r *Router) Ingest(method, path string, h HandlerFunc) {
 
 // IngestWith is Ingest with a custom key location, for protocols that carry the key elsewhere
 // (the Sentry protocol uses X-Sentry-Auth or a query parameter). extract returns "" when absent.
+//
+// Ingest routes allow any origin (browser SDKs post cross-origin). That is safe because they never
+// read cookies: the key is the only credential. Preflight requests are answered without a key.
 func (r *Router) IngestWith(method, path string, extract func(*http.Request) string, h HandlerFunc) {
-	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(extract, r.run(h)))
+	prefix := "/ingest/" + r.info.ID
+	r.handle(method, prefix, path, cors(r.p.key(r.info.ID, extract, r.run(h))))
+	if !r.p.preflight[prefix+path] {
+		r.p.preflight[prefix+path] = true
+		r.handle("OPTIONS", prefix, path, cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Content-Encoding, X-Sentry-Auth, sentry-trace, baggage")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+			w.WriteHeader(http.StatusNoContent)
+		})))
+	}
+}
+
+func cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // BearerKey extracts the key from "Authorization: Bearer <key>".
@@ -295,14 +317,14 @@ func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
 	WriteError(w, err)
 }
 
-func (p *Platform) key(extract func(*http.Request) string, next http.Handler) http.Handler {
+func (p *Platform) key(module string, extract func(*http.Request) string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw := extract(r)
 		if raw == "" {
 			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
 			return
 		}
-		pr, org, proj, err := p.keys.ResolveKey(r.Context(), raw)
+		pr, org, proj, err := p.keys.ResolveKey(r.Context(), module, raw)
 		if errors.Is(err, ErrUnauthenticated) {
 			WriteError(w, Errorf(http.StatusUnauthorized, "invalid_key", "Missing or invalid API key."))
 			return

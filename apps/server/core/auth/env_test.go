@@ -40,7 +40,7 @@ func (f fakeTenancy) InvitationEmail(_ context.Context, tok string) (string, err
 	}
 	return "", kernel.ErrNotFound
 }
-func (fakeTenancy) ResolveKey(context.Context, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
+func (fakeTenancy) ResolveKey(context.Context, string, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
 	return kernel.Principal{}, kernel.Org{}, kernel.Project{}, kernel.ErrUnauthenticated
 }
 

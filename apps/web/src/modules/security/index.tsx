@@ -24,6 +24,7 @@ export const security: ModuleDef = {
     { label: "Policies", path: "policies" },
     { label: "Integrations", path: "integrations" },
   ],
+  ingest: {},
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./pages")).Home }) },
     { path: "events", ...placeholder("Events") },

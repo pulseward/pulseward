@@ -29,6 +29,7 @@ export type Catalog = { roles: Role[]; groups: { module: string; label: string; 
 export type ApiKey = {
   id: string;
   name: string;
+  module: string;
   prefix: string;
   createdBy: string | null;
   createdAt: string;

@@ -30,7 +30,7 @@ func (fakeCore) Authenticate(r *http.Request) (kernel.Principal, error) {
 	return kernel.Principal{}, kernel.ErrUnauthenticated
 }
 
-func (fakeCore) ResolveKey(context.Context, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
+func (fakeCore) ResolveKey(context.Context, string, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
 	return kernel.Principal{}, kernel.Org{}, kernel.Project{}, kernel.ErrUnauthenticated
 }
 

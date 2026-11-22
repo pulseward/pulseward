@@ -572,8 +572,11 @@ func TestAPIKeys(t *testing.T) {
 	owner := e.user("")
 	slug, orgID := e.org(owner)
 	keys := "/api/v1/orgs/" + slug + "/projects/web/keys"
-	e.want(e.do("POST", keys, owner, map[string]string{"name": ""}), 422)
-	r := e.want(e.do("POST", keys, owner, map[string]string{"name": "Backend"}), 201)
+	e.want(e.do("POST", keys, owner, map[string]string{"name": "", "module": "demo"}), 422)
+	for _, mod := range []string{"", "nope", "auth", "tenancy"} { // only product modules
+		e.want(e.do("POST", keys, owner, map[string]string{"name": "Backend", "module": mod}), 422)
+	}
+	r := e.want(e.do("POST", keys, owner, map[string]string{"name": "Backend", "module": "demo"}), 201)
 	secret := r.body["secret"].(string)
 	key := r.body["key"].(map[string]any)
 	if !strings.HasPrefix(secret, "pwk_") || len(secret) != 36 || !strings.HasPrefix(secret, key["prefix"].(string)) {
@@ -589,7 +592,10 @@ func TestAPIKeys(t *testing.T) {
 		}
 	}
 
-	pr, org, proj, err := e.ten.ResolveKey(ctx, secret)
+	if _, _, _, err := e.ten.ResolveKey(ctx, "security", secret); !errors.Is(err, kernel.ErrUnauthenticated) {
+		t.Errorf("key for demo opened security: %v", err)
+	}
+	pr, org, proj, err := e.ten.ResolveKey(ctx, "demo", secret)
 	if err != nil || pr.Kind != kernel.PrincipalKey || pr.KeyID != key["id"] || org.ID != orgID || proj.Slug != "web" || proj.OrgID != orgID {
 		t.Fatalf("ResolveKey = %+v %+v %+v %v", pr, org, proj, err)
 	}
@@ -602,7 +608,7 @@ func TestAPIKeys(t *testing.T) {
 		other = "y"
 	}
 	for _, bad := range []string{"", "pwk_short", secret[:35] + other, "xyz_" + secret[4:]} {
-		if _, _, _, err := e.ten.ResolveKey(ctx, bad); !errors.Is(err, kernel.ErrUnauthenticated) {
+		if _, _, _, err := e.ten.ResolveKey(ctx, "demo", bad); !errors.Is(err, kernel.ErrUnauthenticated) {
 			t.Errorf("ResolveKey(%q) err = %v", bad, err)
 		}
 	}
@@ -617,7 +623,7 @@ func TestAPIKeys(t *testing.T) {
 	e.want(e.do("GET", keys, member), 404)
 
 	e.want(e.do("DELETE", keys+"/"+key["id"].(string), owner), 204)
-	if _, _, _, err := e.ten.ResolveKey(ctx, secret); !errors.Is(err, kernel.ErrUnauthenticated) {
+	if _, _, _, err := e.ten.ResolveKey(ctx, "demo", secret); !errors.Is(err, kernel.ErrUnauthenticated) {
 		t.Errorf("revoked key err = %v", err)
 	}
 	e.want(e.do("DELETE", keys+"/"+key["id"].(string), owner), 404)
@@ -636,7 +642,7 @@ func TestCrossTenant(t *testing.T) {
 	e.addMember(bID, bobFriend, kernel.RoleViewer)
 
 	// B's resources.
-	r := e.want(e.do("POST", "/api/v1/orgs/"+b+"/projects/web/keys", bob, map[string]string{"name": "k"}), 201)
+	r := e.want(e.do("POST", "/api/v1/orgs/"+b+"/projects/web/keys", bob, map[string]string{"name": "k", "module": "demo"}), 201)
 	bKey := r.body["key"].(map[string]any)["id"].(string)
 	r = e.want(e.do("POST", "/api/v1/orgs/"+b+"/invitations", bob, map[string]string{"email": uniq() + "@example.com", "role": "viewer"}), 201)
 	bInv := r.body["invitation"].(map[string]any)["id"].(string)

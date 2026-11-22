@@ -22,8 +22,8 @@ func (fakeCore) Authenticate(r *http.Request) (Principal, error) {
 	return Principal{}, ErrUnauthenticated
 }
 
-func (fakeCore) ResolveKey(_ context.Context, raw string) (Principal, Org, Project, error) {
-	if raw == "k1" {
+func (fakeCore) ResolveKey(_ context.Context, module, raw string) (Principal, Org, Project, error) {
+	if (raw == "k1" && module == "demo") || (raw == "k-other" && module == "other") {
 		return Principal{Kind: PrincipalKey, KeyID: "k1"}, Org{ID: "o1", Slug: "acme"}, Project{ID: "p1", OrgID: "o1", Slug: "web"}, nil
 	}
 	return Principal{}, Org{}, Project{}, ErrUnauthenticated
@@ -111,6 +111,8 @@ func TestRouter(t *testing.T) {
 		{"ingest with key", "POST", "/ingest/demo/events", "", "Bearer k1", "", 200, `"project":"web"`},
 		{"ingest ignores session", "POST", "/ingest/demo/events", "u1", "", "pulseward", 401, ""},
 		{"ingest with wrong key", "POST", "/ingest/demo/events", "", "Bearer nope", "", 401, "invalid_key"},
+		{"ingest with another module's key", "POST", "/ingest/demo/events", "", "Bearer k-other", "", 401, "invalid_key"},
+		{"ingest preflight needs no key", "OPTIONS", "/ingest/demo/events", "", "", "", 204, ""},
 		{"ingest custom key location", "POST", "/ingest/demo/custom?key=k1", "", "", "", 200, `"project":"web"`},
 		{"org requiring 2fa", "GET", "/api/v1/orgs/strict/projects/web/demo/items", "u1", "", "", 403, "two_factor_required"},
 	}
@@ -130,6 +132,9 @@ func TestRouter(t *testing.T) {
 			h.ServeHTTP(rec, req)
 			if rec.Code != c.want || !strings.Contains(rec.Body.String(), c.body) {
 				t.Errorf("got %d %s, want %d containing %q", rec.Code, rec.Body.String(), c.want, c.body)
+			}
+			if cors := rec.Header().Get("Access-Control-Allow-Origin"); (cors == "*") != strings.HasPrefix(c.path, "/ingest/") {
+				t.Errorf("Access-Control-Allow-Origin = %q", cors)
 			}
 		})
 	}

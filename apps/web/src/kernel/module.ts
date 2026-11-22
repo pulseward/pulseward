@@ -20,4 +20,10 @@ export type ModuleDef = {
   nav: { label: string; path: string; icon?: LucideIcon; permission?: string }[];
   /** Child routes of /:org/:project/<id>. Use lazy imports for anything heavy. */
   routes: RouteObject[];
+  /**
+   * Set when the module accepts data under /ingest/<id>: project settings then offer API keys for
+   * it (a key only opens its own module). `connection` lists what to show with a new key, e.g.
+   * the Sentry DSN; without it the key alone is shown.
+   */
+  ingest?: { connection?: (key: string, origin: string) => { label: string; value: string }[] };
 };

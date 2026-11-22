@@ -63,9 +63,11 @@ type Authenticator interface {
 
 // KeyAuthenticator is implemented by the tenancy module (it owns project API keys).
 type KeyAuthenticator interface {
-	// ResolveKey resolves a raw project API key to its project, or returns ErrUnauthenticated.
+	// ResolveKey resolves a raw project API key issued for module to its project, or returns
+	// ErrUnauthenticated. A key only opens the ingest routes of its own module: a public Sentry DSN
+	// key must not be able to feed the security module.
 	// Where the key sits in the request is the router's (or the ingest route's) business.
-	ResolveKey(ctx context.Context, raw string) (Principal, Org, Project, error)
+	ResolveKey(ctx context.Context, module, raw string) (Principal, Org, Project, error)
 }
 
 // Tenancy is implemented by the tenancy module: tenants and the single permission check.
