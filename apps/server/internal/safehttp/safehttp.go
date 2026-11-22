@@ -37,14 +37,21 @@ func defaultLookup(ctx context.Context, host string) ([]netip.Addr, error) {
 
 // Ranges that are neither private nor loopback per netip, but still not the public internet.
 var extraBlocked = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
-	netip.MustParsePrefix("100.64.0.0/10"), // CGNAT
-	netip.MustParsePrefix("192.0.0.0/24"),  // IETF protocol assignments
-	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking
-	netip.MustParsePrefix("240.0.0.0/4"),   // reserved, incl. broadcast
-	netip.MustParsePrefix("64:ff9b::/96"),  // NAT64: can embed any IPv4 address
-	netip.MustParsePrefix("2002::/16"),     // 6to4: can embed any IPv4 address
+	netip.MustParsePrefix("0.0.0.0/8"),      // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),  // CGNAT
+	netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking
+	netip.MustParsePrefix("240.0.0.0/4"),    // reserved, incl. broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64: can embed any IPv4 address
+	netip.MustParsePrefix("2002::/16"),      // 6to4: can embed any IPv4 address
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
+	netip.MustParsePrefix("2001::/32"),      // Teredo: embeds an IPv4 address
+	netip.MustParsePrefix("2001:db8::/32"),  // documentation
 }
+
+// globalUnicast6 is the only IPv6 range assigned for public unicast; everything outside it
+// (incl. IPv4-compatible ::/96, ULA, site-local, discard) is refused.
+var globalUnicast6 = netip.MustParsePrefix("2000::/3")
 
 // Blocked reports whether ip is loopback, private, link-local, CGNAT, multicast, unspecified or
 // otherwise not a public unicast address.
@@ -52,6 +59,9 @@ func Blocked(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsMulticast() ||
 		ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() || ip.IsLinkLocalMulticast() {
+		return true
+	}
+	if ip.Is6() && !globalUnicast6.Contains(ip) {
 		return true
 	}
 	for _, p := range extraBlocked {

@@ -25,8 +25,8 @@ func TestBlocked(t *testing.T) {
 		"127.0.0.1": true, "127.8.9.1": true, "::1": true, "10.1.2.3": true, "172.16.0.1": true, "192.168.1.1": true,
 		"169.254.169.254": true, "fe80::1": true, "fd00::1": true, "100.64.0.1": true, "0.0.0.0": true, "::": true,
 		"224.0.0.1": true, "ff02::1": true, "255.255.255.255": true, "::ffff:127.0.0.1": true, "::ffff:10.0.0.1": true,
-		"64:ff9b::a00:1": true,
-		"1.1.1.1":        false, "93.184.215.14": false, "2606:4700:4700::1111": false, "100.128.0.1": false,
+		"64:ff9b::a00:1": true, "::7f00:1": true, "64:ff9b:1::a00:1": true, "2001:0:4136:e378:8000:63bf:3fff:fdd2": true, "2001:db8::1": true, "fec0::1": true,
+		"1.1.1.1": false, "93.184.215.14": false, "2606:4700:4700::1111": false, "100.128.0.1": false,
 	} {
 		if got := Blocked(netip.MustParseAddr(ip)); got != want {
 			t.Errorf("Blocked(%s) = %v, want %v", ip, got, want)

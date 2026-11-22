@@ -63,7 +63,7 @@ func formatAlert(typ string, p alertPayload) ([]byte, error) {
 			text += "\n" + esc(i.Culprit)
 		}
 		v = map[string]any{
-			"text": head + ": " + title,
+			"text": esc(head + ": " + title),
 			"blocks": []any{
 				map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": esc(head)}},
 				map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": cut(text, 3000)}},
@@ -89,18 +89,21 @@ func formatAlert(typ string, p alertPayload) ([]byte, error) {
 	case "teams":
 		// An Adaptive Card in a message, the format of Teams Workflows ("Post to a channel when a
 		// webhook request is received"); the retired Office 365 connectors took MessageCards.
+		// TextBlocks render markdown: escape it so event text cannot add links or formatting.
+		md := strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "*", `\*`, "_", `\_`,
+			"`", "\\`", "#", `\#`, "<", "&lt;", ">", "&gt;").Replace
 		var fs []any
 		for _, f := range facts {
 			if f[1] != "" {
-				fs = append(fs, map[string]any{"title": f[0], "value": f[1]})
+				fs = append(fs, map[string]any{"title": f[0], "value": md(f[1])})
 			}
 		}
 		card := map[string]any{
 			"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
 			"body": []any{
-				map[string]any{"type": "TextBlock", "text": head, "isSubtle": true, "wrap": true},
-				map[string]any{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "wrap": true},
-				map[string]any{"type": "TextBlock", "text": i.Culprit, "wrap": true},
+				map[string]any{"type": "TextBlock", "text": md(head), "isSubtle": true, "wrap": true},
+				map[string]any{"type": "TextBlock", "text": md(title), "weight": "Bolder", "size": "Medium", "wrap": true},
+				map[string]any{"type": "TextBlock", "text": md(i.Culprit), "wrap": true},
 				map[string]any{"type": "FactSet", "facts": fs},
 			},
 		}

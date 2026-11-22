@@ -110,6 +110,18 @@ func TestFormatAlert(t *testing.T) {
 		t.Fatalf("teams: %s", b)
 	}
 
+	// Event text cannot inject links, mentions or formatting.
+	evil := samplePayload
+	evil.Issue.Title = "[click](https://evil.example) <!channel> *bold*"
+	b, _ = formatAlert("slack", evil)
+	if strings.Contains(string(b), "<!channel>") {
+		t.Errorf("slack: unescaped mention: %s", b)
+	}
+	b, _ = formatAlert("teams", evil)
+	if strings.Contains(string(b), "[click](") || strings.Contains(string(b), "<!channel>") || !strings.Contains(string(b), `\\[click\\]`) {
+		t.Errorf("teams: unescaped markdown: %s", b)
+	}
+
 	// Without PULSEWARD_BASE_URL there is no link, and no empty link either.
 	p := samplePayload
 	p.Issue.URL = ""
