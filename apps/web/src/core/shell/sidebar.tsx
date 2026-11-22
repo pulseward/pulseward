@@ -97,7 +97,9 @@ export function TopBar() {
   else page = "Overview";
 
   const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];
-  if (org && scope) {
+  // Entity pages (IP, user) span the products: no product picker there.
+  const entityPage = !!org && /^\/[^/]+\/(ip|user)\//.test(pathname);
+  if (org && scope && !entityPage) {
     const Icon = active.module?.icon ?? LayoutGrid;
     crumbs.push(
       <Picker
