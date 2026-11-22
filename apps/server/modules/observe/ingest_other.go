@@ -288,8 +288,47 @@ func jsonAttr(v any, depth int) any {
 	return v // bool, nil
 }
 
-// logObject appends one log object as a row. labels (Loki stream labels) are resource attributes.
-func logObject(b *batch, o map[string]any, w window, labels map[string]any, scope string) {
+// stream is the shared, read-only part of the rows of one Loki stream: built once per stream so
+// that many entries of a stream with many labels do not copy the labels per row.
+type stream struct {
+	res                         map[string]any // resource attributes: the labels plus service.name and environment
+	service, environment, level string
+}
+
+// first returns the first of keys present in m (without removing it).
+func first(m map[string]any, keys []string) (any, bool) {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func newStream(labels map[string]string) *stream {
+	res := lokiLabels(labels)
+	st := &stream{res: res, service: unknownService}
+	if v, ok := first(res, append([]string{"service_name"}, serviceKeys...)); ok && anyText(v) != "" {
+		st.service = clean(anyText(v), 256)
+	} else if v, ok := res["container"]; ok && anyText(v) != "" {
+		st.service = clean(anyText(v), 256)
+	}
+	if v, ok := first(res, envKeys); ok {
+		st.environment = clean(anyText(v), 256)
+	}
+	if v, ok := first(res, levelKeys); ok {
+		st.level = clean(anyText(v), 32)
+	}
+	res["service.name"] = st.service
+	if st.environment != "" {
+		res["deployment.environment.name"] = st.environment
+	}
+	return st
+}
+
+// logObject appends one log object as a row. st (Loki) supplies the stream's resource, service,
+// environment and level, which fields of the object override.
+func logObject(b *batch, o map[string]any, w window, st *stream, scope string) {
 	tv, _ := take(o, timeKeys)
 	ns, _ := parseTime(tv)
 	ts, ok := w.at(ns, w.now)
@@ -297,31 +336,30 @@ func logObject(b *batch, o map[string]any, w window, labels map[string]any, scop
 		b.reject(1, errTooOld)
 		return
 	}
-	res := map[string]any{}
-	for k, v := range labels {
-		res[k] = v
+	if st == nil {
+		st = &stream{service: unknownService}
 	}
-	service, environment := unknownService, ""
+	service, environment, sevText := st.service, st.environment, st.level
+	own := false // the object names its own service or environment: the row gets its own resource
 	if v, ok := take(o, serviceKeys); ok && anyText(v) != "" {
-		service = clean(anyText(v), 256)
-	} else if v, ok := take(labels, append([]string{"service_name"}, serviceKeys...)); ok && anyText(v) != "" {
-		service = clean(anyText(v), 256)
-	} else if v, ok := labels["container"]; ok && anyText(v) != "" {
-		service = clean(anyText(v), 256)
+		service, own = clean(anyText(v), 256), true
 	}
 	if v, ok := take(o, envKeys); ok {
-		environment = clean(anyText(v), 256)
-	} else if v, ok := take(labels, envKeys); ok {
-		environment = clean(anyText(v), 256)
+		environment, own = clean(anyText(v), 256), true
 	}
-	res["service.name"] = service
-	if environment != "" {
-		res["deployment.environment.name"] = environment
+	res := st.res
+	if own || res == nil {
+		res = make(map[string]any, len(st.res)+2)
+		for k, v := range st.res {
+			res[k] = v
+		}
+		res["service.name"] = service
+		delete(res, "deployment.environment.name")
+		if environment != "" {
+			res["deployment.environment.name"] = environment
+		}
 	}
-	sevText := ""
 	if v, ok := take(o, levelKeys); ok {
-		sevText = clean(anyText(v), 32)
-	} else if v, ok := take(labels, levelKeys); ok {
 		sevText = clean(anyText(v), 32)
 	}
 	var traceID, spanID []byte
@@ -368,7 +406,7 @@ func decodeLoki(r *http.Request, body []byte, w window, charge func(int) error) 
 			return nil, kernel.Errorf(http.StatusBadRequest, "bad_body", "Malformed Loki push: %s", clean(err.Error(), 200))
 		}
 		for _, s := range req.Streams {
-			labels := lokiLabels(s.Stream)
+			st := newStream(s.Stream)
 			for _, v := range s.Values {
 				var tsStr, line string
 				if len(v) < 2 || json.Unmarshal(v[0], &tsStr) != nil || json.Unmarshal(v[1], &line) != nil {
@@ -379,7 +417,9 @@ func decodeLoki(r *http.Request, body []byte, w window, charge func(int) error) 
 				if len(v) > 2 {
 					_ = json.Unmarshal(v[2], &meta)
 				}
-				lokiEntry(b, w, labels, tsStr, line, meta)
+				if err := lokiEntry(b, w, st, tsStr, line, meta, charge); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return b, nil
@@ -401,7 +441,7 @@ func decodeLoki(r *http.Request, body []byte, w window, charge func(int) error) 
 		}); err != nil {
 			return err
 		}
-		labels := lokiLabels(parseLabels(labelText))
+		st := newStream(parseLabels(labelText))
 		for _, e := range entries {
 			var secs, nanos int64
 			var line string
@@ -434,11 +474,17 @@ func decodeLoki(r *http.Request, body []byte, w window, charge func(int) error) 
 			}); err != nil {
 				return err
 			}
-			lokiEntry(b, w, labels, strconv.FormatInt(secs*1e9+nanos, 10), line, meta)
+			if err := lokiEntry(b, w, st, strconv.FormatInt(secs*1e9+nanos, 10), line, meta, charge); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	if err != nil {
+		var ae *kernel.APIError
+		if errors.As(err, &ae) || errors.Is(err, errBusy) || errors.Is(err, errProjectMem) {
+			return nil, err
+		}
 		return nil, kernel.Errorf(http.StatusBadRequest, "bad_body", "Malformed Loki push: %s", clean(err.Error(), 200))
 	}
 	return b, nil
@@ -456,10 +502,23 @@ func lokiLabels(in map[string]string) map[string]any {
 }
 
 // lokiEntry stores one line; JSON lines are read like log objects (Promtail ships them as text).
-func lokiEntry(b *batch, w window, labels map[string]any, ts, line string, meta map[string]string) {
-	o := map[string]any{}
+// Each entry charges its estimated allocation (row, decoded line, metadata); a failed charge
+// stops decoding the request.
+func lokiEntry(b *batch, w window, st *stream, ts, line string, meta map[string]string, charge func(int) error) error {
+	if len(b.rows)+int(b.rejected) >= maxLineObjects {
+		return errTooManyEntries
+	}
+	cost := 256 + 2*len(line) + 64*len(meta)
 	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "{") {
+	isJSON := strings.HasPrefix(trimmed, "{")
+	if isJSON {
+		cost += 8 * len(line) // decoded JSON values
+	}
+	if err := charge(cost); err != nil {
+		return err
+	}
+	o := map[string]any{}
+	if isJSON {
 		dec := json.NewDecoder(strings.NewReader(trimmed))
 		dec.UseNumber()
 		if dec.Decode(&o) != nil {
@@ -480,12 +539,11 @@ func lokiEntry(b *batch, w window, labels map[string]any, ts, line string, meta 
 		delete(o, k) // the entry's own timestamp wins
 	}
 	o["timestamp"] = ts
-	l := make(map[string]any, len(labels))
-	for k, v := range labels {
-		l[k] = v
-	}
-	logObject(b, o, w, l, "loki")
+	logObject(b, o, w, st, "loki")
+	return nil
 }
+
+var errTooManyEntries = kernel.Errorf(http.StatusRequestEntityTooLarge, "too_large", "Too many entries in one request (at most 100000).")
 
 // parseLabels reads a Prometheus label set {a="b", c="d"} (Loki stream labels).
 func parseLabels(s string) map[string]string {
@@ -660,10 +718,21 @@ func decodeRemoteWrite(_ *http.Request, body []byte, w window, charge func(int) 
 		if serr != nil {
 			return serr
 		}
+		if len(b.rows)+int(b.rejected)+len(samples) > maxLineObjects {
+			return errTooManyEntries
+		}
+		// The series' labels are shared by its rows; each sample costs a row.
+		if err := charge(256*len(samples) + 64*len(labels)); err != nil {
+			return err
+		}
 		promSeries(b, w, labels, samples)
 		return nil
 	})
 	if err != nil {
+		var ae *kernel.APIError
+		if errors.As(err, &ae) || errors.Is(err, errBusy) || errors.Is(err, errProjectMem) {
+			return nil, err
+		}
 		return nil, kernel.Errorf(http.StatusBadRequest, "bad_body", "Malformed remote write request: %s", clean(err.Error(), 200))
 	}
 	return b, nil

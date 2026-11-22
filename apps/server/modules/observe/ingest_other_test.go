@@ -2,7 +2,11 @@ package observe
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"math"
+	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -139,5 +143,48 @@ func TestOtherProtocols(t *testing.T) {
 	}
 	if g := get[MetricSeries](e, p, "/metrics/query?name=node_load1"); g.Metric.Type != "gauge" {
 		t.Errorf("gauge %+v", g.Metric)
+	}
+}
+
+func TestLokiAmplification(t *testing.T) {
+	labels := map[string]string{"job": "big"}
+	for i := range 120 {
+		labels["label_"+strconv.Itoa(i)] = strings.Repeat("v", 40)
+	}
+	lb, _ := json.Marshal(labels)
+	build := func(n int) []byte {
+		var sb strings.Builder
+		sb.WriteString(`{"streams":[{"stream":` + string(lb) + `,"values":[`)
+		ts := strconv.FormatInt(testNow.Add(-time.Minute).UnixNano(), 10)
+		for i := range n {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(`["` + ts + `","x"]`)
+		}
+		sb.WriteString(`]}]}`)
+		return []byte(sb.String())
+	}
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Content-Type", "application/json")
+	body := build(50000)
+	var charged int
+	b, err := decodeLoki(req, body, testWindow(), func(n int) error { charged += n; return nil })
+	if err != nil || len(b.rows) != 50000 {
+		t.Fatalf("decode: %v %d", err, len(b.rows))
+	}
+	// Rows share the stream's resource map instead of copying 120 labels each.
+	if reflect.ValueOf(b.rows[0][11]).Pointer() != reflect.ValueOf(b.rows[49999][11]).Pointer() {
+		t.Error("resource map copied per row")
+	}
+	if total := int64(len(body))*jsonFactor + int64(charged); total > projectMemBudget {
+		t.Errorf("charged %d bytes, over the project budget", total)
+	}
+	// A failing charge stops decoding; more than maxLineObjects entries are refused.
+	if _, err := decodeLoki(req, body, testWindow(), func(int) error { return errProjectMem }); !errors.Is(err, errProjectMem) {
+		t.Errorf("charge failure: %v", err)
+	}
+	if _, err := decodeLoki(req, build(maxLineObjects+1), testWindow(), func(int) error { return nil }); err != errTooManyEntries {
+		t.Errorf("entry cap: %v", err)
 	}
 }
