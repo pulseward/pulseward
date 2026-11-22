@@ -4,7 +4,7 @@ import { ToastProvider } from "@a31labs/rax/toast";
 import { accountRoutes, authRoutes } from "@/core/auth/routes";
 import { onboardingRoutes, orgSettingsRoutes, projectSettingsRoutes } from "@/core/settings/routes";
 import { Frame } from "@/core/shell/frame";
-import { NotFound, OrgOverview, ProjectIndex, RootRedirect } from "@/core/shell/pages";
+import { LegacyRedirect, OrgOverview, RootRedirect } from "@/core/shell/pages";
 import { RequireUser, SessionRoot } from "@/core/shell/session";
 import { OrgScope } from "@/core/shell/tenant";
 import { modules } from "@/modules";
@@ -31,15 +31,17 @@ export const routes: RouteObject[] = [
             children: [
               { index: true, element: <OrgOverview /> },
               { path: "settings", children: orgSettingsRoutes },
+              // Product views are org-wide; the project filter is the ?project= query parameter.
+              ...modules.map((m) => ({ path: m.id, children: m.routes })),
               {
                 path: ":project",
                 children: [
-                  { index: true, element: <ProjectIndex /> },
                   { path: "settings", children: projectSettingsRoutes },
-                  ...modules.map((m) => ({ path: m.id, children: m.routes })),
+                  // Links of the project-first model (/:org/:project/<module>/...) keep working.
+                  { index: true, element: <LegacyRedirect /> },
+                  { path: "*", element: <LegacyRedirect /> },
                 ],
               },
-              { path: "*", element: <NotFound /> },
             ],
           },
         ],

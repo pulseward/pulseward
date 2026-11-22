@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
+import { ToastProvider } from "@a31labs/rax/toast";
 import { routes } from "@/app";
-import { lastOrgKey, lastProjectKey } from "./routing";
+import { lastOrgKey } from "./routing";
 
 const user = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: false };
 type Reply = [number, unknown];
@@ -17,21 +18,28 @@ function mockApi(replies: Record<string, Reply>) {
   });
 }
 
-function acme(permissions: string[]): Record<string, Reply> {
+/** Org beta with projects web and api; `permissions` are held org-wide, `projects` per project. */
+function acme(permissions: string[], projects: Record<string, string[]> = { web: [], api: [] }): Record<string, Reply> {
   return {
     "/api/v1/auth/session": [200, { user, needsSetup: false }],
     "/api/v1/orgs": [200, { orgs: [{ id: "o1", slug: "acme", name: "Acme", role: "viewer" }, { id: "o2", slug: "beta", name: "Beta", role: "viewer" }] }],
     "/api/v1/orgs/beta": [200, { id: "o2", slug: "beta", name: "Beta", role: "viewer", requireTwoFactor: false }],
-    "/api/v1/orgs/beta/projects": [200, { projects: [{ id: "p1", slug: "web", name: "Web" }] }],
-    "/api/v1/orgs/beta/access": [200, { role: "viewer", permissions }],
-    "/api/v1/orgs/beta/projects/web/environments": [200, { environments: [{ id: "e1", slug: "prod", name: "Production" }] }],
+    "/api/v1/orgs/beta/projects": [200, { projects: [{ id: "p2", slug: "api", name: "Api" }, { id: "p1", slug: "web", name: "Web" }] }],
+    "/api/v1/orgs/beta/access": [200, { role: "viewer", permissions, projects }],
+    "/api/v1/orgs/beta/environments": [200, { environments: [{ id: "e1", slug: "prod", name: "Production" }] }],
+    "/api/v1/orgs/beta/errors/overview": [200, { unresolved: 12, newIssues24h: 1, events24h: 3, hourly: [], topIssues: [] }],
+    "/api/v1/orgs/beta/errors/issues": [200, { issues: [], nextCursor: null }],
     "/api/v1/orgs/beta/projects/web/observe/overview": [200, { module: "observe", project: "web", environment: "prod" }],
   };
 }
 
 function open(path: string) {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
-  render(<RouterProvider router={router} />);
+  render(
+    <ToastProvider>
+      <RouterProvider router={router} />
+    </ToastProvider>,
+  );
   return () => router.state.location.pathname + router.state.location.search;
 }
 
@@ -55,29 +63,75 @@ describe("guards", () => {
 });
 
 describe("navigation", () => {
-  it("opens the last org and project, then the first product the user can see", async () => {
+  it("opens the last org", async () => {
     localStorage.setItem(lastOrgKey, "beta");
-    localStorage.setItem(lastProjectKey("beta"), "web");
     mockApi(acme(["observe.overview.view", "uptime.overview.view"]));
     const at = open("/");
-    await waitFor(() => expect(at()).toBe("/beta/web/observe"));
+    await waitFor(() => expect(at()).toBe("/beta"));
   });
 
-  it("shows only permitted products and keeps the environment across product switches", async () => {
+  it("redirects project-first URLs to the org-wide view filtered to the project", async () => {
     mockApi(acme(["observe.overview.view", "uptime.overview.view"]));
     const at = open("/beta/web/observe?env=prod");
+    await waitFor(() => expect(at()).toBe("/beta/observe?env=prod&project=web"));
+    cleanup();
+    const at2 = open("/beta/web");
+    await waitFor(() => expect(at2()).toBe("/beta/observe?project=web"));
+  });
+
+  it("shows only permitted products and keeps the project filter and environment across product switches", async () => {
+    mockApi(acme(["observe.overview.view", "uptime.overview.view"]));
+    const at = open("/beta/observe?project=web&env=prod");
     // The top bar names the product; its picker lists only permitted products.
     const picker = await screen.findByRole("button", { name: "Product: Observe" });
-    expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/web/observe/logs?env=prod");
-    // The module round trip: the overview page shows its API response.
+    expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/observe/logs?project=web&env=prod");
     expect(await screen.findByText("Production")).toBeTruthy();
 
     await userEvent.click(picker);
     expect(screen.queryByRole("menuitem", { name: /Errors/ })).toBeNull();
     await userEvent.click(await screen.findByRole("menuitem", { name: /Uptime/ }));
-    await waitFor(() => expect(at()).toBe("/beta/web/uptime?env=prod"));
+    await waitFor(() => expect(at()).toBe("/beta/uptime?project=web&env=prod"));
     // The module's pages load lazily, so its nav may render a tick after the URL changed.
     await waitFor(() => expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page"));
+  });
+
+  it("asks for a project before rendering a module that is not org-wide yet", async () => {
+    mockApi(acme(["observe.overview.view"]));
+    open("/beta/observe/logs?env=prod");
+    expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/observe/logs?env=prod&project=web");
+  });
+
+  it("filters an org-wide product by the projects the user can see in it", async () => {
+    mockApi(acme([], { web: ["errors.overview.view"], api: [] }));
+    const at = open("/beta/errors/issues?status=all");
+    await userEvent.click(await screen.findByRole("button", { name: "Project: All projects" }));
+    expect(screen.queryByRole("menuitem", { name: "Api" })).toBeNull();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Web" }));
+    await waitFor(() => expect(at()).toBe("/beta/errors/issues?status=all&project=web"));
+    // Per-project configuration needs the filter: without it the shell asks for a project.
+    cleanup();
+    mockApi(acme([], { web: ["errors.overview.view", "errors.settings.manage"], api: [] }));
+    open("/beta/errors/alerts");
+    expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
+  });
+
+  it("makes the org overview actionable: products, their figures and projects link to the views", async () => {
+    mockApi(acme(["observe.overview.view"], { web: ["errors.overview.view"], api: [] }));
+    open("/beta");
+    await screen.findByRole("heading", { name: "Products" });
+    const main = within(screen.getByRole("main"));
+    const errorsCard = main.getByRole("link", { name: "Errors" });
+    expect(errorsCard.getAttribute("href")).toBe("/beta/errors");
+    expect(main.getByRole("link", { name: "Observe" }).getAttribute("href")).toBe("/beta/observe");
+    expect(main.queryByRole("link", { name: "Uptime" })).toBeNull();
+    expect((await main.findByRole("link", { name: /12\s*unresolved/ })).getAttribute("href")).toBe("/beta/errors/issues");
+    // A project opens its first product filtered to it; each product of the project is a link too.
+    expect(main.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/errors?project=web");
+    expect(main.getByRole("link", { name: "Api" }).getAttribute("href")).toBe("/beta/observe?project=api");
+    expect(main.getByRole("link", { name: "Errors in Web" }).getAttribute("href")).toBe("/beta/errors?project=web");
+    expect(main.queryByRole("link", { name: "Errors in Api" })).toBeNull();
   });
 
   it("explains a missing org and an org requiring two-factor authentication", async () => {

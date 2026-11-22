@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags, UserRound, Users } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
@@ -27,21 +27,25 @@ import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
 // crafted link (e.g. an encoded "../") can never point a request at another endpoint.
-const validNumber = (s: string | undefined) => (s && /^[1-9]\d*$/.test(s) ? s : null);
+const validIssue = (s: string | undefined) => (s && /^[a-z0-9][a-z0-9-]*-[1-9]\d*$/i.test(s) ? s.toUpperCase() : null);
 const validEvent = (s: string | null) => (s === null ? "latest" : /^([0-9a-f]{32}|latest|oldest)$/.test(s) ? s : null);
 
 export function IssuePage() {
   const e = useErrors();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const valid = validNumber(useParams().number);
-  const number = valid ?? "0";
-  const res = useApi<IssueDetail>(valid && e.api(`/issues/${number}`));
+  const param = useParams().issue;
+  const valid = validIssue(param);
+  const number = valid ?? "";
+  const res = useApi<IssueDetail>(valid && e.issueApi(number));
   const [busy, setBusy] = useState<IssueStatus | null>(null);
   const [actionError, setActionError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const shortId = valid ? e.shortId(Number(number)) : "Issue";
+  const shortId = valid ?? "Issue";
 
+  // A link of the project-first model (/:org/:project/errors/issues/42) arrives as 42?project=web.
+  if (!valid && e.project && param && /^[1-9]\d*$/.test(param))
+    return <Navigate to={e.href(`/issues/${e.project.slug.toUpperCase()}-${param}`, { event: params.get("event") })} replace />;
   if (!valid || (res.error instanceof ApiError && res.error.status === 404))
     return (
       <div className="flex flex-col gap-6">
@@ -49,7 +53,7 @@ export function IssuePage() {
         <Panel>
           <EmptyState
             title="Issue not found"
-            description="It may have been deleted, or it belongs to another project."
+            description="It may have been deleted, or it belongs to a project you cannot see."
             action={
               <Link to={e.href("/issues")} className={linkButton.primary}>
                 Back to issues
@@ -80,8 +84,8 @@ export function IssuePage() {
   // The event shown below (?event=, default latest), loaded again so the copy needs no lifted state.
   const copyIssue = async () => {
     const which = validEvent(params.get("event"));
-    const ev = which ? await api<EventDetail>(e.api(`/issues/${number}/events/${which}`)).then((d) => d.event, () => undefined) : undefined;
-    return issueMarkdown(e.project.name, shortId, detail, ev);
+    const ev = which ? await api<EventDetail>(e.issueApi(number, `/events/${which}`)).then((d) => d.event, () => undefined) : undefined;
+    return issueMarkdown(issue.project, shortId, detail, ev);
   };
   const releaseLink = (v: string) => (
     <Copyable value={v} what="release" mono display={<Link to={e.href("/events", { release: v })} className={textLink} title="Events of this release">{v}</Link>} />
@@ -90,7 +94,7 @@ export function IssuePage() {
     setBusy(status);
     setActionError(undefined);
     try {
-      await api(e.api(`/issues/${number}`), { method: "PATCH", body: { status } });
+      await api(e.issueApi(number), { method: "PATCH", body: { status } });
       res.reload();
     } catch (err) {
       setActionError((err as Error).message);
@@ -153,14 +157,14 @@ export function IssuePage() {
           <Panel icon={<Activity />} title="Events, last 30 days">
             <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
           </Panel>
-          <EventViewer number={number} shortId={shortId} title={issue.title} />
+          <EventViewer issueId={number} shortId={shortId} title={issue.title} />
         </div>
         <div className="flex min-w-0 flex-col gap-6">
           <Panel icon={<UserRound />} title="Assignee">
-            <AssigneeSelect issue={issue} number={number} onChanged={res.reload} />
+            <AssigneeSelect issue={issue} issueId={number} onChanged={res.reload} />
           </Panel>
-          <CommentsPanel number={number} />
-          <IssueFeedbackPanel number={number} />
+          <CommentsPanel issueId={number} />
+          <IssueFeedbackPanel issueId={number} />
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
@@ -213,7 +217,7 @@ export function IssuePage() {
         description="The issue and all its events are deleted for good. New events with the same fingerprint open a new issue."
         confirmLabel="Delete issue"
         onConfirm={async () => {
-          await api(e.api(`/issues/${number}`), { method: "DELETE" });
+          await api(e.issueApi(number), { method: "DELETE" });
           navigate(e.href("/issues"));
         }}
       />
@@ -222,11 +226,11 @@ export function IssuePage() {
 }
 
 /** One event of the issue, chosen by ?event=<id> (default: the latest), with oldest/older/newer/latest navigation. */
-export function EventViewer({ number, shortId, title }: { number: string; shortId: string; title: string }) {
+export function EventViewer({ issueId: number, shortId, title }: { issueId: string; shortId: string; title: string }) {
   const e = useErrors();
   const [params, setParams] = useSearchParams();
   const selected = validEvent(params.get("event"));
-  const res = useApi<EventDetail>(selected && e.api(`/issues/${number}/events/${selected}`));
+  const res = useApi<EventDetail>(selected && e.issueApi(number, `/events/${selected}`));
   const go = (id: string) =>
     setParams((p) => {
       if (id === "latest") p.delete("event");
@@ -238,7 +242,7 @@ export function EventViewer({ number, shortId, title }: { number: string; shortI
 
   return (
     <>
-      <Panel icon={<FileText />} title="Event" actions={ev && <CopyForAI size="sm" label="Copy event for AI" getText={() => eventOnlyMarkdown(e.project.name, shortId, title, ev)} />}>
+      <Panel icon={<FileText />} title="Event" actions={ev && <CopyForAI size="sm" label="Copy event for AI" getText={() => eventOnlyMarkdown(shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase(), shortId, title, ev)} />}>
         <div className="flex flex-col gap-4">
           <nav aria-label="Events" className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!d?.prevEventId} onClick={() => go("oldest")}>

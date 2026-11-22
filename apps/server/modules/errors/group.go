@@ -155,7 +155,27 @@ func normalizeFilename(name string) string {
 		}
 		segs[i] = b.String()
 	}
+	if last := len(segs) - 1; last >= 0 {
+		segs[last] = viteHash(segs[last])
+	}
 	return strings.Join(segs, "/")
+}
+
+// viteHashRe: Vite/Rollup's default 8-character base64url hash before the extension, which may
+// itself contain "-" or "_" ("index-BoN-eFhJ.js") and so escapes the per-token check above.
+var viteHashRe = regexp.MustCompile(`([.-])([A-Za-z0-9_-]{8})(\.[A-Za-z0-9]+)$`)
+
+func viteHash(name string) string {
+	m := viteHashRe.FindStringSubmatchIndex(name)
+	if m == nil {
+		return name
+	}
+	h := name[m[4]:m[5]]
+	// A hash has a digit or mixed case; plain words like "-settings.js" stay.
+	if !digitRe.MatchString(h) && !(upperRe.MatchString(h) && lowerRe.MatchString(h)) {
+		return name
+	}
+	return name[:m[4]] + "<hash>" + name[m[6]:]
 }
 
 // hashLike: 8+ alphanumerics with a digit (hex or base62 content hash). Inside a file name (not its

@@ -15,10 +15,10 @@ import (
 
 // Comments on issues (GlitchTip's issue comments).
 //
-//	GET    /issues/{number}/comments           -> {comments: Comment[]} (oldest first, at most 500)  errors.overview.view
-//	POST   /issues/{number}/comments {body}    -> 201 {comment}                                     errors.issues.manage
-//	PATCH  /issues/{number}/comments/{id} {body} -> {comment}         own comments only            errors.issues.manage
-//	DELETE /issues/{number}/comments/{id}      -> 204                 own, or with errors.settings.manage
+//	GET    /issues/{issue}/comments            -> {comments: Comment[]} (oldest first, at most 500)  errors.overview.view
+//	POST   /issues/{issue}/comments {body}     -> 201 {comment}                                     errors.issues.manage
+//	PATCH  /issues/{issue}/comments/{id} {body} -> {comment}          own comments only            errors.issues.manage
+//	DELETE /issues/{issue}/comments/{id}       -> 204                 own, or with errors.settings.manage
 //
 // Deleting someone else's comment is audited (errors.comment.deleted); writing comments is not.
 
@@ -36,10 +36,10 @@ type Comment struct {
 var errCommentNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Comment not found.")
 
 func (m *Module) registerComments(r *kernel.Router) {
-	r.Project("GET", "/issues/{number}/comments", "errors.overview.view", m.listComments)
-	r.Project("POST", "/issues/{number}/comments", "errors.issues.manage", m.addComment)
-	r.Project("PATCH", "/issues/{number}/comments/{id}", "errors.issues.manage", m.editComment)
-	r.Project("DELETE", "/issues/{number}/comments/{id}", "errors.issues.manage", m.deleteComment)
+	r.OrgWide("GET", "/issues/{issue}/comments", "errors.overview.view", inIssue(m.listComments))
+	r.OrgWide("POST", "/issues/{issue}/comments", "errors.issues.manage", inIssue(m.addComment))
+	r.OrgWide("PATCH", "/issues/{issue}/comments/{id}", "errors.issues.manage", inIssue(m.editComment))
+	r.OrgWide("DELETE", "/issues/{issue}/comments/{id}", "errors.issues.manage", inIssue(m.deleteComment))
 }
 
 func commentBody(w http.ResponseWriter, r *http.Request) (string, error) {
@@ -59,12 +59,12 @@ func commentBody(w http.ResponseWriter, r *http.Request) (string, error) {
 	return body, nil
 }
 
-// comments loads comments of the current project matching cond (on c), with their authors.
+// comments loads comments of the issue's project matching cond (on c), with their authors.
 func (m *Module) comments(r *http.Request, cond string, a args) ([]Comment, error) {
 	ctx := r.Context()
 	pr, _ := kernel.PrincipalFrom(ctx)
 	sql := `SELECT c.id::text, COALESCE(c.user_id::text, ''), c.body, c.created_at, c.updated_at FROM errors.issue_comments c
-		WHERE c.project_id = ` + a.add(kernel.ProjectFrom(ctx).ID) + " AND " + cond + " ORDER BY c.created_at, c.id LIMIT 500"
+		WHERE c.project_id = ` + a.add(project(ctx).ID) + " AND " + cond + " ORDER BY c.created_at, c.id LIMIT 500"
 	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
 	out := []Comment{}
 	var authors []string
@@ -81,7 +81,7 @@ func (m *Module) comments(r *http.Request, cond string, a args) ([]Comment, erro
 	}); err != nil {
 		return nil, fmt.Errorf("query comments: %w", err)
 	}
-	people, err := m.people(ctx, authors)
+	people, err := m.people(ctx, project(ctx), authors)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +135,13 @@ func (m *Module) addComment(w http.ResponseWriter, r *http.Request) error {
 	pr, _ := kernel.PrincipalFrom(ctx)
 	var id string
 	if err := m.deps.Pool.QueryRow(ctx, `INSERT INTO errors.issue_comments (issue_id, project_id, user_id, body)
-		VALUES ($1, $2, $3, $4) RETURNING id::text`, issueID, kernel.ProjectFrom(ctx).ID, pr.UserID, body).Scan(&id); err != nil {
+		VALUES ($1, $2, $3, $4) RETURNING id::text`, issueID, project(ctx).ID, pr.UserID, body).Scan(&id); err != nil {
 		return fmt.Errorf("insert comment: %w", err)
 	}
 	return m.oneComment(w, r, http.StatusCreated, id)
 }
 
-// commentID returns {id} if it is a comment of issue {number} in the current project.
+// commentID returns {id} if it is a comment of issue {number} in project(ctx).
 func (m *Module) commentID(r *http.Request) (id, author string, err error) {
 	issueID, err := m.issueID(r)
 	if err != nil {
@@ -152,7 +152,7 @@ func (m *Module) commentID(r *http.Request) (id, author string, err error) {
 		return "", "", errCommentNotFound
 	}
 	err = m.deps.Pool.QueryRow(r.Context(), `SELECT COALESCE(user_id::text, '') FROM errors.issue_comments
-		WHERE id = $1 AND issue_id = $2 AND project_id = $3`, id, issueID, kernel.ProjectFrom(r.Context()).ID).Scan(&author)
+		WHERE id = $1 AND issue_id = $2 AND project_id = $3`, id, issueID, project(r.Context()).ID).Scan(&author)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return "", "", errCommentNotFound
 	}
@@ -188,7 +188,7 @@ func (m *Module) deleteComment(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	pr, _ := kernel.PrincipalFrom(ctx)
-	p := kernel.ProjectFrom(ctx)
+	p := project(ctx)
 	moderated := author != pr.UserID
 	if moderated {
 		ok := false

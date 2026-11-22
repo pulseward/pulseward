@@ -381,6 +381,11 @@ func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
 		WriteError(w, Errorf(http.StatusForbidden, "two_factor_required", "This organization requires two-factor authentication."))
 		return
 	}
+	if errors.Is(err, ErrSignInMethod) {
+		WriteError(w, Errorf(http.StatusForbidden, "sign_in_method_required",
+			"This organization does not allow the way you signed in. Sign out and sign in with a method it allows (ask an admin which)."))
+		return
+	}
 	p.Deps.Log.Error("tenancy", "err", err)
 	WriteError(w, err)
 }

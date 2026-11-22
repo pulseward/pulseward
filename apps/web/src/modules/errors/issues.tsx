@@ -9,27 +9,27 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
-import { capitalize, errorText, fmt, LevelBadge, LEVELS, LoadMore, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { capitalize, errorText, fmt, LevelBadge, LEVELS, LoadMore, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
 import { BulkActions, personName } from "./triage";
 import type { Issue } from "./types";
 
-/** Title with short ID and culprit below; both truncate. */
-export function IssueTitle({ issue, shortId }: { issue: Issue; shortId: string }) {
+/** Title with short ID (it names the project) and culprit below; both truncate. */
+export function IssueTitle({ issue }: { issue: Issue }) {
   return (
     <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md lg:max-w-xl">
       <span className="truncate" title={issue.title}>
         {issue.title}
       </span>
       <span className="truncate text-sm font-normal text-ink-2">
-        <span className="font-mono">{shortId}</span>
+        <span className="font-mono">{shortId(issue.project, issue.number)}</span>
         {issue.culprit && ` · ${issue.culprit}`}
       </span>
     </span>
   );
 }
 
-export const issueColumns = (shortId: (n: number) => string): Column<Issue>[] => [
-  { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} shortId={shortId(i.number)} /> },
+export const issueColumns: Column<Issue>[] = [
+  { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} /> },
   { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} /> },
   { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount) },
   { id: "users", header: "Users", numeric: true, cell: (i) => fmt(i.userCount) },
@@ -77,12 +77,11 @@ export function IssuesPage() {
           <CopyForAI
             getText={() =>
               issuesMarkdown(
-                e.project.name,
+                e.scopeName,
                 [`status ${status}`, level && `level ${level}`, q && `search "${q}"`, `sorted by ${SORTS.find((s) => s.value === sort)?.label ?? sort}`, e.environment ? `environment ${e.environment}` : "all environments", `${list.rows.length} shown`]
                   .filter(Boolean)
                   .join(", "),
                 list.rows,
-                e.shortId,
               )
             }
           />
@@ -107,8 +106,8 @@ export function IssuesPage() {
       <DataTable
         label="Issues"
         rows={list.rows}
-        columns={issueColumns(e.shortId)}
-        getRowId={(i) => String(i.number)}
+        columns={issueColumns}
+        getRowId={(i) => shortId(i.project, i.number)}
         selectable={canTriage}
         selected={selected}
         onSelectedChange={setSelected}
@@ -116,7 +115,7 @@ export function IssuesPage() {
         error={errorText(list.error, "q")}
         onRetry={list.reload}
         pageSize={1000}
-        rowHref={(i) => e.href(`/issues/${i.number}`)}
+        rowHref={(i) => e.href(`/issues/${shortId(i.project, i.number)}`)}
         onRowNavigate={(h) => navigate(h)}
         empty={
           status === "unresolved" && !level && !q

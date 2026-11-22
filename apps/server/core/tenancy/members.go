@@ -17,12 +17,14 @@ import (
 
 // --- access and catalog ---
 
-// access returns the caller's effective permission keys org-wide, or in ?project=<slug>.
+// access returns the caller's effective permission keys org-wide, or in ?project=<slug>. Without
+// ?project it adds projects: {<slug>: project-scoped keys held there}.
 func (m *Module) access(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	org := kernel.OrgFrom(ctx)
 	var projectID *string
-	if slug := r.URL.Query().Get("project"); slug != "" {
+	slug := r.URL.Query().Get("project")
+	if slug != "" {
 		p, err := m.Project(ctx, org, slug)
 		if err != nil {
 			return notFound(err)
@@ -35,19 +37,47 @@ func (m *Module) access(w http.ResponseWriter, r *http.Request) error {
 		org.ID, uid).Scan(&role); err != nil {
 		return notFound(err)
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT permission FROM tenancy.grants
-		WHERE org_id = $1 AND user_id = $2 AND (project_id IS NULL OR project_id = $3::uuid)`, org.ID, uid, projectID)
-	granted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	// Every grant of the user in the org; project grants ("" = org-wide) apply to their project only.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT g.permission, COALESCE(p.slug, '') FROM tenancy.grants g
+		LEFT JOIN tenancy.projects p ON p.id = g.project_id WHERE g.org_id = $1 AND g.user_id = $2`, org.ID, uid)
+	type grant struct{ Perm, Project string }
+	grants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[grant])
 	if err != nil {
 		return fmt.Errorf("access: %w", err)
 	}
+	// held: by role, an org-wide grant, or a grant for project ("" = no project).
+	held := func(p kernel.Permission, project string) bool {
+		return m.perms.RoleHas(role, p.Key) || slices.ContainsFunc(grants, func(g grant) bool {
+			return g.Perm == p.Key && (g.Project == "" || g.Project == project)
+		})
+	}
 	perms := []string{}
 	for _, p := range m.perms.All() {
-		if m.perms.RoleHas(role, p.Key) || slices.Contains(granted, p.Key) {
+		if held(p, slug) {
 			perms = append(perms, p.Key)
 		}
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"role": role, "permissions": perms})
+	out := map[string]any{"role": role, "permissions": perms}
+	if projectID == nil {
+		// Org-wide product views: the project-scoped permissions per project, for the project filter
+		// and for can() across projects.
+		rows, _ := m.deps.Pool.Query(ctx, `SELECT slug FROM tenancy.projects WHERE org_id = $1`, org.ID)
+		slugs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return fmt.Errorf("access: %w", err)
+		}
+		projects := map[string][]string{}
+		for _, s := range slugs {
+			projects[s] = []string{}
+			for _, p := range m.perms.All() {
+				if p.Scope == kernel.ScopeProject && held(p, s) {
+					projects[s] = append(projects[s], p.Key)
+				}
+			}
+		}
+		out["projects"] = projects
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -326,6 +356,13 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 	if in.Role.Rank() > actor.Rank() {
 		return forbidden("You cannot invite someone with a role above your own.")
 	}
+	var domains []string
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT allowed_email_domains FROM tenancy.organizations WHERE id = $1`, org.ID).Scan(&domains); err != nil {
+		return fmt.Errorf("invite: %w", err)
+	}
+	if !emailDomainAllowed(domains, in.Email) {
+		return kernel.Invalid(map[string]string{"email": "must be an address at " + strings.Join(domains, ", ")})
+	}
 	users, err := m.users.Users(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("invite: directory: %w", err)
@@ -409,9 +446,9 @@ func (m *Module) checkInviter(ctx context.Context, tx pgx.Tx, p pendingInvitatio
 	if err != nil {
 		return err
 	}
-	// The inviter's own session is not involved, so the org's 2FA requirement is not theirs to pass here.
-	inviter := kernel.Principal{Kind: kernel.PrincipalUser, UserID: *p.invitedBy, TwoFactor: true}
-	ok, err := m.Can(ctx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil)
+	// The inviter's own session is not involved, so the org's session requirements are not theirs to pass here.
+	inviter := kernel.Principal{Kind: kernel.PrincipalUser, UserID: *p.invitedBy}
+	ok, err := m.can(ctx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil, false)
 	if err != nil {
 		return err
 	}
@@ -470,6 +507,14 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 		if err := m.checkInviter(ctx, tx, p); err != nil {
 			return err
 		}
+		// The domain policy may have changed since the invitation was sent.
+		var domains []string
+		if err := tx.QueryRow(ctx, `SELECT allowed_email_domains FROM tenancy.organizations WHERE id = $1`, p.orgID).Scan(&domains); err != nil {
+			return err
+		}
+		if !emailDomainAllowed(domains, p.email) {
+			return forbidden("This organization no longer accepts members with this email domain.")
+		}
 		tag, err := tx.Exec(ctx, `UPDATE tenancy.invitations SET accepted_at = now() WHERE id = $1 AND accepted_at IS NULL`, p.id)
 		if err != nil {
 			return err
@@ -500,4 +545,15 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"org": o})
 	return nil
+}
+
+// MembersSince returns the org's members with the time they joined. The audit module uses it to
+// show members' account events in the org log (wired in cmd/pulseward).
+func (m *Module) MembersSince(ctx context.Context, orgID string) (map[string]time.Time, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT user_id::text, created_at FROM tenancy.memberships WHERE org_id = $1`, orgID)
+	out := map[string]time.Time{}
+	var id string
+	var t time.Time
+	_, err := pgx.ForEachRow(rows, []any{&id, &t}, func() error { out[id] = t; return nil })
+	return out, err
 }

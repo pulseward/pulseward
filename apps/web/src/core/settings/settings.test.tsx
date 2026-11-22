@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { ToastProvider } from "@a31labs/rax/toast";
+import { SessionCtx, TenantCtx, type Role } from "@/kernel/context";
+import { AuditPage, auditEntryText, auditQuery } from "./audit";
+import type { AuditEvent, Member, Org } from "./lib";
+import { MembersPage, parseEmails } from "./members";
+import { OrgGeneralPage } from "./org";
+
+type Reply = [number, unknown];
+const me = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: true };
+
+/** Answers fetch from a map of path (without query) to [status, body]; records every request. */
+function mockApi(replies: Record<string, Reply>) {
+  const calls: { url: string; method: string; body?: unknown }[] = [];
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    calls.push({ url: input, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const [status, body] = replies[input.split("?")[0]!] ?? [404, { error: { code: "not_found", message: "Not found" } }];
+    return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  });
+  return calls;
+}
+
+/** Renders element at path inside session and tenant context (org "acme"). */
+export function renderPage(element: ReactNode, path: string, permissions: string[], role: Role = "admin") {
+  const router = createMemoryRouter([{ path: "*", element }], { initialEntries: [path] });
+  render(
+    <ToastProvider>
+      <SessionCtx value={{ user: me, needsSetup: false, refresh: async () => {} }}>
+        <TenantCtx
+          value={{ org: { id: "o1", slug: "acme", name: "Acme", role }, project: null, environment: null, can: (p) => permissions.includes(p), refresh: () => {} }}
+        >
+          <RouterProvider router={router} />
+        </TenantCtx>
+      </SessionCtx>
+    </ToastProvider>,
+  );
+  return () => router.state.location.pathname + router.state.location.search;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const entry: AuditEvent = {
+  id: "e1",
+  action: "tenancy.member.role_changed",
+  actor: { type: "user", id: "u2", name: "Bob", email: "bob@example.com" },
+  projectId: null,
+  targetType: "user",
+  targetId: "u3",
+  meta: { old: "member", new: "admin" },
+  ip: "203.0.113.7",
+  userAgent: "Firefox",
+  createdAt: "2026-11-20T10:00:00Z",
+};
+
+describe("audit log", () => {
+  it("turns plain dates into an inclusive instant range", () => {
+    const q = auditQuery(new URLSearchParams("action=auth.&from=2026-11-01&to=2026-11-02&entry=x"));
+    expect(q.get("action")).toBe("auth.");
+    expect(q.get("from")).toBe(new Date(2026, 10, 1).toISOString());
+    expect(q.get("to")).toBe(new Date(2026, 10, 3).toISOString());
+    expect(q.has("entry")).toBe(false);
+  });
+
+  it("keeps filters in the URL, opens an entry and offers Copy for AI", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
+    const at = renderPage(<AuditPage />, "/acme/settings/audit?action=tenancy.", ["audit.log.view"]);
+    expect(await screen.findByText("tenancy.member.role_changed")).toBeTruthy();
+    expect(calls[0]!.url).toContain("action=tenancy.");
+    expect(screen.getByRole("link", { name: /Export CSV/ }).getAttribute("href")).toBe("/api/v1/orgs/acme/audit/export?action=tenancy.&format=csv");
+
+    // The actor links to the list filtered by them.
+    await userEvent.click(screen.getByRole("link", { name: "Bob" }));
+    await waitFor(() => expect(at()).toContain("actor=u2"));
+
+    await userEvent.click(screen.getByText("tenancy.member.role_changed"));
+    await waitFor(() => expect(at()).toContain("entry=e1"));
+    expect(await screen.findByRole("button", { name: /Copy for AI/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy IP" })).toBeTruthy();
+  });
+
+  it("finds a linked entry on the loaded page without loading it again", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
+    renderPage(<AuditPage />, "/acme/settings/audit?entry=e1", ["audit.log.view"]);
+    await screen.findByRole("button", { name: /Copy for AI/ });
+    expect(calls.some((c) => c.url.includes("id=e1"))).toBe(false);
+  });
+
+  it("builds a self-contained Copy for AI text", () => {
+    const t = auditEntryText(entry, "Acme");
+    expect(t).toContain("# Audit log entry: tenancy.member.role_changed");
+    expect(t).toContain("Bob (user u2)");
+    expect(t).toContain('"new": "admin"');
+    expect(t).toContain("suspicious");
+  });
+});
+
+const acme: Org = { id: "o1", slug: "acme", name: "Acme", role: "owner", requireTwoFactor: false, allowedSignIn: [], allowedEmailDomains: [] };
+const member = (userId: string, role: Member["role"], twoFactorEnabled: boolean): Member => ({
+  userId,
+  name: `User ${userId}`,
+  email: `${userId}@example.com`,
+  role,
+  twoFactorEnabled,
+  joinedAt: "2026-01-01T00:00:00Z",
+});
+const people = [member("u1", "owner", true), member("u2", "owner", true), member("u3", "member", false), member("u4", "viewer", false)];
+
+describe("org security settings", () => {
+  it("warns about members without 2FA and saves allowed sign-in methods and domains", async () => {
+    const calls = mockApi({
+      "/api/v1/orgs/acme": [200, acme],
+      "/api/v1/orgs/acme/members": [200, { members: people }],
+      "/api/v1/auth/providers": [200, { providers: [{ id: "google", label: "Google" }] }],
+    });
+    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.manage", "tenancy.members.view"], "owner");
+    const warning = await screen.findByRole("link", { name: /2 members have no two-factor/ });
+    expect(warning.getAttribute("href")).toBe("/acme/settings/members?twofactor=off");
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Google" }));
+    await userEvent.type(screen.getByPlaceholderText("Add a domain and press Enter"), "Example.com{Enter}");
+    const saves = screen.getAllByRole("button", { name: "Save" });
+    await userEvent.click(saves[1]!);
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({ requireTwoFactor: false, allowedSignIn: ["google"], allowedEmailDomains: ["example.com"] });
+  });
+
+});
+
+describe("org deletion", () => {
+  it("needs the slug typed in and sends it along", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme": [200, acme] });
+    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.delete"], "owner");
+    await userEvent.click(await screen.findByRole("button", { name: "Delete organization" }));
+    const submit = screen.getAllByRole("button", { name: "Delete organization" }).at(-1)!;
+    expect(submit.hasAttribute("disabled")).toBe(true);
+    await userEvent.type(screen.getByRole("textbox", { name: "Type acme to confirm" }), "acme");
+    await userEvent.click(submit);
+    await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ confirm: "acme" }));
+  });
+});
+
+describe("members", () => {
+  it("parses pasted addresses", () => {
+    expect(parseEmails("a@x.com, b@x.com\nA@x.com;c@x.com  ")).toEqual(["a@x.com", "b@x.com", "c@x.com"]);
+  });
+
+  it("filters members without 2FA from the URL and lets an owner step down while another owner remains", async () => {
+    mockApi({ "/api/v1/orgs/acme/members": [200, { members: people }], "/api/v1/orgs/acme/invitations": [200, { invitations: [] }] });
+    renderPage(<MembersPage />, "/acme/settings/members?twofactor=off", ["tenancy.members.view", "tenancy.members.manage"], "owner");
+    expect(await screen.findByText("User u3")).toBeTruthy();
+    expect(screen.queryByText("User u2")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(await screen.findByText("User u2")).toBeTruthy();
+    // u1 is "you" (an owner) and u2 is another owner: own role is editable.
+    expect(screen.getByRole("combobox", { name: "Role of User u1" })).toBeTruthy();
+  });
+
+  it("invites several addresses and reports the ones that failed", async () => {
+    let n = 0;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const path = input.split("?")[0];
+      const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+      if (path === "/api/v1/orgs/acme/members") return json(200, { members: people });
+      if (path === "/api/v1/orgs/acme/invitations" && init?.method === "POST") {
+        const { email } = JSON.parse(String(init.body)) as { email: string };
+        return email.endsWith("@other.org")
+          ? json(422, { error: { code: "invalid", message: "Some fields are invalid.", fields: { email: "must be an address at example.com" } } })
+          : json(201, { token: `tok${++n}` });
+      }
+      if (path === "/api/v1/orgs/acme/invitations") return json(200, { invitations: [] });
+      return json(404, { error: { code: "not_found", message: "Not found" } });
+    });
+    renderPage(<MembersPage />, "/acme/settings/members", ["tenancy.members.view", "tenancy.members.manage"], "owner");
+    await userEvent.click(await screen.findByRole("button", { name: /Invite member/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: /Email addresses/ }), "a@example.com, b@example.com, x@other.org");
+    await userEvent.click(screen.getByRole("button", { name: "Create 3 invitations" }));
+    expect(await screen.findByText(/1 not invited/)).toBeTruthy();
+    expect(screen.getByText(/x@other.org: must be an address at example.com/)).toBeTruthy();
+    expect(screen.getByDisplayValue(/\/invite\/tok2$/)).toBeTruthy();
+  });
+});

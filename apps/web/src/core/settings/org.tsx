@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Outlet, useNavigate } from "react-router";
+import { Link, Outlet, useNavigate } from "react-router";
 import { Check, Plus } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -7,10 +7,12 @@ import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { TagInput } from "@a31labs/rax/tag-input";
 import { api, orgPath } from "@/kernel/api";
 import { useSession, useTenant } from "@/kernel/context";
 import {
@@ -23,6 +25,7 @@ import {
   useAction,
   useApi,
   type Catalog,
+  type Member,
   type Org,
   type Permission,
   type Project,
@@ -49,24 +52,23 @@ export function OrgSettingsLayout() {
 
 export function OrgGeneralPage() {
   const { org, can, refresh } = useTenant();
-  const { user } = useSession();
   const navigate = useNavigate();
   const res = useApi<Org>(orgPath(org.slug));
   const canManage = can("tenancy.org.manage");
-  const [edit, setEdit] = useState<{ name: string; requireTwoFactor: boolean } | null>(null);
+  const [name, setName] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saved, setSaved] = useState(false);
   const act = useAction();
 
   if (!res.data) return res.state === "error" ? <Alert tone="danger">{res.error?.message}</Alert> : null;
-  const v = edit ?? { name: res.data.name, requireTwoFactor: res.data.requireTwoFactor };
+  const data = res.data;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setSaved(false);
     void act.run(async () => {
-      await api(orgPath(org.slug), { method: "PATCH", body: v });
-      setEdit(null);
+      await api(orgPath(org.slug), { method: "PATCH", body: { name: name ?? data.name } });
+      setName(null);
       res.reload();
       setSaved(true);
       refresh();
@@ -90,30 +92,15 @@ export function OrgGeneralPage() {
             <ErrorAlert message={act.message} />
             {saved && <Alert tone="ok">Saved.</Alert>}
             <Field label="Name" error={act.field("name")}>
-              <Input value={v.name} readOnly={!canManage} onChange={(e) => setEdit({ ...v, name: e.target.value })} maxLength={100} />
+              <Input value={name ?? data.name} readOnly={!canManage} onChange={(e) => setName(e.target.value)} maxLength={100} />
             </Field>
             <Field label="Slug" hint="Used in URLs. It cannot be changed.">
               <Input mono value={org.slug} readOnly />
             </Field>
-            <Field
-              label="Security"
-              error={act.field("requireTwoFactor")}
-              hint={
-                user && !user.twoFactorEnabled
-                  ? "Enable two-factor authentication on your own account before requiring it."
-                  : "Members without two-factor authentication lose access until they enable it."
-              }
-            >
-              <Checkbox
-                label="Require two-factor authentication for every member"
-                checked={v.requireTwoFactor}
-                disabled={!canManage}
-                onCheckedChange={(c) => setEdit({ ...v, requireTwoFactor: c === true })}
-              />
-            </Field>
           </div>
         </Panel>
       </form>
+      <SecurityPanel org={data} canManage={canManage} onSaved={() => res.reload()} />
       {can("tenancy.org.delete") && (
         <Panel title="Delete organization" description="Deletes every project with all of its data, members and API keys. This cannot be undone.">
           <div>
@@ -121,20 +108,156 @@ export function OrgGeneralPage() {
               Delete organization
             </Button>
           </div>
-          <ConfirmDialog
-            open={confirmDelete}
-            onOpenChange={setConfirmDelete}
-            title={`Delete ${org.name}?`}
-            description="Every project, environment, API key and all collected data of this organization are deleted for good."
-            confirmLabel="Delete organization"
-            onConfirm={async () => {
-              await api(orgPath(org.slug), { method: "DELETE" });
-              navigate("/");
-            }}
-          />
+          {confirmDelete && <DeleteOrgDialog onClose={() => setConfirmDelete(false)} onDeleted={() => navigate("/")} />}
         </Panel>
       )}
     </div>
+  );
+}
+
+/** Deleting an org needs its slug typed in; the server checks it too. */
+function DeleteOrgDialog({ onClose, onDeleted }: { onClose: () => void; onDeleted: () => void }) {
+  const { org } = useTenant();
+  const [confirm, setConfirm] = useState("");
+  const act = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void act.run(async () => {
+      await api(orgPath(org.slug), { method: "DELETE", body: { confirm } });
+      onDeleted();
+    });
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Delete ${org.name}?`}
+      description="Every project, environment, API key, member and all collected data of this organization are deleted for good. The audit log keeps its entries."
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="danger" type="submit" form="delete-org" loading={act.busy} disabled={confirm !== org.slug}>
+            Delete organization
+          </Button>
+        </>
+      }
+    >
+      <form id="delete-org" onSubmit={submit} className="flex flex-col gap-5">
+        <ErrorAlert message={act.message} />
+        <Field label={`Type ${org.slug} to confirm`} error={act.field("confirm")}>
+          <Input mono value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" autoFocus />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
+type Policy = Pick<Org, "requireTwoFactor" | "allowedSignIn" | "allowedEmailDomains">;
+const DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Org security policy: 2FA, allowed sign-in methods, allowed invitation domains. */
+export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage: boolean; onSaved: () => void }) {
+  const { org: tenant, can, refresh } = useTenant();
+  const { user } = useSession();
+  const providers = useApi<{ providers: { id: string; label: string }[] }>("/api/v1/auth/providers");
+  const members = useApi<{ members: Member[] }>(can("tenancy.members.view") ? `${orgPath(tenant.slug)}/members` : null);
+  const [edit, setEdit] = useState<Policy | null>(null);
+  const [saved, setSaved] = useState(false);
+  const act = useAction();
+  const v = edit ?? { requireTwoFactor: org.requireTwoFactor, allowedSignIn: org.allowedSignIn, allowedEmailDomains: org.allowedEmailDomains };
+  const methods = [{ id: "password", label: "Email and password" }, ...(providers.data?.providers ?? [])];
+  // Methods saved earlier whose provider is no longer configured stay visible, so they can be removed.
+  for (const id of v.allowedSignIn) if (!methods.some((m) => m.id === id)) methods.push({ id, label: `${id} (not configured)` });
+  const without2FA = members.data?.members.filter((m) => !m.twoFactorEnabled).length ?? 0;
+  const toggle = (id: string, on: boolean) =>
+    setEdit({ ...v, allowedSignIn: on ? [...v.allowedSignIn, id] : v.allowedSignIn.filter((x) => x !== id) });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setSaved(false);
+    void act.run(async () => {
+      await api(orgPath(tenant.slug), { method: "PATCH", body: v });
+      setEdit(null);
+      onSaved();
+      setSaved(true);
+      refresh();
+    });
+  };
+
+  return (
+    <form onSubmit={submit}>
+      <Panel
+        title="Security"
+        description="Requirements every member's session must meet. Members who do not meet them lose access until they do; they see what is missing."
+        footer={
+          canManage && (
+            <Button variant="primary" type="submit" loading={act.busy}>
+              Save
+            </Button>
+          )
+        }
+      >
+        <div className="flex flex-col gap-5">
+          <ErrorAlert message={act.message} />
+          {saved && <Alert tone="ok">Saved.</Alert>}
+          <Field
+            label="Two-factor authentication"
+            error={act.field("requireTwoFactor")}
+            hint={
+              user && !user.twoFactorEnabled
+                ? "Enable two-factor authentication on your own account before requiring it."
+                : "Members without two-factor authentication lose access until they enable it."
+            }
+          >
+            <Checkbox
+              label="Require two-factor authentication for every member"
+              checked={v.requireTwoFactor}
+              disabled={!canManage}
+              onCheckedChange={(c) => setEdit({ ...v, requireTwoFactor: c === true })}
+            />
+          </Field>
+          {without2FA > 0 && (
+            <Alert tone={v.requireTwoFactor ? "danger" : "warn"}>
+              <Link className="underline" to={`/${tenant.slug}/settings/members?twofactor=off`}>
+                {without2FA} {without2FA === 1 ? "member has" : "members have"} no two-factor authentication
+              </Link>
+              {v.requireTwoFactor ? " and cannot open this organization until they enable it." : " and would lose access if you require it."}
+            </Alert>
+          )}
+          <Field
+            label="Allowed sign-in methods"
+            error={act.field("allowedSignIn")}
+            hint="None selected: any method. Your current sign-in method must stay allowed. Members signed in another way are asked to sign in again with an allowed method."
+          >
+            <div className="flex flex-col gap-2">
+              {methods.map((m) => (
+                <Checkbox
+                  key={m.id}
+                  label={m.label}
+                  checked={v.allowedSignIn.includes(m.id)}
+                  disabled={!canManage}
+                  onCheckedChange={(c) => toggle(m.id, c === true)}
+                />
+              ))}
+            </div>
+          </Field>
+          <Field
+            label="Allowed email domains"
+            error={act.field("allowedEmailDomains")}
+            hint="Invitations can only go to these domains (e.g. example.com). Empty: any. Existing members are not affected."
+          >
+            <TagInput
+              mono
+              value={v.allowedEmailDomains}
+              readOnly={!canManage}
+              placeholder={canManage ? "Add a domain and press Enter" : undefined}
+              validate={(t) => (DOMAIN_RE.test(t.toLowerCase()) ? undefined : "Not a domain")}
+              onValueChange={(d) => setEdit({ ...v, allowedEmailDomains: d.map((x) => x.toLowerCase()) })}
+            />
+          </Field>
+        </div>
+      </Panel>
+    </form>
   );
 }
 

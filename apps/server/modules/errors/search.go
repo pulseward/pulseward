@@ -151,8 +151,8 @@ func issueCond(a *args, t term, me string) string {
 }
 
 // where returns the AND-ed conditions of s's terms for the issue list (event terms become
-// subqueries over the project's events, restricted to env if set).
-func (s search) where(a *args, projectArg, env, me string) string {
+// subqueries over the events of the projects in projectsArg (a uuid array), restricted to env if set).
+func (s search) where(a *args, projectsArg, env, me string) string {
 	var sql string
 	for _, t := range s.terms {
 		c := issueCond(a, t, me)
@@ -161,7 +161,7 @@ func (s search) where(a *args, projectArg, env, me string) string {
 			if env != "" {
 				c += " AND e.environment = " + a.add(env)
 			}
-			c = "i.id IN (SELECT e.issue_id FROM errors.events e WHERE e.project_id = " + projectArg + " AND " + c + ")"
+			c = "i.id IN (SELECT e.issue_id FROM errors.events e WHERE e.project_id = ANY(" + projectsArg + ") AND " + c + ")"
 		}
 		if t.neg {
 			c = "NOT (" + c + ")"

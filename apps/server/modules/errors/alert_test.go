@@ -60,7 +60,7 @@ func TestAlertBackoff(t *testing.T) {
 
 var samplePayload = alertPayload{Event: "issue.new", Rule: "Prod errors", Project: "web", Org: "acme", Environment: "production",
 	Issue: alertIssue{Number: 42, ShortID: "WEB-42", Title: "TypeError: a < b & c", Culprit: "app.js in run", Level: "error",
-		Status: "unresolved", URL: "https://pw.example/acme/web/errors/issues/42", EventCount: 3,
+		Status: "unresolved", URL: "https://pw.example/acme/errors/issues/WEB-42", EventCount: 3,
 		FirstSeen: time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC), LastSeen: time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC)}}
 
 func decode(t *testing.T, b []byte) map[string]any {
@@ -89,7 +89,7 @@ func TestFormatAlert(t *testing.T) {
 	s := decode(t, b)
 	blocks := s["blocks"].([]any)
 	text := blocks[1].(map[string]any)["text"].(map[string]any)["text"].(string)
-	if s["text"] == "" || !strings.Contains(text, "<https://pw.example/acme/web/errors/issues/42|WEB-42: TypeError: a &lt; b &amp; c>") {
+	if s["text"] == "" || !strings.Contains(text, "<https://pw.example/acme/errors/issues/WEB-42|WEB-42: TypeError: a &lt; b &amp; c>") {
 		t.Fatalf("slack: %s", b)
 	}
 
@@ -267,7 +267,7 @@ func TestAlertEnqueue(t *testing.T) {
 	if err := e.pool.QueryRow(context.Background(), `SELECT payload FROM errors.alert_deliveries WHERE project_id = $1`, pid).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Event != "issue.new" || payload.Issue.URL != "https://pw.example/"+o.slug+"/web/errors/issues/1" ||
+	if payload.Event != "issue.new" || payload.Issue.URL != "https://pw.example/"+o.slug+"/errors/issues/WEB-1" ||
 		payload.Issue.ShortID != "WEB-1" || payload.Rule != "New and regressions" || payload.Org != o.slug {
 		t.Fatalf("payload: %+v", payload)
 	}

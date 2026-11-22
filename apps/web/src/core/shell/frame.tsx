@@ -4,6 +4,9 @@ import { ChevronLeft } from "lucide-react";
 import { Select } from "@a31labs/rax/select";
 import { SidebarShell, type SidebarLinkProps } from "@a31labs/rax/sidebar-shell";
 import { TenantCtx, useSession } from "@/kernel/context";
+import { modules } from "@/modules";
+import { ChooseProject } from "./pages";
+import { activeModule } from "./routing";
 import { navGroups, TopBar } from "./sidebar";
 import { ScopeCtx } from "./tenant";
 
@@ -19,7 +22,7 @@ const routerLink = ({ href, children, ...p }: SidebarLinkProps) => (
 const backLink = "inline-flex items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
 
 /**
- * The signed-in frame: a top bar with the context pickers (organization / project / product / page)
+ * The signed-in frame: a top bar with the context pickers (organization / product / project filter / page)
  * and the user menu, a sidebar with the current level's navigation (a drawer below 1024px), and the
  * page. `children` replaces the routed page (loading and error states).
  */
@@ -32,6 +35,9 @@ export function Frame({ children }: { children?: ReactNode }) {
   if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
 
   const org = tenant?.org;
+  const { module, entry } = org ? activeModule(modules, pathname, org.slug) : { module: undefined, entry: undefined };
+  // Pages that need one project (modules not yet org-wide, per-project configuration) ask for it.
+  const page = children ?? (module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? <ChooseProject module={module} /> : undefined);
   let navStart: ReactNode;
   if (!org) {
     navStart = (
@@ -40,21 +46,21 @@ export function Frame({ children }: { children?: ReactNode }) {
         Back to Pulseward
       </Link>
     );
-  } else if (tenant.project || pathname.startsWith(`/${org.slug}/settings`)) {
+  } else if (module || tenant.project || pathname.startsWith(`/${org.slug}/settings`)) {
     navStart = (
       <div className="flex flex-col gap-3">
         <Link to={`/${org.slug}`} className={backLink}>
           <ChevronLeft aria-hidden className="size-4" />
           <span className="truncate">{org.name}</span>
         </Link>
-        {tenant.project && scope && <EnvironmentSelect environments={scope.environments} current={tenant.environment} />}
+        {module && scope && <EnvironmentSelect environments={scope.environments} current={tenant.environment} />}
       </div>
     );
   }
 
   return (
     <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} renderLink={routerLink} collapsible>
-      {children ?? <Outlet />}
+      {page ?? <Outlet />}
     </SidebarShell>
   );
 }

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -118,7 +119,7 @@ func (e *apiEnv) do(method, path, user string, body any) (int, []byte) {
 		b, _ := json.Marshal(body)
 		rd = *bytes.NewReader(b)
 	}
-	req := httptest.NewRequest(method, path, &rd)
+	req := httptest.NewRequest(method, orgWide(path), &rd)
 	req.Header.Set("X-Requested-With", "pulseward")
 	if user != "" {
 		req.Header.Set("X-Test-User", user)
@@ -152,9 +153,33 @@ type apiOrg struct {
 	projects        map[string]string // slug -> ID
 }
 
-// base is the errors API prefix of one of the org's projects.
+// base is the errors API prefix of one of the org's projects. Paths under it name the org-wide
+// routes as seen with that project selected: e.do maps them with orgWide.
 func (o apiOrg) base(project string) string {
 	return "/api/v1/orgs/" + o.slug + "/projects/" + project + "/errors"
+}
+
+var projectPathRe = regexp.MustCompile(`^/api/v1/orgs/([^/]+)/projects/([^/]+)/errors(/[^?]*)?(\?.*)?$`)
+var issuePathRe = regexp.MustCompile(`^/issues/([0-9]+)(/.*)?$`)
+
+// orgWide maps a project-style dashboard path (o.base) onto the OrgWide route it now is:
+// /issues/<n>/... becomes /issues/<PROJECT>-<n>/..., other paths get ?project=<project>. Project
+// routes (alerts, source maps) and anything else pass unchanged.
+func orgWide(path string) string {
+	m := projectPathRe.FindStringSubmatch(path)
+	if m == nil || strings.HasPrefix(m[3], "/alerts") || strings.HasPrefix(m[3], "/sourcemaps") {
+		return path
+	}
+	org, project, rest, query := m[1], m[2], m[3], strings.TrimPrefix(m[4], "?")
+	if im := issuePathRe.FindStringSubmatch(rest); im != nil {
+		rest = "/issues/" + strings.ToUpper(project) + "-" + im[1] + im[2]
+	} else {
+		query = strings.TrimPrefix(query+"&project="+project, "&")
+	}
+	if query != "" {
+		query = "?" + query
+	}
+	return "/api/v1/orgs/" + org + "/errors" + rest + query
 }
 
 // org creates an org owned by a new user with the given projects.
