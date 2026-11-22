@@ -91,6 +91,44 @@ service:
       receivers: [otlp]
       processors: [batch]
       exporters: [otlphttp/pulseward]`,
+    shippers: `# Log shippers and Prometheus (same key; Basic auth: any user name, the key as password)
+
+# Fluent Bit: JSON over HTTP
+[OUTPUT]
+    Name    http
+    Match   *
+    Host    <your host>
+    Port    443
+    tls     On
+    URI     /ingest/observe/v1/json
+    Format  json
+    Header  Authorization Bearer ${KEY}
+
+# Vector
+[sinks.pulseward]
+type = "http"
+inputs = ["app_logs"]
+uri = "${endpoint}/v1/json"
+encoding.codec = "json"
+auth.strategy = "bearer"
+auth.token = "${KEY}"
+
+# Filebeat / Logstash / Fluent Bit "es": Elasticsearch bulk API
+output.elasticsearch:
+  hosts: ["${endpoint}/es"]
+  username: "pulseward"
+  password: "${KEY}"
+
+# Promtail / Grafana Alloy: Loki push
+clients:
+  - url: ${endpoint}/loki/api/v1/push
+    bearer_token: ${KEY}
+
+# Prometheus: remote write
+remote_write:
+  - url: ${endpoint}/prometheus/api/v1/write
+    authorization:
+      credentials: ${KEY}`,
   };
 }
 
@@ -100,6 +138,7 @@ const TABS = [
   { value: "python", label: "Python" },
   { value: "go", label: "Go" },
   { value: "collector", label: "Collector" },
+  { value: "shippers", label: "Shippers" },
 ] as const;
 
 export function ConnectPage() {
@@ -113,12 +152,14 @@ export function ConnectPage() {
       <Panel
         icon={<KeyRound />}
         title="OTLP endpoint"
-        description="Apps keep the official OpenTelemetry SDKs or Collector; only the OTLP/HTTP exporter points here. Protobuf and JSON, gzip optional. gRPC is not served: use a Collector in between for gRPC-only senders."
+        description="Apps keep the official OpenTelemetry SDKs or Collector; only the OTLP/HTTP exporter points here. Protobuf and JSON, gzip optional. OTLP/gRPC is served behind an HTTP/2 reverse proxy that maps /opentelemetry.proto.collector.* to /ingest/observe/opentelemetry.proto.collector.*; otherwise use OTLP/HTTP or a Collector in between."
       >
         <div className="flex flex-col gap-4">
-          {o.can("tenancy.keys.manage") ? (
+          {!o.project ? (
+            <p className="m-0 text-sm text-ink-2">Keys belong to a project: select one to create an Observe key in its settings.</p>
+          ) : o.can("tenancy.keys.manage") ? (
             <div>
-              <Link to={o.projectHref("/settings/keys")} className="rax-btn rax-btn--secondary">
+              <Link to={o.projectHref("/settings/keys")!} className="rax-btn rax-btn--secondary">
                 Create an Observe key
               </Link>
             </div>
@@ -137,7 +178,7 @@ export function ConnectPage() {
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
           {TABS.map((t) => (
             <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" ? "yaml" : t.value === "env" ? "shell" : t.value} />
+              <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" || t.value === "shippers" ? "yaml" : t.value === "env" ? "shell" : t.value} />
             </TabPanel>
           ))}
         </Tabs>

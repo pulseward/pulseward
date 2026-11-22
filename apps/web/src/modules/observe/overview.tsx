@@ -70,7 +70,7 @@ export function OverviewPage() {
             }
             rows={(services.data?.services ?? []).slice(0, 5)}
             columns={serviceColumns(o)}
-            getRowId={(s) => s.name}
+            getRowId={(s) => `${s.project}/${s.name}`}
             state={services.state}
             error={services.error?.message}
             onRetry={services.reload}
@@ -90,7 +90,7 @@ export function OverviewPage() {
               </Link>
             }
             rows={errorTraces.data?.traces ?? []}
-            columns={traceColumns}
+            columns={traceColumns(o)}
             getRowId={(t) => t.traceId}
             state={errorTraces.state}
             error={errorTraces.error?.message}

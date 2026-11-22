@@ -42,6 +42,7 @@ type Module struct {
 	limits    *limiter
 	writers   chan struct{}
 	mem       *semaphore.Weighted // bytes, see memBudget
+	alerts    alertConfig
 
 	mu         sync.Mutex
 	inflight   map[string]int   // requests per project
@@ -60,6 +61,7 @@ func New(deps kernel.Deps) *Module {
 		inflight:   map[string]int{},
 		projectMem: map[string]int64{},
 		mem:        semaphore.NewWeighted(memBudget),
+		alerts:     loadAlertConfig(),
 	}
 }
 
@@ -81,19 +83,28 @@ func (*Module) Migrations() fs.FS {
 func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "observe.overview.view", Label: "View Observe", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
-		// Declared by the skeleton and kept (permission keys are persisted); no route needs it yet.
+		{Key: "observe.alerts.manage", Label: "Manage Observe alert rules", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"observe.overview.view"}},
+		{Key: "observe.views.manage", Label: "Save and delete saved Observe searches", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"observe.overview.view"}},
+		// Moderation of saved views (deleting other users' views).
 		{Key: "observe.settings.manage", Label: "Manage Observe settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"observe.overview.view"}},
 	}
 }
 
 func (m *Module) Register(r *kernel.Router) error {
 	m.registerIngest(r)
+	m.registerOther(r)
 	m.registerAPI(r)
+	m.registerAlerts(r)
 	return nil
 }
 
-// Run keeps partitions created ahead and drops the ones past retention.
-func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
+// Run keeps partitions created ahead and drops the ones past retention, evaluates alert rules
+// and delivers their webhooks.
+func (m *Module) Run(ctx context.Context) error {
+	go m.runAlerts(ctx)
+	go m.runDeliveries(ctx)
+	return m.runPartitions(ctx)
+}
 
 // admit counts a request of project in flight. It answers a non-zero HTTP status instead when
 // the project (429) or the server (503) is at its limit; done must be called when finished.

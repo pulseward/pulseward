@@ -38,6 +38,7 @@ export function logMarkdown(l: LogRecord, c: Context) {
   return md.join(
     header("A log record", "Please explain what it means and what likely caused it.", c),
     md.kv([
+      ["Project", l.project],
       ["Time", l.timestamp],
       ["Severity", severity(l)],
       ["Service", l.service],

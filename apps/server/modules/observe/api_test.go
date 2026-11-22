@@ -136,8 +136,13 @@ type proj struct {
 	org, slug, id, owner string
 }
 
+// api is the org-wide path filtered to project p.
 func (p proj) api(path string) string {
-	return "/api/v1/orgs/" + p.org + "/projects/" + p.slug + "/observe" + path
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return "/api/v1/orgs/" + p.org + "/observe" + path + sep + "project=" + p.slug
 }
 
 func (e *env) project() proj {
@@ -502,6 +507,33 @@ func TestQueries(t *testing.T) {
 		}
 	})
 
+	t.Run("fields and service map", func(t *testing.T) {
+		f := get[FieldList](e, p, "/logs/fields?env=prod")
+		byKey := map[string]Field{}
+		for _, x := range f.Fields {
+			byKey[x.Key] = x
+		}
+		if f.Sampled != 3 || byKey["service.name"].Count != 3 || byKey["user"].Count != 1 || byKey["user"].Values[0] != (FieldValue{"ada", 1}) {
+			t.Errorf("log fields %+v", f)
+		}
+		if f := get[FieldList](e, other, "/logs/fields"); f.Sampled != 1 {
+			t.Errorf("other project fields %+v", f)
+		}
+		if f := get[FieldList](e, p, "/spans/fields?service=api"); f.Sampled != 1 || f.Fields[0].Key == "" {
+			t.Errorf("span fields %+v", f)
+		}
+		sm := get[struct {
+			Nodes []MapNode
+			Edges []MapEdge
+		}](e, p, "/servicemap")
+		if len(sm.Edges) != 1 || sm.Edges[0] != (MapEdge{Source: "api", Target: "db", Calls: 1, P95Ms: 50}) || len(sm.Nodes) != 3 {
+			t.Errorf("service map %+v", sm)
+		}
+		if sm := get[struct{ Edges []MapEdge }](e, other, "/servicemap"); len(sm.Edges) != 0 {
+			t.Errorf("other project map %+v", sm)
+		}
+	})
+
 	t.Run("overview", func(t *testing.T) {
 		o := get[Overview](e, p, "/overview")
 		if o.LogCount != 4 || o.ErrorLogs != 1 || o.SpanCount != 102 || o.ErrorSpans != 6 || o.Interval != 60 {
@@ -606,6 +638,51 @@ func TestMetrics(t *testing.T) {
 	}
 	if code, _, _ := e.do("GET", other.api("/metrics/query?name=cpu.usage"), map[string]string{"X-Test-User": other.owner}, nil); code != 404 {
 		t.Errorf("other project metric: %d", code)
+	}
+
+	// Rates: a cumulative counter (with a restart) and a delta counter, per-minute points.
+	m0 := now.Add(-30 * time.Minute)
+	start, restart := ns(m0.Add(-time.Hour)), ns(m0.Add(150*time.Second))
+	cumPt := func(i int, v int64, st uint64) *metricspb.NumberDataPoint {
+		return &metricspb.NumberDataPoint{TimeUnixNano: ns(m0.Add(time.Duration(i) * time.Minute)), StartTimeUnixNano: st, Value: &metricspb.NumberDataPoint_AsInt{AsInt: v}}
+	}
+	trace := "5b8efff798038103d269b633813fc60c"
+	withEx := cumPt(1, 70, start)
+	withEx.Exemplars = []*metricspb.Exemplar{{TimeUnixNano: withEx.TimeUnixNano, Value: &metricspb.Exemplar_AsDouble{AsDouble: 3}, TraceId: mustHex(trace)}}
+	e.export("/v1/metrics", key, &metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{{
+		Resource: testResource("api", "prod"),
+		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
+			{Name: "requests.total", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+				DataPoints:             []*metricspb.NumberDataPoint{cumPt(0, 10, start), withEx, cumPt(2, 130, start), cumPt(3, 30, restart)}}}},
+			{Name: "requests.delta", Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
+				DataPoints:             []*metricspb.NumberDataPoint{cumPt(0, 120, 0), cumPt(1, 60, 0)}}}},
+			{Name: "rpc.latency", Data: &metricspb.Metric_Summary{Summary: &metricspb.Summary{DataPoints: []*metricspb.SummaryDataPoint{
+				{TimeUnixNano: ns(m0), StartTimeUnixNano: start, Count: 10, Sum: 100, QuantileValues: []*metricspb.SummaryDataPoint_ValueAtQuantile{{Quantile: 0.99, Value: 42}}},
+				{TimeUnixNano: ns(m0.Add(time.Minute)), StartTimeUnixNano: start, Count: 30, Sum: 500, QuantileValues: []*metricspb.SummaryDataPoint_ValueAtQuantile{{Quantile: 0.99, Value: 44}}},
+			}}}},
+		}}},
+	}}})
+	s = get[MetricSeries](e, p, "/metrics/query?name=requests.total")
+	if s.Agg != "rate" || value(s, "", m0) != nil || !near(value(s, "", m0.Add(time.Minute)), 1) || !near(value(s, "", m0.Add(2*time.Minute)), 1) ||
+		!near(value(s, "", m0.Add(3*time.Minute)), 0.5) {
+		t.Errorf("cumulative rate %v %v %v %v", value(s, "", m0), value(s, "", m0.Add(time.Minute)), value(s, "", m0.Add(2*time.Minute)), value(s, "", m0.Add(3*time.Minute)))
+	}
+	if len(s.Exemplars) != 1 || s.Exemplars[0].TraceID != trace || s.Exemplars[0].Project != p.slug || !near(s.Exemplars[0].Value, 3) {
+		t.Errorf("exemplars %+v", s.Exemplars)
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=requests.total&agg=increase"); !near(value(s, "", m0.Add(3*time.Minute)), 30) {
+		t.Errorf("increase after restart %v", value(s, "", m0.Add(3*time.Minute)))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=requests.delta"); !near(value(s, "", m0), 2) || !near(value(s, "", m0.Add(time.Minute)), 1) {
+		t.Errorf("delta rate %v %v", value(s, "", m0), value(s, "", m0.Add(time.Minute)))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=rpc.latency&agg=p99"); !near(value(s, "", m0.Add(time.Minute)), 44) {
+		t.Errorf("summary p99 %v", value(s, "", m0.Add(time.Minute)))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=rpc.latency"); !near(value(s, "", m0.Add(time.Minute)), 20) { // (500-100)/(30-10)
+		t.Errorf("summary avg %v", value(s, "", m0.Add(time.Minute)))
 	}
 }
 
@@ -797,4 +874,158 @@ func TestProjectMemoryBudget(t *testing.T) {
 		t.Fatal("charge leaked")
 	}
 	e.mod.mem.Release(memBudget)
+}
+
+// sibling adds another project to p's organization.
+func (e *env) sibling(p proj, slug string) proj {
+	e.t.Helper()
+	e.post("/api/v1/orgs/"+p.org+"/projects", p.owner, map[string]string{"name": slug, "slug": slug})
+	o, _ := e.ten.Org(context.Background(), p.org)
+	kp, err := e.ten.Project(context.Background(), o, slug)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return proj{org: p.org, slug: slug, id: kp.ID, owner: p.owner}
+}
+
+func (e *env) member(p proj, role string) string {
+	e.t.Helper()
+	u := e.user()
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO tenancy.memberships (org_id, user_id, role)
+		SELECT id, $2, $3 FROM tenancy.organizations WHERE slug = $1`, p.org, u, role); err != nil {
+		e.t.Fatal(err)
+	}
+	return u
+}
+
+func TestOrgWide(t *testing.T) {
+	e := newEnv(t)
+	web := e.project()
+	api := e.sibling(web, "api")
+	stranger := e.project() // another organization
+	now := time.Now().UTC().Add(-time.Minute)
+	e.export("/v1/logs", e.key(web, "observe"), logsOf("front", "prod", logRecord(now, 9, "from web", nil)))
+	e.export("/v1/logs", e.key(api, "observe"), logsOf("back", "prod", logRecord(now, 9, "from api", nil)))
+	e.export("/v1/logs", e.key(stranger, "observe"), logsOf("x", "prod", logRecord(now, 9, "from stranger", nil)))
+	e.export("/v1/traces", e.key(api, "observe"), spansOfRes("back", "prod", span(randID(16), nil, "GET /", tracepb.Span_SPAN_KIND_SERVER, now, time.Millisecond, false)))
+
+	viewer := e.member(web, "viewer")
+	orgAPI := func(user, path string) (int, []byte) {
+		code, _, b := e.do("GET", "/api/v1/orgs/"+web.org+"/observe"+path, map[string]string{"X-Test-User": user}, nil)
+		return code, b
+	}
+	for _, user := range []string{web.owner, viewer} {
+		code, b := orgAPI(user, "/logs")
+		var pg logPage
+		_ = json.Unmarshal(b, &pg)
+		got := map[string]string{}
+		for _, l := range pg.Logs {
+			got[l.Body] = l.Project
+		}
+		if code != 200 || len(got) != 2 || got["from web"] != "web" || got["from api"] != "api" {
+			t.Errorf("all projects as %s: %d %v", user, code, got)
+		}
+	}
+	// The filter narrows, repeated it unites; services and traces carry the slug.
+	if l := get[logPage](e, api, "/logs").Logs; len(l) != 1 || l[0].Body != "from api" {
+		t.Errorf("project=api %+v", l)
+	}
+	if code, b := orgAPI(web.owner, "/logs?project=web&project=api"); code != 200 || strings.Count(string(b), `"project"`) != 2 {
+		t.Errorf("two projects: %d %s", code, b)
+	}
+	if s := get[struct{ Services []ServiceSummary }](e, api, "/services").Services; len(s) != 1 || s[0].Project != "api" || s[0].Name != "back" {
+		t.Errorf("services %+v", s)
+	}
+	if tr := get[tracePage](e, api, "/traces").Traces; len(tr) != 1 || tr[0].Project != "api" {
+		t.Errorf("traces %+v", tr)
+	}
+	// Isolation: another org's project slug, an unknown slug, non-members and the other org's owner get 404.
+	for name, c := range map[string]struct{ user, path string }{
+		"unknown project":   {web.owner, "/logs?project=nope"},
+		"non-member":        {e.user(), "/logs"},
+		"other org's owner": {stranger.owner, "/logs"},
+	} {
+		if code, b := orgAPI(c.user, c.path); code != 404 {
+			t.Errorf("%s: %d %s", name, code, b)
+		}
+	}
+	if code, _, _ := e.do("GET", stranger.api("/logs"), map[string]string{"X-Test-User": web.owner}, nil); code != 404 {
+		t.Errorf("other org: %d", code)
+	}
+	if l := get[logPage](e, stranger, "/logs").Logs; len(l) != 1 || l[0].Body != "from stranger" {
+		t.Errorf("stranger sees %+v", l)
+	}
+}
+
+func TestSavedViews(t *testing.T) {
+	e := newEnv(t)
+	p, other := e.project(), e.project()
+	viewer, member := e.member(p, "viewer"), e.member(p, "member")
+	path := "/api/v1/orgs/" + p.org + "/observe/views"
+	send := func(method, path, user string, body any) (int, []byte) {
+		b, _ := json.Marshal(body)
+		code, _, out := e.do(method, path, map[string]string{"X-Test-User": user, "Content-Type": "application/json"}, b)
+		return code, out
+	}
+	code, b := send("POST", path, member, map[string]string{"page": "logs", "name": " Errors in api ", "query": "?severity=error&service=api"})
+	var created struct{ View SavedView }
+	_ = json.Unmarshal(b, &created)
+	if code != 201 || created.View.Name != "Errors in api" || created.View.Query != "severity=error&service=api" {
+		t.Fatalf("create: %d %s", code, b)
+	}
+	if code, b := send("POST", path, viewer, map[string]string{"page": "logs", "name": "x"}); code != 404 {
+		t.Errorf("viewer saves: %d %s", code, b)
+	}
+	if code, b := send("POST", path, member, map[string]string{"page": "nope", "name": ""}); code != 422 || !strings.Contains(string(b), "page") || !strings.Contains(string(b), "name") {
+		t.Errorf("invalid: %d %s", code, b)
+	}
+	code, b = send("GET", path+"?page=logs", viewer, nil)
+	if code != 200 || !strings.Contains(string(b), "Errors in api") {
+		t.Errorf("viewer lists: %d %s", code, b)
+	}
+	// Another organization neither sees nor deletes it.
+	if code, b := send("GET", "/api/v1/orgs/"+other.org+"/observe/views", other.owner, nil); code != 200 || strings.Contains(string(b), "Errors") {
+		t.Errorf("other org lists: %d %s", code, b)
+	}
+	if code, _ := send("DELETE", "/api/v1/orgs/"+other.org+"/observe/views/"+created.View.ID, other.owner, nil); code != 404 {
+		t.Errorf("other org deletes: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID, viewer, nil); code != 404 {
+		t.Errorf("viewer deletes: %d", code)
+	}
+	// Only the creator deletes through the plain route; others need settings.manage (moderation).
+	other2 := e.member(p, "member")
+	if code, _ := send("DELETE", path+"/"+created.View.ID, other2, nil); code != 404 {
+		t.Errorf("another member deletes: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID+"/any", other2, nil); code != 404 {
+		t.Errorf("member moderates: %d", code)
+	}
+	if code, _ := send("DELETE", path+"/"+created.View.ID+"/any", p.owner, nil); code != 204 {
+		t.Errorf("owner moderates: %d", code)
+	}
+	// A view saved with ?project=api is listed only to users who see that project; one saved
+	// across all projects only to users who see all of them.
+	api := e.sibling(p, "api")
+	if code, b := send("POST", path+"?project=api", member, map[string]string{"page": "logs", "name": "api only"}); code != 201 {
+		t.Fatalf("scoped: %d %s", code, b)
+	}
+	if code, b := send("POST", path, member, map[string]string{"page": "logs", "name": "everything"}); code != 201 {
+		t.Fatalf("all: %d %s", code, b)
+	}
+	// Roles see every project, so the narrowing (?project=) stands in for a user limited to web.
+	grantee := e.user()
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.memberships (org_id, user_id, role) SELECT id, $2, 'viewer' FROM tenancy.organizations WHERE slug = $1`, p.org, grantee); err != nil {
+		t.Fatal(err)
+	}
+	_ = api
+	code, b = send("GET", path+"?project=web", grantee, nil) // narrowed: sees neither the api view nor the all-projects one
+	if code != 200 || strings.Contains(string(b), "api only") || strings.Contains(string(b), "everything") {
+		t.Errorf("narrowed list: %d %s", code, b)
+	}
+	code, b = send("GET", path, grantee, nil)
+	if code != 200 || !strings.Contains(string(b), "api only") || !strings.Contains(string(b), "everything") {
+		t.Errorf("full list: %d %s", code, b)
+	}
 }

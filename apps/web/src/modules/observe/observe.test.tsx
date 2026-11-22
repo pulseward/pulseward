@@ -9,16 +9,19 @@ import { logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
 import { clientFields } from "./client";
 import { observe, otlpConnection } from "./index";
 import { fmtDuration, severityName } from "./lib";
-import type { LogRecord, Span } from "./types";
+import { aggsFor } from "./metrics";
+import { layout } from "./servicemap";
+import type { LogRecord, MetricInfo, Span } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
 
-const API = "/api/v1/orgs/acme/projects/web/observe";
+const API = "/api/v1/orgs/acme/observe";
 
 function mockApi(replies: Record<string, unknown>) {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", async (url: string) => {
-    calls.push(url);
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    calls.push(init?.method && init.method !== "GET" ? `${init.method} ${url} ${String(init.body)}` : url);
+    if (init?.method === "POST") return new Response(JSON.stringify({}), { status: 201, headers: { "Content-Type": "application/json" } });
     const body = replies[url.split("?")[0]!];
     if (body === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 });
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -26,15 +29,21 @@ function mockApi(replies: Record<string, unknown>) {
   return calls;
 }
 
-function open(path: string) {
+function open(path: string, project: TenantContext["project"] = { id: "p1", slug: "web", name: "Web" }) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "viewer" },
-    project: { id: "p1", slug: "web", name: "Web" },
+    project,
     environment: "prod",
-    can: () => false,
+    can: (p) => p === "observe.views.manage" || p === "observe.alerts.manage",
     refresh: () => {},
   };
-  const router = createMemoryRouter([{ path: "/:org/:project/observe", children: observe.routes }], { initialEntries: [path] });
+  const router = createMemoryRouter(
+    [
+      { path: "/:org/:project/observe", children: observe.routes },
+      { path: "/:org/observe", children: observe.routes },
+    ],
+    { initialEntries: [path] },
+  );
   render(
     <ToastProvider>
       <TenantCtx.Provider value={tenant}>
@@ -51,6 +60,7 @@ afterEach(() => {
 });
 
 const log: LogRecord = {
+  project: "web",
   id: "1",
   timestamp: "2026-11-22T10:00:00Z",
   observedAt: "2026-11-22T10:00:00Z",
@@ -68,6 +78,7 @@ const log: LogRecord = {
 };
 
 const span = (id: string, parent: string, name: string, start: string, ms: number, status = 0): Span => ({
+  project: "web",
   traceId: log.traceId,
   spanId: id,
   parentSpanId: parent,
@@ -140,7 +151,7 @@ describe("copy for AI", () => {
   });
 
   it("renders tables", () => {
-    const md = servicesMarkdown([{ name: "a|b", requests: 10, errors: 1, errorRate: 0.1, rate: 0.5, p95Ms: 12, spans: 20, logs: 3 }], ctx);
+    const md = servicesMarkdown([{ project: "web", name: "a|b", requests: 10, errors: 1, errorRate: 0.1, rate: 0.5, p95Ms: 12, spans: 20, logs: 3 }], ctx);
     expect(md).toContain("| a\\|b | 10 | 0.500 | 1 | 10.00% | 12.00 ms | 20 | 3 |");
   });
 });
@@ -154,7 +165,17 @@ describe("logs page", () => {
     expect(await screen.findByText("payment failed")).toBeTruthy();
     const logsCall = calls.find((c) => c.startsWith(`${API}/logs?`))!;
     const q = new URL(logsCall, "http://x").searchParams;
-    expect([q.get("env"), q.get("from"), q.get("to"), q.get("q"), q.get("severity"), q.get("attr"), q.get("limit")]).toEqual(["prod", from, to, "boom", "error", "user=ada", "100"]);
+    expect([q.get("project"), q.get("env"), q.get("from"), q.get("to"), q.get("q"), q.get("severity"), q.get("attr"), q.get("limit")]).toEqual([
+      "web",
+      "prod",
+      from,
+      to,
+      "boom",
+      "error",
+      "user=ada",
+      "100",
+    ]);
+    expect(screen.queryByText("web", { selector: ".rax-badge" })).toBeNull();
 
     // Expanding a row shows the client summary and a link to the trace.
     await userEvent.click(screen.getByRole("button", { name: /payment failed/ }));
@@ -164,6 +185,23 @@ describe("logs page", () => {
     // Removing the attribute filter updates the URL.
     await userEvent.click(screen.getByRole("button", { name: "Remove filter user=ada" }));
     await waitFor(() => expect(at()).not.toContain("attr="));
+  });
+});
+
+describe("all projects", () => {
+  it("queries the whole organization and shows each row's project", async () => {
+    const calls = mockApi({
+      [`${API}/logs`]: { logs: [log, { ...log, id: "2", project: "billing", body: "from billing" }], nextCursor: null },
+      [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
+      [`${API}/services`]: { services: [] },
+    });
+    open("/acme/observe/logs", null);
+    expect(await screen.findByText("from billing")).toBeTruthy();
+    expect(new URL(calls.find((c) => c.startsWith(`${API}/logs?`))!, "http://x").searchParams.has("project")).toBe(false);
+    expect(screen.getByText("billing").closest(".rax-badge")).toBeTruthy();
+    // Links stay under the org-level mount.
+    await userEvent.click(screen.getByRole("button", { name: /payment failed/ }));
+    expect(screen.getByRole("link", { name: "View trace" }).getAttribute("href")).toMatch(/^\/acme\/observe\/traces\//);
   });
 });
 
@@ -184,5 +222,102 @@ describe("trace page", () => {
     open("/acme/web/observe/traces/..%2F..%2Fkeys");
     expect(await screen.findByText("Trace not found")).toBeTruthy();
     expect(calls.filter((c) => c.includes("/traces/"))).toEqual([]);
+  });
+});
+
+describe("metrics page", () => {
+  it("offers rates for counters and links exemplars to their traces", async () => {
+    const metric: MetricInfo = {
+      name: "http.requests",
+      type: "sum",
+      unit: "1",
+      description: "",
+      temporality: "cumulative",
+      monotonic: true,
+      services: ["api"],
+      attributeKeys: [],
+      lastSeen: "2026-11-22T10:00:00Z",
+      projects: ["web"],
+    };
+    expect(aggsFor(metric)[0]!.value).toBe("rate");
+    expect(aggsFor({ ...metric, type: "summary" }).map((a) => a.value)).toContain("p99");
+    mockApi({
+      [`${API}/metrics`]: { metrics: [metric] },
+      [`${API}/metrics/query`]: {
+        metric,
+        agg: "rate",
+        aggs: ["rate"],
+        groupBy: "",
+        interval: 60,
+        series: [{ group: null, points: [{ t: "2026-11-22T10:00:00Z", value: 1 }] }],
+        exemplars: [{ time: "2026-11-22T10:00:00Z", value: 3, traceId: log.traceId, spanId: "eee19b7ec3c1b174", attributes: {}, service: "api", project: "web" }],
+      },
+    });
+    open("/acme/web/observe/metrics?name=http.requests");
+    const link = await screen.findByRole("link", { name: /trace 5b8efff7/ });
+    expect(link.getAttribute("href")).toContain(`/observe/traces/${log.traceId}?`);
+    expect(link.getAttribute("href")).toContain("span=eee19b7ec3c1b174");
+  });
+});
+
+describe("service map", () => {
+  it("lays services out in call order and links them", async () => {
+    const edges = [
+      { source: "web", target: "api", calls: 10, errors: 1, p95Ms: 5 },
+      { source: "api", target: "db", calls: 7, errors: 0, p95Ms: 2 },
+      { source: "db", target: "api", calls: 1, errors: 0, p95Ms: 1 }, // a cycle does not loop
+    ];
+    const { pos } = layout([], edges);
+    expect([pos.get("web")!.x < pos.get("api")!.x, pos.get("api")!.x < pos.get("db")!.x]).toEqual([true, true]);
+    mockApi({ [`${API}/servicemap`]: { nodes: [{ name: "api", requests: 10, errors: 1, p95Ms: 5 }], edges }, [`${API}/views`]: { views: [] } });
+    open("/acme/web/observe/servicemap");
+    const node = await screen.findByRole("link", { name: "Service api" });
+    expect(node.getAttribute("href")).toContain("/acme/web/observe/services/api");
+    expect(screen.getAllByRole("link", { name: "web" }).some((a) => a.getAttribute("href")!.includes("/observe/services/web"))).toBe(true);
+  });
+});
+
+describe("saved views and live tail", () => {
+  it("saves the current query and polls for new logs", async () => {
+    const calls = mockApi({
+      [`${API}/logs`]: { logs: [log], nextCursor: null },
+      [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
+      [`${API}/logs/fields`]: { sampled: 1, fields: [{ key: "user", count: 1, values: [{ value: "ada", count: 1 }] }] },
+      [`${API}/services`]: { services: [] },
+      [`${API}/views`]: { views: [{ id: "v1", mine: true, page: "logs", name: "Errors", query: "severity=error", createdAt: "2026-11-22T10:00:00Z" }] },
+    });
+    const at = open("/acme/web/observe/logs?severity=error");
+    // Fields: a value adds an attribute filter.
+    await userEvent.click(await screen.findByRole("button", { name: "Filter by user=ada" }));
+    await waitFor(() => expect(at()).toContain("attr=user%3Dada"));
+    await userEvent.click(screen.getByRole("button", { name: /Saved views/ }));
+    expect((await screen.findByRole("link", { name: "Errors" })).getAttribute("href")).toBe("/acme/web/observe/logs?severity=error");
+    await userEvent.type(screen.getByPlaceholderText("e.g. Checkout errors"), "Mine");
+    await userEvent.click(screen.getByRole("button", { name: "Save view" }));
+    await waitFor(() => expect(calls.some((c) => c.startsWith("POST") && c.includes('"name":"Mine"') && c.includes("attr=user%3Dada"))).toBe(true));
+    // Live tail asks for the records since a moment ago, without a cursor list.
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("switch", { name: "Live tail" }));
+    await waitFor(() => expect(screen.getByText(/Live: 1 newest records/)).toBeTruthy());
+  });
+});
+
+describe("alerts page", () => {
+  it("lists rules org-wide and creates one from a list page's filters in the project", async () => {
+    const rule = {
+      id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5,
+      windowMinutes: 5, cooldownMinutes: 30, targets: [{ id: "t1", type: "slack", host: "hooks.slack.com" }], state: "firing", lastValue: 7, lastError: "",
+      lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z",
+    };
+    const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] } });
+    open("/acme/web/observe/alerts?signal=logs&filters=service%3Dapi");
+    expect(await screen.findByText("Firing")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /count of logs \(severity=error\) >= 5 in 5 min/ }).getAttribute("href")).toContain("/observe/logs?");
+    // The form opened prefilled from the link.
+    expect((screen.getByDisplayValue("service=api") as HTMLInputElement).value).toBe("service=api");
+    await userEvent.type(screen.getByLabelText("Name"), "Api logs");
+    await userEvent.type(screen.getByLabelText("Webhook URL"), "https://hooks.slack.com/services/x");
+    await userEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"'))).toBe(true));
   });
 });

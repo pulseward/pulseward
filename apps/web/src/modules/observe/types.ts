@@ -1,5 +1,6 @@
 // Mirrors the contract in apps/server/modules/observe/api.go. Keep both in sync.
-// Times are RFC 3339 strings, ids lowercase hex, durations milliseconds.
+// Times are RFC 3339 strings, ids lowercase hex, durations milliseconds. The API is org-wide
+// (?project=<slug> narrows it); rows carry their project's slug.
 
 export type Attributes = Record<string, unknown>;
 
@@ -35,6 +36,8 @@ export type Overview = {
 };
 
 export type LogRecord = {
+  /** Project slug. */
+  project: string;
   id: string;
   timestamp: string;
   observedAt: string;
@@ -58,6 +61,7 @@ export type LogPage = { logs: LogRecord[]; nextCursor: string | null };
 export type Histogram = { interval: number; buckets: VolumeBucket[] };
 
 export type TraceSummary = {
+  project: string;
   traceId: string;
   rootName: string;
   service: string;
@@ -74,6 +78,7 @@ export type SpanEvent = { time: string; name: string; attributes: Attributes };
 export type SpanLink = { traceId: string; spanId: string; attributes: Attributes };
 
 export type Span = {
+  project: string;
   traceId: string;
   spanId: string;
   /** "" for root spans. */
@@ -99,7 +104,7 @@ export type Span = {
 
 export type TraceDetail = { traceId: string; spans: Span[] };
 
-export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram";
+export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
 
 export type MetricInfo = {
   name: string;
@@ -111,20 +116,31 @@ export type MetricInfo = {
   services: string[];
   attributeKeys: string[];
   lastSeen: string;
+  /** Slugs of the projects reporting it (the catalog is merged by name). */
+  projects: string[];
 };
 
-export type Agg = "avg" | "sum" | "min" | "max" | "count" | "p50" | "p95" | "p99";
+export type Agg = "avg" | "sum" | "min" | "max" | "count" | "rate" | "increase" | "p50" | "p95" | "p99";
+
+/** A sample of a metric point linked to the trace that produced it. */
+export type Exemplar = { time: string; value: number | null; traceId: string; spanId: string; attributes: Attributes; service: string; project: string };
 
 export type MetricSeries = {
   metric: MetricInfo;
   agg: Agg;
+  /** Available aggregations, the default first. rate/increase/count use per-series deltas (cumulative points converted). */
+  aggs: Agg[];
   groupBy: string;
   interval: number;
   /** At most 10 groups; group is null without groupBy (or where the attribute is missing). */
   series: { group: string | null; points: { t: string; value: number | null }[] }[];
+  /** Newest first, at most 50. */
+  exemplars: Exemplar[];
 };
 
 export type ServiceSummary = {
+  /** A service is a name within a project. */
+  project: string;
   name: string;
   /** Server and consumer spans. */
   requests: number;
@@ -141,3 +157,39 @@ export type ServiceSummary = {
 export type REDBucket = { t: string; requests: number; errors: number; p95Ms: number | null };
 export type Operation = { name: string; requests: number; errors: number; p95Ms: number };
 export type ServiceDetail = { name: string; interval: number; buckets: REDBucket[]; operations: Operation[] };
+
+/** A saved search: a page's URL query string, shared within the organization. */
+export type SavedView = { id: string; /** Created by the current user. */ mine: boolean; page: "logs" | "traces" | "metrics" | "services" | "servicemap"; name: string; query: string; createdAt: string };
+
+/** Attribute and resource keys of the newest (at most 2000) matching records, with top values. */
+export type FieldList = { sampled: number; fields: { key: string; count: number; values: { value: string; count: number }[] }[] };
+
+export type MapNode = { name: string; requests: number; errors: number; p95Ms: number };
+/** Calls from source to target: spans of target whose parent span belongs to source. */
+export type MapEdge = { source: string; target: string; calls: number; errors: number; p95Ms: number };
+export type ServiceMap = { nodes: MapNode[]; edges: MapEdge[] };
+
+/** An alert rule on a log, span or metric query; webhook URLs are write-only (targets carry the host). */
+export type AlertRule = {
+  id: string;
+  project: string;
+  name: string;
+  enabled: boolean;
+  signal: "logs" | "spans" | "metrics";
+  /** The list page's query string. */
+  filters: string;
+  metric: string;
+  agg: string;
+  op: ">" | ">=" | "<" | "<=";
+  threshold: number;
+  windowMinutes: number;
+  cooldownMinutes: number;
+  targets: { id: string; type: string; host: string }[];
+  state: "ok" | "firing" | "error";
+  lastValue: number | null;
+  lastError: string;
+  lastEvalAt: string | null;
+  lastFiredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
