@@ -49,6 +49,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerAPI(r)
 	m.registerIssueActions(r)
 	m.registerComments(r)
+	m.registerMerge(r)
 	m.registerAlertAPI(r)
 	m.registerUpload(r)
 	m.registerSourcemapAPI(r)

@@ -62,6 +62,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmMerge, setConfirmMerge] = useState(false);
   const numbers = [...selected].map(Number);
   const run = async (key: string, call: () => Promise<unknown>) => {
     setBusy(key);
@@ -92,6 +93,11 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
         {button("reopen", "Reopen", { status: "unresolved" })}
         {button("me", "Assign to me", { assignee: "me" })}
         {button("unassign", "Unassign", { assignee: "" })}
+        {selected.size >= 2 && (
+          <Button size="sm" onClick={() => setConfirmMerge(true)} disabled={busy !== null}>
+            Merge
+          </Button>
+        )}
         {e.can("errors.settings.manage") && (
           <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
             Delete
@@ -99,6 +105,14 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
         )}
       </SelectionBar>
       {error && <Alert tone="danger">{error}</Alert>}
+      <ConfirmDialog
+        open={confirmMerge}
+        onOpenChange={setConfirmMerge}
+        title={`Merge ${selected.size} issues?`}
+        description="The issue with the most events keeps its number and status and takes over the events, users and comments of the others, which are removed. New events of the merged issues arrive in it. This cannot be undone."
+        confirmLabel="Merge issues"
+        onConfirm={() => run("merge", () => api(e.api("/issues/merge"), { method: "POST", body: { numbers } }))}
+      />
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}

@@ -77,7 +77,10 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 				status = CASE WHEN status = 'resolved' THEN 'unresolved' ELSE status END,
 				status_changed_at = CASE WHEN status = 'resolved' THEN now() ELSE status_changed_at END,
 				status_changed_by = CASE WHEN status = 'resolved' THEN NULL ELSE status_changed_by END
-			WHERE project_id = $1 AND fingerprint = $2 RETURNING id::text, old.status`,
+			WHERE project_id = $1 AND id = COALESCE(
+				(SELECT issue_id FROM errors.issue_aliases WHERE project_id = $1 AND fingerprint = $2),
+				(SELECT id FROM errors.issues WHERE project_id = $1 AND fingerprint = $2))
+			RETURNING id::text, old.status`,
 			projectID, fp, ev.ReceivedAt, t, c, typ, ev.Level, ev.Release).Scan(&id, &prev)
 		return id, prev, err
 	}

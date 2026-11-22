@@ -79,6 +79,16 @@ describe("bulk actions", () => {
     expect(calls.filter((c) => c.method === "GET" && c.url.startsWith(`${API}/issues?`)).length).toBe(2);
   });
 
+  it("merges the selected issues after confirming", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43 }], nextCursor: null }, [`POST ${API}/issues/merge`]: { issue } });
+    openPage("/acme/web/errors/issues", ["errors.issues.manage"]);
+    await screen.findAllByText("Ann");
+    await userEvent.click(screen.getAllByRole("checkbox")[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Merge" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Merge issues" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ numbers: [42, 43] }));
+  });
+
   it("offers no selection without errors.issues.manage", async () => {
     mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
     openPage("/acme/web/errors/issues");
