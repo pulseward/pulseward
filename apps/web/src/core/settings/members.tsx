@@ -1,0 +1,352 @@
+import { useState, type FormEvent } from "react";
+import { useNavigate } from "react-router";
+import { UserPlus } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { Badge } from "@a31labs/rax/badge";
+import { Button } from "@a31labs/rax/button";
+import { Checkbox } from "@a31labs/rax/checkbox";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { CopyField } from "@a31labs/rax/copy-field";
+import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Dialog } from "@a31labs/rax/dialog";
+import { Field } from "@a31labs/rax/field";
+import { Input } from "@a31labs/rax/input";
+import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Select } from "@a31labs/rax/select";
+import { api, orgPath } from "@/kernel/api";
+import { useSession, useTenant, type Role } from "@/kernel/context";
+import {
+  ErrorAlert,
+  assignableRoles,
+  roleHas,
+  roleLabel,
+  useAction,
+  useApi,
+  type Catalog,
+  type Grant,
+  type Invitation,
+  type Member,
+  type Project,
+} from "./lib";
+
+export function MembersPage() {
+  const { org, can } = useTenant();
+  const { user } = useSession();
+  const navigate = useNavigate();
+  const base = orgPath(org.slug);
+  const members = useApi<{ members: Member[] }>(`${base}/members`);
+  const canManage = can("tenancy.members.manage");
+  const [inviting, setInviting] = useState(false);
+  const [granting, setGranting] = useState<Member | null>(null);
+  const [removing, setRemoving] = useState<Member | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const act = useAction();
+  const roles = assignableRoles(org.role);
+
+  const changeRole = (m: Member, role: Role) =>
+    act.run(async () => {
+      await api(`${base}/members/${m.userId}`, { method: "PATCH", body: { role } });
+      members.reload();
+    });
+
+  const columns: Column<Member>[] = [
+    {
+      id: "name",
+      header: "Member",
+      cell: (m) => (m.userId === user?.id ? `${m.name} (you)` : m.name),
+      subtitle: (m) => m.email,
+      sortValue: (m) => m.name,
+    },
+    {
+      id: "role",
+      header: "Role",
+      sortValue: (m) => m.role,
+      cell: (m) =>
+        canManage && m.userId !== user?.id && roles.some((r) => r.value === m.role) ? (
+          <Select aria-label={`Role of ${m.name}`} value={m.role} items={roles} onValueChange={(r) => void changeRole(m, r)} />
+        ) : (
+          <Badge>{roleLabel(m.role)}</Badge>
+        ),
+    },
+    {
+      id: "2fa",
+      header: "Two-factor",
+      cell: (m) => (m.twoFactorEnabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Off</Badge>),
+    },
+    { id: "joined", header: "Joined", cell: (m) => <RelativeTime date={m.joinedAt} />, sortValue: (m) => m.joinedAt, firstSort: "desc" },
+    {
+      id: "actions",
+      header: "",
+      cell: (m) => (
+        <div className="flex justify-end gap-2">
+          {canManage && m.userId !== user?.id && m.role !== "owner" && (
+            <Button size="sm" variant="ghost" onClick={() => setGranting(m)}>
+              Permissions
+            </Button>
+          )}
+          {m.userId === user?.id ? (
+            <Button size="sm" variant="ghost" onClick={() => setLeaving(true)}>
+              Leave
+            </Button>
+          ) : (
+            canManage &&
+            roles.some((r) => r.value === m.role) && (
+              <Button size="sm" variant="ghost" onClick={() => setRemoving(m)}>
+                Remove
+              </Button>
+            )
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <ErrorAlert message={act.message} />
+      <DataTable
+        label="Members"
+        title="Members"
+        rows={members.data?.members ?? []}
+        columns={columns}
+        getRowId={(m) => m.userId}
+        state={members.state}
+        error={members.error?.message}
+        onRetry={members.reload}
+        actions={
+          canManage && (
+            <Button variant="primary" onClick={() => setInviting(true)}>
+              <UserPlus aria-hidden size={16} /> Invite member
+            </Button>
+          )
+        }
+      />
+      {canManage && <Invitations key={String(inviting)} onInvite={() => setInviting(true)} />}
+      {inviting && <InviteDialog onClose={() => setInviting(false)} />}
+      {granting && <GrantsDialog member={granting} onClose={() => setGranting(null)} />}
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={`Remove ${removing?.name ?? "member"}?`}
+        description="They lose access to every project of this organization, and their individual permissions are deleted."
+        confirmLabel="Remove member"
+        onConfirm={async () => {
+          if (!removing) return;
+          await api(`${base}/members/${removing.userId}`, { method: "DELETE" });
+          setRemoving(null);
+          members.reload();
+        }}
+      />
+      <ConfirmDialog
+        open={leaving}
+        onOpenChange={setLeaving}
+        title={`Leave ${org.name}?`}
+        description="You lose access to every project of this organization until someone invites you again."
+        confirmLabel="Leave organization"
+        onConfirm={async () => {
+          await api(`${base}/membership`, { method: "DELETE" });
+          navigate("/");
+        }}
+      />
+    </div>
+  );
+}
+
+function Invitations({ onInvite }: { onInvite: () => void }) {
+  const { org } = useTenant();
+  const base = orgPath(org.slug);
+  const res = useApi<{ invitations: Invitation[] }>(`${base}/invitations`);
+  const [revoking, setRevoking] = useState<Invitation | null>(null);
+  const columns: Column<Invitation>[] = [
+    { id: "email", header: "Email", cell: (i) => i.email, sortValue: (i) => i.email },
+    { id: "role", header: "Role", cell: (i) => <Badge>{roleLabel(i.role)}</Badge> },
+    { id: "expires", header: "Expires", cell: (i) => <RelativeTime date={i.expiresAt} />, sortValue: (i) => i.expiresAt },
+    {
+      id: "actions",
+      header: "",
+      cell: (i) => (
+        <div className="flex justify-end">
+          <Button size="sm" variant="ghost" onClick={() => setRevoking(i)}>
+            Revoke
+          </Button>
+        </div>
+      ),
+    },
+  ];
+  return (
+    <>
+      <DataTable
+        label="Pending invitations"
+        title="Pending invitations"
+        rows={res.data?.invitations ?? []}
+        columns={columns}
+        getRowId={(i) => i.id}
+        state={res.state}
+        error={res.error?.message}
+        onRetry={res.reload}
+        empty={{ title: "No pending invitations", action: <Button onClick={onInvite}>Invite member</Button> }}
+      />
+      <ConfirmDialog
+        open={revoking !== null}
+        onOpenChange={(o) => !o && setRevoking(null)}
+        title={`Revoke the invitation for ${revoking?.email ?? ""}?`}
+        description="The invitation link stops working."
+        confirmLabel="Revoke invitation"
+        onConfirm={async () => {
+          if (!revoking) return;
+          await api(`${base}/invitations/${revoking.id}`, { method: "DELETE" });
+          setRevoking(null);
+          res.reload();
+        }}
+      />
+    </>
+  );
+}
+
+function InviteDialog({ onClose }: { onClose: () => void }) {
+  const { org } = useTenant();
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<Role>("member");
+  const [link, setLink] = useState<string | null>(null);
+  const act = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void act.run(async () => {
+      const res = await api<{ token: string }>(`${orgPath(org.slug)}/invitations`, { method: "POST", body: { email, role } });
+      setLink(`${window.location.origin}/invite/${res.token}`);
+    });
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Invite member"
+      description={link ? undefined : "The invitation link is valid for 7 days and only works for this email address."}
+      footer={
+        link ? (
+          <Button variant="primary" onClick={onClose}>
+            Done
+          </Button>
+        ) : (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button variant="primary" type="submit" form="invite-form" loading={act.busy}>
+              Create invitation
+            </Button>
+          </>
+        )
+      }
+    >
+      {link ? (
+        <div className="flex flex-col gap-5">
+          <Alert tone="ok">Invitation created. Send this link to {email}. It is shown only once.</Alert>
+          <CopyField label="Invitation link" value={link} />
+        </div>
+      ) : (
+        <form id="invite-form" onSubmit={submit} className="flex flex-col gap-5">
+          <ErrorAlert message={act.message} />
+          <Field label="Email" error={act.field("email")}>
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="name@example.com" />
+          </Field>
+          <Field label="Role" error={act.field("role")}>
+            <Select value={role} onValueChange={setRole} items={assignableRoles(org.role)} />
+          </Field>
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+const ORG_WIDE = "*";
+
+/** Per-member permission grants, org-wide or for one project. */
+function GrantsDialog({ member, onClose }: { member: Member; onClose: () => void }) {
+  const { org } = useTenant();
+  const base = orgPath(org.slug);
+  const [scope, setScope] = useState(ORG_WIDE);
+  const catalog = useApi<Catalog>(`${base}/permissions`);
+  const projects = useApi<{ projects: Project[] }>(`${base}/projects`);
+  const grants = useApi<{ grants: Grant[] }>(`${base}/grants?user=${member.userId}`);
+  // What the current user holds in the chosen scope: only that can be granted.
+  const mine = useApi<{ permissions: string[] }>(`${base}/access${scope === ORG_WIDE ? "" : `?project=${encodeURIComponent(scope)}`}`);
+  const act = useAction();
+
+  const list = grants.data?.grants ?? [];
+  const orgGrant = (key: string) => list.find((g) => g.permission === key && !g.project);
+  const scopedGrant = (key: string) => list.find((g) => g.permission === key && g.project?.slug === scope);
+
+  const toggle = (key: string, on: boolean) =>
+    act.run(async () => {
+      if (on) {
+        await api(`${base}/grants`, {
+          method: "POST",
+          body: { userId: member.userId, permission: key, project: scope === ORG_WIDE ? "" : scope },
+        });
+      } else {
+        const g = scope === ORG_WIDE ? orgGrant(key) : scopedGrant(key);
+        if (g) await api(`${base}/grants/${g.id}`, { method: "DELETE" });
+      }
+      grants.reload();
+    });
+
+  const scopes = [
+    { value: ORG_WIDE, label: "Organization-wide" },
+    ...(projects.data?.projects ?? []).map((p) => ({ value: p.slug, label: `Project: ${p.name}` })),
+  ];
+  const ready = catalog.data && grants.data && mine.data;
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Permissions of ${member.name}`}
+      description={`${roleLabel(member.role)} role. Grants add to the role; they never take anything away.`}
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-5">
+        <Field label="Scope" hint="Organization-wide grants apply to every project.">
+          <Select value={scope} onValueChange={setScope} items={scopes} />
+        </Field>
+        <ErrorAlert message={act.message ?? catalog.error?.message ?? grants.error?.message} />
+        {ready &&
+          catalog.data!.groups.map((g) => {
+            const perms = g.permissions.filter((p) => scope === ORG_WIDE || p.scope === "project");
+            if (perms.length === 0) return null;
+            return (
+              <fieldset key={g.module} className="flex flex-col gap-3">
+                <legend className="mb-2 font-semibold">{g.label}</legend>
+                {perms.map((p) => {
+                  const viaRole = roleHas(member.role, p.minRole);
+                  const viaOrg = scope !== ORG_WIDE && !!orgGrant(p.key);
+                  const granted = scope === ORG_WIDE ? !!orgGrant(p.key) : !!scopedGrant(p.key);
+                  const held = mine.data!.permissions.includes(p.key);
+                  const note = viaRole ? "Included in the role" : viaOrg ? "Granted organization-wide" : !held ? "You do not hold this permission" : null;
+                  return (
+                    <div key={p.key} className="flex flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Checkbox
+                          label={p.label}
+                          checked={viaRole || viaOrg || granted}
+                          disabled={act.busy || viaRole || viaOrg || !held}
+                          onCheckedChange={(c) => void toggle(p.key, c === true)}
+                        />
+                        {p.sensitive && <Badge tone="warn">Sensitive</Badge>}
+                        {p.minRole === "" && <Badge>Owner only</Badge>}
+                      </div>
+                      {(p.sensitive || note) && (
+                        <p className="pl-7 text-sm text-ink-2">{[p.sensitive, note].filter(Boolean).join(". ")}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </fieldset>
+            );
+          })}
+      </div>
+    </Dialog>
+  );
+}

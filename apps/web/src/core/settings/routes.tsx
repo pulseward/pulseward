@@ -3,10 +3,34 @@ import type { RouteObject } from "react-router";
 // Owned by the tenancy area. The shell mounts these; it never imports anything else from here.
 
 /** Signed-in pages outside any org: /new (create organization), /invite/:token (accept invitation). */
-export const onboardingRoutes: RouteObject[] = [];
+export const onboardingRoutes: RouteObject[] = [
+  { path: "/new", lazy: async () => ({ Component: (await import("./onboarding")).NewOrgPage }) },
+  // Also handles signed-out visitors (links to register and sign in).
+  { path: "/invite/:token", lazy: async () => ({ Component: (await import("./onboarding")).InvitePage }) },
+];
 
-/** Children of /:org/settings: general, members, roles & permissions, audit log. */
-export const orgSettingsRoutes: RouteObject[] = [];
+/** Children of /:org/settings: general, members, roles, projects, audit log. */
+export const orgSettingsRoutes: RouteObject[] = [
+  {
+    lazy: async () => ({ Component: (await import("./org")).OrgSettingsLayout }),
+    children: [
+      { index: true, lazy: async () => ({ Component: (await import("./org")).OrgGeneralPage }) },
+      { path: "members", lazy: async () => ({ Component: (await import("./members")).MembersPage }) },
+      { path: "roles", lazy: async () => ({ Component: (await import("./org")).OrgRolesPage }) },
+      { path: "projects", lazy: async () => ({ Component: (await import("./org")).OrgProjectsPage }) },
+      { path: "audit", lazy: async () => ({ Component: (await import("./audit")).AuditPage }) },
+    ],
+  },
+];
 
-/** Children of /:org/:project/settings: general, environments, API keys, access. */
-export const projectSettingsRoutes: RouteObject[] = [];
+/** Children of /:org/:project/settings: general, environments, API keys. */
+export const projectSettingsRoutes: RouteObject[] = [
+  {
+    lazy: async () => ({ Component: (await import("./project")).ProjectSettingsLayout }),
+    children: [
+      { index: true, lazy: async () => ({ Component: (await import("./project")).ProjectGeneralPage }) },
+      { path: "environments", lazy: async () => ({ Component: (await import("./project")).EnvironmentsPage }) },
+      { path: "keys", lazy: async () => ({ Component: (await import("./project")).ApiKeysPage }) },
+    ],
+  },
+];
