@@ -66,6 +66,9 @@ Every org member holds one predefined role (`viewer` < `member` < `admin` < `own
 - **Dependencies**: ask before adding any Go module or npm package.
 - **Schema changes**: new migration files only; never edit a shipped migration.
 - **Git**: never commit plans, specs or design docs. They stay local (see `.gitignore`).
+- **Keep AGENTS.md current**: a change to architecture, the module contract, conventions, env vars, commands or a non-obvious gotcha updates this file in the same commit. It is the map for the next session and every agent; stale entries are bugs.
+- **Everything is actionable** (UI): values people copy (IDs, short IDs, IPs, trace/span/event IDs, hashes, URLs, release versions, user IDs and emails, key prefixes, DSNs) get a copy button; entities with a view of their own (issue, event, release, environment, user, IP, trace, service, monitor, finding) are links to it, or to the list filtered by them; counts and statuses ("3 failed", "12 events", "2 regressions") link to the filtered list that shows exactly those rows. Use the kernel components for copy and entity links instead of hand-rolled ones.
+- **Copy for AI**: every detail view (and list views where useful) offers `CopyForAI` from `apps/web/src/kernel/copy-for-ai.tsx`; the module builds a self-contained Markdown text (what it is, the data, a request for analysis), within the kernel's size cap, with no secrets.
 
 ### Commands
 
