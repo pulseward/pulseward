@@ -30,6 +30,7 @@ export function useErrors() {
   return {
     org,
     project,
+    environment,
     can,
     apiBase,
     api: (path: string, params?: Record<string, string | null | undefined>) => withQuery(`${apiBase}${path}`, params),
@@ -164,6 +165,9 @@ export function StatusBadge({ status }: { status: IssueStatus }) {
 
 /** rax button look for router links (navigation must stay a link). */
 export const linkButton = { primary: "rax-btn rax-btn--primary", secondary: "rax-btn rax-btn--secondary", ghostSm: "rax-btn rax-btn--ghost rax-btn--sm" };
+
+/** Inline text link (underlined: colour alone does not mark a link). */
+export const textLink = "text-accent-text underline underline-offset-2";
 
 export const fmt = (n: number) => n.toLocaleString();
 

@@ -28,6 +28,7 @@ type Event struct {
 	Breadcrumbs []Breadcrumb      `json:"breadcrumbs,omitempty"`
 	Request     *Request          `json:"request,omitempty"`
 	User        map[string]any    `json:"user,omitempty"`     // id, email, username, ip_address, ...
+	Client      *Client           `json:"client,omitempty"`   // derived at ingestion (enrich.go)
 	Tags        [][2]string       `json:"tags,omitempty"`     // sorted by key
 	Contexts    map[string]any    `json:"contexts,omitempty"` // os, browser, runtime, device, trace, ...
 	Extra       map[string]any    `json:"extra,omitempty"`
@@ -95,6 +96,21 @@ type Request struct {
 	QueryString string      `json:"queryString,omitempty"`
 	Headers     [][2]string `json:"headers,omitempty"`
 	Data        any         `json:"data,omitempty"`
+}
+
+// Client is what ingestion derived about the end user's client from its IP and user agent.
+type Client struct {
+	IP          string `json:"ip,omitempty"` // empty with PULSEWARD_ERRORS_STORE_IP=false
+	Country     string `json:"country,omitempty"`
+	CountryCode string `json:"countryCode,omitempty"`
+	Region      string `json:"region,omitempty"`
+	City        string `json:"city,omitempty"`
+	ASN         uint32 `json:"asn,omitempty"`
+	Browser     string `json:"browser,omitempty"`    // name and version
+	OS          string `json:"os,omitempty"`         // name and version
+	Device      string `json:"device,omitempty"`     // brand and model
+	DeviceType  string `json:"deviceType,omitempty"` // desktop, mobile, tablet, bot
+	UserAgent   string `json:"userAgent,omitempty"`
 }
 
 type SDK struct {
