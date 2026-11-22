@@ -37,6 +37,8 @@ export function OrgScope() {
   const [params] = useSearchParams();
   const key = `${org}/${project ?? ""}`;
   const [state, setState] = useState<{ key: string; scope?: Scope; error?: unknown }>();
+  // Bumped by refresh(): reloads in place, the current scope stays visible until the new one arrives.
+  const [version, setVersion] = useState(0);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -54,7 +56,7 @@ export function OrgScope() {
       },
     );
     return () => ac.abort();
-  }, [org, project, key]);
+  }, [org, project, key, version]);
 
   const fresh = state?.key === key;
   // While another project of the same org loads, the frame keeps showing the org (no flicker).
@@ -68,6 +70,7 @@ export function OrgScope() {
       project: projectTenant,
       environment: projectTenant && scope.environments.some((e) => e.slug === env) ? env : null,
       can: (permission) => scope.permissions.includes(permission),
+      refresh: () => setVersion((v) => v + 1),
     };
   }, [scope, project, env]);
 

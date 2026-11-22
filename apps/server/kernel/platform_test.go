@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -213,5 +214,36 @@ func TestClientIP(t *testing.T) {
 		if got != c.want {
 			t.Errorf("trust=%v xff=%v: ip %q, want %q", c.trust, c.xff, got, c.want)
 		}
+	}
+}
+
+// Internal errors are logged once by the router (with module and route) and hidden from the client.
+func TestRouterLogsInternalErrors(t *testing.T) {
+	var buf strings.Builder
+	mux := http.NewServeMux()
+	p := NewPlatform(Deps{Log: slog.New(slog.NewTextHandler(&buf, nil))}, mux)
+	p.SetCore(fakeCore{}, fakeCore{}, fakeCore{})
+	if err := p.Add(demo{func(r *Router) {
+		r.Public("GET", "/boom", func(http.ResponseWriter, *http.Request) error { return errors.New("db exploded") })
+		r.Public("GET", "/bad", func(http.ResponseWriter, *http.Request) error { return Errorf(400, "bad", "Bad input.") })
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Register(); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/demo/boom", nil))
+	if rec.Code != 500 || strings.Contains(rec.Body.String(), "exploded") {
+		t.Errorf("internal error leaked or wrong status: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(buf.String(), "db exploded") || !strings.Contains(buf.String(), "module=demo") {
+		t.Errorf("internal error not logged with module: %q", buf.String())
+	}
+	buf.Reset()
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/demo/bad", nil))
+	if rec.Code != 400 || buf.Len() != 0 {
+		t.Errorf("client error: status %d, log %q (want 400, nothing logged)", rec.Code, buf.String())
 	}
 }

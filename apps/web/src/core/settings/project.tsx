@@ -42,7 +42,7 @@ export function ProjectSettingsLayout() {
 }
 
 export function ProjectGeneralPage() {
-  const { org, can } = useTenant();
+  const { org, can, refresh } = useTenant();
   const project = useProject();
   const navigate = useNavigate();
   const canManage = can("tenancy.projects.manage");
@@ -55,9 +55,8 @@ export function ProjectGeneralPage() {
     e.preventDefault();
     void act.run(async () => {
       const res = await api<{ project: Tenant }>(path, { method: "PATCH", body: v });
-      // ponytail: the shell's tenant context has no refresh hook yet; a reload picks up the new name.
-      if (res.project.slug !== project.slug) window.location.assign(`/${org.slug}/${res.project.slug}/settings`);
-      else navigate(0);
+      if (res.project.slug !== project.slug) navigate(`/${org.slug}/${res.project.slug}/settings`, { replace: true });
+      else refresh();
     });
   };
 

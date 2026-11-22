@@ -139,16 +139,16 @@ func (r *Router) mustPerm(perm string) {
 }
 
 func (r *Router) Public(method, path string, h HandlerFunc) {
-	r.handle(method, "/api/v1"+r.base(), path, run(h))
+	r.handle(method, "/api/v1"+r.base(), path, r.run(h))
 }
 
 func (r *Router) User(method, path string, h HandlerFunc) {
-	r.handle(method, "/api/v1"+r.base(), path, r.p.session(run(h)))
+	r.handle(method, "/api/v1"+r.base(), path, r.p.session(r.run(h)))
 }
 
 func (r *Router) Org(method, path, perm string, h HandlerFunc) {
 	r.mustPerm(perm)
-	r.handle(method, "/api/v1/orgs/{org}"+r.base(), path, r.p.session(r.p.org(perm, false, run(h))))
+	r.handle(method, "/api/v1/orgs/{org}"+r.base(), path, r.p.session(r.p.org(perm, false, r.run(h))))
 }
 
 func (r *Router) Project(method, path, perm string, h HandlerFunc) {
@@ -156,7 +156,7 @@ func (r *Router) Project(method, path, perm string, h HandlerFunc) {
 	if p, _ := r.p.Perms.Get(perm); p.Scope != ScopeProject {
 		panic(fmt.Sprintf("%s: project route uses org-scoped permission %q", r.info.ID, perm))
 	}
-	r.handle(method, "/api/v1/orgs/{org}/projects/{project}"+r.base(), path, r.p.session(r.p.org(perm, true, run(h))))
+	r.handle(method, "/api/v1/orgs/{org}/projects/{project}"+r.base(), path, r.p.session(r.p.org(perm, true, r.run(h))))
 }
 
 // Ingest mounts a route authenticated by a project API key in "Authorization: Bearer <key>".
@@ -167,7 +167,7 @@ func (r *Router) Ingest(method, path string, h HandlerFunc) {
 // IngestWith is Ingest with a custom key location, for protocols that carry the key elsewhere
 // (the Sentry protocol uses X-Sentry-Auth or a query parameter). extract returns "" when absent.
 func (r *Router) IngestWith(method, path string, extract func(*http.Request) string, h HandlerFunc) {
-	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(extract, run(h)))
+	r.handle(method, "/ingest/"+r.info.ID, path, r.p.key(extract, r.run(h)))
 }
 
 // BearerKey extracts the key from "Authorization: Bearer <key>".
@@ -179,11 +179,19 @@ func BearerKey(r *http.Request) string {
 	return strings.TrimSpace(k)
 }
 
-func run(h HandlerFunc) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := h(w, r); err != nil {
-			WriteError(w, err)
+// run adapts a HandlerFunc: client errors (*APIError) are written as they are; anything else is
+// logged once here, with the module and route, and answered with a generic 500.
+func (r *Router) run(h HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		err := h(w, req)
+		if err == nil {
+			return
 		}
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			r.p.Deps.Log.Error("handler failed", "module", r.info.ID, "route", req.Pattern, "err", err)
+		}
+		WriteError(w, err)
 	})
 }
 

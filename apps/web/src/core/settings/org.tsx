@@ -48,7 +48,7 @@ export function OrgSettingsLayout() {
 }
 
 export function OrgGeneralPage() {
-  const { org, can } = useTenant();
+  const { org, can, refresh } = useTenant();
   const { user } = useSession();
   const navigate = useNavigate();
   const res = useApi<Org>(orgPath(org.slug));
@@ -69,8 +69,7 @@ export function OrgGeneralPage() {
       setEdit(null);
       res.reload();
       setSaved(true);
-      // ponytail: the shell's tenant context has no refresh hook yet; a reload picks up the new name.
-      if (v.name !== org.name) navigate(0);
+      refresh();
     });
   };
 

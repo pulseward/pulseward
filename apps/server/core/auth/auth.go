@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -97,8 +96,7 @@ func (m *Module) Migrations() fs.FS {
 }
 func (m *Module) Permissions() []kernel.Permission { return nil }
 
-func (m *Module) Register(kr *kernel.Router) error {
-	r := logged{kr, m.deps.Log}
+func (m *Module) Register(r *kernel.Router) error {
 	r.Public("GET", "/auth/session", m.getSession)
 	r.Public("GET", "/auth/providers", m.listProviders)
 	r.Public("POST", "/auth/setup", m.setup)
@@ -124,27 +122,6 @@ func (m *Module) Register(kr *kernel.Router) error {
 	r.User("POST", "/auth/admin/users/{id}/reset-link", m.adminResetLink)
 	return nil
 }
-
-// logged mounts handlers that log unexpected (non-APIError) errors once; the router does not.
-type logged struct {
-	r   *kernel.Router
-	log *slog.Logger
-}
-
-func (l logged) wrap(h kernel.HandlerFunc) kernel.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		err := h(w, r)
-		var apiErr *kernel.APIError
-		if err != nil && !errors.As(err, &apiErr) {
-			l.log.Error("auth handler", "method", r.Method, "path", r.Pattern, "err", err)
-		}
-		return err
-	}
-}
-func (l logged) Public(method, path string, h kernel.HandlerFunc) {
-	l.r.Public(method, path, l.wrap(h))
-}
-func (l logged) User(method, path string, h kernel.HandlerFunc) { l.r.User(method, path, l.wrap(h)) }
 
 // Authenticate implements kernel.Authenticator: a valid, unrevoked pw_session cookie within the
 // idle (7 days, rolling) and absolute (30 days) lifetime.

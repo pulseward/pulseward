@@ -33,6 +33,8 @@ export type TenantContext = {
    * project. Only for hiding UI: the server checks every request anyway.
    */
   can: (permission: string) => boolean;
+  /** Reloads org, projects, environments and permissions, e.g. after a rename or a grant change. */
+  refresh: () => void;
 };
 
 // Provided by the shell (src/core/shell). Modules only read them.
