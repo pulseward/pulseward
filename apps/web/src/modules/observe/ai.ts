@@ -1,6 +1,6 @@
 import { md } from "@/kernel/copy-for-ai";
 import { clientFields } from "./client";
-import type { Attributes, ClientInfo, LogRecord, MetricSeries, ServiceSummary, Span, TraceSummary } from "./types";
+import type { Attributes, ClientInfo, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
 
 // Markdown for "Copy for AI": self-contained texts to paste into an AI assistant. Each starts with
 // one line saying what it is and asking for analysis; the kernel CopyForAI caps the length.
@@ -133,5 +133,30 @@ export function metricMarkdown(m: MetricSeries, c: Context) {
     header(`Metric \`${m.metric.name}\` (${what}), ${m.agg} per ${m.interval}s${m.groupBy ? ` grouped by ${m.groupBy}` : ""},`, "Please describe the trend and any anomalies.", c),
     m.metric.description && `Description: ${m.metric.description}`,
     md.table(["Time", ...groups], rows),
+  );
+}
+
+export function serviceMarkdown(d: ServiceDetail, c: Context) {
+  const total = d.buckets.reduce((s, b) => s + b.requests, 0);
+  const errors = d.buckets.reduce((s, b) => s + b.errors, 0);
+  return md.join(
+    header(`Service \`${d.name}\` (RED from server and consumer spans, buckets of ${d.interval}s)`, "Please assess its health: error hot spots, slow operations, trends.", c),
+    md.kv([["Requests", total], ["Errors", errors]]),
+    md.heading(2, "Busiest operations"),
+    d.operations.length ? md.table(["Operation", "Requests", "Errors", "p95"], d.operations.map((x) => [x.name, x.requests, x.errors, ms(x.p95Ms)])) : "None.",
+    md.heading(2, "Per bucket (buckets without requests left out)"),
+    md.table(["Start", "Requests", "Errors", "p95"], d.buckets.filter((b) => b.requests).map((b) => [b.t, b.requests, b.errors, b.p95Ms == null ? "" : ms(b.p95Ms)])),
+  );
+}
+
+export function overviewMarkdown(o: Overview, c: Context) {
+  return md.join(
+    header("Telemetry overview", "Please judge the health of our apps from the log and span volume and errors.", c),
+    md.kv([["Logs", o.logCount], ["Error logs", o.errorLogs], ["Spans", o.spanCount], ["Failed spans", o.errorSpans]]),
+    md.heading(2, `Volume per ${o.interval}s (buckets without data left out)`),
+    md.table(
+      ["Start", "Logs", "Error logs", "Spans", "Failed spans"],
+      o.logs.map((l, i) => [l.t, l.count, l.errors, o.spans[i]?.count ?? 0, o.spans[i]?.errors ?? 0]).filter((r) => (r[1] as number) + (r[3] as number) > 0),
+    ),
   );
 }

@@ -34,6 +34,7 @@ func TestSetupAndLogin(t *testing.T) {
 	c.must(204, "", "POST", "/api/v1/auth/logout", nil)
 	c.must(200, `"user":null`, "GET", "/api/v1/auth/session", nil)
 	c.must(401, "unauthenticated", "GET", "/api/v1/account", nil)
+	c.must(401, "unauthenticated", "GET", "/api/v1/geoip", nil)
 
 	// Unknown email and wrong password look the same.
 	_, wrong := c.do("POST", "/api/v1/auth/login", map[string]string{"email": "admin@example.com", "password": "wrong password!!"})
@@ -43,6 +44,9 @@ func TestSetupAndLogin(t *testing.T) {
 	}
 	c.must(200, `"ok"`, "POST", "/api/v1/auth/login", map[string]string{"email": "ADMIN@example.com", "password": pw})
 	c.must(200, `"email":"Admin@Example.com"`, "GET", "/api/v1/account", nil)
+	c.must(200, `"sources":[]`, "GET", "/api/v1/geoip", nil) // TestMain unsets PULSEWARD_GEOIP_DB
+	c.must(200, `"location":{"ip":"203.0.113.9"}`, "GET", "/api/v1/geoip?ip=203.0.113.9", nil)
+	c.must(422, `"ip"`, "GET", "/api/v1/geoip?ip=nope", nil)
 	c.must(200, `"method":"password"`, "GET", "/api/v1/account/sessions", nil)
 	c.must(200, `"name":"Renamed"`, "PATCH", "/api/v1/account", map[string]string{"name": "Renamed"})
 	c.must(422, `"name"`, "PATCH", "/api/v1/account", map[string]string{"name": " "})

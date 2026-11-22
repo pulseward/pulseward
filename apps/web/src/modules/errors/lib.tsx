@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -9,6 +9,8 @@ import { useMode } from "@a31labs/rax/theme-toggle";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { api, ApiError, orgPath, projectPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
+import { Copyable } from "@/kernel/copy";
+import { entityHref } from "@/kernel/module";
 import type { Bucket, IssueStatus, Level } from "./types";
 
 /**
@@ -18,7 +20,7 @@ import type { Bucket, IssueStatus, Level } from "./types";
  * short ID (WEB-42), which names the project: `issueApi` therefore sends no filter.
  */
 export function useErrors() {
-  const { org, project, environment, can } = useTenant();
+  const { org, project, environment, can, canIn } = useTenant();
   const withQuery = (path: string, params: Record<string, string | null | undefined> = {}, filter = true) => {
     const q = new URLSearchParams();
     if (filter && project) q.set("project", project.slug);
@@ -33,6 +35,7 @@ export function useErrors() {
     project,
     environment,
     can,
+    canIn,
     /** What the view covers, for texts: the project's name or the organization's. */
     scopeName: project?.name ?? `${org.name} (all projects)`,
     /** Project routes (alerts, source maps, keys): only on pages that require a project (nav `project`). */
@@ -184,6 +187,44 @@ export const linkButton = { primary: "rax-btn rax-btn--primary", secondary: "rax
 
 /** Inline text link (underlined: colour alone does not mark a link). */
 export const textLink = "text-accent-text underline underline-offset-2";
+
+/** A release version linking to its page (in `project`, else the current filter), with copy. */
+export function ReleaseLink({ e, version, project }: { e: ReturnType<typeof useErrors>; version: string; project?: string }) {
+  return (
+    <Copyable
+      value={version}
+      what="release"
+      mono
+      display={
+        <Link to={e.href(`/releases/${encodeURIComponent(version)}`, { project })} className={`break-all ${textLink}`} title="Release page">
+          {version}
+        </Link>
+      }
+    />
+  );
+}
+
+/** An end user (id or email) linking to the user page, with copy. Sentry's `ip:`/`username:` labels are not users. */
+export function UserLink({ org, user, className = "" }: { org: string; user: string; className?: string }) {
+  return (
+    <Copyable
+      value={user}
+      what="user"
+      display={
+        <Link to={entityHref(org, "user", user)} className={`block truncate ${textLink} ${className}`} title={`User ${user}`}>
+          {user}
+        </Link>
+      }
+    />
+  );
+}
+
+export const isIp = (s: string) => /^[0-9a-f.:]{2,45}$/i.test(s) && (/^\d+\.\d+\.\d+\.\d+$/.test(s) || s.includes(":"));
+
+/** An IP address linking to the IP page, with copy. */
+export function IpLink({ org, ip }: { org: string; ip: string }) {
+  return <Copyable value={ip} what="IP address" mono display={<Link to={entityHref(org, "ip", ip)} className={textLink} title={`IP ${ip}`}>{ip}</Link>} />;
+}
 
 export const fmt = (n: number) => n.toLocaleString();
 

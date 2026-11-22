@@ -690,3 +690,29 @@ func TestKnownIPScoped(t *testing.T) {
 		t.Errorf("ip profile leaks: %q", p.IP)
 	}
 }
+
+// The dashboard may address an account by email: it is hashed like the SDK hashes it.
+func TestAccountByEmail(t *testing.T) {
+	e := newEnv(t)
+	a := e.project("", "")
+	real := accountKey("Ann@Example.com ")
+	if real != accountKey("ann@example.com") || len(real) != 64 || accountKey("user-1") != "user-1" {
+		t.Fatalf("accountKey: %q", real)
+	}
+	e.send(a, ev("auth.login.failed", map[string]any{"ip": "203.0.113.160", "actor": map[string]any{"emailHash": real}}))
+	acc := get[struct {
+		Account string
+		Stats   profileStats
+	}](e, a.api("/accounts/ann@example.com"), a.owner)
+	if acc.Account != real || acc.Stats.Events != 1 {
+		t.Errorf("account by email: %+v", acc)
+	}
+	if evs := get[struct{ Events []map[string]any }](e, a.api("/events?account=ann@example.com"), a.owner).Events; len(evs) != 1 {
+		t.Errorf("events by email: %d", len(evs))
+	}
+	// Another org's owner does not see it.
+	b := e.project("", "")
+	if got := get[struct{ Stats profileStats }](e, b.api("/accounts/ann@example.com"), b.owner); got.Stats.Events != 0 {
+		t.Errorf("other org sees the account: %+v", got.Stats)
+	}
+}

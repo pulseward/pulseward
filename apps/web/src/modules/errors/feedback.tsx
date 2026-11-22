@@ -7,7 +7,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
-import { LoadMore, shortId, useApi, useCursorList, useErrors } from "./lib";
+import { LoadMore, shortId, textLink, useApi, useCursorList, useErrors, UserLink } from "./lib";
 import type { Feedback } from "./types";
 
 const who = (f: Feedback) => [f.name, f.email].filter(Boolean).join(" · ") || "Anonymous";
@@ -33,8 +33,14 @@ export function FeedbackPage() {
     {
       id: "issue",
       header: "Issue",
-      cell: (f) => f.issueNumber !== null && <span className="block max-w-56 truncate font-mono" title={f.issueTitle ?? ""}>{shortId(f.project, f.issueNumber)}</span>,
+      cell: (f) =>
+        f.issueNumber !== null && (
+          <Link to={e.href(`/issues/${shortId(f.project, f.issueNumber)}`)} className={`block max-w-56 truncate font-mono ${textLink}`} title={f.issueTitle ?? ""}>
+            {shortId(f.project, f.issueNumber)}
+          </Link>
+        ),
     },
+    { id: "email", header: "User", cell: (f) => f.email && <UserLink org={e.org.slug} user={f.email} className="max-w-56" /> },
     { id: "source", header: "Source", cell: (f) => f.source.replaceAll("_", " ") },
     { id: "time", header: "Received", cell: (f) => <RelativeTime date={f.createdAt} /> },
   ];
@@ -85,12 +91,12 @@ export function IssueFeedbackPanel({ issueId }: { issueId: string }) {
           {list.map((f) => (
             <li key={f.id} className="flex min-w-0 flex-col gap-1">
               <div className="flex flex-wrap items-baseline gap-x-2 text-sm text-ink-2">
-                <span className="min-w-0 truncate font-semibold text-ink">{who(f)}</span>
+                {f.email ? <UserLink org={e.org.slug} user={f.email} /> : <span className="min-w-0 truncate font-semibold text-ink">{who(f)}</span>}
                 <RelativeTime date={f.createdAt} />
               </div>
               <p className="m-0 break-words whitespace-pre-wrap">{f.comments}</p>
               {f.eventId && (
-                <Link to={e.href(`/issues/${issueId}`, { event: f.eventId })} className="text-sm underline underline-offset-2">
+                <Link to={e.href(`/issues/${issueId}`, { event: f.eventId })} className={`text-sm ${textLink}`}>
                   Show the event
                 </Link>
               )}

@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "pnpm --filter web dev",
+    "dev:all": "set -a; . ./.env; set +a; go run ./apps/server/cmd/pulseward & pnpm --filter web dev",
     "build": "pnpm --filter web build && go build -o dist/pulseward ./apps/server/cmd/pulseward",
     "start": "./dist/pulseward",
     "clean": "rm -rf dist apps/web/node_modules/.vite && find apps/server/internal/webui/dist -mindepth 1 ! -name .gitkeep -delete",

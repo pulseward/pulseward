@@ -25,12 +25,13 @@ function mockApi(replies: Record<string, unknown>) {
   return calls;
 }
 
-function open(path: string, opts: { project?: boolean; can?: boolean } = {}) {
+function open(path: string, opts: { project?: boolean; can?: boolean; canIn?: (project: string, permission: string) => boolean } = {}) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "admin" },
     project: opts.project === false ? null : { id: "p1", slug: "web", name: "Web" },
     environment: null,
     can: () => opts.can ?? true,
+    canIn: opts.canIn,
     refresh: () => {},
   } as TenantContext;
   const router = createMemoryRouter([{ path: "/:org/security", children: security.routes }], { initialEntries: [path] });
@@ -97,7 +98,7 @@ describe("security UI", () => {
     open("/acme/security/findings", { project: false });
     expect(await screen.findByText("Brute force from an IP")).toBeTruthy();
     expect(calls[0]!.url).toBe(`${ORG}/findings?status=active`);
-    expect(screen.getByRole("link", { name: "203.0.113.9" }).getAttribute("href")).toBe("/acme/security/ips/203.0.113.9");
+    expect(screen.getByRole("link", { name: "203.0.113.9" }).getAttribute("href")).toBe("/acme/ip/203.0.113.9");
   });
 
   it("sends the project filter when one is selected", async () => {
@@ -124,6 +125,18 @@ describe("security UI", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/projects/web/security/actions"))).toBe(true));
     const body = JSON.parse(calls.find((c) => c.method === "POST")!.body!);
     expect(body).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", findingId: finding.id, minutes: 60 });
+  });
+
+  it("finding detail hides triage and actions in projects where the user lacks them", async () => {
+    mockApi({ [`GET ${ORG}/findings/${finding.id}`]: { finding, evidence: [], actions: [] } });
+    // Held somewhere (can), but not in the finding's project web; actions only in hub.
+    open(`/acme/security/findings/${finding.id}`, { project: false, canIn: (p, perm) => p === "hub" && perm === "security.actions.manage" });
+    expect(await screen.findByText("Evidence (0 events)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Block IP" }));
+    // Only hub to choose: no project select.
+    expect(await screen.findByRole("button", { name: "Save action" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Project" })).toBeNull();
   });
 
   it("events explorer expands an event and keeps filters in the URL", async () => {

@@ -35,7 +35,7 @@ export function AssigneeSelect({ issue, issueId, onChanged }: { issue: Issue; is
   const items = useAssignees(issue.assignee);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
-  if (!e.can("errors.issues.manage")) return <span>{issue.assignee ? personName(issue.assignee) : "Unassigned"}</span>;
+  if (!e.canIn(issue.project, "errors.issues.manage")) return <span>{issue.assignee ? personName(issue.assignee) : "Unassigned"}</span>;
   const change = async (v: string) => {
     setBusy(true);
     setError(undefined);

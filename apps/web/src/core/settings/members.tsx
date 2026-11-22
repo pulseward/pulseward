@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { UserPlus } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -7,6 +7,7 @@ import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
+import { Copyable } from "@/kernel/copy";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
@@ -61,9 +62,12 @@ export function MembersPage() {
       id: "name",
       header: "Member",
       cell: (m) => (m.userId === user?.id ? `${m.name} (you)` : m.name),
-      subtitle: (m) => m.email,
       sortValue: (m) => m.name,
     },
+    { id: "email", header: "Email", cell: (m) => <Copyable value={m.email} what="email" />, sortValue: (m) => m.email },
+    ...(can("audit.log.view")
+      ? [{ id: "activity", header: "Activity", cell: (m: Member) => <Link to={`/${org.slug}/settings/audit?actor=${encodeURIComponent(m.userId)}`} className="text-accent-text underline underline-offset-2" aria-label={`Audit log of ${m.name || m.email}`}>Audit log</Link> }]
+      : []),
     {
       id: "role",
       header: "Role",
@@ -175,7 +179,7 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
   const res = useApi<{ invitations: Invitation[] }>(`${base}/invitations`);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
   const columns: Column<Invitation>[] = [
-    { id: "email", header: "Email", cell: (i) => i.email, sortValue: (i) => i.email },
+    { id: "email", header: "Email", cell: (i) => <Copyable value={i.email} what="email" />, sortValue: (i) => i.email },
     { id: "role", header: "Role", cell: (i) => <Badge>{roleLabel(i.role)}</Badge> },
     { id: "expires", header: "Expires", cell: (i) => <RelativeTime date={i.expiresAt} />, sortValue: (i) => i.expiresAt },
     {

@@ -12,7 +12,8 @@ import { Progress } from "@a31labs/rax/progress";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { api } from "@/kernel/api";
-import { fmt, linkButton, useApi, useProjectErrors } from "./lib";
+import { Copyable } from "@/kernel/copy";
+import { fmt, linkButton, ReleaseLink, useApi, useProjectErrors } from "./lib";
 import type { ArtifactBundle, SourceMaps } from "./types";
 
 const bytes = (n: number) =>
@@ -95,7 +96,8 @@ SENTRY_PROJECT=${e.project.slug}`;
 
   const columns: Column<ArtifactBundle>[] = [
     { id: "createdAt", header: "Uploaded", cell: (b) => <RelativeTime date={b.createdAt} />, sortValue: (b) => b.createdAt, firstSort: "desc" },
-    { id: "release", header: "Release", cell: (b) => (b.release ? <span className="font-mono break-all">{b.release}</span> : null), sortValue: (b) => b.release || null },
+    { id: "release", header: "Release", cell: (b) => (b.release ? <ReleaseLink e={e} version={b.release} /> : null), sortValue: (b) => b.release || null },
+    { id: "bundleId", header: "Bundle ID", cell: (b) => <Copyable value={b.bundleId} what="bundle ID" mono display={<span className="block max-w-28 truncate">{b.bundleId}</span>} />, defaultHidden: true, hideable: true },
     { id: "dist", header: "Dist", cell: (b) => (b.dist ? <span className="font-mono">{b.dist}</span> : null) },
     { id: "files", header: "Files", numeric: true, cell: (b) => fmt(b.files), sortValue: (b) => b.files },
     { id: "debugIds", header: "Debug IDs", numeric: true, cell: (b) => fmt(b.debugIds), sortValue: (b) => b.debugIds },
@@ -114,9 +116,9 @@ SENTRY_PROJECT=${e.project.slug}`;
       <DataTable
         title="Uploaded bundles"
         description="Stack traces of minified JavaScript are mapped back to your source code when the event arrives. Bundles unused for the retention period are deleted."
-        actions={
+        toolbar={
           res.data && (
-            <Progress className="w-56" label="Storage" value={res.data.used} max={res.data.quota} valueLabel={`${bytes(res.data.used)} of ${bytes(res.data.quota)}`} />
+            <Progress className="w-full sm:w-72" label="Storage" value={res.data.used} max={res.data.quota} valueLabel={`${bytes(res.data.used)} of ${bytes(res.data.quota)}`} />
           )
         }
         label="Uploaded bundles"

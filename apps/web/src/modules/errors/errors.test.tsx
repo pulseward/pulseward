@@ -240,7 +240,7 @@ describe("issue detail", () => {
     expect(calls.some((c) => c.url.startsWith(`${API}/issues/WEB-42/events/${id("b")}`))).toBe(true);
   });
 
-  it("shows the client fields as links to the matching events, and a safe URL", async () => {
+  it("shows the client fields as links (IP and user to their pages, the rest to matching events), and a safe URL", async () => {
     const withClient: EventDetail = {
       ...latest,
       event: {
@@ -254,8 +254,8 @@ describe("issue detail", () => {
     mockApi({ ...replies, [`${API}/issues/WEB-42/events/latest`]: withClient });
     open("/acme/errors/issues/WEB-42");
     const ip = await screen.findByRole("link", { name: "203.0.113.9" });
-    expect(ip.getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&ip=203.0.113.9");
-    expect(screen.getByRole("link", { name: "a@example.com" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&tag=user%3Aid%3A42");
+    expect(ip.getAttribute("href")).toBe("/acme/ip/203.0.113.9");
+    expect(screen.getByRole("link", { name: "42" }).getAttribute("href")).toBe("/acme/user/42");
     expect(screen.getByRole("link", { name: "Vienna, Austria" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&tag=country%3AAT");
     expect(screen.getByRole("link", { name: "Chrome 131" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&tag=browser%3AChrome+131");
     expect(screen.getByRole("button", { name: "Copy IP address" })).toBeTruthy();
@@ -279,5 +279,46 @@ describe("issue detail", () => {
     await waitFor(() =>
       expect(calls2.map((c) => c.url).sort()).toEqual([`${API}/issues/WEB-42/comments?env=prod`, `${API}/issues/WEB-42/feedback?env=prod`, `${API}/issues/WEB-42?env=prod`]),
     );
+  });
+});
+
+describe("release page", () => {
+  const detail = {
+    releases: [{ project: "web", version: "shop@1.2.0", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 12, newIssues: 3 }],
+    environments: [{ name: "production", eventCount: 12, lastSeen: "2026-11-22T10:00:00Z" }],
+    daily: [{ t: "2026-11-22T00:00:00Z", count: 12 }],
+  };
+
+  it("shows the release with its new issues, counts linking to exactly those rows", async () => {
+    const calls = mockApi({ [`${API}/releases/shop%401.2.0`]: detail, [`${API}/issues`]: { issues: [issue], nextCursor: null } });
+    open("/acme/errors/releases/shop@1.2.0");
+    expect(await screen.findByRole("heading", { name: "Release shop@1.2.0" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "3" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=firstRelease%3Ashop%401.2.0&sort=firstSeen");
+    expect(screen.getByRole("link", { name: "12" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&release=shop%401.2.0");
+    expect(await screen.findByText(issue.title)).toBeTruthy();
+    expect(calls.some((c) => c.url.startsWith(`${API}/issues?`) && c.url.includes("q=firstRelease%3Ashop%401.2.0"))).toBe(true);
+    // Source maps need errors.settings.manage in the project: not requested without it.
+    expect(calls.some((c) => c.url.includes("/sourcemaps"))).toBe(false);
+    expect(screen.getByRole("button", { name: "Copy release" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Copy for AI/ })).toBeTruthy();
+  });
+
+  it("lists source maps uploaded for the release where the user may see them", async () => {
+    const bundle = { id: "b1", bundleId: "x", release: "shop@1.2.0", dist: "", size: 2048, files: 4, sourceMaps: 2, debugIds: 2, createdAt: "2026-11-22T10:00:00Z", lastUsedAt: "2026-11-22T10:00:00Z" };
+    mockApi({
+      [`${API}/releases/shop%401.2.0`]: detail,
+      [`${API}/issues`]: { issues: [], nextCursor: null },
+      "/api/v1/orgs/acme/projects/web/errors/sourcemaps": { bundles: [bundle, { ...bundle, id: "b2", release: "other" }], quota: 1, used: 0 },
+    });
+    open("/acme/errors/releases/shop@1.2.0", ["errors.settings.manage"]);
+    expect(await screen.findByText(/4 files, 2 source maps/)).toBeTruthy();
+    expect(screen.getAllByText(/files, .* source maps/)).toHaveLength(1);
+  });
+
+  it("links release versions in the release list to their page", async () => {
+    mockApi({ [`${API}/releases`]: { releases: detail.releases } });
+    open("/acme/errors/releases");
+    const link = await screen.findByRole("link", { name: "shop@1.2.0" });
+    expect(link.getAttribute("href")).toBe("/acme/errors/releases/shop%401.2.0?project=web&env=prod");
   });
 });

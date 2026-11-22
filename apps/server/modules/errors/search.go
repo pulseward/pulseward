@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +16,8 @@ import (
 //	assigned:me|none|<user id>        assignee
 //	level:error                       issue level
 //	release:1.2.3                     has an event in that release
+//	firstRelease:1.2.3                first seen in that release (new in it)
+//	age:-24h                          first seen within the last 24 hours (m, h, d, w)
 //	environment:production            seen in that environment (alias env:)
 //	user.id: user.email: user.username: user.ip:   has an event from that user
 //	ip:203.0.113.7                    has an event from that client or user IP
@@ -58,7 +61,10 @@ func tokens(q string) []string {
 	return out
 }
 
-var keyRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+var (
+	keyRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+	ageRe = regexp.MustCompile(`^-([1-9][0-9]{0,4})([mhdw])$`)
+)
 
 var userKeys = map[string]string{"user.id": "id", "user.email": "email", "user.username": "username", "user.ip": "ip_address"}
 
@@ -95,6 +101,10 @@ func parseSearch(q string) (search, string) {
 			}
 		case "env":
 			k = "environment"
+		case "age":
+			if !ageRe.MatchString(v) {
+				return s, "age: must be like -24h (m, h, d or w)"
+			}
 		case "assigned":
 			if v != "me" && v != "none" && !uuidExactRe.MatchString(v) {
 				return s, "assigned: must be me, none or a user ID"
@@ -144,6 +154,13 @@ func issueCond(a *args, t term, me string) string {
 		return "i.assignee_id = " + a.add(t.value) + "::uuid"
 	case "level":
 		return "i.level = " + a.add(t.value)
+	case "firstrelease":
+		return "i.first_release = " + a.add(t.value)
+	case "age":
+		m := ageRe.FindStringSubmatch(t.value)
+		unit := map[string]string{"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[m[2]]
+		n, _ := strconv.Atoi(m[1])
+		return "i.first_seen >= now() - make_interval(" + unit + " => " + a.add(n) + ")"
 	case "environment":
 		return "EXISTS (SELECT 1 FROM errors.issue_environments x WHERE x.issue_id = i.id AND x.environment = " + a.add(t.value) + ")"
 	}

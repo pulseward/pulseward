@@ -3,7 +3,7 @@ import { Boxes, Gauge, ListTree, ScrollText, Timer, Waypoints } from "lucide-rea
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { servicesMarkdown } from "./ai";
+import { serviceMarkdown, servicesMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart, withProject } from "./lib";
@@ -79,7 +79,7 @@ export function ServicePage() {
   const d = res.stale;
   const opColumns: Column<Operation>[] = [
     { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate">{x.name}</span> },
-    { id: "requests", header: "Requests", numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => fmt(x.requests) },
+    { id: "requests", header: "Requests", numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
     {
       id: "errors",
       header: "Errors",
@@ -98,7 +98,8 @@ export function ServicePage() {
         breadcrumbs={[{ label: "Services", href: o.href("/services") }, { label: name }]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Copyable value={name} what="service name" display="" />
+            <Copyable value={name} what="service name" display={<span className="sr-only">{name}</span>} />
+            {d && <CopyForAI size="sm" getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
             <Link to={o.href("/traces", { service: name })} className="rax-btn rax-btn--secondary rax-btn--sm">
               <Waypoints aria-hidden className="size-4" /> Traces
             </Link>

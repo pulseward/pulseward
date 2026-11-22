@@ -45,6 +45,17 @@ export type TenantContext = {
    * UI: the server checks every request anyway.
    */
   can: (permission: string) => boolean;
+  /**
+   * The permission check for one project (by slug), whatever the project filter: org-wide grants
+   * and the role, or grants on that project. For actions on a row or detail of a known project
+   * (triage a finding of project "api") in an unfiltered view. Only for hiding UI, like `can`.
+   */
+  canIn?: (project: string, permission: string) => boolean;
+  /**
+   * The organization's projects the user is a member of (the project filter's choices before the
+   * per-module permission narrows them), e.g. for a project select on a create form.
+   */
+  projects?: Tenant[];
   /** Reloads org, projects, environments and permissions, e.g. after a rename or a grant change. */
   refresh: () => void;
 };
@@ -59,9 +70,13 @@ export function useSession(): Session {
   return s;
 }
 
-/** Only inside /:org routes. */
-export function useTenant(): TenantContext {
+/**
+ * Only inside /:org routes. The shell provides every field; `canIn` and `projects` are optional
+ * in TenantContext only so hand-built contexts (tests) stay valid, and default here to `can` and
+ * the selected project.
+ */
+export function useTenant(): TenantContext & Required<Pick<TenantContext, "canIn" | "projects">> {
   const t = useContext(TenantCtx);
   if (!t) throw new Error("useTenant outside an /:org route");
-  return t;
+  return { ...t, canIn: t.canIn ?? ((_, p) => t.can(p)), projects: t.projects ?? (t.project ? [t.project] : []) };
 }

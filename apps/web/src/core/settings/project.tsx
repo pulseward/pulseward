@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from "react";
 import { Outlet, useNavigate } from "react-router";
-import { KeyRound, Plus } from "lucide-react";
+import { FolderCog, KeyRound, Plus } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
+import { Copyable } from "@/kernel/copy";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
@@ -36,7 +37,7 @@ export function ProjectSettingsLayout() {
   ].filter((i) => i.show);
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={`${project.name} settings`} />
+      <PageHeader icon={<FolderCog />} title={`${project.name} settings`} />
       <SettingsNav base={`/${org.slug}/${project.slug}/settings`} items={items} />
       <Outlet />
     </div>
@@ -225,7 +226,7 @@ export function ApiKeysPage() {
     { id: "name", header: "Name", cell: (k) => k.name, sortValue: (k) => k.name },
     { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => k.module },
     { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>) },
-    { id: "prefix", header: "Key", cell: (k) => <code className="font-mono">{k.prefix}…</code> },
+    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} /> },
     { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc" },
     {
       id: "used",

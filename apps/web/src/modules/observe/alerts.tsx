@@ -65,6 +65,7 @@ export function AlertsPage() {
   const [params] = useSearchParams();
   const list = useApi<{ rules: AlertRule[] }>(o.api("/alerts", { from: null, to: null }));
   const canManage = o.can("observe.alerts.manage");
+  const canCreate = !!o.project && o.canIn(o.project.slug, "observe.alerts.manage");
   // The channels live in core/notify; until it is deployed the endpoint may 404.
   const channels = useApi<{ channels: Channel[] }>(`${orgPath(o.org.slug)}/notify/channels`);
   const channelName = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name ?? id;
@@ -84,7 +85,7 @@ export function AlertsPage() {
     cooldownMinutes: "30",
     channels: [],
   });
-  const [draft, setDraft] = useState<Draft | null>(fromLink && canManage && o.project ? blank() : null);
+  const [draft, setDraft] = useState<Draft | null>(fromLink && canCreate ? blank() : null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [failure, setFailure] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -183,7 +184,7 @@ export function AlertsPage() {
       id: "actions",
       header: "",
       cell: (r) =>
-        canManage ? (
+        o.canIn(r.project, "observe.alerts.manage") ? (
           <span className="flex gap-1">
             <Button size="sm" variant="ghost" onClick={() => edit(r)}>
               Edit
@@ -204,7 +205,7 @@ export function AlertsPage() {
         icon={<BellRing />}
         title="Alerts"
         actions={
-          canManage && o.project && !draft ? (
+          canCreate && !draft ? (
             <Button size="sm" onClick={() => setDraft(blank())}>
               <Plus aria-hidden className="size-4" /> New alert rule
             </Button>

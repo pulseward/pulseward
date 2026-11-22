@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
+import { Building2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Card, CardGrid, type CardLinkProps } from "@a31labs/rax/card";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -71,7 +72,7 @@ export function OrgOverview() {
   const products = visibleModules(modules, can);
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={org.name} />
+      <PageHeader icon={<Building2 />} title={org.name} />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Products</h2>
         {products.length === 0 ? (

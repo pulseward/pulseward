@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -80,6 +81,43 @@ func openDBs(paths string) []*maxminddb.Reader {
 		dbs = append(dbs, db)
 	}
 	return dbs
+}
+
+// Source names the provider of the configured geolocation data, for the attribution its license
+// asks for where the data is shown (DB-IP Lite: CC BY 4.0).
+type Source struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// Attribution returns the providers of the configured databases (from their metadata), or nil
+// without a database.
+func Attribution() []Source {
+	geoOnce.Do(func() { geoDBs = openDBs(os.Getenv(envGeoIPDB)) })
+	var out []Source
+	for _, db := range geoDBs {
+		s := sourceOf(db.Metadata.DatabaseType, db.Metadata.Description["en"])
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// sourceOf maps a database's type and description to its provider.
+func sourceOf(dbType, description string) Source {
+	t := strings.ToLower(dbType + " " + description)
+	switch {
+	case strings.Contains(t, "dbip") || strings.Contains(t, "db-ip"):
+		return Source{Name: "DB-IP", URL: "https://db-ip.com"}
+	case strings.Contains(t, "geolite") || strings.Contains(t, "geoip"):
+		return Source{Name: "MaxMind", URL: "https://www.maxmind.com"}
+	}
+	name := dbType
+	if name == "" {
+		name = "a MaxMind-format database"
+	}
+	return Source{Name: name}
 }
 
 func public(ip netip.Addr) bool {

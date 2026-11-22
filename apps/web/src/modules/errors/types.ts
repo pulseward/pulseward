@@ -68,6 +68,9 @@ export type ProjectEvent = EventSummary & { project: string; issueNumber: number
 
 export type Release = { project: string; version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number };
 
+/** GET /releases/{version}: the version in every project in view. */
+export type ReleaseDetail = { releases: Release[]; environments: { name: string; eventCount: number; lastSeen: string }[]; daily: Bucket[] };
+
 export type Page<K extends string, T> = { [key in K]: T[] } & { nextCursor: string | null };
 
 export type Frame = {

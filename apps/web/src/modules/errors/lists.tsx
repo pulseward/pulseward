@@ -5,20 +5,14 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { fmt, LevelBadge, LoadMore, shortId, textLink, useApi, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { eventsMarkdown, releasesMarkdown } from "./ai";
+import { fmt, IpLink, isIp, LevelBadge, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, UserLink, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
 
-/** Recent events of the projects in view, newest first. Rows open the event inside its issue. */
-export function EventsPage() {
-  const e = useErrors();
-  const navigate = useNavigate();
-  const [query, setQuery, q] = useUrlSearch();
-  // Exact filters from links elsewhere (client fields, releases); shown as chips that remove them.
-  const [params, setParams] = useSearchParams();
-  const filters = (["tag", "ip", "release"] as const).flatMap((k) => (params.get(k) ? [{ key: k, value: params.get(k)! }] : []));
-  const list = useCursorList<ProjectEvent>(e.api("/events", { q, ...Object.fromEntries(filters.map((f) => [f.key, f.value])) }), "events");
-
-  const columns: Column<ProjectEvent>[] = [
+/** Columns of event lists (the Events page, entity pages): release and user link to their pages. */
+export function eventColumns(e: ReturnType<typeof useErrors>): Column<ProjectEvent>[] {
+  return [
     {
       id: "event",
       header: "Event",
@@ -36,14 +30,32 @@ export function EventsPage() {
     },
     { id: "level", header: "Level", cell: (ev) => <LevelBadge level={ev.level} /> },
     { id: "environment", header: "Environment", cell: (ev) => ev.environment || null },
-    { id: "release", header: "Release", cell: (ev) => (ev.release ? <span className="font-mono">{ev.release}</span> : null) },
-    { id: "user", header: "User", cell: (ev) => ev.user && <span className="block max-w-48 truncate" title={ev.user}>{ev.user}</span> },
+    { id: "release", header: "Release", cell: (ev) => (ev.release ? <ReleaseLink e={e} version={ev.release} project={ev.project} /> : null) },
+    // The user label falls back to the IP when the SDK sent no id, email or username.
+    { id: "user", header: "User", cell: (ev) => ev.user && (isIp(ev.user) ? <IpLink org={e.org.slug} ip={ev.user} /> : <UserLink org={e.org.slug} user={ev.user} className="max-w-48" />) },
     { id: "time", header: "Time", cell: (ev) => <RelativeTime date={ev.timestamp} /> },
   ];
+}
+
+/** Recent events of the projects in view, newest first. Rows open the event inside its issue. */
+export function EventsPage() {
+  const e = useErrors();
+  const navigate = useNavigate();
+  const [query, setQuery, q] = useUrlSearch();
+  // Exact filters from links elsewhere (client fields, releases); shown as chips that remove them.
+  const [params, setParams] = useSearchParams();
+  const filters = (["tag", "ip", "release", "user"] as const).flatMap((k) => (params.get(k) ? [{ key: k, value: params.get(k)! }] : []));
+  const list = useCursorList<ProjectEvent>(e.api("/events", { q, ...Object.fromEntries(filters.map((f) => [f.key, f.value])) }), "events");
+
+  const columns = eventColumns(e);
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<List />} title="Events" />
+      <PageHeader
+        icon={<List />}
+        title="Events"
+        actions={<CopyForAI getText={() => eventsMarkdown(e.scopeName, [q && `search "${q}"`, ...filters.map((f) => `${f.key} ${f.value}`), e.environment ? `environment ${e.environment}` : "all environments"].filter(Boolean).join(", "), list.rows)} />}
+      />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events" />
       {filters.length > 0 && (
         <ChipGroup
@@ -83,23 +95,37 @@ export function ReleasesPage() {
     {
       id: "version",
       header: "Version",
-      cell: (r) => (
-        <Link to={e.href("/events", { release: r.version, project: r.project })} className={`font-mono break-all ${textLink}`} title="Events of this release">
-          {r.version}
-        </Link>
-      ),
+      cell: (r) => <ReleaseLink e={e} version={r.version} project={r.project} />,
       sortValue: (r) => r.version,
     },
     // Unfiltered, releases of several projects share the list.
     ...(e.project ? [] : [{ id: "project", header: "Project", cell: (r: Release) => r.project, sortValue: (r: Release) => r.project }]),
-    { id: "events", header: "Events", numeric: true, cell: (r) => fmt(r.eventCount), sortValue: (r) => r.eventCount, firstSort: "desc" },
-    { id: "newIssues", header: "New issues", numeric: true, cell: (r) => fmt(r.newIssues), sortValue: (r) => r.newIssues, firstSort: "desc" },
+    {
+      id: "events",
+      header: "Events",
+      numeric: true,
+      cell: (r) => <Link to={e.href("/events", { release: r.version, project: r.project })} className={textLink} title="Events of this release">{fmt(r.eventCount)}</Link>,
+      sortValue: (r) => r.eventCount,
+      firstSort: "desc",
+    },
+    {
+      id: "newIssues",
+      header: "New issues",
+      numeric: true,
+      cell: (r) => <Link to={e.href("/issues", { status: "all", q: searchTerm("firstRelease", r.version), project: r.project })} className={textLink} title="Issues first seen in this release">{fmt(r.newIssues)}</Link>,
+      sortValue: (r) => r.newIssues,
+      firstSort: "desc",
+    },
     { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc" },
     { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} />, sortValue: (r) => r.lastSeen, firstSort: "desc" },
   ];
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Tag />} title="Releases" />
+      <PageHeader
+        icon={<Tag />}
+        title="Releases"
+        actions={res.data && <CopyForAI getText={() => releasesMarkdown(e.scopeName, e.environment, res.data!.releases)} />}
+      />
       <DataTable
         label="Releases"
         rows={res.data?.releases ?? []}

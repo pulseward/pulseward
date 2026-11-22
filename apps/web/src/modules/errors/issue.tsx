@@ -22,7 +22,7 @@ import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
 import { IssueFeedbackPanel } from "./feedback";
 import { AssigneeSelect } from "./triage";
-import { EventsChart, fmt, LevelBadge, linkButton, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LevelBadge, linkButton, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -87,9 +87,7 @@ export function IssuePage() {
     const ev = which ? await api<EventDetail>(e.issueApi(number, `/events/${which}`)).then((d) => d.event, () => undefined) : undefined;
     return issueMarkdown(issue.project, shortId, detail, ev);
   };
-  const releaseLink = (v: string) => (
-    <Copyable value={v} what="release" mono display={<Link to={e.href("/events", { release: v })} className={textLink} title="Events of this release">{v}</Link>} />
-  );
+  const releaseLink = (v: string) => <ReleaseLink e={e} version={v} project={issue.project} />;
   const setStatus = async (status: IssueStatus) => {
     setBusy(status);
     setActionError(undefined);
@@ -116,7 +114,7 @@ export function IssuePage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <CopyForAI getText={copyIssue} />
-            {e.can("errors.issues.manage") &&
+            {e.canIn(issue.project, "errors.issues.manage") &&
               (issue.status === "unresolved" ? (
                 <>
                   {statusButton("resolved", "Resolve")}
@@ -125,7 +123,7 @@ export function IssuePage() {
               ) : (
                 statusButton("unresolved", "Reopen")
               ))}
-            {e.can("errors.settings.manage") && (
+            {e.canIn(issue.project, "errors.settings.manage") && (
               <Button variant="danger" onClick={() => setConfirmDelete(true)}>
                 Delete
               </Button>
@@ -135,8 +133,16 @@ export function IssuePage() {
       />
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge status={issue.status} />
-          <LevelBadge level={issue.level} />
+          <Link to={e.href("/issues", { status: issue.status })} title={`${issue.status} issues`}>
+            <StatusBadge status={issue.status} />
+          </Link>
+          <Link to={e.href("/issues", { status: "all", level: issue.level })} title={`${issue.level} issues`}>
+            <LevelBadge level={issue.level} />
+          </Link>
+          <Copyable value={shortId} what="short ID" mono display={<span className="text-sm text-ink-2">{shortId}</span>} />
+          <Link to={e.href("/issues", { project: issue.project })} className={`text-sm ${textLink}`} title="Issues of this project">
+            {issue.project}
+          </Link>
         </div>
         <h2 className="m-0 line-clamp-3 text-lg font-bold break-words" title={issue.title}>
           {issue.title}
@@ -175,7 +181,7 @@ export function IssuePage() {
           </Panel>
           <Panel icon={<Layers />} title="Environments">
             {environments.length ? (
-              <BarList label="Events per environment" items={environments.map((env) => ({ label: env.name, value: env.eventCount }))} />
+              <BarList label="Events per environment" items={environments.map((env) => ({ label: env.name || "(none)", value: env.eventCount, href: env.name ? e.href(`/issues/${shortId}`, { env: env.name }) : undefined }))} />
             ) : (
               <p className="m-0 text-ink-2">No environment reported.</p>
             )}
@@ -272,10 +278,8 @@ export function EventViewer({ issueId: number, shortId, title }: { issueId: stri
               items={[
                 { key: "Event ID", value: <Copyable value={ev.eventId} what="event ID" mono /> },
                 { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
-                ...(ev.environment ? [{ key: "Environment", value: ev.environment }] : []),
-                ...(ev.release
-                  ? [{ key: "Release", value: <Copyable value={ev.release} what="release" mono display={<Link to={e.href("/events", { release: ev.release })} className={textLink}>{ev.release}</Link>} /> }]
-                  : []),
+                ...(ev.environment ? [{ key: "Environment", value: <Link to={e.href("/issues", { env: ev.environment })} className={textLink} title="Issues in this environment">{ev.environment}</Link> }] : []),
+                ...(ev.release ? [{ key: "Release", value: <ReleaseLink e={e} version={ev.release} project={shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase()} /> }] : []),
                 ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
                 ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
               ]}

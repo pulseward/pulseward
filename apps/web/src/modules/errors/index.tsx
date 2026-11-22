@@ -1,7 +1,11 @@
+import { lazy } from "react";
 import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Settings, Tag } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview } from "./types";
+
+// Entity page sections load with their page.
+const entities = () => import("./entities");
 
 export const errors: ModuleDef = {
   id: "errors",
@@ -26,6 +30,10 @@ export const errors: ModuleDef = {
     const o = await api<Overview>(`${orgPath(org)}/errors/overview`, { signal });
     return [{ label: "unresolved", value: o.unresolved, path: "issues" }]; // the issue list defaults to unresolved
   },
+  entities: {
+    ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
+    user: { Section: lazy(() => entities().then((m) => ({ default: m.UserSection }))), markdown: async (ctx) => (await entities()).userMarkdown(ctx) },
+  },
   // The Sentry SDK derives the ingest URL from the DSN: <origin>/ingest/errors/api/<id>/envelope/.
   // The key alone identifies the project; the trailing project ID only has to be numeric.
   ingest: {
@@ -47,6 +55,7 @@ export const errors: ModuleDef = {
     { path: "issues/:issue", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
     { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
     { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
+    { path: "releases/:version", lazy: async () => ({ Component: (await import("./release")).ReleasePage }) },
     { path: "feedback", lazy: async () => ({ Component: (await import("./feedback")).FeedbackPage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
     { path: "sourcemaps", lazy: async () => ({ Component: (await import("./sourcemaps")).SourceMapsPage }) },

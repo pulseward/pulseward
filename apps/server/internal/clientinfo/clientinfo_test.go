@@ -88,3 +88,26 @@ func TestLRU(t *testing.T) {
 		t.Error("a evicted")
 	}
 }
+
+func TestAttribution(t *testing.T) {
+	for _, c := range []struct{ typ, desc, want string }{
+		{"DBIP-City-Lite", "", "DB-IP"},
+		{"", "dbip-asn-lite 2026-11", "DB-IP"},
+		{"GeoLite2-City", "GeoLite2 City database", "MaxMind"},
+		{"GeoIP2-Country", "", "MaxMind"},
+		{"Custom-Geo", "", "Custom-Geo"},
+	} {
+		if got := sourceOf(c.typ, c.desc); got.Name != c.want {
+			t.Errorf("%q %q: got %+v", c.typ, c.desc, got)
+		}
+	}
+	geoOnce.Do(func() {})
+	geoDBs = nil
+	if got := Attribution(); got != nil {
+		t.Errorf("no database: %+v", got)
+	}
+	useTestDB(t)
+	if got := Attribution(); len(got) != 1 {
+		t.Errorf("test database: %+v", got)
+	}
+}

@@ -184,7 +184,10 @@ describe("logs page", () => {
 
     // Expanding a row shows the client summary and a link to the trace.
     await userEvent.click(screen.getByRole("button", { name: /payment failed/ }));
-    expect(screen.getAllByText("203.0.113.7")[0]!.closest("a")!.getAttribute("href")).toContain("attr=client.address%3D203.0.113.7");
+    // The client IP opens the IP page; the same attribute in the list filters the logs.
+    const ipLinks = screen.getAllByText("203.0.113.7").map((el) => el.closest("a")?.getAttribute("href"));
+    expect(ipLinks[0]).toBe("/acme/ip/203.0.113.7");
+    expect(ipLinks.some((h) => h?.includes("attr=client.address%3D203.0.113.7"))).toBe(true);
     expect(screen.getByRole("link", { name: "View trace" }).getAttribute("href")).toContain(`/observe/traces/${log.traceId}?`);
 
     // Removing the attribute filter updates the URL.

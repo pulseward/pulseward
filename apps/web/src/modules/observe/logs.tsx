@@ -88,7 +88,7 @@ export function LogsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
-            {o.can("observe.alerts.manage") && o.project && (
+            {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
               <Link to={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} className="rax-btn rax-btn--outline rax-btn--sm">
                 Create alert
               </Link>
@@ -224,7 +224,7 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
             )}
             <CopyForAI size="sm" getText={() => logMarkdown(l, o.aiContext())} />
           </div>
-          <ClientSummary attrs={l.attributes} resource={l.resource} info={l.client} filterHref={filterHref} />
+          <ClientSummary org={o.org.slug} attrs={l.attributes} resource={l.resource} info={l.client} filterHref={filterHref} />
           {l.bodyJson != null && <CodeBlock title="Body" language="json" code={JSON.stringify(l.bodyJson, null, 2)} wrap />}
           <KeyValueList
             className="break-all"
