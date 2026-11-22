@@ -113,7 +113,7 @@ describe("navigation", () => {
     // Per-project configuration needs the filter: without it the shell asks for a project.
     cleanup();
     mockApi(acme([], { web: ["errors.overview.view", "errors.settings.manage"], api: [] }));
-    open("/beta/errors/alerts");
+    open("/beta/errors/sourcemaps");
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
   });
 

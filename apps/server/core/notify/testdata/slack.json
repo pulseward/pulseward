@@ -1,0 +1,38 @@
+{
+  "blocks": [
+    {
+      "text": {
+        "text": "*\u003chttps://pw.example/acme/errors/issues/WEB-42|New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c\u003e*\napp.js in run",
+        "type": "mrkdwn"
+      },
+      "type": "section"
+    },
+    {
+      "fields": [
+        {
+          "text": "*Level*\nerror",
+          "type": "mrkdwn"
+        },
+        {
+          "text": "*Environment*\nproduction",
+          "type": "mrkdwn"
+        },
+        {
+          "text": "*Events*\n3",
+          "type": "mrkdwn"
+        }
+      ],
+      "type": "section"
+    },
+    {
+      "elements": [
+        {
+          "text": "Pulseward · Acme · web",
+          "type": "mrkdwn"
+        }
+      ],
+      "type": "context"
+    }
+  ],
+  "text": "New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c"
+}

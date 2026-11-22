@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
-import { BellRing, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
+import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -16,77 +16,116 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
-import { api, ApiError } from "@/kernel/api";
-import { capitalize, LEVELS, shortId, useApi, useProjectErrors } from "./lib";
+import { api, ApiError, orgPath } from "@/kernel/api";
+import { capitalize, LEVELS, textLink, useApi, useErrors } from "./lib";
 import type { Level } from "./types";
 
 // Mirrors apps/server/modules/errors/alert_api.go.
-export type TargetType = "slack" | "discord" | "teams" | "googlechat" | "generic";
+export type TriggerType = "new_issue" | "regression" | "escalating" | "new_release" | "frequency" | "users" | "volume" | "spike" | "reminder";
+export type Trigger = { type: TriggerType; count?: number; minutes?: number; factor?: number; hours?: number };
+export type AlertFilters = {
+  environment: string;
+  minLevel: Level | "";
+  /** Exact version, "latest" or "" (any). */
+  release: string;
+  tags: { key: string; value: string }[];
+  contains: string;
+  issueType: string;
+  assigned: "" | "assigned" | "unassigned";
+};
 export type AlertRule = {
   id: string;
   name: string;
   enabled: boolean;
-  triggers: { newIssue: boolean; regression: boolean; frequency: { count: number; minutes: number } | null };
-  filters: { environment: string; minLevel: Level | "" };
+  /** Project slugs; empty = every project. */
+  projects: string[];
+  triggers: Trigger[];
+  filters: AlertFilters;
+  /** Notification channel IDs (core/notify). */
+  channels: string[];
+  assignTo: string | null;
   cooldownMinutes: number;
-  /** Webhook URLs are write-only: the API returns the host. */
-  targets: { id: string; type: TargetType; host: string }[];
+  issueCooldownMinutes: number;
+  mutedUntil: string | null;
+  lastFiredAt: string | null;
+  legacyTargets: number;
   createdAt: string;
   updatedAt: string;
 };
-export type AlertDelivery = {
-  id: string;
-  ruleId: string | null;
-  ruleName: string | null;
-  issueNumber: number | null;
-  issueTitle: string | null;
-  trigger: "new" | "regression" | "frequency" | "test";
-  targetType: TargetType;
-  targetHost: string;
-  status: "pending" | "sent" | "failed";
-  attempts: number;
-  lastError: string;
-  createdAt: string;
-  sentAt: string | null;
-  nextAttemptAt: string;
-};
-type TestResult = { targetId: string; type: TargetType; host: string; ok: boolean; error?: string };
+type DryRunResult = { type: TriggerType; fires: number; note?: string };
+/** The part of core/notify's channel this page needs. */
+type Channel = { id: string; name: string; type: string; enabled: boolean };
 
 export const MANAGE = "errors.settings.manage";
-const TYPES: { value: TargetType; label: string }[] = [
-  { value: "slack", label: "Slack" },
-  { value: "discord", label: "Discord" },
-  { value: "teams", label: "Microsoft Teams" },
-  { value: "googlechat", label: "Google Chat" },
-  { value: "generic", label: "Generic JSON" },
-];
-const typeLabel = (t: TargetType) => TYPES.find((x) => x.value === t)?.label ?? t;
-const TRIGGER_LABEL: Record<AlertDelivery["trigger"], string> = { new: "New issue", regression: "Regression", frequency: "Frequency", test: "Test" };
 const ANY = "*";
-const MAX_TARGETS = 5;
 
-/** One line describing a rule's triggers. */
-export function triggerSummary(t: AlertRule["triggers"]) {
-  const parts = [];
-  if (t.newIssue) parts.push("New issue");
-  if (t.regression) parts.push("Regression");
-  if (t.frequency) parts.push(`More than ${t.frequency.count} events in ${t.frequency.minutes} min`);
-  return parts.join(", ");
+/** Trigger types with their label and parameters, in the server's evaluation order. */
+export const TRIGGERS: { type: TriggerType; label: string; params: ("count" | "minutes" | "factor" | "hours")[]; defaults: Omit<Trigger, "type"> }[] = [
+  { type: "new_issue", label: "A new issue is created", params: [], defaults: {} },
+  { type: "regression", label: "A resolved issue comes back (regression)", params: [], defaults: {} },
+  { type: "escalating", label: "An ignored or regressed issue escalates", params: ["count", "minutes"], defaults: { count: 100, minutes: 60 } },
+  { type: "new_release", label: "An issue appears in a release for the first time", params: [], defaults: {} },
+  { type: "frequency", label: "An issue gets many events", params: ["count", "minutes"], defaults: { count: 100, minutes: 60 } },
+  { type: "users", label: "An issue affects many users", params: ["count", "minutes"], defaults: { count: 10, minutes: 60 } },
+  { type: "volume", label: "Total events of matching issues are high", params: ["count", "minutes"], defaults: { count: 1000, minutes: 60 } },
+  { type: "spike", label: "Events spike compared to the previous window", params: ["factor", "minutes", "count"], defaults: { factor: 3, minutes: 60, count: 50 } },
+  { type: "reminder", label: "An issue stays unresolved with ongoing events (reminder)", params: ["hours"], defaults: { hours: 24 } },
+];
+
+/** One short phrase per trigger. */
+export function triggerText(t: Trigger) {
+  switch (t.type) {
+    case "new_issue":
+      return "New issue";
+    case "regression":
+      return "Regression";
+    case "escalating":
+      return `Escalating: > ${t.count} events in ${t.minutes} min`;
+    case "new_release":
+      return "New in a release";
+    case "frequency":
+      return `> ${t.count} events in ${t.minutes} min`;
+    case "users":
+      return `> ${t.count} users in ${t.minutes} min`;
+    case "volume":
+      return `Volume > ${t.count} in ${t.minutes} min`;
+    case "spike":
+      return `Spike ${t.factor}x in ${t.minutes} min (min ${t.count})`;
+    case "reminder":
+      return `Unresolved > ${t.hours} h`;
+  }
 }
 
-function DeliveryStatus({ d }: { d: AlertDelivery }) {
-  if (d.status === "sent") return <Badge tone="ok">Sent</Badge>;
-  if (d.status === "failed") return <Badge tone="danger">Failed</Badge>;
-  return <Badge tone="warn">{d.attempts > 0 ? "Retrying" : "Pending"}</Badge>;
+/** One line describing a rule's filters ("" = none). */
+export function filterText(f: AlertFilters) {
+  return [
+    f.environment && `env ${f.environment}`,
+    f.minLevel && `${f.minLevel} or worse`,
+    f.release && (f.release === "latest" ? "latest release" : `release ${f.release}`),
+    ...f.tags.map((t) => (t.value ? `${t.key}:${t.value}` : `has ${t.key}`)),
+    f.contains && `contains "${f.contains}"`,
+    f.issueType && `type ${f.issueType}`,
+    f.assigned,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
-/** Alert rules and recent deliveries. The open rule lives in `?rule=<id|new>`, so an edit link can be shared. */
+const muted = (r: AlertRule) => !!r.mutedUntil && new Date(r.mutedUntil) > new Date();
+
+function RuleStatus({ r }: { r: AlertRule }) {
+  if (!r.enabled) return <Badge tone="idle">Disabled</Badge>;
+  if (muted(r)) return <Badge tone="warn">Muted</Badge>;
+  return <Badge tone="ok">Active</Badge>;
+}
+
+/** Org-wide alert rules. The open rule lives in `?rule=<id|new>`, so an edit link can be shared. */
 export function AlertsPage() {
-  const e = useProjectErrors();
+  const e = useErrors();
   const [params, setParams] = useSearchParams();
   const can = e.can(MANAGE);
-  const rules = useApi<{ rules: AlertRule[] }>(can ? `${e.projectApi}/alerts/rules` : null);
-  const deliveries = useApi<{ deliveries: AlertDelivery[] }>(can ? `${e.projectApi}/alerts/deliveries` : null);
+  const rules = useApi<{ rules: AlertRule[] }>(can ? e.api("/alerts/rules") : null);
+  const channels = useApi<{ channels: Channel[] }>(can && e.can("notify.channels.view") ? `${orgPath(e.org.slug)}/notifications/channels` : null);
   const open = params.get("rule");
   const editing = open === "new" ? null : rules.data?.rules.find((r) => r.id === open);
   const setOpen = (id: string | null) =>
@@ -95,103 +134,60 @@ export function AlertsPage() {
       else p.delete("rule");
       return p;
     });
+  const channelName = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name;
+  const settings = `/${e.org.slug}/settings/notifications`;
 
   if (!can)
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<BellRing />} title="Alerts" />
         <Panel>
-          <EmptyState title="No access to alerts" description="Ask an admin of this project to set up alerts or to grant you access." />
+          <EmptyState title="No access to alerts" description="Ask an admin to set up alerts or to grant you access." />
         </Panel>
       </div>
     );
 
-  const ruleColumns: Column<AlertRule>[] = [
+  const columns: Column<AlertRule>[] = [
     {
       id: "name",
       header: "Rule",
+      sortValue: (r) => r.name,
       cell: (r) => (
         <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
           <span className="truncate" title={r.name}>
             {r.name}
           </span>
-          <span className="truncate text-sm font-normal text-ink-2">{triggerSummary(r.triggers)}</span>
+          <span className="truncate text-sm font-normal text-ink-2">{r.triggers.map(triggerText).join(" · ")}</span>
         </span>
       ),
     },
-    { id: "status", header: "Status", cell: (r) => (r.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Disabled</Badge>) },
+    { id: "status", header: "Status", cell: (r) => <RuleStatus r={r} /> },
     {
-      id: "filters",
-      header: "Filters",
-      cell: (r) =>
-        [r.filters.environment && `Env ${r.filters.environment}`, r.filters.minLevel && `${capitalize(r.filters.minLevel)} or worse`]
-          .filter(Boolean)
-          .join(", ") || null,
-    },
-    {
-      id: "targets",
-      header: "Webhooks",
+      id: "scope",
+      header: "Projects and filters",
       cell: (r) => (
-        <span className="flex flex-col">
-          {r.targets.map((t) => (
-            <span key={t.id} className="max-w-56 truncate text-sm" title={`${typeLabel(t.type)} · ${t.host}`}>
-              {typeLabel(t.type)} · {t.host}
-            </span>
-          ))}
-        </span>
-      ),
-    },
-  ];
-
-  const deliveryColumns: Column<AlertDelivery>[] = [
-    {
-      id: "status",
-      header: "Status",
-      cell: (d) => (
-        <span className="flex flex-col items-start gap-1">
-          <DeliveryStatus d={d} />
-          {d.lastError && (
-            <span className="max-w-56 truncate text-sm text-ink-2" title={d.lastError}>
-              {d.lastError}
-            </span>
-          )}
+        <span className="flex max-w-56 flex-col text-sm">
+          <span className="truncate">{r.projects.length ? r.projects.join(", ") : "All projects"}</span>
+          {filterText(r.filters) && <span className="truncate text-ink-2">{filterText(r.filters)}</span>}
         </span>
       ),
     },
     {
-      id: "alert",
-      header: "Alert",
-      cell: (d) => (
-        <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
-          <span className="truncate">
-            {TRIGGER_LABEL[d.trigger]}
-            {d.ruleName && ` · ${d.ruleName}`}
-          </span>
-          {d.issueNumber !== null && (
-            <Link to={e.href(`/issues/${shortId(e.project.slug, d.issueNumber)}`)} className="truncate text-sm font-normal" title={d.issueTitle ?? undefined}>
-              <span className="font-mono">{shortId(e.project.slug, d.issueNumber)}</span> {d.issueTitle}
+      id: "channels",
+      header: "Notifies",
+      cell: (r) => (
+        <span className="flex max-w-48 flex-col text-sm" onClick={(ev) => ev.stopPropagation()}>
+          {r.channels.map((id) => (
+            <Link key={id} to={`${settings}?channel=${id}#deliveries`} className="truncate">
+              {channelName(id) ?? "Deleted channel"}
             </Link>
-          )}
+          ))}
+          {r.legacyTargets > 0 && <span className="text-danger">{r.legacyTargets} old webhook(s) not migrated</span>}
         </span>
       ),
     },
-    {
-      id: "target",
-      header: "Webhook",
-      cell: (d) => (
-        <span className="block max-w-56 truncate text-sm">
-          {typeLabel(d.targetType)} · {d.targetHost}
-        </span>
-      ),
-    },
-    { id: "attempts", header: "Attempts", numeric: true, cell: (d) => d.attempts },
-    { id: "time", header: "Created", cell: (d) => <RelativeTime date={d.createdAt} /> },
+    { id: "fired", header: "Last fired", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
   ];
-
-  const saved = () => {
-    rules.reload();
-    deliveries.reload();
-  };
 
   return (
     <div className="flex flex-col gap-6">
@@ -204,12 +200,30 @@ export function AlertsPage() {
           </Button>
         }
       />
+      {channels.data && channels.data.channels.length === 0 && (
+        <Alert tone="info" title="No notification channels yet">
+          Alerts are sent to the organization's notification channels.{" "}
+          <Link to={`${settings}?edit=new`} className={textLink}>
+            Create a channel
+          </Link>{" "}
+          in Organization settings, then pick it in a rule.
+        </Alert>
+      )}
       <DataTable
         title="Rules"
-        description="Send new issues, regressions and spikes to Slack, Discord, Microsoft Teams, Google Chat or any webhook."
+        description={
+          e.project
+            ? `Rules that cover ${e.project.name}. Deliveries are in the notification log.`
+            : "Rules cover every project or the projects they list. Deliveries are in the notification log."
+        }
+        actions={
+          <Link to={`${settings}#deliveries`} className="rax-btn rax-btn--secondary rax-btn--sm">
+            Delivery log
+          </Link>
+        }
         label="Alert rules"
         rows={rules.data?.rules ?? []}
-        columns={ruleColumns}
+        columns={columns}
         getRowId={(r) => r.id}
         state={rules.state}
         error={rules.error?.message}
@@ -219,7 +233,7 @@ export function AlertsPage() {
         onRowNavigate={(h) => setOpen(new URLSearchParams(h.slice(1)).get("rule"))}
         empty={{
           title: "No alert rules",
-          description: "Create a rule to get notified about new issues.",
+          description: "Create a rule to get notified about new issues, regressions and spikes.",
           action: (
             <Button variant="primary" onClick={() => setOpen("new")}>
               New rule
@@ -227,229 +241,361 @@ export function AlertsPage() {
           ),
         }}
       />
-      <DataTable
-        title="Recent deliveries"
-        description="The last 50 alerts sent from this project. Failed deliveries are retried up to 5 times."
-        actions={
-          <Button size="sm" onClick={deliveries.reload}>
-            <RefreshCw aria-hidden /> Refresh
-          </Button>
-        }
-        label="Recent deliveries"
-        rows={deliveries.data?.deliveries ?? []}
-        columns={deliveryColumns}
-        getRowId={(d) => d.id}
-        state={deliveries.state}
-        error={deliveries.error?.message}
-        onRetry={deliveries.reload}
-        pageSize={50}
-        empty={{ title: "No deliveries yet", description: "Alerts and tests show up here with their status." }}
-      />
       {(open === "new" || editing) && (
         <RuleDrawer
           key={open}
           rule={editing ?? null}
+          channels={channels.data?.channels ?? []}
+          settings={settings}
           onClose={() => setOpen(null)}
           onSaved={(id) => {
-            saved();
+            rules.reload();
             setOpen(id);
           }}
           onDeleted={() => {
-            saved();
+            rules.reload();
             setOpen(null);
           }}
-          onTested={deliveries.reload}
         />
       )}
     </div>
   );
 }
 
-type TargetDraft = { id?: string; type: TargetType; url: string; host?: string };
+const numberInput = (value: string, onChange: (v: string) => void, props: { min?: number; max?: number; step?: string } = {}) => (
+  <Input type="number" inputMode="decimal" value={value} onChange={(ev) => onChange(ev.target.value)} {...props} />
+);
+
+const PARAM_LABEL = { count: "More than", minutes: "Within (minutes)", factor: "Factor (x previous)", hours: "Unresolved for (hours)" } as const;
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
+      <legend className="mb-2 p-0 font-semibold">{title}</legend>
+      {children}
+    </fieldset>
+  );
+}
+
+type TriggerDraft = Record<TriggerType, { on: boolean; count: string; minutes: string; factor: string; hours: string }>;
 
 function RuleDrawer({
   rule,
+  channels,
+  settings,
   onClose,
   onSaved,
   onDeleted,
-  onTested,
 }: {
   rule: AlertRule | null;
+  channels: Channel[];
+  settings: string;
   onClose: () => void;
-  onSaved: (id: string | null) => void;
+  onSaved: (id: string) => void;
   onDeleted: () => void;
-  onTested: () => void;
 }) {
-  const e = useProjectErrors();
+  const e = useErrors();
+  // Writes go without the view's project filter: the rule names its projects itself.
+  const base = `${orgPath(e.org.slug)}/errors/alerts`;
+  const projects = useApi<{ projects: { slug: string; name: string }[] }>(`${orgPath(e.org.slug)}/projects`);
+  const members = useApi<{ members: { userId: string; name: string; email: string }[] }>(
+    e.can("tenancy.members.view") ? `${orgPath(e.org.slug)}/members` : null,
+  );
   const [name, setName] = useState(rule?.name ?? "");
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
-  const [newIssue, setNewIssue] = useState(rule ? rule.triggers.newIssue : true);
-  const [regression, setRegression] = useState(rule ? rule.triggers.regression : true);
-  const [frequency, setFrequency] = useState(!!rule?.triggers.frequency);
-  const [count, setCount] = useState(String(rule?.triggers.frequency?.count ?? 100));
-  const [minutes, setMinutes] = useState(String(rule?.triggers.frequency?.minutes ?? 60));
-  const [environment, setEnvironment] = useState(rule?.filters.environment ?? "");
-  const [minLevel, setMinLevel] = useState<string>(rule?.filters.minLevel || ANY);
-  const [cooldown, setCooldown] = useState(String(rule?.cooldownMinutes ?? 30));
-  const [targets, setTargets] = useState<TargetDraft[]>(rule ? rule.targets.map((t) => ({ ...t, url: "" })) : [{ type: "slack", url: "" }]);
-  const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const [scope, setScope] = useState<string[]>(rule?.projects ?? (e.project ? [e.project.slug] : []));
+  const [triggers, setTriggers] = useState<TriggerDraft>(() => {
+    const d = {} as TriggerDraft;
+    for (const t of TRIGGERS) {
+      const cur = rule ? rule.triggers.find((x) => x.type === t.type) : t.type === "new_issue" || t.type === "regression" ? t.defaults : undefined;
+      const v = { ...t.defaults, ...cur };
+      d[t.type] = { on: !!cur, count: String(v.count ?? ""), minutes: String(v.minutes ?? ""), factor: String(v.factor ?? ""), hours: String(v.hours ?? "") };
+    }
+    return d;
+  });
+  const [filters, setFilters] = useState<AlertFilters>(
+    rule?.filters ?? { environment: e.environment ?? "", minLevel: "", release: "", tags: [], contains: "", issueType: "", assigned: "" },
+  );
+  const [picked, setPicked] = useState<string[]>(rule?.channels ?? []);
+  const [assignTo, setAssignTo] = useState(rule?.assignTo ?? "");
+  const [issueCooldown, setIssueCooldown] = useState(String(rule?.issueCooldownMinutes ?? 30));
+  const [ruleCooldown, setRuleCooldown] = useState(String(rule?.cooldownMinutes ?? 0));
+  const [busy, setBusy] = useState<"save" | "dry" | "mute" | null>(null);
   const [error, setError] = useState<Error | null>(null);
-  const [results, setResults] = useState<TestResult[] | null>(null);
+  const [dry, setDry] = useState<DryRunResult[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [mutedUntil, setMutedUntil] = useState(rule?.mutedUntil ?? null);
 
   const fields = error instanceof ApiError ? error.fields : {};
-  const targetBody = () => targets.map((t) => ({ ...(t.id && { id: t.id }), type: t.type, ...(t.url.trim() && { url: t.url.trim() }) }));
-  const setTarget = (i: number, patch: Partial<TargetDraft>) => setTargets((ts) => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  const setTrigger = (t: TriggerType, patch: Partial<TriggerDraft[TriggerType]>) => setTriggers((d) => ({ ...d, [t]: { ...d[t], ...patch } }));
+  const setFilter = (patch: Partial<AlertFilters>) => setFilters((f) => ({ ...f, ...patch }));
+  // Field errors are keyed by the index in the sent triggers array.
+  const sentTypes = TRIGGERS.filter((t) => triggers[t.type].on).map((t) => t.type);
 
-  const save = async (ev?: FormEvent) => {
+  const body = () => ({
+    name,
+    enabled,
+    projects: scope,
+    triggers: TRIGGERS.filter((t) => triggers[t.type].on).map((t) => {
+      const out: Trigger = { type: t.type };
+      for (const p of t.params) out[p] = Number(triggers[t.type][p]);
+      return out;
+    }),
+    filters: { ...filters, tags: filters.tags.filter((t) => t.key.trim() || t.value.trim()) },
+    channels: picked,
+    assignTo: assignTo || null,
+    issueCooldownMinutes: Number(issueCooldown),
+    cooldownMinutes: Number(ruleCooldown),
+  });
+
+  const run = async (kind: "save" | "dry" | "mute", fn: () => Promise<void>) => {
+    setBusy(kind);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err as Error);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const save = (ev?: FormEvent) => {
     ev?.preventDefault();
-    setBusy("save");
-    setError(null);
-    try {
-      const body = {
-        name,
-        enabled,
-        triggers: { newIssue, regression, frequency: frequency ? { count: Number(count), minutes: Number(minutes) } : null },
-        filters: { environment, minLevel: minLevel === ANY ? "" : minLevel },
-        cooldownMinutes: Number(cooldown),
-        targets: targetBody(),
-      };
-      const res = await api<{ rule: AlertRule }>(`${e.projectApi}/alerts/rules${rule ? `/${rule.id}` : ""}`, { method: rule ? "PUT" : "POST", body });
+    void run("save", async () => {
+      const res = await api<{ rule: AlertRule }>(`${base}/rules${rule ? `/${rule.id}` : ""}`, { method: rule ? "PUT" : "POST", body: body() });
       onSaved(res.rule.id);
-    } catch (err) {
-      setError(err as Error);
-    } finally {
-      setBusy(null);
-    }
+    });
   };
-
-  const test = async () => {
-    setBusy("test");
-    setError(null);
-    setResults(null);
-    try {
-      const res = await api<{ results: TestResult[] }>(`${e.projectApi}/alerts/test`, {
-        method: "POST",
-        body: { ...(rule && { ruleId: rule.id }), name, targets: targetBody() },
-      });
-      setResults(res.results);
-      onTested();
-    } catch (err) {
-      setError(err as Error);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const dryRun = () =>
+    void run("dry", async () => {
+      setDry(null);
+      setDry((await api<{ results: DryRunResult[] }>(`${base}/dry-run`, { method: "POST", body: body() })).results);
+    });
+  const mute = (minutes: number) =>
+    void run("mute", async () => {
+      const res = await api<{ rule: AlertRule }>(`${base}/rules/${rule!.id}/mute`, { method: "POST", body: { minutes } });
+      setMutedUntil(res.rule.mutedUntil);
+    });
 
   const generalError = error && (!(error instanceof ApiError) || Object.keys(error.fields).length === 0) ? error.message : null;
+  const triggerError = (t: TriggerType, p: string): string | undefined =>
+    sentTypes.includes(t) ? fields[`triggers.${sentTypes.indexOf(t)}.${p}`] : undefined;
+  const isMuted = !!mutedUntil && new Date(mutedUntil) > new Date();
 
   return (
     <Drawer
       open
       onOpenChange={(o) => !o && onClose()}
       title={rule ? "Edit alert rule" : "New alert rule"}
-      description="Rules apply to this project."
+      description="Triggers are alternatives; filters must all match."
       footer={
         <div className="flex w-full flex-wrap items-center gap-2">
-          {rule && (
-            <IconButton label="Delete rule" icon={<Trash2 />} variant="ghost" onClick={() => setConfirmDelete(true)} className="mr-auto" />
-          )}
-          <Button onClick={() => void test()} loading={busy === "test"} disabled={busy === "save"} className={rule ? "" : "mr-auto"}>
-            <Send aria-hidden /> Send test
+          {rule && <IconButton label="Delete rule" icon={<Trash2 />} variant="ghost" onClick={() => setConfirmDelete(true)} />}
+          <Button onClick={dryRun} loading={busy === "dry"} disabled={busy !== null && busy !== "dry"} className="mr-auto">
+            <FlaskConical aria-hidden /> Dry run
           </Button>
-          <Button variant="primary" type="submit" form="alert-rule-form" loading={busy === "save"} disabled={busy === "test"}>
+          <Button variant="primary" type="submit" form="alert-rule-form" loading={busy === "save"} disabled={busy !== null && busy !== "save"}>
             Save rule
           </Button>
         </div>
       }
     >
-      <form id="alert-rule-form" onSubmit={(ev) => void save(ev)} className="flex flex-col gap-5" noValidate>
+      <form id="alert-rule-form" onSubmit={save} className="flex flex-col gap-6" noValidate>
         <Field label="Name" error={fields.name}>
           <Input value={name} onChange={(ev) => setName(ev.target.value)} maxLength={100} placeholder="Production errors" autoFocus />
         </Field>
         <Checkbox label="Enabled" checked={enabled} onCheckedChange={(c) => setEnabled(c)} />
+        {rule && (
+          <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+            {isMuted ? (
+              <>
+                <Badge tone="warn">
+                  <BellOff aria-hidden className="size-4" /> Muted
+                </Badge>
+                <span className="text-sm text-ink-2">
+                  until <RelativeTime date={mutedUntil!} />
+                </span>
+                <Button size="sm" onClick={() => mute(0)} loading={busy === "mute"}>
+                  Unmute
+                </Button>
+              </>
+            ) : (
+              <>
+                <span className="text-sm text-ink-2">Mute for</span>
+                {[
+                  [60, "1 h"],
+                  [480, "8 h"],
+                  [1440, "1 day"],
+                  [10080, "1 week"],
+                ].map(([m, l]) => (
+                  <Button key={m} size="sm" onClick={() => mute(m as number)} disabled={busy === "mute"}>
+                    {l}
+                  </Button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
 
-        <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
-          <legend className="mb-2 p-0 font-semibold">Send an alert when</legend>
-          <Checkbox label="A new issue is created" checked={newIssue} onCheckedChange={(c) => setNewIssue(c)} />
-          <Checkbox label="A resolved issue comes back (regression)" checked={regression} onCheckedChange={(c) => setRegression(c)} />
-          <Checkbox label="An issue gets many events" checked={frequency} onCheckedChange={(c) => setFrequency(c)} />
-          {frequency && (
-            <div className="grid grid-cols-2 gap-3 pl-7">
-              <Field label="More than" hint="events" error={fields["triggers.frequency.count"]}>
-                <Input type="number" inputMode="numeric" min={1} max={10000} value={count} onChange={(ev) => setCount(ev.target.value)} />
-              </Field>
-              <Field label="Within" hint="minutes" error={fields["triggers.frequency.minutes"]}>
-                <Input type="number" inputMode="numeric" min={1} max={1440} value={minutes} onChange={(ev) => setMinutes(ev.target.value)} />
-              </Field>
-              <Field label="Then wait" hint="minutes before alerting on the issue again" error={fields.cooldownMinutes} className="col-span-2">
-                <Input type="number" inputMode="numeric" min={1} max={1440} value={cooldown} onChange={(ev) => setCooldown(ev.target.value)} />
-              </Field>
+        <Section title="Projects">
+          <Checkbox label="All projects (also ones added later)" checked={scope.length === 0} onCheckedChange={(c) => setScope(c ? [] : e.project ? [e.project.slug] : [])} />
+          {scope.length > 0 && (
+            <div className="flex flex-col gap-2 pl-7">
+              {(projects.data?.projects ?? []).map((p) => (
+                <Checkbox
+                  key={p.slug}
+                  label={p.name}
+                  checked={scope.includes(p.slug)}
+                  onCheckedChange={(c) => setScope((s) => (c ? [...s, p.slug] : s.filter((x) => x !== p.slug)))}
+                />
+              ))}
             </div>
           )}
-          {fields.triggers && <Alert tone="danger">Choose at least one trigger.</Alert>}
-        </fieldset>
+          {fields.projects && <Alert tone="danger">{capitalize(fields.projects)}.</Alert>}
+        </Section>
 
-        <fieldset className="m-0 flex flex-col gap-3 border-0 p-0">
-          <legend className="mb-2 p-0 font-semibold">Only for</legend>
-          <Field label="Environment" hint="Leave empty for all environments." error={fields["filters.environment"]}>
-            <Input value={environment} onChange={(ev) => setEnvironment(ev.target.value)} maxLength={100} placeholder="production" />
-          </Field>
-          <Field label="Minimum level" error={fields["filters.minLevel"]}>
-            <Select
-              value={minLevel}
-              onValueChange={(v) => setMinLevel(v ?? ANY)}
-              items={[{ value: ANY, label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
-            />
-          </Field>
-        </fieldset>
-
-        <fieldset className="m-0 flex flex-col gap-4 border-0 p-0">
-          <legend className="mb-2 p-0 font-semibold">Webhooks</legend>
-          {targets.map((t, i) => (
-            <div key={t.id ?? `new-${i}`} className="flex flex-col gap-3 rounded-[10px] border border-line p-3">
-              <div className="flex items-end gap-2">
-                <Field label={`Webhook ${i + 1} type`} error={fields[`targets.${i}.type`]} className="min-w-0 flex-1">
-                  <Select value={t.type} onValueChange={(v) => setTarget(i, { type: v as TargetType })} items={TYPES} />
-                </Field>
-                {targets.length > 1 && (
-                  <IconButton label={`Remove webhook ${i + 1}`} icon={<Trash2 />} variant="ghost" onClick={() => setTargets((ts) => ts.filter((_, j) => j !== i))} />
-                )}
-              </div>
-              <Field
-                label="URL"
-                hint={t.host ? `Saved for ${t.host}. Leave empty to keep it.` : "Stored encrypted and never shown again."}
-                error={fields[`targets.${i}.url`] ?? fields[`targets.${i}.id`]}
-              >
-                <Input
-                  type="url"
-                  mono
-                  value={t.url}
-                  onChange={(ev) => setTarget(i, { url: ev.target.value })}
-                  placeholder={t.host ? "Saved URL" : "https://hooks.slack.com/services/…"}
-                  autoComplete="off"
-                />
-              </Field>
+        <Section title="Send a notification when">
+          {TRIGGERS.map((t) => (
+            <div key={t.type} className="flex flex-col gap-3">
+              <Checkbox label={t.label} checked={triggers[t.type].on} onCheckedChange={(c) => setTrigger(t.type, { on: c })} />
+              {triggers[t.type].on && t.params.length > 0 && (
+                <div className="grid grid-cols-2 gap-3 pl-7">
+                  {t.params.map((p) => (
+                    <Field key={p} label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]} error={triggerError(t.type, p)}>
+                      {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: "0.1" } : { min: 1 })}
+                    </Field>
+                  ))}
+                </div>
+              )}
+              {triggerError(t.type, "type") && <Alert tone="danger">{capitalize(triggerError(t.type, "type") ?? "")}.</Alert>}
             </div>
           ))}
-          {fields.targets && <Alert tone="danger">{capitalize(fields.targets)}.</Alert>}
-          {targets.length < MAX_TARGETS && (
-            <div>
-              <Button size="sm" onClick={() => setTargets((ts) => [...ts, { type: "generic", url: "" }])}>
-                <Plus aria-hidden /> Add webhook
-              </Button>
+          {fields.triggers && <Alert tone="danger">{capitalize(fields.triggers)}.</Alert>}
+        </Section>
+
+        <Section title="Only for events matching">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Environment" hint="Empty: any." error={fields["filters.environment"]}>
+              <Input value={filters.environment} onChange={(ev) => setFilter({ environment: ev.target.value })} placeholder="production" />
+            </Field>
+            <Field label="Level" error={fields["filters.minLevel"]}>
+              <Select
+                value={filters.minLevel || ANY}
+                onValueChange={(v) => setFilter({ minLevel: v === ANY ? "" : (v as Level) })}
+                items={[{ value: ANY, label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
+              />
+            </Field>
+            <Field label="Release" hint={'A version, or "latest" for each project\'s newest.'} error={fields["filters.release"]}>
+              <Input mono value={filters.release} onChange={(ev) => setFilter({ release: ev.target.value })} placeholder="latest" />
+            </Field>
+            <Field label="Issue type" hint="Exception type." error={fields["filters.issueType"]}>
+              <Input mono value={filters.issueType} onChange={(ev) => setFilter({ issueType: ev.target.value })} placeholder="TypeError" />
+            </Field>
+            <Field label="Title or message contains" error={fields["filters.contains"]}>
+              <Input value={filters.contains} onChange={(ev) => setFilter({ contains: ev.target.value })} placeholder="payment" />
+            </Field>
+            <Field label="Assignment" error={fields["filters.assigned"]}>
+              <Select
+                value={filters.assigned || ANY}
+                onValueChange={(v) => setFilter({ assigned: v === ANY ? "" : (v as AlertFilters["assigned"]) })}
+                items={[
+                  { value: ANY, label: "Assigned or not" },
+                  { value: "unassigned", label: "Unassigned" },
+                  { value: "assigned", label: "Assigned" },
+                ]}
+              />
+            </Field>
+          </div>
+          <div className="flex flex-col gap-3">
+            <span className="text-sm text-ink-2">Tags (incl. browser, os, country, url, user). An empty value matches any value.</span>
+            {filters.tags.map((t, i) => (
+              <div key={i} className="flex items-start gap-2">
+                <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0 flex-1">
+                  <Input mono value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
+                </Field>
+                <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0 flex-1">
+                  <Input mono value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
+                </Field>
+                <IconButton
+                  label={`Remove tag ${i + 1}`}
+                  icon={<Trash2 />}
+                  variant="ghost"
+                  className="mt-7"
+                  onClick={() => setFilter({ tags: filters.tags.filter((_, j) => j !== i) })}
+                />
+              </div>
+            ))}
+            {filters.tags.length < 10 && (
+              <div>
+                <Button size="sm" onClick={() => setFilter({ tags: [...filters.tags, { key: "", value: "" }] })}>
+                  <Plus aria-hidden /> Add tag
+                </Button>
+              </div>
+            )}
+          </div>
+        </Section>
+
+        <Section title="Notify">
+          {channels.length === 0 ? (
+            <Alert tone="info">
+              No notification channels yet.{" "}
+              <Link to={`${settings}?edit=new`} className={textLink}>
+                Create one in Organization settings
+              </Link>
+              .
+            </Alert>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {channels.map((c) => (
+                <Checkbox
+                  key={c.id}
+                  label={c.enabled ? c.name : `${c.name} (disabled)`}
+                  checked={picked.includes(c.id)}
+                  onCheckedChange={(on) => setPicked((p) => (on ? [...p, c.id] : p.filter((x) => x !== c.id)))}
+                />
+              ))}
+              <Link to={`${settings}?edit=new`} className={`${textLink} text-sm`}>
+                Add a channel
+              </Link>
             </div>
           )}
-        </fieldset>
+          {fields.channels && <Alert tone="danger">{capitalize(fields.channels)}.</Alert>}
+          <Field label="Also assign the issue to" hint="Only unassigned issues; issue triggers only." error={fields.assignTo}>
+            <Select
+              value={assignTo || ANY}
+              onValueChange={(v) => setAssignTo(v === ANY ? "" : v)}
+              items={[
+                { value: ANY, label: "Nobody" },
+                ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
+                ...(assignTo && !members.data?.members.some((m) => m.userId === assignTo) ? [{ value: assignTo, label: "Current assignee" }] : []),
+              ]}
+            />
+          </Field>
+        </Section>
 
-        {results && (
-          <div className="flex flex-col gap-2" aria-live="polite">
-            {results.map((r) => (
-              <Alert key={r.targetId} tone={r.ok ? "ok" : "danger"} title={`${typeLabel(r.type)} · ${r.host}`}>
-                {r.ok ? "Test alert delivered." : `Not delivered: ${r.error}`}
-              </Alert>
-            ))}
+        <Section title="Limit notifications">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Per issue at most every" hint="minutes" error={fields.issueCooldownMinutes}>
+              {numberInput(issueCooldown, setIssueCooldown, { min: 1, max: 10080 })}
+            </Field>
+            <Field label="Whole rule at most every" hint="minutes, 0 = no limit" error={fields.cooldownMinutes}>
+              {numberInput(ruleCooldown, setRuleCooldown, { min: 0, max: 10080 })}
+            </Field>
           </div>
+        </Section>
+
+        {dry && (
+          <Alert tone="info" title="In the last 24 hours this rule would have notified">
+            <ul className="m-0 flex list-none flex-col gap-1 p-0">
+              {dry.map((d) => (
+                <li key={d.type}>
+                  {triggerText(body().triggers.find((t) => t.type === d.type) ?? { type: d.type })}:{" "}
+                  <strong>{d.fires}×</strong>
+                  {d.note && <span className="text-ink-2"> ({d.note})</span>}
+                </li>
+              ))}
+            </ul>
+          </Alert>
         )}
         {generalError && <Alert tone="danger">{generalError}</Alert>}
       </form>
@@ -458,10 +604,10 @@ function RuleDrawer({
           open={confirmDelete}
           onOpenChange={setConfirmDelete}
           title={`Delete "${rule.name}"?`}
-          description="The rule stops sending alerts and its delivery history is deleted."
+          description="The rule stops sending notifications."
           confirmLabel="Delete rule"
           onConfirm={async () => {
-            await api(`${e.projectApi}/alerts/rules/${rule.id}`, { method: "DELETE" });
+            await api(`${base}/rules/${rule.id}`, { method: "DELETE" });
             onDeleted();
           }}
         />

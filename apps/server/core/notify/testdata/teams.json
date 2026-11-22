@@ -1,0 +1,58 @@
+{
+  "attachments": [
+    {
+      "content": {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "actions": [
+          {
+            "title": "Open in Pulseward",
+            "type": "Action.OpenUrl",
+            "url": "https://pw.example/acme/errors/issues/WEB-42"
+          }
+        ],
+        "body": [
+          {
+            "size": "Medium",
+            "text": "New issue WEB-42: TypeError: a \u0026lt; b \u0026 c",
+            "type": "TextBlock",
+            "weight": "Bolder",
+            "wrap": true
+          },
+          {
+            "text": "app.js in run",
+            "type": "TextBlock",
+            "wrap": true
+          },
+          {
+            "facts": [
+              {
+                "title": "Level",
+                "value": "error"
+              },
+              {
+                "title": "Environment",
+                "value": "production"
+              },
+              {
+                "title": "Events",
+                "value": "3"
+              }
+            ],
+            "type": "FactSet"
+          },
+          {
+            "isSubtle": true,
+            "size": "Small",
+            "text": "Pulseward · Acme · web",
+            "type": "TextBlock",
+            "wrap": true
+          }
+        ],
+        "type": "AdaptiveCard",
+        "version": "1.4"
+      },
+      "contentType": "application/vnd.microsoft.card.adaptive"
+    }
+  ],
+  "type": "message"
+}

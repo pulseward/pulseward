@@ -55,6 +55,8 @@ type apiEnv struct {
 	pool *pgxpool.Pool
 	ten  *tenancy.Module
 	aud  *apiAudit
+	ntf  *fakeNotifier
+	m    *Module
 }
 
 func newAPIEnv(t *testing.T) *apiEnv {
@@ -70,7 +72,8 @@ func newAPIEnv(t *testing.T) *apiEnv {
 	}
 	t.Cleanup(pool.Close)
 	aud := &apiAudit{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud}
+	ntf := &fakeNotifier{valid: map[string]string{}}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud, Notify: ntf}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := tenancy.New(deps, p.Perms)
@@ -79,6 +82,7 @@ func newAPIEnv(t *testing.T) *apiEnv {
 	p.SetCore(apiAuth{}, ten, ten)
 	em := New(deps)
 	em.SetCore(au, ten)
+	em.SetProjects(ten)
 	if err := p.Add(au, ten, em); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +93,7 @@ func newAPIEnv(t *testing.T) *apiEnv {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
-	return &apiEnv{t: t, h: mux, pool: pool, ten: ten, aud: aud}
+	return &apiEnv{t: t, h: mux, pool: pool, ten: ten, aud: aud, ntf: ntf, m: em}
 }
 
 func apiUniq() string { return strings.ToLower(rand.Text()[:10]) }
@@ -164,10 +168,10 @@ var issuePathRe = regexp.MustCompile(`^/issues/([0-9]+)(/.*)?$`)
 
 // orgWide maps a project-style dashboard path (o.base) onto the OrgWide route it now is:
 // /issues/<n>/... becomes /issues/<PROJECT>-<n>/..., other paths get ?project=<project>. Project
-// routes (alerts, source maps) and anything else pass unchanged.
+// routes (source maps) and anything else pass unchanged.
 func orgWide(path string) string {
 	m := projectPathRe.FindStringSubmatch(path)
-	if m == nil || strings.HasPrefix(m[3], "/alerts") || strings.HasPrefix(m[3], "/sourcemaps") {
+	if m == nil || strings.HasPrefix(m[3], "/sourcemaps") {
 		return path
 	}
 	org, project, rest, query := m[1], m[2], m[3], strings.TrimPrefix(m[4], "?")

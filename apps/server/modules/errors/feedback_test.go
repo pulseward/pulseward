@@ -107,7 +107,7 @@ func TestFeedback(t *testing.T) {
 
 	// Kept for the retention period.
 	e.exec(`UPDATE errors.user_reports SET created_at = now() - interval '100 days' WHERE comments = 'Love the new design'`)
-	if _, _, _, err := e.worker().retain(t.Context(), time.Now().AddDate(0, 0, -90)); err != nil {
+	if _, _, _, err := e.m.retain(t.Context(), time.Now().AddDate(0, 0, -90)); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.count(`SELECT count(*) FROM errors.user_reports WHERE comments = 'Love the new design'`); n != 0 {

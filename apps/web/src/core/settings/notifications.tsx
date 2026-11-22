@@ -1,0 +1,445 @@
+import { useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router";
+import { KeyRound, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { Badge } from "@a31labs/rax/badge";
+import { Button } from "@a31labs/rax/button";
+import { Checkbox } from "@a31labs/rax/checkbox";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Drawer } from "@a31labs/rax/drawer";
+import { Field } from "@a31labs/rax/field";
+import { IconButton } from "@a31labs/rax/icon-button";
+import { Input } from "@a31labs/rax/input";
+import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Select } from "@a31labs/rax/select";
+import { api, orgPath } from "@/kernel/api";
+import { useTenant } from "@/kernel/context";
+import { ErrorAlert, useAction, useApi } from "./lib";
+
+// Mirrors apps/server/core/notify/api.go.
+export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn";
+export type Channel = {
+  id: string;
+  name: string;
+  type: ChannelType;
+  enabled: boolean;
+  /** URLs and secrets are write-only: the API returns the host and whether a secret is set. */
+  host: string;
+  hasSecret: boolean;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Deliveries of the last 7 days. */
+  stats: { sent: number; failed: number; pending: number };
+};
+export type Delivery = {
+  id: string;
+  channelId: string;
+  channelName: string;
+  channelType: ChannelType;
+  source: string;
+  event: string;
+  severity: string;
+  title: string;
+  url: string;
+  status: "pending" | "sent" | "failed";
+  attempts: number;
+  lastError: string;
+  createdAt: string;
+  sentAt: string | null;
+  nextAttemptAt: string;
+};
+
+export const VIEW = "notify.channels.view";
+export const MANAGE = "notify.channels.manage";
+
+export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: string }[] = [
+  { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
+  { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
+  { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
+  { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
+  { value: "webhook", label: "Generic webhook", placeholder: "https://example.com/hooks/pulseward" },
+  { value: "alphorn", label: "Alphorn", placeholder: "https://alphorn.example.com/n/…" },
+];
+export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
+
+const ALL = "*";
+
+function DeliveryStatus({ d }: { d: Delivery }) {
+  if (d.status === "sent") return <Badge tone="ok">Sent</Badge>;
+  if (d.status === "failed") return <Badge tone="danger">Failed</Badge>;
+  return <Badge tone="warn">{d.attempts > 0 ? "Retrying" : "Pending"}</Badge>;
+}
+
+/** Link to the delivery log filtered by channel and status (keeps other params). */
+function logHref(channel: string, status?: string) {
+  const q = new URLSearchParams({ channel, ...(status && { status }) });
+  return `?${q}#deliveries`;
+}
+
+/**
+ * Organization settings > Notifications: the org's channels (?edit=<id|new> opens the drawer) and
+ * the delivery log (?channel=&status= filter it). Members see the channel list read-only.
+ */
+export function NotificationsPage() {
+  const { org, can } = useTenant();
+  const [params, setParams] = useSearchParams();
+  const canManage = can(MANAGE);
+  const base = `${orgPath(org.slug)}/notifications`;
+  const channels = useApi<{ channels: Channel[] }>(`${base}/channels`);
+  const fChannel = params.get("channel") ?? "";
+  const fStatus = params.get("status") ?? "";
+  const q = new URLSearchParams({ ...(fChannel && { channel: fChannel }), ...(fStatus && { status: fStatus }) }).toString();
+  const deliveries = useApi<{ deliveries: Delivery[] }>(canManage ? `${base}/deliveries${q ? `?${q}` : ""}` : null);
+  const edit = params.get("edit");
+  const editing = edit === "new" ? null : channels.data?.channels.find((c) => c.id === edit);
+  const setParam = (k: string, v: string | null) =>
+    setParams((p) => {
+      if (v) p.set(k, v);
+      else p.delete(k);
+      return p;
+    });
+
+  const channelColumns: Column<Channel>[] = [
+    {
+      id: "name",
+      header: "Channel",
+      sortValue: (c) => c.name,
+      cell: (c) => (
+        <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
+          <span className="truncate" title={c.name}>
+            {c.name}
+          </span>
+          <span className="truncate text-sm font-normal text-ink-2">
+            {channelTypeLabel(c.type)} · {c.host}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: "status",
+      header: "Status",
+      cell: (c) => (c.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Disabled</Badge>),
+    },
+    {
+      id: "deliveries",
+      header: "Last 7 days",
+      cell: (c) => {
+        const parts: [number, string, string][] = [
+          [c.stats.sent, "sent", "sent"],
+          [c.stats.failed, "failed", "failed"],
+          [c.stats.pending, "pending", "pending"],
+        ];
+        const shown = parts.filter(([n]) => n > 0);
+        if (shown.length === 0) return <span className="text-ink-2">No deliveries</span>;
+        return (
+          <span className="flex flex-wrap gap-x-3" onClick={(ev) => ev.stopPropagation()}>
+            {shown.map(([n, label, status]) =>
+              canManage ? (
+                <Link key={status} to={logHref(c.id, status)} className={status === "failed" ? "font-semibold text-danger" : undefined}>
+                  {n} {label}
+                </Link>
+              ) : (
+                <span key={status}>
+                  {n} {label}
+                </span>
+              ),
+            )}
+          </span>
+        );
+      },
+    },
+  ];
+
+  const deliveryColumns: Column<Delivery>[] = [
+    {
+      id: "status",
+      header: "Status",
+      cell: (d) => (
+        <span className="flex flex-col items-start gap-1">
+          <DeliveryStatus d={d} />
+          {d.lastError && (
+            <span className="max-w-56 truncate text-sm text-ink-2" title={d.lastError}>
+              {d.lastError}
+            </span>
+          )}
+        </span>
+      ),
+    },
+    {
+      id: "notification",
+      header: "Notification",
+      cell: (d) => (
+        <span className="flex max-w-72 min-w-0 flex-col sm:max-w-lg">
+          {d.url ? (
+            <a href={d.url} className="truncate" title={d.title}>
+              {d.title}
+            </a>
+          ) : (
+            <span className="truncate" title={d.title}>
+              {d.title}
+            </span>
+          )}
+          <span className="truncate font-mono text-sm font-normal text-ink-2">
+            {d.source} · {d.event}
+          </span>
+        </span>
+      ),
+    },
+    {
+      id: "channel",
+      header: "Channel",
+      cell: (d) => (
+        <Link to={logHref(d.channelId)} className="block max-w-48 truncate" title={`${d.channelName} (${channelTypeLabel(d.channelType)})`}>
+          {d.channelName}
+        </Link>
+      ),
+    },
+    { id: "attempts", header: "Attempts", numeric: true, cell: (d) => d.attempts },
+    { id: "time", header: "Created", cell: (d) => <RelativeTime date={d.createdAt} /> },
+  ];
+
+  const channelItems = [{ value: ALL, label: "All channels" }, ...(channels.data?.channels ?? []).map((c) => ({ value: c.id, label: c.name }))];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <DataTable
+        title="Notification channels"
+        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook or Alphorn. Alert rules pick channels by name."
+        actions={
+          canManage && (
+            <Button variant="primary" onClick={() => setParam("edit", "new")}>
+              <Plus aria-hidden /> New channel
+            </Button>
+          )
+        }
+        label="Notification channels"
+        rows={channels.data?.channels ?? []}
+        columns={channelColumns}
+        getRowId={(c) => c.id}
+        state={channels.state}
+        error={channels.error?.message}
+        onRetry={channels.reload}
+        pageSize={1000}
+        rowHref={canManage ? (c) => `?edit=${c.id}` : undefined}
+        onRowNavigate={(h) => setParam("edit", new URLSearchParams(h.slice(1)).get("edit"))}
+        empty={{
+          title: "No notification channels",
+          description: canManage ? "Add a channel, then pick it in an alert rule." : "Ask an admin to add a channel.",
+          action: canManage && (
+            <Button variant="primary" onClick={() => setParam("edit", "new")}>
+              New channel
+            </Button>
+          ),
+        }}
+      />
+      {canManage && (
+        <div id="deliveries">
+          <DataTable
+            title="Delivery log"
+            description="The newest 100 notifications of the last 7 days. Failed deliveries are retried up to 5 times (after 30 s, 2, 8 and 32 min)."
+            actions={
+              <Button size="sm" onClick={deliveries.reload}>
+                <RefreshCw aria-hidden /> Refresh
+              </Button>
+            }
+            toolbar={
+              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:max-w-xl">
+                <Select aria-label="Channel" value={fChannel || ALL} onValueChange={(v) => setParam("channel", v === ALL ? null : v)} items={channelItems} />
+                <Select
+                  aria-label="Status"
+                  value={fStatus || ALL}
+                  onValueChange={(v) => setParam("status", v === ALL ? null : v)}
+                  items={[
+                    { value: ALL, label: "Any status" },
+                    { value: "sent", label: "Sent" },
+                    { value: "failed", label: "Failed" },
+                    { value: "pending", label: "Pending" },
+                  ]}
+                />
+              </div>
+            }
+            label="Delivery log"
+            rows={deliveries.data?.deliveries ?? []}
+            columns={deliveryColumns}
+            getRowId={(d) => d.id}
+            state={deliveries.state}
+            error={deliveries.error?.message}
+            onRetry={deliveries.reload}
+            pageSize={25}
+            empty={{ title: "No deliveries", description: fChannel || fStatus ? "Nothing matches the filter." : "Notifications and tests show up here." }}
+          />
+        </div>
+      )}
+      {canManage && (edit === "new" || editing) && (
+        <ChannelDrawer
+          key={edit}
+          base={base}
+          channel={editing ?? null}
+          onClose={() => setParam("edit", null)}
+          onSaved={(id) => {
+            channels.reload();
+            setParam("edit", id);
+          }}
+          onDeleted={() => {
+            channels.reload();
+            deliveries.reload();
+            setParam("edit", null);
+          }}
+          onTested={() => {
+            channels.reload();
+            deliveries.reload();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** 32 random bytes, hex: a signing secret for the Generic webhook. */
+function newSecret() {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  return "whsec_" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+function ChannelDrawer({
+  base,
+  channel,
+  onClose,
+  onSaved,
+  onDeleted,
+  onTested,
+}: {
+  base: string;
+  channel: Channel | null;
+  onClose: () => void;
+  onSaved: (id: string) => void;
+  onDeleted: () => void;
+  onTested: () => void;
+}) {
+  const [name, setName] = useState(channel?.name ?? "");
+  const [type, setType] = useState<ChannelType>(channel?.type ?? "slack");
+  const [enabled, setEnabled] = useState(channel?.enabled ?? true);
+  const [url, setUrl] = useState("");
+  // undefined = keep the stored secret, "" = remove it.
+  const [secret, setSecret] = useState<string | undefined>(undefined);
+  const [test, setTest] = useState<{ ok: boolean; error?: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const save = useAction();
+  const tester = useAction();
+  const meta = CHANNEL_TYPES.find((t) => t.value === type)!;
+  const usesSecret = type === "webhook" || type === "alphorn";
+
+  const submit = (ev: FormEvent) => {
+    ev.preventDefault();
+    setTest(null);
+    void save.run(async () => {
+      const body = { name, type, enabled, ...(url.trim() && { url: url.trim() }), ...(usesSecret && secret !== undefined && { secret }) };
+      const res = await api<{ channel: Channel }>(`${base}/channels${channel ? `/${channel.id}` : ""}`, { method: channel ? "PUT" : "POST", body });
+      onSaved(res.channel.id);
+    });
+  };
+  const runTest = () =>
+    void tester.run(async () => {
+      setTest(await api<{ ok: boolean; error?: string }>(`${base}/channels/${channel!.id}/test`, { method: "POST" }));
+      onTested();
+    });
+
+  const secretHint =
+    type === "webhook"
+      ? "Optional. Requests then carry X-Pulseward-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of \"<t>.<raw body>\">. Verify it and reject old timestamps."
+      : "Optional. Sent as Authorization: Bearer <key>, for Alphorn webhooks that require authentication.";
+  const secretSaved = channel?.hasSecret && channel.type === type && secret === undefined;
+
+  return (
+    <Drawer
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={channel ? "Edit channel" : "New notification channel"}
+      description="Channels belong to the organization; alert rules of every product can use them."
+      footer={
+        <div className="flex w-full flex-wrap items-center gap-2">
+          {channel && <IconButton label="Delete channel" icon={<Trash2 />} variant="ghost" onClick={() => setConfirmDelete(true)} className="mr-auto" />}
+          {channel && (
+            <Button onClick={runTest} loading={tester.busy} disabled={save.busy}>
+              <Send aria-hidden /> Send test
+            </Button>
+          )}
+          <Button variant="primary" type="submit" form="channel-form" loading={save.busy} disabled={tester.busy} className={channel ? "" : "ml-auto"}>
+            Save channel
+          </Button>
+        </div>
+      }
+    >
+      <form id="channel-form" onSubmit={submit} className="flex flex-col gap-5" noValidate>
+        <ErrorAlert message={save.message} />
+        <Field label="Name" error={save.field("name")}>
+          <Input value={name} onChange={(ev) => setName(ev.target.value)} maxLength={100} placeholder="#ops-alerts" autoFocus />
+        </Field>
+        <Field label="Type" error={save.field("type")}>
+          <Select value={type} onValueChange={(v) => setType(v)} items={CHANNEL_TYPES.map(({ value, label }) => ({ value, label }))} />
+        </Field>
+        <Field
+          label={type === "alphorn" ? "Alphorn webhook URL" : "Webhook URL"}
+          hint={
+            channel
+              ? `Saved for ${channel.host}. Leave empty to keep it.`
+              : type === "alphorn"
+                ? "The URL of an Alphorn webhook (…/n/<public ID>). Stored encrypted, never shown again."
+                : "Stored encrypted and never shown again."
+          }
+          error={save.field("url")}
+        >
+          <Input type="url" mono value={url} onChange={(ev) => setUrl(ev.target.value)} placeholder={channel ? "Saved URL" : meta.placeholder} autoComplete="off" />
+        </Field>
+        {usesSecret && (
+          <Field label={type === "webhook" ? "Signing secret" : "API key"} hint={secretHint} error={save.field("secret")}>
+            <div className="flex gap-2">
+              <Input
+                mono
+                className="min-w-0 flex-1"
+                value={secret ?? ""}
+                onChange={(ev) => setSecret(ev.target.value)}
+                placeholder={secretSaved ? "Saved, leave empty to keep it" : type === "webhook" ? "whsec_…" : "Alphorn API key"}
+                autoComplete="off"
+              />
+              {type === "webhook" && (
+                <IconButton label="Generate a signing secret" icon={<KeyRound />} onClick={() => setSecret(newSecret())} />
+              )}
+            </div>
+          </Field>
+        )}
+        {usesSecret && secretSaved && (
+          <div>
+            <Button size="sm" variant="ghost" onClick={() => setSecret("")}>
+              Remove the saved {type === "webhook" ? "secret" : "key"}
+            </Button>
+          </div>
+        )}
+        {type === "webhook" && secret && <Alert tone="info">Copy the secret into your receiver now: it is not shown again after saving.</Alert>}
+        <Checkbox label="Enabled" checked={enabled} onCheckedChange={(c) => setEnabled(c)} />
+        {test && (
+          <Alert tone={test.ok ? "ok" : "danger"} title={test.ok ? "Test delivered" : "Test failed"}>
+            {test.ok ? "Check the channel for the test notification." : test.error}
+          </Alert>
+        )}
+        <ErrorAlert message={tester.message} />
+      </form>
+      {channel && (
+        <ConfirmDialog
+          open={confirmDelete}
+          onOpenChange={setConfirmDelete}
+          title={`Delete "${channel.name}"?`}
+          description="Alert rules using it stop notifying it, and its delivery log is deleted."
+          confirmLabel="Delete channel"
+          onConfirm={async () => {
+            await api(`${base}/channels/${channel.id}`, { method: "DELETE" });
+            onDeleted();
+          }}
+        />
+      )}
+    </Drawer>
+  );
+}

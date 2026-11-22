@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { ToastProvider } from "@a31labs/rax/toast";
+import { SessionCtx, TenantCtx, type Role } from "@/kernel/context";
+import { channelTypeLabel, CHANNEL_TYPES, MANAGE, NotificationsPage, VIEW, type Channel, type Delivery } from "./notifications";
+
+configure({ asyncUtilTimeout: 5000 });
+
+const BASE = "/api/v1/orgs/acme/notifications";
+type Call = { url: string; method: string; body?: unknown };
+
+function mockApi(replies: Record<string, [number, unknown]>) {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push({ url: input, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const [status, body] = replies[`${method} ${input.split("?")[0]}`] ?? [404, { error: { code: "not_found", message: "Not found" } }];
+    return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  });
+  return calls;
+}
+
+const me = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: true };
+
+function renderPage(element: ReactNode, path: string, permissions: string[], role: Role = "admin") {
+  const router = createMemoryRouter([{ path: "*", element }], { initialEntries: [path] });
+  render(
+    <ToastProvider>
+      <SessionCtx value={{ user: me, needsSetup: false, refresh: async () => {} }}>
+        <TenantCtx
+          value={{ org: { id: "o1", slug: "acme", name: "Acme", role }, project: null, environment: null, can: (p) => permissions.includes(p), refresh: () => {} }}
+        >
+          <RouterProvider router={router} />
+        </TenantCtx>
+      </SessionCtx>
+    </ToastProvider>,
+  );
+  return () => router.state.location.pathname + router.state.location.search;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const channel: Channel = {
+  id: "c1",
+  name: "Ops hook",
+  type: "webhook",
+  enabled: true,
+  host: "hooks.example.com",
+  hasSecret: true,
+  createdBy: "u1",
+  createdAt: "2026-11-22T10:00:00Z",
+  updatedAt: "2026-11-22T10:00:00Z",
+  stats: { sent: 12, failed: 2, pending: 0 },
+};
+const delivery = (status: Delivery["status"], extra: Partial<Delivery> = {}): Delivery => ({
+  id: `d-${status}`,
+  channelId: "c1",
+  channelName: "Ops hook",
+  channelType: "webhook",
+  source: "errors",
+  event: "issue.new_issue",
+  severity: "error",
+  title: "New issue WEB-1: TypeError",
+  url: "https://pw.example/acme/errors/issues/WEB-1",
+  status,
+  attempts: 1,
+  lastError: "",
+  createdAt: "2026-11-22T10:00:00Z",
+  sentAt: null,
+  nextAttemptAt: "2026-11-22T10:00:30Z",
+  ...extra,
+});
+
+describe("notification channels", () => {
+  it("always names the generic type Generic webhook and offers Alphorn", () => {
+    expect(channelTypeLabel("webhook")).toBe("Generic webhook");
+    expect(CHANNEL_TYPES.map((t) => t.label)).toEqual(["Slack", "Discord", "Microsoft Teams", "Google Chat", "Generic webhook", "Alphorn"]);
+  });
+
+  it("lists channels with counts linking to the filtered delivery log", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels`]: [200, { channels: [channel] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [delivery("sent"), delivery("failed", { lastError: "HTTP 500", attempts: 5 }), delivery("pending")] }],
+    });
+    const at = renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW, MANAGE]);
+    const table = await screen.findByRole("table", { name: "Notification channels" });
+    expect(await within(table).findByText("Ops hook")).toBeTruthy();
+    expect(within(table).getByText("Generic webhook · hooks.example.com")).toBeTruthy();
+    const log = await screen.findByRole("table", { name: "Delivery log" });
+    expect(within(log).getByText("Sent")).toBeTruthy();
+    expect(within(log).getByText("Failed")).toBeTruthy();
+    expect(within(log).getByText("HTTP 500")).toBeTruthy();
+    expect(within(log).getByText("Retrying")).toBeTruthy();
+    expect(within(log).getAllByRole("link", { name: "New issue WEB-1: TypeError" })[0]!.getAttribute("href")).toBe(delivery("sent").url);
+
+    await userEvent.click(within(table).getByRole("link", { name: "2 failed" }));
+    await waitFor(() => expect(at()).toBe("/acme/settings/notifications?channel=c1&status=failed"));
+    await waitFor(() => expect(calls.some((c) => c.url === `${BASE}/deliveries?channel=c1&status=failed`)).toBe(true));
+  });
+
+  it("members see channels read-only, without the delivery log", async () => {
+    const calls = mockApi({ [`GET ${BASE}/channels`]: [200, { channels: [channel] }] });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW], "member");
+    expect(await screen.findByText("Ops hook")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New channel" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Delivery log" })).toBeNull();
+    expect(calls.every((c) => !c.url.includes("deliveries"))).toBe(true);
+  });
+
+  it("creates a channel with field errors next to the inputs", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels`]: [200, { channels: [] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`POST ${BASE}/channels`]: [422, { error: { code: "invalid", message: "Some fields are invalid.", fields: { url: "must be a public address" } } }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=new", [VIEW, MANAGE]);
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Pager");
+    await userEvent.type(within(dialog).getByLabelText("Webhook URL"), "https://127.0.0.1/x");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    expect(await within(dialog).findByText("must be a public address")).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ name: "Pager", type: "slack", enabled: true, url: "https://127.0.0.1/x" });
+  });
+
+  it("tests a saved channel and keeps its secret unless changed", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels`]: [200, { channels: [channel] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`POST ${BASE}/channels/c1/test`]: [200, { ok: false, error: "HTTP 404" }],
+      [`PUT ${BASE}/channels/c1`]: [200, { channel }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=c1", [VIEW, MANAGE]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Saved for hooks.example.com. Leave empty to keep it.")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Send test" }));
+    expect(await within(dialog).findByText("HTTP 404")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ name: "Ops hook", type: "webhook", enabled: true });
+  });
+});

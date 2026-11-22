@@ -11,7 +11,7 @@ import (
 
 // The dashboard API is org-wide (kernel.Router.OrgWide): lists cover every project the user may
 // see (narrowed by ?project=<slug>), and an issue is addressed by its short ID <PROJECT>-<number>
-// (WEB-42), which names its project. Per-project configuration (alerts, source maps, settings)
+// (WEB-42), which names its project. Per-project configuration (source maps, settings)
 // stays on Project routes.
 
 type issueProjectKey struct{}

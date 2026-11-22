@@ -16,8 +16,9 @@ export const errors: ModuleDef = {
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
     { label: "Feedback", path: "feedback", icon: MessageSquareText },
+    // Org-wide alert rules with a project filter of their own.
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
     // Per-project configuration (Project API routes).
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage", project: true },
     { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true },
     { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage", project: true },
   ],

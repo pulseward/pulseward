@@ -5,11 +5,12 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { errors } from "./index";
-import { MANAGE, triggerSummary, type AlertDelivery, type AlertRule } from "./alerts";
+import { filterText, MANAGE, triggerText, type AlertRule } from "./alerts";
 
 configure({ asyncUtilTimeout: 5000 });
 
-const API = "/api/v1/orgs/acme/projects/web/errors/alerts";
+const API = "/api/v1/orgs/acme/errors/alerts";
+const CHANNELS = "/api/v1/orgs/acme/notifications/channels";
 type Call = { method: string; url: string; body?: unknown };
 type Reply = { status?: number; body: unknown };
 
@@ -26,11 +27,11 @@ function mockApi(replies: Record<string, Reply>) {
   return calls;
 }
 
-function open(path: string, permissions: string[] = [MANAGE]) {
+function open(path: string, permissions: string[] = [MANAGE, "notify.channels.view"], project: TenantContext["project"] = null) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "admin" },
-    project: { id: "p1", slug: "web", name: "Web" },
-    environment: "prod",
+    project,
+    environment: null,
     can: (p) => permissions.includes(p),
     refresh: () => {},
   };
@@ -48,103 +49,107 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const channel = { id: "c1", name: "#ops", type: "slack", enabled: true };
 const rule: AlertRule = {
   id: "0195f000-0000-7000-8000-000000000001",
   name: "Production errors",
   enabled: true,
-  triggers: { newIssue: true, regression: false, frequency: { count: 100, minutes: 60 } },
-  filters: { environment: "production", minLevel: "error" },
-  cooldownMinutes: 30,
-  targets: [{ id: "t1", type: "slack", host: "hooks.slack.com" }],
+  projects: ["web"],
+  triggers: [{ type: "new_issue" }, { type: "frequency", count: 100, minutes: 60 }],
+  filters: { environment: "production", minLevel: "error", release: "latest", tags: [{ key: "browser", value: "Chrome" }], contains: "", issueType: "", assigned: "" },
+  channels: ["c1", "gone"],
+  assignTo: null,
+  cooldownMinutes: 0,
+  issueCooldownMinutes: 30,
+  mutedUntil: null,
+  lastFiredAt: "2026-11-22T10:00:00Z",
+  legacyTargets: 0,
   createdAt: "2026-11-22T10:00:00Z",
   updatedAt: "2026-11-22T10:00:00Z",
 };
-const delivery = (status: AlertDelivery["status"], extra: Partial<AlertDelivery> = {}): AlertDelivery => ({
-  id: `d-${status}`,
-  ruleId: rule.id,
-  ruleName: rule.name,
-  issueNumber: 7,
-  issueTitle: "TypeError: boom",
-  trigger: "new",
-  targetType: "slack",
-  targetHost: "hooks.slack.com",
-  status,
-  attempts: 1,
-  lastError: "",
-  createdAt: "2026-11-22T10:00:00Z",
-  sentAt: null,
-  nextAttemptAt: "2026-11-22T10:00:30Z",
-  ...extra,
-});
 
 describe("alerts", () => {
-  it("has a permission-gated nav entry", () => {
-    expect(errors.nav.find((n) => n.path === "alerts")?.permission).toBe(MANAGE);
+  it("is an org-wide page with a permission-gated nav entry", () => {
+    const nav = errors.nav.find((n) => n.path === "alerts");
+    expect(nav?.permission).toBe(MANAGE);
+    expect(nav?.project).toBeFalsy();
   });
 
-  it("summarizes triggers", () => {
-    expect(triggerSummary(rule.triggers)).toBe("New issue, More than 100 events in 60 min");
+  it("summarizes triggers and filters", () => {
+    expect(rule.triggers.map(triggerText)).toEqual(["New issue", "> 100 events in 60 min"]);
+    expect(triggerText({ type: "spike", factor: 3, minutes: 60, count: 50 })).toBe("Spike 3x in 60 min (min 50)");
+    expect(filterText(rule.filters)).toBe("env production, error or worse, latest release, browser:Chrome");
   });
 
-  it("lists rules and deliveries with status badges, and opens a rule from the URL", async () => {
-    mockApi({
-      [`GET ${API}/rules`]: { body: { rules: [rule] } },
-      [`GET ${API}/deliveries`]: {
-        body: { deliveries: [delivery("sent"), delivery("failed", { lastError: "HTTP 500", attempts: 5 }), delivery("pending")] },
-      },
-    });
+  it("lists rules with channel links (deleted ones named so) and opens a rule from the URL", async () => {
+    mockApi({ [`GET ${API}/rules`]: { body: { rules: [rule] } }, [`GET ${CHANNELS}`]: { body: { channels: [channel] } } });
     const at = open("/acme/errors/alerts");
-    const rules = await screen.findByRole("table", { name: "Alert rules" });
-    expect(await within(rules).findByText("Production errors")).toBeTruthy();
-    const deliveries = await screen.findByRole("table", { name: "Recent deliveries" });
-    expect(within(deliveries).getByText("Sent")).toBeTruthy();
-    expect(within(deliveries).getByText("Failed")).toBeTruthy();
-    expect(within(deliveries).getByText("HTTP 500")).toBeTruthy();
-    expect(within(deliveries).getByText("Retrying")).toBeTruthy();
+    const table = await screen.findByRole("table", { name: "Alert rules" });
+    expect(await within(table).findByText("Production errors")).toBeTruthy();
+    expect(within(table).getByRole("link", { name: "#ops" }).getAttribute("href")).toBe("/acme/settings/notifications?channel=c1#deliveries");
+    expect(within(table).getByText("Deleted channel")).toBeTruthy();
+    expect(within(table).getByText("Active")).toBeTruthy();
 
-    await userEvent.click(within(rules).getByText("Production errors"));
+    await userEvent.click(within(table).getByText("Production errors"));
     await waitFor(() => expect(at()).toBe(`/acme/errors/alerts?rule=${rule.id}`));
     const dialog = await screen.findByRole("dialog");
     expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Production errors");
-    expect(within(dialog).getByText("Saved for hooks.slack.com. Leave empty to keep it.")).toBeTruthy();
+    expect((within(dialog).getByRole("checkbox", { name: "#ops" }) as HTMLElement).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("creates a rule, keeping the URL out of later state, and shows field errors", async () => {
+  it("points to org settings when there are no channels", async () => {
+    mockApi({ [`GET ${API}/rules`]: { body: { rules: [] } }, [`GET ${CHANNELS}`]: { body: { channels: [] } } });
+    open("/acme/errors/alerts");
+    expect(await screen.findByText("No notification channels yet")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Create a channel" }).getAttribute("href")).toBe("/acme/settings/notifications?edit=new");
+  });
+
+  it("creates a rule with triggers, filters and channels, and shows field errors", async () => {
     const calls = mockApi({
       [`GET ${API}/rules`]: { body: { rules: [] } },
-      [`GET ${API}/deliveries`]: { body: { deliveries: [] } },
-      [`POST ${API}/rules`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { "targets.0.url": "must be a public address" } } } },
+      [`GET ${CHANNELS}`]: { body: { channels: [channel] } },
+      [`POST ${API}/rules`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { "triggers.1.count": "must be between 1 and 100000" } } } },
     });
-    const at = open("/acme/errors/alerts");
-    await userEvent.click(await screen.findByRole("button", { name: "New rule" }));
-    await waitFor(() => expect(at()).toBe("/acme/errors/alerts?rule=new"));
+    open("/acme/errors/alerts?rule=new");
     const dialog = await screen.findByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText("Name"), "Prod");
-    await userEvent.type(within(dialog).getByLabelText("URL"), "https://127.0.0.1/hook");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "A resolved issue comes back (regression)" })); // off
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "An issue affects many users" }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops" }));
+    await userEvent.type(within(dialog).getByLabelText("Environment"), "production");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
-    expect(await within(dialog).findByText("must be a public address")).toBeTruthy();
-    const post = calls.find((c) => c.method === "POST")!;
-    expect(post.body).toEqual({
-      name: "Prod",
-      enabled: true,
-      triggers: { newIssue: true, regression: true, frequency: null },
-      filters: { environment: "", minLevel: "" },
-      cooldownMinutes: 30,
-      targets: [{ type: "slack", url: "https://127.0.0.1/hook" }],
+    expect(await within(dialog).findByText("must be between 1 and 100000")).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")).toMatchObject({
+      url: `${API}/rules`,
+      body: {
+        name: "Prod",
+        enabled: true,
+        projects: [],
+        triggers: [{ type: "new_issue" }, { type: "users", count: 10, minutes: 60 }],
+        filters: { environment: "production", minLevel: "", release: "", tags: [], contains: "", issueType: "", assigned: "" },
+        channels: ["c1"],
+        assignTo: null,
+        issueCooldownMinutes: 30,
+        cooldownMinutes: 0,
+      },
     });
   });
 
-  it("sends a test for a saved rule with its target IDs and shows the results", async () => {
+  it("runs a dry run and mutes a saved rule", async () => {
     const calls = mockApi({
       [`GET ${API}/rules`]: { body: { rules: [rule] } },
-      [`GET ${API}/deliveries`]: { body: { deliveries: [] } },
-      [`POST ${API}/test`]: { body: { results: [{ targetId: "t1", type: "slack", host: "hooks.slack.com", ok: false, error: "HTTP 404" }] } },
+      [`GET ${CHANNELS}`]: { body: { channels: [channel] } },
+      [`POST ${API}/dry-run`]: { body: { results: [{ type: "new_issue", fires: 4 }, { type: "frequency", fires: 1 }] } },
+      [`POST ${API}/rules/${rule.id}/mute`]: { body: { rule: { ...rule, mutedUntil: "2999-01-01T00:00:00Z" } } },
     });
     open(`/acme/errors/alerts?rule=${rule.id}`);
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Send test" }));
-    expect(await within(dialog).findByText("Not delivered: HTTP 404")).toBeTruthy();
-    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ ruleId: rule.id, name: rule.name, targets: [{ id: "t1", type: "slack" }] });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Dry run" }));
+    expect(await within(dialog).findByText("In the last 24 hours this rule would have notified")).toBeTruthy();
+    expect(within(dialog).getByText("4×")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "1 day" }));
+    expect(await within(dialog).findByRole("button", { name: "Unmute" })).toBeTruthy();
+    expect(calls.find((c) => c.url.endsWith("/mute"))!.body).toEqual({ minutes: 1440 });
   });
 
   it("explains missing access without calling the API", async () => {

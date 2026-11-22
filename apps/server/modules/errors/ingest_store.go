@@ -21,18 +21,19 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 
 	ev := &n.Event
 	fp := fingerprint(n)
-	issueID, prev, err := m.upsertIssue(ctx, tx, projectID, fp, n)
+	issueID, prev, prevRelease, err := m.upsertIssue(ctx, tx, projectID, fp, n)
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO errors.events (project_id, issue_id, event_id, timestamp, received_at, environment, release, level, data)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (project_id, event_id) DO NOTHING`,
-		projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data)
+	var eventRowID string
+	err = tx.QueryRow(ctx, `INSERT INTO errors.events (project_id, issue_id, event_id, timestamp, received_at, environment, release, level, data)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (project_id, event_id) DO NOTHING RETURNING id::text`,
+		projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data).Scan(&eventRowID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // duplicate: deferred rollback
+	}
 	if err != nil {
 		return fmt.Errorf("insert event: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return nil // duplicate: deferred rollback
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO errors.issue_environments (issue_id, environment, first_seen, last_seen, event_count)
 		VALUES ($1, $2, $3, $3, 1)
@@ -55,19 +56,20 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 			return fmt.Errorf("count user: %w", err)
 		}
 	}
-	m.enqueueAlerts(ctx, tx, issueID, prev, ev)
+	fired := m.evalAlerts(ctx, tx, ingestAlert{issueID: issueID, eventRowID: eventRowID, prev: prev, prevRelease: prevRelease, ev: ev})
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
 	}
+	m.deliver(ctx, fired)
 	return nil
 }
 
 // upsertIssue counts the event on the issue with fingerprint fp, creating the issue if needed.
-// prev is the issue's status before the event, "" for a new issue.
-func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, fp []byte, n *normalized) (id, prev string, err error) {
+// prev and prevRelease are the issue's status and last release before the event, "" for a new issue.
+func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, fp []byte, n *normalized) (id, prev, prevRelease string, err error) {
 	ev := &n.Event
 	t, c, typ := title(n), culprit(n), issueType(n)
-	update := func() (id, prev string, err error) {
+	update := func() (id, prev, prevRelease string, err error) {
 		// SET expressions see the old row, so every CASE tests the status before this update.
 		err = tx.QueryRow(ctx, `UPDATE errors.issues SET
 				last_seen = GREATEST(last_seen, $3), event_count = event_count + 1,
@@ -80,16 +82,16 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 			WHERE project_id = $1 AND id = COALESCE(
 				(SELECT issue_id FROM errors.issue_aliases WHERE project_id = $1 AND fingerprint = $2),
 				(SELECT id FROM errors.issues WHERE project_id = $1 AND fingerprint = $2))
-			RETURNING id::text, old.status`,
-			projectID, fp, ev.ReceivedAt, t, c, typ, ev.Level, ev.Release).Scan(&id, &prev)
-		return id, prev, err
+			RETURNING id::text, old.status, old.last_release`,
+			projectID, fp, ev.ReceivedAt, t, c, typ, ev.Level, ev.Release).Scan(&id, &prev, &prevRelease)
+		return id, prev, prevRelease, err
 	}
-	id, prev, err = update()
+	id, prev, prevRelease, err = update()
 	if err == nil {
-		return id, prev, nil
+		return id, prev, prevRelease, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", "", fmt.Errorf("update issue: %w", err)
+		return "", "", "", fmt.Errorf("update issue: %w", err)
 	}
 	// New issue. The counter row lock serializes creators in a project; a number lost to a race
 	// is fine, numbers are never reused.
@@ -97,7 +99,7 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 	if err := tx.QueryRow(ctx, `INSERT INTO errors.issue_counters (project_id, last_number) VALUES ($1, 1)
 		ON CONFLICT (project_id) DO UPDATE SET last_number = errors.issue_counters.last_number + 1
 		RETURNING last_number`, projectID).Scan(&number); err != nil {
-		return "", "", fmt.Errorf("allocate issue number: %w", err)
+		return "", "", "", fmt.Errorf("allocate issue number: %w", err)
 	}
 	err = tx.QueryRow(ctx, `INSERT INTO errors.issues (project_id, number, fingerprint, title, culprit, type, level, platform,
 			first_seen, last_seen, event_count, first_release, last_release)
@@ -105,15 +107,15 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 		ON CONFLICT (project_id, fingerprint) DO NOTHING RETURNING id::text`,
 		projectID, number, fp, t, c, typ, ev.Level, ev.Platform, ev.ReceivedAt, ev.Release).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if id, prev, err = update(); err != nil {
-			return "", "", fmt.Errorf("update issue after race: %w", err)
+		if id, prev, prevRelease, err = update(); err != nil {
+			return "", "", "", fmt.Errorf("update issue after race: %w", err)
 		}
-		return id, prev, nil
+		return id, prev, prevRelease, nil
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("insert issue: %w", err)
+		return "", "", "", fmt.Errorf("insert issue: %w", err)
 	}
-	return id, "", nil
+	return id, "", "", nil
 }
 
 // userKey identifies the event's user for the affected-users count: the SHA-256 of the first of

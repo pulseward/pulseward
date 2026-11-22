@@ -1,0 +1,38 @@
+{
+  "id": "0195f000-0000-7000-8000-00000000d001",
+  "event": "issue.new",
+  "severity": "error",
+  "title": "New issue WEB-42: TypeError: a \u003c b \u0026 c",
+  "body": "app.js in run",
+  "url": "https://pw.example/acme/errors/issues/WEB-42",
+  "fields": [
+    {
+      "name": "Level",
+      "value": "error"
+    },
+    {
+      "name": "Environment",
+      "value": "production"
+    },
+    {
+      "name": "Events",
+      "value": "3"
+    }
+  ],
+  "project": {
+    "slug": "web",
+    "name": "Web"
+  },
+  "org": {
+    "slug": "acme",
+    "name": "Acme"
+  },
+  "source": "errors",
+  "data": {
+    "issue": {
+      "number": 42,
+      "shortId": "WEB-42"
+    }
+  },
+  "timestamp": "2026-11-22T11:00:00Z"
+}
