@@ -151,6 +151,6 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - **Postgres 18**: `uuidv7()` is built in (use it for primary keys). Docker images store data in `/var/lib/postgresql/18/docker`; mount `/var/lib/postgresql`.
 - **Tailwind v4** is CSS-first: no `tailwind.config.js`.
 - **React 19**: `ref` is a regular prop, no `forwardRef`. **React Router 7**: import from `react-router` (not `react-router-dom`).
-- **rax is vendored** as `vendor/a31labs-rax-<sha>.tgz` (packed from the last rax commit). Update with `scripts/vendor-rax.sh [path-to-rax]`, then `pnpm add "@a31labs/rax@file:../../vendor/<file>"` in `apps/web`. Switch to the npm version once published. Its rules ship inside: `apps/web/node_modules/@a31labs/rax/DESIGN.md`.
+- **rax is packed into `third_party/`** (not `vendor/`: Go treats any `vendor/` dir as module vendoring) as `third_party/a31labs-rax-<sha>.tgz` (packed from the last rax commit). Update with `scripts/pack-rax.sh [path-to-rax]`, then `pnpm add "@a31labs/rax@file:../../third_party/<file>"` in `apps/web`. Switch to the npm version once published. Its rules ship inside: `apps/web/node_modules/@a31labs/rax/DESIGN.md`.
 
 When unsure about an API, verify against the installed version rather than assuming.
