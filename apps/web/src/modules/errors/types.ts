@@ -23,6 +23,9 @@ export type Issue = {
 };
 
 /** A user as the Errors API shows them (assignee, comment author). `former`: can no longer see the project; name withheld. */
+/** GET /issues/{number}/comments. `author` is null when the user was deleted. */
+export type Comment = { id: string; author: Person | null; body: string; createdAt: string; updatedAt: string; mine: boolean };
+
 export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
 
 export type Bucket = { t: string; count: number };

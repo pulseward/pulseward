@@ -14,6 +14,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError } from "@/kernel/api";
+import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
 import { AssigneeSelect } from "./triage";
 import { EventsChart, fmt, LevelBadge, linkButton, searchTerm, StatusBadge, useApi, useErrors } from "./lib";
@@ -140,6 +141,7 @@ export function IssuePage() {
           <Panel icon={<UserRound />} title="Assignee">
             <AssigneeSelect issue={issue} number={number} onChanged={res.reload} />
           </Panel>
+          <CommentsPanel number={number} />
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[

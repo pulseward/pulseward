@@ -13,7 +13,7 @@ const API = "/api/v1/orgs/acme/projects/web/errors";
 type Call = { method: string; url: string; body?: unknown };
 
 /** Answers fetch by "METHOD path" or path (query ignored) and records every call with its body. */
-export function mockApi(replies: Record<string, unknown>) {
+function mockApi(replies: Record<string, unknown>) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -26,7 +26,7 @@ export function mockApi(replies: Record<string, unknown>) {
   return calls;
 }
 
-export function openPage(path: string, permissions: string[] = []) {
+function openPage(path: string, permissions: string[] = []) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "member" },
     project: { id: "p1", slug: "web", name: "Web" },
@@ -47,7 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-export const issue: Issue = {
+const issue: Issue = {
   id: "i1",
   number: 42,
   title: "TypeError: boom",
@@ -89,5 +89,32 @@ describe("bulk actions", () => {
     mockApi({ [`${API}/issues`]: { issues: [{ ...issue, assignee: { id: "u9", name: "", former: true } }], nextCursor: null } });
     openPage("/acme/web/errors/issues");
     expect(await screen.findByText("Former member")).toBeTruthy();
+  });
+});
+
+describe("comments", () => {
+  const detail = { issue, environments: [], tags: [], hourly: [], daily: [] };
+  const comment = { id: "c1", author: { id: "u1", name: "Ann" }, body: "Cache again?", createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z", mine: false };
+
+  it("lists comments and posts a new one", async () => {
+    const calls = mockApi({
+      [`${API}/issues/42`]: detail,
+      [`GET ${API}/issues/42/comments`]: { comments: [comment] },
+      [`POST ${API}/issues/42/comments`]: { comment: { ...comment, id: "c2", body: "On it", mine: true } },
+    });
+    openPage("/acme/web/errors/issues/42", ["errors.issues.manage"]);
+    expect(await screen.findByText("Cache again?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull(); // not mine
+    await userEvent.type(screen.getByLabelText("Add a comment"), "On it");
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ body: "On it" }));
+    await waitFor(() => expect(calls.filter((c) => c.url.startsWith(`${API}/issues/42/comments`) && c.method === "GET").length).toBe(2));
+  });
+
+  it("is read-only for viewers", async () => {
+    mockApi({ [`${API}/issues/42`]: detail, [`${API}/issues/42/comments`]: { comments: [] } });
+    openPage("/acme/web/errors/issues/42");
+    expect(await screen.findByText("No comments yet.")).toBeTruthy();
+    expect(screen.queryByLabelText("Add a comment")).toBeNull();
   });
 });
