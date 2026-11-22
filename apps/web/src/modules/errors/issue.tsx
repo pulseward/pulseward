@@ -18,17 +18,23 @@ import { EventSections } from "./event";
 import { EventsChart, fmt, LevelBadge, linkButton, StatusBadge, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
+// URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
+// crafted link (e.g. an encoded "../") can never point a request at another endpoint.
+const validNumber = (s: string | undefined) => (s && /^[1-9]\d*$/.test(s) ? s : null);
+const validEvent = (s: string | null) => (s === null ? "latest" : /^([0-9a-f]{32}|latest|oldest)$/.test(s) ? s : null);
+
 export function IssuePage() {
   const e = useErrors();
   const navigate = useNavigate();
-  const number = useParams().number ?? "";
-  const res = useApi<IssueDetail>(e.api(`/issues/${number}`));
+  const valid = validNumber(useParams().number);
+  const number = valid ?? "0";
+  const res = useApi<IssueDetail>(valid && e.api(`/issues/${number}`));
   const [busy, setBusy] = useState<IssueStatus | null>(null);
   const [actionError, setActionError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const shortId = e.shortId(Number(number));
+  const shortId = valid ? e.shortId(Number(number)) : "Issue";
 
-  if (res.error instanceof ApiError && res.error.status === 404)
+  if (!valid || (res.error instanceof ApiError && res.error.status === 404))
     return (
       <div className="flex flex-col gap-6">
         <PageHeader title={shortId} />
@@ -180,8 +186,8 @@ export function IssuePage() {
 export function EventViewer({ number }: { number: string }) {
   const e = useErrors();
   const [params, setParams] = useSearchParams();
-  const selected = params.get("event") ?? "latest";
-  const res = useApi<EventDetail>(e.api(`/issues/${number}/events/${encodeURIComponent(selected)}`));
+  const selected = validEvent(params.get("event"));
+  const res = useApi<EventDetail>(selected && e.api(`/issues/${number}/events/${selected}`));
   const go = (id: string) =>
     setParams((p) => {
       if (id === "latest") p.delete("event");
@@ -212,9 +218,9 @@ export function EventViewer({ number }: { number: string }) {
           </nav>
         }
       >
-        {res.error ? (
-          <Alert tone="danger" title={res.error instanceof ApiError && res.error.status === 404 ? "Event not found" : "Could not load the event"}>
-            {res.error.message}{" "}
+        {!selected || res.error ? (
+          <Alert tone="danger" title={!selected || (res.error instanceof ApiError && res.error.status === 404) ? "Event not found" : "Could not load the event"}>
+            {res.error?.message}{" "}
             <Button size="sm" onClick={() => go("latest")}>
               Show the latest event
             </Button>
