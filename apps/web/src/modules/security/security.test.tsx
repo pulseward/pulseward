@@ -1,0 +1,153 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { ToastProvider } from "@a31labs/rax/toast";
+import { TenantCtx, type TenantContext } from "@/kernel/context";
+import { findingMarkdown } from "./ai";
+import { integrationPrompt } from "./connect";
+import { security } from "./index";
+import type { Finding, SecurityEvent } from "./types";
+
+configure({ asyncUtilTimeout: 5000 });
+
+const ORG = "/api/v1/orgs/acme/security";
+
+function mockApi(replies: Record<string, unknown>) {
+  const calls: { url: string; method: string; body?: string }[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    calls.push({ url, method: init?.method ?? "GET", body: init?.body as string | undefined });
+    const body = replies[`${init?.method ?? "GET"} ${url.split("?")[0]}`];
+    if (body === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 });
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  return calls;
+}
+
+function open(path: string, opts: { project?: boolean; can?: boolean } = {}) {
+  const tenant: TenantContext = {
+    org: { id: "o1", slug: "acme", name: "Acme", role: "admin" },
+    project: opts.project === false ? null : { id: "p1", slug: "web", name: "Web" },
+    environment: null,
+    can: () => opts.can ?? true,
+    refresh: () => {},
+  } as TenantContext;
+  const router = createMemoryRouter([{ path: "/:org/security", children: security.routes }], { initialEntries: [path] });
+  render(
+    <ToastProvider>
+      <TenantCtx.Provider value={tenant}>
+        <RouterProvider router={router} />
+      </TenantCtx.Provider>
+    </ToastProvider>,
+  );
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const event: SecurityEvent = {
+  id: "0193f0d4-0000-7000-8000-000000000001",
+  projectId: "p1",
+  project: "web",
+  timestamp: "2026-11-22T10:00:00Z",
+  type: "auth.login.failed",
+  outcome: "failed",
+  severity: "info",
+  actorId: "",
+  emailHash: "a".repeat(64),
+  ip: "",
+  ipHash: "b".repeat(32),
+  country: "AT",
+  client: { country: "Austria", browser: "Firefox" },
+  method: "POST",
+  route: "/api/auth/login",
+  status: 401,
+  service: "portal",
+  environment: "production",
+  attributes: { reason: "bad_password" },
+};
+
+const finding: Finding = {
+  id: "0193f0d4-0000-7000-8000-0000000000f1",
+  project: "web",
+  projects: ["web", "hub"],
+  rule: "brute_force_ip",
+  severity: "high",
+  title: "Brute force from an IP",
+  subjectKind: "ip",
+  subject: "b".repeat(32),
+  ip: "203.0.113.9",
+  country: "AT",
+  details: { measured: 20, limit: 20, windowSeconds: 600, unit: "failed sign-ins" },
+  status: "open",
+  assignee: null,
+  eventCount: 20,
+  firstSeen: "2026-11-22T10:00:00Z",
+  lastSeen: "2026-11-22T10:05:00Z",
+  statusChangedAt: "2026-11-22T10:00:00Z",
+  createdAt: "2026-11-22T10:00:00Z",
+};
+
+describe("security UI", () => {
+  it("lists findings org-wide without a project filter and links them", async () => {
+    const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [finding], nextCursor: null } });
+    open("/acme/security/findings", { project: false });
+    expect(await screen.findByText("Brute force from an IP")).toBeTruthy();
+    expect(calls[0]!.url).toBe(`${ORG}/findings?status=active`);
+    expect(screen.getByRole("link", { name: "203.0.113.9" }).getAttribute("href")).toBe("/acme/security/ips/203.0.113.9");
+  });
+
+  it("sends the project filter when one is selected", async () => {
+    const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [], nextCursor: null } });
+    open("/acme/security/findings?status=resolved");
+    await screen.findByText("No findings");
+    expect(calls[0]!.url).toBe(`${ORG}/findings?project=web&status=resolved`);
+  });
+
+  it("finding detail: evidence, triage and a block action on the finding's project", async () => {
+    const calls = mockApi({
+      [`GET ${ORG}/findings/${finding.id}`]: { finding, evidence: [event], actions: [] },
+      [`PATCH ${ORG}/findings/${finding.id}`]: { finding: { ...finding, status: "resolved" } },
+      ["POST /api/v1/orgs/acme/projects/web/security/actions"]: { action: { id: "a1", project: "web", type: "block", kind: "ip", value: "203.0.113.9", active: true } },
+    });
+    open(`/acme/security/findings/${finding.id}?project=hub`);
+    expect(await screen.findByText("Evidence (1 events)")).toBeTruthy();
+    // The finding is addressed by ID: no project filter on its API path.
+    expect(calls[0]!.url).toBe(`${ORG}/findings/${finding.id}`);
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH" && c.body === JSON.stringify({ status: "resolved" }))).toBe(true));
+    await userEvent.click(screen.getByRole("button", { name: "Block IP" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save action" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/projects/web/security/actions"))).toBe(true));
+    const body = JSON.parse(calls.find((c) => c.method === "POST")!.body!);
+    expect(body).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", findingId: finding.id, minutes: 60 });
+  });
+
+  it("events explorer expands an event and keeps filters in the URL", async () => {
+    const calls = mockApi({ [`GET ${ORG}/events`]: { events: [event], nextCursor: null } });
+    open("/acme/security/events?outcome=failed", { project: false });
+    await userEvent.click(await screen.findByRole("button", { name: /auth\.login\.failed/ }));
+    expect(screen.getByText("bad_password", { exact: false })).toBeTruthy();
+    expect(calls[0]!.url).toMatch(/^\/api\/v1\/orgs\/acme\/security\/events\?outcome=failed&from=/);
+  });
+
+  it("Copy for AI text of a finding carries the evidence but no raw email", () => {
+    const text = findingMarkdown(finding, [event], []);
+    expect(text).toContain("brute_force_ip");
+    expect(text).toContain("email:aaaaaaaaaaaa");
+    expect(text).not.toContain("@");
+  });
+
+  it("fills the endpoint into the integration prompt", () => {
+    const text = integrationPrompt("https://pw.example.com/ingest/security");
+    expect(text).toContain("PULSEWARD_SECURITY_ENDPOINT=https://pw.example.com/ingest/security");
+    expect(text).not.toContain("{{ENDPOINT}}");
+    expect(security.ingest?.connection?.("k1", "https://pw.example.com")).toEqual([
+      { label: "PULSEWARD_SECURITY_ENDPOINT", value: "https://pw.example.com/ingest/security" },
+      { label: "PULSEWARD_SECURITY_KEY", value: "k1" },
+    ]);
+  });
+});

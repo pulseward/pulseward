@@ -1,14 +1,24 @@
 // Package security is the Security product module: application security detection and response.
+// Apps report security events with the security SDK (@a31labs/pulseward-security), which also
+// detects and blocks locally; the platform stores the events, correlates them across the apps of
+// an organization (findings), alerts, and serves the policy the SDKs pull.
 //
-// Skeleton: it owns its schema, declares its permissions and serves one overview route that
-// proves the round trip (router, tenant resolution, permission check, dashboard). Phase 3 builds
-// it out. Copy this layout for every new module.
+// Files: model.go is the event and policy contract, ingest.go receives events and serves the
+// policy, detect.go holds the platform rules and raises findings, api.go serves the dashboard,
+// actions.go the response actions and policy settings, alert.go the alert rules (notification channels),
+// partitions.go creates and drops the day partitions (retention).
 package security
 
 import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
+	"encoding/hex"
 	"io/fs"
-	"net/http"
+	"os"
+	"strconv"
 
 	"github.com/a31labs/pulseward/apps/server/kernel"
 )
@@ -16,38 +26,85 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-type Module struct{}
+const (
+	defaultRetention = 30   // days of raw events; findings and actions are kept
+	defaultRate      = 1000 // events per second and project, bursts up to 10x
+)
 
-func (Module) Info() kernel.Info { return kernel.Info{ID: "security", Label: "Security"} }
+type Module struct {
+	deps      kernel.Deps
+	retention int
+	storeIP   bool
+	ipKey     []byte // HMAC key for ip_hash
+	limits    *limiter
+	dir       kernel.Directory // assignee names
+	tenancy   kernel.Tenancy   // who may be assigned
+}
 
-func (Module) Migrations() fs.FS {
+// New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 30), PULSEWARD_SECURITY_RATE_LIMIT (events
+// per second and project, default 1000) and PULSEWARD_SECURITY_STORE_IP (default false).
+func New(deps kernel.Deps) *Module {
+	m := &Module{
+		deps:      deps,
+		retention: envInt("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention),
+		storeIP:   os.Getenv("PULSEWARD_SECURITY_STORE_IP") == "true",
+		limits:    newLimiter(float64(envInt("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate))),
+	}
+	// ponytail: read here because kernel.Deps carries no secret; auth validates the variable at startup.
+	master, _ := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
+	h := hmac.New(sha256.New, master)
+	h.Write([]byte("pulseward/security/ip-hash"))
+	m.ipKey = h.Sum(nil)
+	return m
+}
+
+// SetCore wires the user directory (auth) and tenancy for assignees; called once at startup.
+func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.tenancy = dir, ten }
+
+func envInt(key string, def int) int {
+	n, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return max(1, n)
+}
+
+func (*Module) Info() kernel.Info { return kernel.Info{ID: "security", Label: "Security"} }
+
+func (*Module) Migrations() fs.FS {
 	sub, _ := fs.Sub(migrations, "migrations")
 	return sub
 }
 
-func (Module) Permissions() []kernel.Permission {
+func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "security.overview.view", Label: "View Security", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
-		{Key: "security.settings.manage", Label: "Manage Security settings", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: []string{"security.overview.view"}},
+		{Key: "security.settings.manage", Label: "Manage Security policies and alerts", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
+			Sensitive: "Switches the SDKs between monitor and enforce mode", Requires: []string{"security.overview.view"}},
+		{Key: "security.findings.manage", Label: "Triage and assign security findings", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember,
+			Requires: []string{"security.overview.view"}},
+		{Key: "security.actions.manage", Label: "Block and allow IPs and accounts", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
+			Sensitive: "Blocks reach real users of the apps", Requires: []string{"security.overview.view"}},
 	}
 }
 
-func (Module) Register(r *kernel.Router) error {
-	r.Project("GET", "/overview", "security.overview.view", overview)
+func (m *Module) Register(r *kernel.Router) error {
+	m.registerIngest(r)
+	m.registerAPI(r)
+	m.registerActions(r)
+	m.registerAlertAPI(r)
 	return nil
 }
 
-// overview answers GET /api/v1/orgs/{org}/projects/{project}/security/overview. The router has already
-// authenticated the user, resolved the project and checked the permission.
-func overview(w http.ResponseWriter, r *http.Request) error {
-	var env *string // null = all environments
-	if e := r.URL.Query().Get("env"); e != "" {
-		env = &e
+// Run keeps the event partitions.
+func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
+
+// ipHash is the keyed hash an IP is stored and looked up by (32 hex).
+func (m *Module) ipHash(ip string) string {
+	if ip == "" {
+		return ""
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{
-		"module":      "security",
-		"project":     kernel.ProjectFrom(r.Context()).Slug,
-		"environment": env,
-	})
-	return nil
+	h := hmac.New(sha256.New, m.ipKey)
+	h.Write([]byte(ip))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }

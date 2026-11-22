@@ -1,0 +1,203 @@
+import { useState } from "react";
+import { useNavigate, useParams } from "react-router";
+import { Ban, KeyRound, List, Network, TriangleAlert, UserX } from "lucide-react";
+import { Button } from "@a31labs/rax/button";
+import { DataTable } from "@a31labs/rax/data-table";
+import { KeyValueList } from "@a31labs/rax/key-value-list";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { Copyable } from "@/kernel/copy";
+import { profileMarkdown } from "./ai";
+import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
+import { EventList } from "./events";
+import { findingColumns } from "./findings";
+import { AccountLink, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
+
+function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
+  const link = (n: number, extra: Record<string, string> = {}) => <FilterLink to={s.href("/events", { range: "30d", ...filter, ...extra })}>{fmt(n)}</FilterLink>;
+  return (
+    <StatGrid separate>
+      <Stat label="Events" value={link(st.events)} icon={<List />} />
+      <Stat label="Failed sign-ins" value={link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
+      <Stat label="Sign-ins" value={link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
+      <Stat label="Denied or blocked" value={fmt(st.denied + st.blocked)} icon={<Ban />} iconTone="warn" />
+    </StatGrid>
+  );
+}
+
+function Summary({ st, extra }: { st: ProfileStats; extra: { key: string; value: React.ReactNode; mono?: boolean }[] }) {
+  const c = st.client ?? {};
+  const place = [c.city, c.region, c.country].filter(Boolean).join(", ");
+  return (
+    <Panel title="Summary">
+      <KeyValueList
+        className="break-all"
+        items={[
+          ...extra,
+          { key: "First seen", value: fmtTime(st.firstSeen) },
+          { key: "Last seen", value: fmtTime(st.lastSeen) },
+          { key: "Projects", value: st.projects.join(", ") || "–" },
+          { key: "Countries", value: st.countries.map((x) => `${x.key} (${fmt(x.count)})`).join(", ") || "–" },
+          ...(place ? [{ key: "Last location", value: place }] : []),
+          ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
+          ...(c.browser ? [{ key: "Last browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
+          { key: "Event types", value: st.types.map((t) => `${t.key} (${fmt(t.count)})`).join(", ") || "–" },
+        ]}
+      />
+      {place && <p className="m-0 mt-2 text-sm text-ink-2">IP Geolocation by DB-IP</p>}
+    </Panel>
+  );
+}
+
+/** Everything about one IP across the organization (or the selected project). */
+export function IpPage() {
+  const s = useSecurity();
+  const { ip = "" } = useParams();
+  const navigate = useNavigate();
+  const [since] = useState(() => new Date(Date.now() - 30 * 86400e3).toISOString());
+  const res = useApi<IpProfile>(s.api(`/ips/${encodeURIComponent(ip)}`));
+  const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { ip, from: since }));
+  const [draft, setDraft] = useState<ActionDraft | null>(null);
+  if (res.error) return <LoadError title="Could not load the IP" error={res.error} retry={res.reload} />;
+  const p = res.data;
+  if (!p) return <Skeleton width="100%" className="h-64" />;
+  const label = p.ip || `hash ${p.ipHash.slice(0, 10)}…`;
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        icon={<Network />}
+        title={`IP ${label}`}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {p.ip && s.can("security.actions.manage") && p.stats.projects.length > 0 && (
+              <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "ip", value: p.ip })}>
+                Block IP
+              </Button>
+            )}
+            <CopyForAI size="sm" getText={() => profileMarkdown("IP", p.ip || p.ipHash, p, events.data?.events ?? [])} />
+          </div>
+        }
+      />
+      <Stats s={s} st={p.stats} filter={{ ip: p.ip || p.ipHash }} />
+      <Summary
+        st={p.stats}
+        extra={[
+          ...(p.ip ? [{ key: "IP", value: <Copyable value={p.ip} what="IP" mono /> }] : []),
+          { key: "IP hash", value: <Copyable value={p.ipHash} what="IP hash" mono /> },
+        ]}
+      />
+      <DataTable<AccountRow>
+        label="Accounts from this IP"
+        icon={<KeyRound />}
+        title="Accounts from this IP"
+        rows={p.accounts}
+        columns={[
+          { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} /> },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => fmt(a.failed) },
+          { id: "total", header: "Events", numeric: true, cell: (a) => fmt(a.total) },
+        ]}
+        getRowId={(a) => a.account}
+        pageSize={1000}
+        empty={{ title: "No accounts", description: "No event from this IP named an account." }}
+      />
+      <Related s={s} p={p} navigate={navigate} reload={res.reload} />
+      <RecentEvents s={s} events={events.data?.events} />
+      {draft && <ActionDialog s={s} projects={s.project ? [s.project.slug] : p.stats.projects} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
+    </div>
+  );
+}
+
+/** Everything about one account (user ID or email hash) across the organization. */
+export function AccountPage() {
+  const s = useSecurity();
+  const { account = "" } = useParams();
+  const navigate = useNavigate();
+  const [since] = useState(() => new Date(Date.now() - 30 * 86400e3).toISOString());
+  const res = useApi<AccountProfile>(s.api(`/accounts/${encodeURIComponent(account)}`));
+  const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { account, from: since }));
+  const [draft, setDraft] = useState<ActionDraft | null>(null);
+  if (res.error) return <LoadError title="Could not load the account" error={res.error} retry={res.reload} />;
+  const p = res.data;
+  if (!p) return <Skeleton width="100%" className="h-64" />;
+  const canAct = s.can("security.actions.manage") && p.stats.projects.length > 0;
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        icon={<KeyRound />}
+        title={`Account ${/^[0-9a-f]{64}$/.test(account) ? `${account.slice(0, 10)}…` : account}`}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {canAct && (
+              <>
+                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "account", value: account })}>
+                  Block account
+                </Button>
+                <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: account })}>Require step-up</Button>
+              </>
+            )}
+            <CopyForAI size="sm" getText={() => profileMarkdown("account", account, p, events.data?.events ?? [])} />
+          </div>
+        }
+      />
+      <Stats s={s} st={p.stats} filter={{ account }} />
+      <Summary
+        st={p.stats}
+        extra={[
+          { key: "Account", value: <Copyable value={account} what="account" mono /> },
+          ...(p.actorIds.filter((x) => x !== account).length ? [{ key: "User IDs", value: <span className="flex flex-col">{p.actorIds.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
+          ...(p.emailHashes.filter((x) => x !== account).length ? [{ key: "Email hashes", value: <span className="flex flex-col">{p.emailHashes.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
+        ]}
+      />
+      <DataTable<IpRow>
+        label="IPs of this account"
+        icon={<Network />}
+        title="IPs of this account"
+        rows={p.ips}
+        columns={[
+          { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} /> },
+          { id: "country", header: "Country", cell: (r) => r.country || "–" },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => fmt(r.failed) },
+          { id: "total", header: "Events", numeric: true, cell: (r) => fmt(r.total) },
+        ]}
+        getRowId={(r) => r.ipHash}
+        pageSize={1000}
+        empty={{ title: "No IPs", description: "No event of this account had an IP." }}
+      />
+      <Related s={s} p={p} navigate={navigate} reload={res.reload} />
+      <RecentEvents s={s} events={events.data?.events} />
+      {draft && <ActionDialog s={s} projects={s.project ? [s.project.slug] : p.stats.projects} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
+    </div>
+  );
+}
+
+function Related({ s, p, navigate, reload }: { s: Sec; p: IpProfile | AccountProfile; navigate: (h: string) => void; reload: () => void }) {
+  return (
+    <>
+      <DataTable
+        label="Findings"
+        icon={<TriangleAlert />}
+        title="Findings"
+        rows={p.findings}
+        columns={findingColumns(s)}
+        getRowId={(f) => f.id}
+        pageSize={1000}
+        rowHref={(f) => s.href(`/findings/${f.id}`)}
+        onRowNavigate={(h) => navigate(h)}
+        empty={{ title: "No findings", description: "No rule has fired for it." }}
+      />
+      <DataTable label="Actions" icon={<Ban />} title="Actions" rows={p.actions} columns={actionColumns(s, reload)} getRowId={(a) => a.id} pageSize={1000} empty={{ title: "No actions", description: "Not blocked, allowed or flagged." }} />
+    </>
+  );
+}
+
+function RecentEvents({ s, events }: { s: Sec; events: SecurityEvent[] | undefined }) {
+  return (
+    <Panel flush title="Recent events" description="The last 50 in the last 30 days.">
+      {!events ? <p className="m-0 p-4 text-sm text-ink-2">Loading…</p> : events.length === 0 ? <p className="m-0 p-4 text-sm text-ink-2">No events in the last 30 days.</p> : <EventList s={s} events={events} label="Recent events" />}
+    </Panel>
+  );
+}

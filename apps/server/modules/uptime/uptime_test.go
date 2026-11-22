@@ -123,6 +123,11 @@ func newEnv(t *testing.T) *env {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
+	// The test database is shared and disposable: monitors of earlier runs would compete for the
+	// scheduler's slots.
+	if _, err := pool.Exec(ctx, `DELETE FROM uptime.monitors`); err != nil {
+		t.Fatal(err)
+	}
 	mod.housekeep(ctx)
 	return &env{t: t, h: mux, pool: pool, ten: ten, mod: mod, audit: aud, notes: deps.Notify.(*fakeNotify)}
 }
