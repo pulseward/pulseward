@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Alerts: a rule per project notifies its channels (the org's notification channels, delivered by

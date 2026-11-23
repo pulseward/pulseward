@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // OTLP/gRPC (https://opentelemetry.io/docs/specs/otlp/#otlpgrpc) without a gRPC library: a unary

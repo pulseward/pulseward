@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags, UserRound, Users } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -22,7 +23,7 @@ import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
 import { IssueFeedbackPanel } from "./feedback";
 import { AssigneeSelect } from "./triage";
-import { EventsChart, fmt, LevelBadge, linkButton, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LevelBadge, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -55,9 +56,9 @@ export function IssuePage() {
             title="Issue not found"
             description="It may have been deleted, or it belongs to a project you cannot see."
             action={
-              <Link to={e.href("/issues")} className={linkButton.primary}>
+              <ButtonLink to={e.href("/issues")} variant="primary">
                 Back to issues
-              </Link>
+              </ButtonLink>
             }
           />
         </Panel>

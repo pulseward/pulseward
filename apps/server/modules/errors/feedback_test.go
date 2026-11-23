@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 type feedbackPage struct {

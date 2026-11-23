@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link } from "react-router";
 import { FileCode, Terminal, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -13,7 +14,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { api } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
-import { fmt, linkButton, ReleaseLink, useApi, useProjectErrors } from "./lib";
+import { fmt, ReleaseLink, useApi, useProjectErrors } from "./lib";
 import type { ArtifactBundle, SourceMaps } from "./types";
 
 const bytes = (n: number) =>
@@ -140,9 +141,9 @@ SENTRY_PROJECT=${e.project.slug}`;
           </p>
           {e.can("tenancy.keys.manage") && (
             <div>
-              <Link to={e.projectHref("/settings/keys")} className={linkButton.secondary}>
+              <ButtonLink to={e.projectHref("/settings/keys")}>
                 Create an Upload key
-              </Link>
+              </ButtonLink>
             </div>
           )}
           <Tabs value={tab} onValueChange={setTab} items={SETUPS.map(({ value, label }) => ({ value, label }))}>

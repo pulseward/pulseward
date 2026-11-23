@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
-	errorsmodule "github.com/a31labs/pulseward/apps/server/modules/errors"
-	"github.com/a31labs/pulseward/apps/server/modules/observe"
-	"github.com/a31labs/pulseward/apps/server/modules/security"
-	"github.com/a31labs/pulseward/apps/server/modules/uptime"
+	"github.com/pulseward/pulseward/apps/server/kernel"
+	errorsmodule "github.com/pulseward/pulseward/apps/server/modules/errors"
+	"github.com/pulseward/pulseward/apps/server/modules/observe"
+	"github.com/pulseward/pulseward/apps/server/modules/security"
+	"github.com/pulseward/pulseward/apps/server/modules/uptime"
 )
 
 // Every product module tests itself against the real core; this only proves they register together

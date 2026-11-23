@@ -13,8 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/a31labs/pulseward/apps/server/internal/webui"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/webui"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // mux already holds every module route (kernel.Platform.Register).

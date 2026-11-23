@@ -1,4 +1,4 @@
-module github.com/a31labs/pulseward
+module github.com/pulseward/pulseward
 
 go 1.27.4
 

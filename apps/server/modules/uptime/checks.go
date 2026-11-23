@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
+	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 )
 
 // Result statuses, as stored in check_results.status.

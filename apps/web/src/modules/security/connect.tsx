@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link } from "react-router";
 import { KeyRound, ListChecks, Plug, RefreshCw } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -10,7 +11,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Steps } from "@a31labs/rax/steps";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
-import prompt from "@a31labs/pulseward-security/INTEGRATION_PROMPT.md?raw";
+import prompt from "@pulseward/security/INTEGRATION_PROMPT.md?raw";
 import { fmt, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { Coverage, CoverageCheck } from "./types";
 
@@ -25,7 +26,7 @@ export function snippets(endpoint: string) {
 PULSEWARD_SECURITY_KEY=${KEY}`,
     client: `// src/lib/security.ts: one client per process
 import "server-only";
-import { createSecurity, type Security } from "@a31labs/pulseward-security";
+import { createSecurity, type Security } from "@pulseward/security";
 
 const g = globalThis as { __pulsewardSecurity?: Security };
 export const security = (g.__pulsewardSecurity ??= createSecurity({
@@ -38,7 +39,7 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
 }));`,
     auth: `// Sign-in flow (route handler, server action or auth hook)
 import { security } from "@/lib/security";
-import { clientIp } from "@a31labs/pulseward-security/next";
+import { clientIp } from "@pulseward/security/next";
 
 const ip = clientIp(request, security.clientIp);
 const d = await security.check({ ip, email });   // local blocks + policy, fails open
@@ -47,7 +48,7 @@ if (!d.allowed) return Response.json({ error: "Too many attempts" }, { status: 4
 if (!ok) void security.loginFailed({ email, ip, reason: "bad_password" });
 else void security.loginSucceeded({ userId: user.id, email, ip });`,
     proxy: `// proxy.ts (Next 16) or middleware.ts
-import { securityProxy } from "@a31labs/pulseward-security/next";
+import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
 
 const guard = securityProxy(security, { match: (p) => p.startsWith("/api/") });
@@ -79,14 +80,14 @@ export function ConnectPage() {
       <Panel
         icon={<KeyRound />}
         title="Endpoint and key"
-        description="Apps send security events with the Pulseward security SDK (@a31labs/pulseward-security), which also detects and blocks locally and pulls the policy from here."
+        description="Apps send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here."
       >
         <div className="flex flex-col gap-4">
           {s.project && s.can("tenancy.keys.manage") ? (
             <div>
-              <Link to={s.settingsHref(s.project.slug, "/settings/keys")} className="rax-btn rax-btn--secondary">
+              <ButtonLink to={s.settingsHref(s.project.slug, "/settings/keys")}>
                 Create a Security key for {s.project.name}
-              </Link>
+              </ButtonLink>
             </div>
           ) : (
             <p className="m-0 text-sm text-ink-2">

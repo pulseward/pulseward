@@ -20,7 +20,7 @@ Keep the Compose project name stable and back up PostgreSQL together with the `a
 
 To build on a host with only the Compose file, copy `compose.host.yml` there as `compose.yaml` and run `PULSEWARD_BUILD_CONTEXT='https://your-git-host/owner/pulseward.git#release-tag' docker compose up -d --build --wait`. Use a Git URL and revision accessible to the builder that contains the Dockerfile.
 
-Once the image is published on Docker Hub, copy only `compose.host.yml` to the host as `compose.yaml`, replace the `build:` line with `image: <docker-hub-account>/pulseward:<version>`, and run `docker compose up -d --wait`.
+Once the image is published on Docker Hub, copy only `compose.host.yml` to the host as `compose.yaml`, replace the `build:` line with `image: pulseward/pulseward:<version>`, and run `docker compose up -d --wait`.
 
 ## Development
 

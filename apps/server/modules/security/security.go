@@ -1,5 +1,5 @@
 // Package security is the Security product module: application security detection and response.
-// Apps report security events with the security SDK (@a31labs/pulseward-security), which also
+// Apps report security events with the security SDK (@pulseward/security), which also
 // detects and blocks locally; the platform stores the events, correlates them across the apps of
 // an organization (findings), alerts, and serves the policy the SDKs pull.
 //
@@ -20,7 +20,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 //go:embed migrations/*.sql

@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useSearchParams } from "react-router";
 import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -217,9 +218,9 @@ export function AlertsPage() {
             : "Rules cover every project or the projects they list. Deliveries are in the notification log."
         }
         actions={
-          <Link to={`${settings}#deliveries`} className="rax-btn rax-btn--secondary rax-btn--sm">
+          <ButtonLink to={`${settings}#deliveries`} size="sm">
             Delivery log
-          </Link>
+          </ButtonLink>
         }
         label="Alert rules"
         rows={rules.data?.rules ?? []}

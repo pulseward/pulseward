@@ -19,7 +19,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Sentry protocol ingestion (https://develop.sentry.dev/sdk/data-model/envelopes/).

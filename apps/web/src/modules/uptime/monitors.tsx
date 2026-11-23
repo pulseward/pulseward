@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -20,7 +21,7 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { SetupSteps, StepLink } from "@/kernel/setup-guide";
 import { monitorsMarkdown } from "./ai";
 import { ImportDialog } from "./import";
-import { CertBadge, fmtMs, fmtPct, HeartbeatBar, linkButton, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
+import { CertBadge, fmtMs, fmtPct, HeartbeatBar, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
 import type { Monitor } from "./types";
 
 /** Status chips: what a person filters by (paused wins, maintenance is shown on its own). */
@@ -192,9 +193,9 @@ export function MonitorsPage() {
               </Button>
             )}
             {canManage && (
-              <Link to={u.href("/monitors/new")} className={linkButton.primary}>
+              <ButtonLink to={u.href("/monitors/new")} variant="primary">
                 <Plus aria-hidden size={16} /> New monitor
-              </Link>
+              </ButtonLink>
             )}
           </div>
         }
@@ -326,9 +327,9 @@ export function MonitorsPage() {
             description={filtered ? "Try a different filter or clear the search." : "Check a website, API, port, DNS record, certificate, database or a cron job's pushes."}
             action={
               !filtered && canManage ? (
-                <Link to={u.href("/monitors/new")} className={linkButton.primary}>
+                <ButtonLink to={u.href("/monitors/new")} variant="primary">
                   <Plus aria-hidden size={16} /> New monitor
-                </Link>
+                </ButtonLink>
               ) : undefined
             }
           />

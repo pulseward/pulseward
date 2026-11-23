@@ -1,11 +1,12 @@
 import { Link, useNavigate } from "react-router";
+import { ButtonLink } from "@/kernel/button-link";
 import { CircleAlert, List } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { api, orgPath } from "@/kernel/api";
 import { entityMarkdown } from "./ai";
 import { issueColumns } from "./issues";
 import { eventColumns } from "./lists";
-import { linkButton, searchTerm, shortId, useApi, useErrors } from "./lib";
+import { searchTerm, shortId, useApi, useErrors } from "./lib";
 import type { Issue, ProjectEvent } from "./types";
 
 // Sections of the core entity pages (ModuleDef.entities): the issues and recent events of one IP or user.
@@ -30,7 +31,7 @@ function Section({ f, what }: { f: Filter; what: string }) {
         iconTone="danger"
         title="Issues"
         description={`Issues with events of this ${what}, most recent first.`}
-        actions={<Link to={e.href("/issues", issuesQ)} className={linkButton.ghostSm}>All issues</Link>}
+        actions={<ButtonLink to={e.href("/issues", issuesQ)} variant="ghost" size="sm">All issues</ButtonLink>}
         rows={issues.data?.issues ?? []}
         columns={issueColumns}
         getRowId={(i) => i.id}
@@ -46,7 +47,7 @@ function Section({ f, what }: { f: Filter; what: string }) {
         label={`Recent error events of this ${what}`}
         icon={<List />}
         title="Recent events"
-        actions={<Link to={e.href("/events", f.events)} className={linkButton.ghostSm}>All events</Link>}
+        actions={<ButtonLink to={e.href("/events", f.events)} variant="ghost" size="sm">All events</ButtonLink>}
         rows={events.data?.events ?? []}
         columns={eventColumns(e)}
         getRowId={(ev) => ev.eventId}

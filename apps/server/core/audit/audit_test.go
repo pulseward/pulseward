@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/internal/db"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // fakeCore: X-Test-User signs in; every org slug resolves to orgs[slug]; Can allows "admin" only.

@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Content Security Policy violation reports, as GlitchTip and Sentry take them. Point the policy at

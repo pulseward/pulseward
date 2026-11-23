@@ -19,7 +19,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
+	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 )
 
 // ICMP ping, gRPC health, WebSocket upgrade and SMTP checks.

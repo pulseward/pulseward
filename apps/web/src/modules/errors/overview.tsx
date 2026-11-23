@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "react-router";
+import { ButtonLink } from "@/kernel/button-link";
 import { Activity, Bug, CircleAlert, Flame, Sparkles } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
@@ -10,7 +11,7 @@ import { StatGrid } from "@a31labs/rax/stat";
 import { StatLink } from "@/kernel/stat-link";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
-import { EventsChart, fmt, linkButton, shortId, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, shortId, useApi, useErrors } from "./lib";
 import { issueColumns } from "./issues";
 import type { Overview } from "./types";
 
@@ -77,9 +78,9 @@ export function OverviewPage() {
               title="Top issues"
               description="Unresolved issues with the most events in the last 24 hours."
               actions={
-                <Link to={e.href("/issues")} className={linkButton.ghostSm}>
+                <ButtonLink to={e.href("/issues")} variant="ghost" size="sm">
                   All issues
-                </Link>
+                </ButtonLink>
               }
               rows={d?.topIssues ?? []}
               columns={issueColumns}

@@ -17,8 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Monitor API, org-wide (/api/v1/orgs/{org}/uptime/..., narrowed by ?project=). types.ts mirrors it.

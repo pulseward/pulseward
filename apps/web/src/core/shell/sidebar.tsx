@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { Building2, ChevronDown, FolderKanban, KeyRound, Layers, LayoutGrid, MonitorSmartphone, Settings, ShieldCheck, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
-import { Menu } from "@a31labs/rax/menu";
+import { Menu, type MenuLinkProps } from "@a31labs/rax/menu";
 import type { SidebarGroup } from "@a31labs/rax/sidebar-shell";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
@@ -218,15 +218,18 @@ function OrgPicker({ current }: { current: Tenant | null }) {
   );
 }
 
+/** Menu items with `href` as react-router links (client-side navigation, still real links). */
+const routerLink = ({ href, ...p }: MenuLinkProps) => <Link to={href} {...p} />;
+
 type PickerItem = { label: string; to: string; icon?: ReactNode; description?: string; current?: boolean };
 
 /** A ghost button showing the current choice; the menu switches to another one. */
 function Picker({ name, icon, value, items, selected }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean }) {
-  const navigate = useNavigate();
   return (
     <Menu
       className="min-w-64"
-      items={items.map(({ to, ...i }) => ({ ...i, onSelect: () => navigate(to) }))}
+      items={items.map(({ to, ...i }) => ({ ...i, href: to }))}
+      renderLink={routerLink}
       trigger={
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
           {icon}
@@ -250,8 +253,9 @@ function UserMenu() {
   };
   return (
     <Menu
+      renderLink={routerLink}
       items={[
-        { label: "Account", description: user.email, icon: <UserRound aria-hidden />, onSelect: () => navigate("/account") },
+        { label: "Account", description: user.email, icon: <UserRound aria-hidden />, href: "/account" },
         { label: "Sign out", onSelect: () => void signOut() },
       ]}
       trigger={

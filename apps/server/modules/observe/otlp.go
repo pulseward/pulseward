@@ -26,7 +26,7 @@ import (
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // OTLP/HTTP ingestion (https://opentelemetry.io/docs/specs/otlp/#otlphttp). With the exporter

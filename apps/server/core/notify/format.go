@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Channel types. "webhook" is the Generic webhook (always called that in the UI and docs).

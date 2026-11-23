@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -16,7 +17,7 @@ import { TagInput } from "@a31labs/rax/tag-input";
 import { Textarea } from "@a31labs/rax/textarea";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError, orgPath } from "@/kernel/api";
-import { fmtMs, linkButton, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
+import { fmtMs, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
 import type { CheckResult, Monitor, MonitorConfig, MonitorType, Tag } from "./types";
 
 const TYPE_HELP: Record<MonitorType, string> = {
@@ -567,9 +568,9 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               <Send aria-hidden size={16} /> Test now
             </Button>
           )}
-          <Link to={back} className={linkButton.secondary}>
+          <ButtonLink to={back}>
             Cancel
-          </Link>
+          </ButtonLink>
         </div>
       </form>
     </div>
