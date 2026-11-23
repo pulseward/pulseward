@@ -57,7 +57,7 @@ Find and write down (you will need it for the report):
 Rules for every call:
 
 - Fire and forget: `void security.loginFailed({...})`. Never `await` it in a request path where it could delay the response, never wrap app logic around its result, never let it change control flow (it does not throw).
-- Pass `email` (the SDK hashes it), `userId`, `ip`, `userAgent`, `route` (path only) and `method` when available. `attributes` hold small non-sensitive details only: a `reason` code, a permission name, a target id.
+- Pass `email` (the SDK hashes it), `userId`, `ip`, `userAgent`, `route` (path only) and `method` when available. If the app runs behind an edge that sets a country header it overwrites (Cloudflare `cf-ipcountry`, Vercel `x-vercel-ip-country`), pass it as `country` (Cloudflare marks Tor as `T1`); never take it from a header the client can set. `attributes` hold small non-sensitive details only: a `reason` code, a permission name, a target id.
 - **Never send**: passwords, OTP/TOTP/backup codes, tokens, magic links, API keys (a key prefix is fine), cookies, request or response bodies, query strings, raw emails in attributes, free text typed by users.
 - Requests made while an admin impersonates or "views as" another user must not be reported as that user's denials (they would trip authorization probing for the wrong person): skip them or report them as `adminAction`.
 - Plain 401s from expired access tokens of real users (a client that refreshes and retries) are noise: report `access.unauthenticated` only where no valid credential was presented at all, or follow what the app's existing logger already filters.
@@ -143,3 +143,4 @@ Finish with a report containing:
 5. Env vars added and where to set them.
 6. Existing abuse/rate-limit code left in place, and a proposal for migrating it to the SDK.
 7. Open questions and risks (IP trust, Edge runtime, endpoints you were unsure about, events you could not wire).
+8. A verification list: how to trigger each event class once in development (a wrong password, a sign-in, a sign-up, a password reset, a forbidden page or API call, an admin action, a rate limit, a wrong 2FA code), so the user can watch Pulseward's "Integration coverage" panel (Security > Connect) turn each class green. Mark classes the app does not have.

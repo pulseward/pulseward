@@ -17,6 +17,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { SetupSteps, StepLink } from "@/kernel/setup-guide";
 import { monitorsMarkdown } from "./ai";
 import { ImportDialog } from "./import";
 import { CertBadge, fmtMs, fmtPct, HeartbeatBar, linkButton, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
@@ -279,6 +280,46 @@ export function MonitorsPage() {
               <Skeleton key={i} />
             ))}
           </div>
+        ) : all.length === 0 ? (
+          <div className="flex flex-col gap-4 p-6">
+            <div>
+              <h2 className="m-0 text-base font-semibold">Get started</h2>
+              <p className="m-0 text-sm text-ink-2">Check a website, API, port, DNS record, certificate, database or a cron job's pushes.</p>
+            </div>
+            <SetupSteps
+              prompt={canManage ? async () => (await import("./connect")).integrationPrompt(window.location.origin) : undefined}
+              steps={[
+                {
+                  label: "Add a monitor",
+                  description: canManage ? (
+                    <>
+                      <StepLink to={u.href("/monitors/new")}>Create a monitor</StepLink> for a URL or host, or import an Uptime Kuma backup.
+                    </>
+                  ) : (
+                    "Ask a project admin to add a monitor."
+                  ),
+                },
+                {
+                  label: "Choose who gets alerted",
+                  description: u.can("uptime.settings.manage") ? (
+                    <>
+                      Pick notification channels on the <StepLink to={u.href("/alerts")}>Alerts</StepLink> page; downs, recoveries and certificate warnings go there.
+                    </>
+                  ) : (
+                    "Downs, recoveries and certificate warnings go to the channels an admin set on the Alerts page."
+                  ),
+                },
+                {
+                  label: "Share a status page",
+                  description: (
+                    <>
+                      Optionally publish a public <StepLink to={u.href("/status-pages")}>status page</StepLink> for your users.
+                    </>
+                  ),
+                },
+              ]}
+            />
+          </div>
         ) : secs.length === 0 ? (
           <EmptyState
             title={filtered ? "No matching monitors" : "No monitors yet"}
@@ -393,7 +434,7 @@ function MonitorRow(p: {
   const spark = beats.map((b) => b.ms).filter((x): x is number => x !== null);
   return (
     <li
-      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 hover:bg-surface-2 lg:grid-cols-[auto_minmax(0,1.4fr)_4.5rem_minmax(0,1fr)_11rem] ${p.selected ? "bg-accent-soft" : ""}`}
+      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 hover:bg-surface-2 lg:grid-cols-[auto_minmax(0,1.4fr)_4.5rem_minmax(0,1fr)_15rem] ${p.selected ? "bg-accent-soft" : ""}`}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest("a,button,input,label,[role=checkbox]") || window.getSelection()?.toString()) return;
         p.onOpen(href);

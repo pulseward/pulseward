@@ -1,4 +1,4 @@
-import { BellRing, Globe, Radar, Radio, Siren, Wrench } from "lucide-react";
+import { BellRing, Globe, Plug, Radio, Siren, Wrench } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Counts } from "./types";
@@ -7,7 +7,7 @@ export const uptime: ModuleDef = {
   id: "uptime",
   label: "Uptime",
   description: "HTTP, ping, TCP, DNS, TLS, gRPC, WebSocket, SMTP and database monitors, push monitors, groups and public status pages.",
-  icon: Radar,
+  icon: Radio,
   viewPermission: "uptime.overview.view",
   orgWide: true,
   nav: [
@@ -16,14 +16,15 @@ export const uptime: ModuleDef = {
     { label: "Status pages", path: "status-pages", icon: Globe },
     { label: "Maintenance", path: "maintenance", icon: Wrench },
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "uptime.settings.manage" },
+    { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {
     const r = await api<{ counts: Counts }>(`${orgPath(org)}/uptime/monitors?${new URLSearchParams({ status: "down", ...(project ? { project } : {}) })}`, { signal });
     const c = r.counts;
     return [
       { label: "down", value: c.down, path: "?status=down", tone: "danger" },
-      { label: "degraded", value: c.degraded, path: "?status=degraded", tone: "danger" },
-      { label: "up", value: c.up, path: "?status=up" },
+      { label: "degraded", value: c.degraded, path: "?status=degraded", tone: "warn" },
+      { label: "up", value: c.up, path: "?status=up", tone: "ok" },
     ];
   },
   // Heartbeats can also be pinged with an uptime ingest key (see the monitor's push URL panel).
@@ -33,6 +34,7 @@ export const uptime: ModuleDef = {
       { label: "Header", value: `Authorization: Bearer ${key}` },
     ],
   },
+  setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./monitors")).MonitorsPage }) },
@@ -47,6 +49,7 @@ export const uptime: ModuleDef = {
     { path: "status-pages/:id/preview", lazy: async () => ({ Component: (await import("./statuspages")).StatusPagePreviewPage }) },
     { path: "maintenance", lazy: async () => ({ Component: (await import("./maintenance")).MaintenancePage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
+    { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
   ],
   // Public, outside the dashboard (no sign-in): status pages. "status" is a reserved org slug.
   publicRoutes: [{ path: "status/:slug", lazy: async () => ({ Component: (await import("./public")).PublicStatusPage }) }],

@@ -293,8 +293,8 @@ describe("release page", () => {
     const calls = mockApi({ [`${API}/releases/shop%401.2.0`]: detail, [`${API}/issues`]: { issues: [issue], nextCursor: null } });
     open("/acme/errors/releases/shop@1.2.0");
     expect(await screen.findByRole("heading", { name: "Release shop@1.2.0" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "3" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=firstRelease%3Ashop%401.2.0&sort=firstSeen");
-    expect(screen.getByRole("link", { name: "12" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&release=shop%401.2.0");
+    expect(screen.getByRole("link", { name: "New issues: 3" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=firstRelease%3Ashop%401.2.0&sort=firstSeen");
+    expect(screen.getByRole("link", { name: "Events: 12" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&release=shop%401.2.0");
     expect(await screen.findByText(issue.title)).toBeTruthy();
     expect(calls.some((c) => c.url.startsWith(`${API}/issues?`) && c.url.includes("q=firstRelease%3Ashop%401.2.0"))).toBe(true);
     // Source maps need errors.settings.manage in the project: not requested without it.

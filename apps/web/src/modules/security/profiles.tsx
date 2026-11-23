@@ -8,6 +8,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
@@ -15,19 +16,38 @@ import { profileMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
 import { findingColumns } from "./findings";
-import { AccountLink, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import { AccountLink, countryName, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
 
 export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
-  const link = (n: number, extra: Record<string, string> = {}) => <FilterLink to={s.href("/events", { range: "30d", ...filter, ...extra })}>{fmt(n)}</FilterLink>;
+  const link = (n: number, extra: Record<string, string> = {}) => ({ value: fmt(n), to: s.href("/events", { range: "30d", ...filter, ...extra }) });
   return (
     <StatGrid separate>
-      <Stat label="Events" value={link(st.events)} icon={<List />} />
-      <Stat label="Failed sign-ins" value={link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
-      <Stat label="Sign-ins" value={link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
+      <StatLink label="Events" {...link(st.events)} icon={<List />} />
+      <StatLink label="Failed sign-ins" {...link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
+      <StatLink label="Sign-ins" {...link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
       <Stat label="Denied or blocked" value={fmt(st.denied + st.blocked)} hint={`${fmt(st.denied)} denied, ${fmt(st.blocked)} blocked`} icon={<Ban />} iconTone="warn" />
     </StatGrid>
   );
+}
+
+/** The user's page in each app that set a user link (Policy), instead of names in Pulseward. */
+export function userLinkItems(p: AccountProfile) {
+  if (!p.userLinks?.length) return [];
+  return [
+    {
+      key: "In your app",
+      value: (
+        <span className="flex flex-col">
+          {p.userLinks.map((l) => (
+            <a key={l.project + l.userId} className="text-accent-text hover:underline" href={l.url} target="_blank" rel="noreferrer">
+              {`${l.project}: ${l.userId}`}
+            </a>
+          ))}
+        </span>
+      ),
+    },
+  ];
 }
 
 export function Summary({ s, st, extra, filter }: { s: Sec; st: ProfileStats; extra: { key: string; value: React.ReactNode; mono?: boolean }[]; filter: Record<string, string> }) {
@@ -42,7 +62,7 @@ export function Summary({ s, st, extra, filter }: { s: Sec; st: ProfileStats; ex
           { key: "First seen", value: fmtTime(st.firstSeen) },
           { key: "Last seen", value: fmtTime(st.lastSeen) },
           { key: "Projects", value: st.projects.length ? <span className="flex flex-wrap gap-x-2">{st.projects.map((p) => <FilterLink key={p} to={s.href("/events", { project: p, range: "30d", ...filter })}>{p}</FilterLink>)}</span> : "–" },
-          { key: "Countries", value: st.countries.map((x) => `${x.key} (${fmt(x.count)})`).join(", ") || "–" },
+          { key: "Countries", value: st.countries.map((x) => `${countryName(x.key)} (${fmt(x.count)})`).join(", ") || "–" },
           ...(place ? [{ key: "Last location", value: place }] : []),
           ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
           ...(c.browser ? [{ key: "Last browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
@@ -78,9 +98,12 @@ export function IpPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             {p.ip && s.projectsWith("security.actions.manage", p.stats.projects).length > 0 && (
-              <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "ip", value: p.ip })}>
-                Block IP
-              </Button>
+              <>
+                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "ip", value: p.ip })}>
+                  Block IP
+                </Button>
+                <Button onClick={() => setDraft({ type: "clear", kind: "ip", value: p.ip })}>Lift local blocks</Button>
+              </>
             )}
             <CopyForAI size="sm" getText={() => profileMarkdown("IP", p.ip || p.ipHash, p, events.data?.events ?? [])} />
           </div>
@@ -143,6 +166,7 @@ export function AccountPage() {
                   Block account
                 </Button>
                 <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: account })}>Require step-up</Button>
+                <Button onClick={() => setDraft({ type: "clear", kind: "account", value: account })}>Lift local blocks</Button>
               </>
             )}
             <CopyForAI size="sm" getText={() => profileMarkdown("account", account, p, events.data?.events ?? [])} />
@@ -156,6 +180,7 @@ export function AccountPage() {
         filter={{ account }}
         extra={[
           { key: "Account", value: <Copyable value={account} what="account" mono /> },
+          ...userLinkItems(p),
           ...(p.actorIds.filter((x) => x !== account).length ? [{ key: "User IDs", value: <span className="flex flex-col">{p.actorIds.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
           ...(p.emailHashes.filter((x) => x !== account).length ? [{ key: "Email hashes", value: <span className="flex flex-col">{p.emailHashes.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
         ]}
@@ -167,7 +192,7 @@ export function AccountPage() {
         rows={p.ips}
         columns={[
           { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} /> },
-          { id: "country", header: "Country", cell: (r) => r.country || "–" },
+          { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–") },
           { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => fmt(r.failed) },
           { id: "total", header: "Events", numeric: true, cell: (r) => fmt(r.total) },
         ]}

@@ -1,0 +1,65 @@
+# Integrate Pulseward error tracking into this app
+
+You are working inside an application. Connect it to Pulseward error tracking. Pulseward speaks the Sentry protocol: the app uses the **official Sentry SDK** for its platform, only the DSN points to Pulseward. Never write a custom error reporter. Work in the steps below, in order, with small, reviewable changes in the code style of this repository.
+
+What Pulseward needs to know:
+
+- **DSN**: `https://<ingest key>@<pulseward host>/ingest/errors/1`, here `{{ORIGIN}}`. The ingest key is created in Pulseward (project settings → API keys, product Errors). A DSN may ship in a browser bundle: it can only send events.
+- **Stored**: error events, user feedback (`feedbackIntegration`, `captureFeedback`, the crash report dialog) and CSP reports. Transactions, sessions, replays, profiles and attachments are accepted and dropped: do not enable tracing, Session Replay or profiling for Pulseward. Traces and logs belong in Pulseward Observe (OpenTelemetry).
+- **Environment**: the SDK's `environment` is the Pulseward environment slug (`production`, `staging`, ...). **Release**: the SDK's `release` links issues to releases and to uploaded source maps; both must use the same value.
+- **Source maps**: sentry-cli and the Sentry bundler plugins upload to Pulseward with a secret **upload** key (project settings → API keys, product Errors, kind upload): `SENTRY_URL={{ORIGIN}}`, `SENTRY_AUTH_TOKEN=<upload key>`, `SENTRY_ORG=<Pulseward org slug>`, `SENTRY_PROJECT=<Pulseward project slug>`. The upload key is a secret: CI only, never in the app or the repo.
+
+## 1. Analyse the project (read only)
+
+Write down (you need it for the report):
+
+1. Languages and frameworks, and every runtime that can throw: browser, server, Edge, serverless functions, workers, queue consumers, cron jobs, CLIs. Package manager, lint/typecheck/test/build commands.
+2. An existing Sentry setup (`Sentry.init`, `sentry.*.config.*`, `instrumentation.ts`, `withSentryConfig`). If there is one, only point the DSN at Pulseward (through the env var), review the options below and keep the rest.
+3. Other error reporters (Bugsnag, Rollbar, Datadog, a custom `reportError()`): leave them in place and list them in the report.
+4. Where errors are handled: global handlers, React error boundaries, `global-error.tsx`/`error.tsx`, framework error hooks, the logger, and `catch` blocks that log and swallow errors.
+5. How the app is versioned and deployed: git SHA variables of the platform (`VERCEL_GIT_COMMIT_SHA`, `RAILWAY_GIT_COMMIT_SHA`, `SOURCE_VERSION`, a CI variable), the build pipeline (for source maps), whether built JS is served publicly.
+6. An existing OpenTelemetry setup (`@opentelemetry/*`, `@vercel/otel`, `registerOTel`).
+7. How the signed-in user is known on server and client (for the user context).
+
+## 2. Install and configure
+
+1. Install the official SDK for each runtime (`@sentry/nextjs`, `@sentry/node`, `@sentry/react`, `@sentry/browser`, `sentry-sdk`, `sentry-go`, ...). Do not run the Sentry wizard: it creates a project on sentry.io. Follow the SDK's manual setup instead.
+2. Environment variables in `.env.example` with a comment, and in the env validation schema if the app has one. All optional: without a DSN the SDK stays disabled, so local development and tests send nothing.
+   ```sh
+   # Pulseward error tracking (Sentry protocol). DSN: Pulseward → project settings → API keys (Errors).
+   SENTRY_DSN=
+   # Browser bundles need a public variable, e.g. NEXT_PUBLIC_SENTRY_DSN / VITE_SENTRY_DSN (same value).
+   SENTRY_ENVIRONMENT=production
+   SENTRY_RELEASE=
+   ```
+3. `Sentry.init` in each runtime with `dsn`, `environment`, `release` (from the platform's git SHA unless the app already has a version) and nothing for tracing (`tracesSampleRate` unset). `sendDefaultPii`: keep `false` unless the user agrees; Pulseward derives location and browser from the request either way.
+4. **Next.js**: `instrumentation.ts` with `register()` loading the server/Edge config and `export const onRequestError = Sentry.captureRequestError`; `instrumentation-client.ts` (Next 15.3+) or `sentry.client.config.ts`; `app/global-error.tsx` calling `Sentry.captureException`; `withSentryConfig(nextConfig, { org, project, sentryUrl, authToken, silent: !process.env.CI })` reading `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_URL`, `SENTRY_AUTH_TOKEN` from the environment. Do not set `tunnelRoute`: it only forwards to sentry.io.
+5. **OpenTelemetry**: Sentry SDKs 8+ start their own OpenTelemetry setup. If the app has its own (or Pulseward Observe is being set up), set `skipOpenTelemetrySetup: true` and follow Sentry's "Using your existing OpenTelemetry setup" guide for the installed version, so only one tracer provider is registered.
+
+## 3. Capture what is missed today
+
+- After sign-in, set the user on server and client: `Sentry.setUser({ id })` (an email or username only if the user agrees); clear it on sign-out.
+- Error boundaries, framework error hooks and `catch` blocks that log and swallow: add `Sentry.captureException(err)` there. Do not report errors that are rethrown and caught again higher up (no duplicates), expected outcomes (validation errors, 404, auth failures) or every `catch`.
+- Background jobs, queue consumers and cron jobs: capture failures, and on short-lived processes `await Sentry.flush(2000)` before exit.
+- Add a few useful tags (`Sentry.setTag`): tenant or feature area. Never tokens, passwords, API keys, session IDs or payment data: check `beforeSend` scrubbing if URLs or extras can carry them.
+- Optional, ask first: the feedback widget (`Sentry.feedbackIntegration()`), and CSP violation reports with `report-uri {{ORIGIN}}/ingest/errors/api/1/security/?sentry_key=<ingest key>`.
+
+## 4. Source maps
+
+For minified browser or bundled server code, upload source maps in the build: `withSentryConfig` (Next.js), `@sentry/vite-plugin`, `@sentry/webpack-plugin`, or `sentry-cli sourcemaps inject` + `sentry-cli sourcemaps upload --release <release>`. Use the same release value as the SDK. If the build serves its files publicly, delete the maps after upload (`sourcemaps.filesToDeleteAfterUpload`). Without `SENTRY_AUTH_TOKEN` the build must still succeed (skip the upload).
+
+## 5. Verify
+
+- Run the app's lint, typecheck, tests and build; all must pass with no DSN set.
+- Tell the user how to check it: with the DSN set, trigger `Sentry.captureException(new Error("Pulseward test"))` once (a temporary script or console, not a route left in the code); it appears in Pulseward → Errors → Issues within seconds, with the environment and release.
+
+## 6. Report
+
+Finish with:
+
+1. Files changed or added, SDK packages and versions installed.
+2. Each runtime and how it is initialized.
+3. Places where capture was added, and catch blocks deliberately left alone.
+4. Env vars added and where to set them (app vs. CI only).
+5. Release and source map setup.
+6. Open questions and risks (other reporters, OpenTelemetry conflicts, runtimes you could not cover).

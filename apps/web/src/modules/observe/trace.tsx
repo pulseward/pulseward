@@ -7,6 +7,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { Timeline } from "@a31labs/rax/timeline";
 import { ApiError } from "@/kernel/api";
 import { spanTree, traceMarkdown } from "./ai";
@@ -79,7 +80,7 @@ export function TracePage() {
       <StatGrid separate>
         <Stat label="Duration" value={fmtDuration((t1 - t0) || (root?.durationMs ?? 0))} hint={timeFmt.format(new Date(t0))} icon={<Clock />} />
         <Stat label="Spans" value={fmt(spans.length)} hint={`${services.size} ${services.size === 1 ? "service" : "services"}`} icon={<Layers />} />
-        <Stat label="Errors" value={errors && firstError ? <FilterLink to={o.href(`/traces/${traceId}`, { span: firstError.spanId })}>{fmt(errors)}</FilterLink> : fmt(errors)} hint="spans with error status" icon={<TriangleAlert />} iconTone={errors ? "danger" : "neutral"} />
+        <StatLink label="Errors" value={fmt(errors)} to={errors && firstError ? o.href(`/traces/${traceId}`, { span: firstError.spanId }) : undefined} hint="spans with error status" icon={<TriangleAlert />} iconTone={errors ? "danger" : "neutral"} />
       </StatGrid>
       <Panel flush icon={<Waypoints />} title="Waterfall" description={spans.length >= 10000 ? "Showing the first 10,000 spans." : undefined}>
         <ul className="m-0 list-none p-0" aria-label="Spans">

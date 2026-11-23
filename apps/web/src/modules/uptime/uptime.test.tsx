@@ -115,6 +115,15 @@ describe("uptime", () => {
     expect(screen.getByText("1 of 2 monitors shown.")).toBeTruthy();
   });
 
+  it("shows numbered setup steps while there are no monitors", async () => {
+    mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [], counts: { ...counts, up: 0, down: 0, paused: 0 } } } });
+    open("/acme/uptime");
+    expect(await screen.findByText("Add a monitor")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Create a monitor" }).getAttribute("href")).toBe("/acme/uptime/monitors/new");
+    expect(screen.getByText("Choose who gets alerted")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Alerts" })).toBeNull(); // no uptime.settings.manage
+  });
+
   it("sends the project filter and keeps it in links", async () => {
     const calls = mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [monitor], counts } } });
     open("/acme/uptime?project=web", [], { id: "p1", slug: "web", name: "Web" });
@@ -157,7 +166,7 @@ describe("uptime", () => {
     await userEvent.click(screen.getByRole("radio", { name: /Redis/ }));
     expect(screen.queryByLabelText(/URL/)).toBeNull();
     expect(screen.getByLabelText(/Connection string/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("radio", { name: /^Push/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /^Heartbeat \/ push/ }));
     expect(screen.getByLabelText(/Grace period/)).toBeTruthy();
     expect(screen.queryByLabelText(/^Timeout/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Test now/ })).toBeNull();

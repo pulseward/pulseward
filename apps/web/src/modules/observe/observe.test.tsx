@@ -126,9 +126,9 @@ describe("helpers", () => {
     ]);
   });
 
-  it("is org-wide; only Connect needs a project", () => {
+  it("is org-wide; no page needs a project (Connect links to a project's keys only when one is selected)", () => {
     expect(observe.orgWide).toBe(true);
-    expect(observe.nav.filter((n) => n.project).map((n) => n.path)).toEqual(["connect"]);
+    expect(observe.nav.filter((n) => n.project).map((n) => n.path)).toEqual([]);
   });
 
   it("shows the OTLP endpoint and header for a new key", () => {

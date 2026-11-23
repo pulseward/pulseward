@@ -69,7 +69,7 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
   ];
 }
 
-/** Brand, then the path Organization / Product / Project filter / Page as pickers, and the user's controls. */
+/** Brand, then the path Organization / Scope / Product / Page as pickers, and the user's controls. */
 export function TopBar() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
@@ -93,16 +93,58 @@ export function TopBar() {
   else page = "Overview";
 
   const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];
-  // Entity pages (IP, user) span the products: no product picker there.
-  const entityPage = !!org && /^\/[^/]+\/(ip|user)\//.test(pathname);
-  if (org && scope && !entityPage) {
-    const Icon = active.module?.icon ?? LayoutGrid;
+  // The scope (all projects or one) comes right after the org, so the path reads Org / Scope / Product / Page.
+  // It is shown wherever a page can show either: overviews, products, project settings.
+  const orgOverview = !!org && pathname.replace(/\/+$/, "") === `/${org.slug}`;
+  let scopeCrumb = -1;
+  if (org && scope && (active.module || projectPage || orgOverview)) {
+    const m = active.module;
+    let to: (slug: string | null) => string;
+    if (m) {
+      // Switching the filter on a detail page (an issue of one project) goes back to its list.
+      const listPath = `/${org.slug}/${m.id}${active.entry?.path ? `/${active.entry.path}` : ""}`;
+      to = (slug) => {
+        if (pathname.replace(/\/+$/, "") !== listPath) return withFilters(listPath, { project: slug, env });
+        const q = new URLSearchParams(search);
+        q.delete("cursor");
+        if (slug) q.set("project", slug);
+        else q.delete("project");
+        return q.size ? `${listPath}?${q.toString()}` : listPath;
+      };
+    } else {
+      // Overviews: "All projects" is the org overview, a project its overview (or its settings from there).
+      to = (slug) => (slug ? `/${org.slug}/${slug}${projectSettings ? "/settings" : ""}` : `/${org.slug}`);
+    }
+    scopeCrumb = crumbs.length;
+    crumbs.push(
+      <Picker
+        key="project"
+        name="Project"
+        // A selected project is a filter: a soft fill, so it never looks like the neutral "All projects".
+        selected={!!project}
+        icon={project ? <FolderKanban aria-hidden /> : <Layers aria-hidden />}
+        value={project?.name ?? "All projects"}
+        items={[
+          { label: "All projects", description: `Everything in ${org.name}`, icon: <Layers aria-hidden />, current: !project, to: to(null) },
+          ...(m ? projectsWith(scope, m.viewPermission) : scope.projects).map((p) => ({
+            label: p.name,
+            icon: <FolderKanban aria-hidden />,
+            current: p.slug === project?.slug,
+            to: to(p.slug),
+          })),
+        ]}
+      />,
+    );
+  }
+  // Entity pages (IP, user) span the products; overviews and settings list the products in the sidebar.
+  if (org && scope && active.module) {
+    const Icon = active.module.icon;
     crumbs.push(
       <Picker
         key="product"
         name="Product"
         icon={<Icon aria-hidden />}
-        value={active.module?.label ?? "Select a product"}
+        value={active.module.label}
         items={visibleModules(modules, can).map((m) => ({
           label: m.label,
           description: m.description,
@@ -114,41 +156,8 @@ export function TopBar() {
       />,
     );
   }
-  if (org && scope && active.module) {
-    const m = active.module;
-    // Switching the filter on a detail page (an issue of one project) goes back to its list.
-    const listPath = `/${org.slug}/${m.id}${active.entry?.path ? `/${active.entry.path}` : ""}`;
-    const to = (slug: string | null) => {
-      if (pathname.replace(/\/+$/, "") !== listPath) return withFilters(listPath, { project: slug, env });
-      const q = new URLSearchParams(search);
-      q.delete("cursor");
-      if (slug) q.set("project", slug);
-      else q.delete("project");
-      return q.size ? `${listPath}?${q.toString()}` : listPath;
-    };
-    crumbs.push(
-      <Picker
-        key="project"
-        name="Project"
-        icon={<FolderKanban aria-hidden />}
-        value={project?.name ?? "All projects"}
-        items={[
-          { label: "All projects", icon: <Layers aria-hidden />, current: !project, to: to(null) },
-          ...projectsWith(scope, m.viewPermission).map((p) => ({ label: p.name, icon: <FolderKanban aria-hidden />, current: p.slug === project?.slug, to: to(p.slug) })),
-        ]}
-      />,
-    );
-  } else if (org && scope && projectPage) {
-    crumbs.push(
-      <Picker
-        key="project"
-        name="Project"
-        icon={<FolderKanban aria-hidden />}
-        value={project!.name}
-        items={scope.projects.map((p) => ({ label: p.name, icon: <FolderKanban aria-hidden />, current: p.slug === project!.slug, to: `/${org.slug}/${p.slug}${projectSettings ? "/settings" : ""}` }))}
-      />,
-    );
-  }
+  // Below 768px one picker stays: the scope where there is one, else the innermost; the sidebar covers the rest.
+  const mobileCrumb = scopeCrumb >= 0 ? scopeCrumb : crumbs.length - 1;
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -158,8 +167,7 @@ export function TopBar() {
       </Link>
       <div className="flex min-w-0 items-center gap-1">
         {crumbs.map((c, i) => (
-          // Below 768px only the innermost picker stays (in a product: the project filter); the sidebar and its back link cover the rest.
-          <span key={i} className={i < crumbs.length - 1 ? "hidden min-w-0 items-center gap-1 md:flex" : "flex min-w-0 items-center gap-1"}>
+          <span key={i} className={i === mobileCrumb ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 md:flex"}>
             {i > 0 && (
               <span aria-hidden className="hidden text-ink-3 md:inline">
                 /
@@ -213,14 +221,14 @@ function OrgPicker({ current }: { current: Tenant | null }) {
 type PickerItem = { label: string; to: string; icon?: ReactNode; description?: string; current?: boolean };
 
 /** A ghost button showing the current choice; the menu switches to another one. */
-function Picker({ name, icon, value, items }: { name: string; icon: ReactNode; value: string; items: PickerItem[] }) {
+function Picker({ name, icon, value, items, selected }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean }) {
   const navigate = useNavigate();
   return (
     <Menu
       className="min-w-64"
       items={items.map(({ to, ...i }) => ({ ...i, onSelect: () => navigate(to) }))}
       trigger={
-        <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className="min-w-0">
+        <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
           {icon}
           <span className="max-w-48 truncate">{value}</span>
           <ChevronDown aria-hidden />

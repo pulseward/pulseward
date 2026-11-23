@@ -4,5 +4,10 @@
 
 /* Accent: a golden yellow, based on the contrast-verified rax "yellow" preset (h 88, c 0.16) with a
    slightly warmer hue and a richer dark-mode tone. Dark text on the accent in both modes. Neutrals
-   take the accent hue, so dark mode gets a warm near-black. Dark is the default mode (index.html). */
-:root { --rax-h: 92; --rax-c: 0.17; --rax-al: 0.8; --rax-al-dark: 0.86; --rax-accent-ink-l: 0.16; --rax-accent-ink-l-dark: 0.16; }
+   take the accent hue, so dark mode gets a warm near-black. Dark is the default mode (index.html).
+   Light-mode text and icons use the preset's darker gold (rax DESIGN.md, Accent inputs). */
+:root { --rax-h: 92; --rax-c: 0.17; --rax-al: 0.8; --rax-al-dark: 0.86; --rax-accent-ink-l: 0.16; --rax-accent-ink-l-dark: 0.16; --rax-accent-text-color: oklch(0.54 0.12 80); --rax-accent-icon-color: oklch(0.64 0.14 85); }
+/* Overview figures (core/shell/pages.tsx): larger values for focus, tinted when they need attention. */
+.overview-stat .rax-stat__value { font-size: 1.875rem; line-height: 1.2; }
+.overview-stat--danger .rax-stat__value { color: var(--rax-danger); }
+.overview-stat--warn .rax-stat__value { color: var(--rax-warn); }

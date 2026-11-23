@@ -216,26 +216,27 @@ export function AuditPage() {
           <span className="text-ink-3">to</span>
           <Input type="date" aria-label="To" value={params.get("to") ?? ""} min={params.get("from") ?? undefined} onChange={(e) => setFilter("to", e.target.value || null)} />
         </div>
+        <div className="flex items-center gap-2 sm:ml-auto">
+          <a className={linkBtn} href={exportHref("csv")} download>
+            <Download aria-hidden size={14} /> Export CSV
+          </a>
+          <a className={linkBtn} href={exportHref("json")} download>
+            <Download aria-hidden size={14} /> Export JSON
+          </a>
+        </div>
       </FilterBar>
-      <div className="flex flex-wrap items-center gap-2">
-        {target && (
-          <Button size="sm" onClick={() => setFilter("target", null)} aria-label="Remove target filter">
-            Target: <span className="font-mono">{target}</span> <X aria-hidden size={14} />
-          </Button>
-        )}
-        {hasFilters && (
+      {hasFilters && (
+        <div className="flex flex-wrap items-center gap-2">
+          {target && (
+            <Button size="sm" onClick={() => setFilter("target", null)} aria-label="Remove target filter">
+              Target: <span className="font-mono">{target}</span> <X aria-hidden size={14} />
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={() => setParams({}, { replace: true })}>
             Clear filters
           </Button>
-        )}
-        <span className="grow" />
-        <a className={linkBtn} href={exportHref("csv")} download>
-          <Download aria-hidden size={14} /> Export CSV
-        </a>
-        <a className={linkBtn} href={exportHref("json")} download>
-          <Download aria-hidden size={14} /> Export JSON
-        </a>
-      </div>
+        </div>
+      )}
       <DataTable
         label="Audit entries"
         rows={events}

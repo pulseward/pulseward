@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Settings, Tag } from "lucide-react";
+import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Plug, Settings, Tag } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview } from "./types";
@@ -20,6 +20,7 @@ export const errors: ModuleDef = {
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
     { label: "Feedback", path: "feedback", icon: MessageSquareText },
+    { label: "Connect", path: "connect", icon: Plug },
     // Org-wide alert rules with a project filter of their own.
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
     // Per-project configuration (Project API routes).
@@ -30,7 +31,7 @@ export const errors: ModuleDef = {
     const o = await api<Overview>(`${orgPath(org)}/errors/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
     return [
       { label: "unresolved", value: o.unresolved, path: "issues" }, // the issue list defaults to unresolved
-      { label: "events (24 h)", value: o.events24h, path: "events", trend: o.hourly.map((b) => b.count) },
+      { label: "events (24 h)", value: o.events24h, path: "events", trend: o.hourly.map((b) => b.count), trendStart: o.hourly[0]?.t, trendStep: 3600 },
     ];
   },
   entities: {
@@ -50,6 +51,7 @@ export const errors: ModuleDef = {
       ],
     },
   },
+  setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },
@@ -58,6 +60,7 @@ export const errors: ModuleDef = {
     { path: "issues/:issue", lazy: async () => ({ Component: (await import("./issue")).IssuePage }) },
     { path: "events", lazy: async () => ({ Component: (await import("./lists")).EventsPage }) },
     { path: "releases", lazy: async () => ({ Component: (await import("./lists")).ReleasesPage }) },
+    { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
     { path: "releases/:version", lazy: async () => ({ Component: (await import("./release")).ReleasePage }) },
     { path: "feedback", lazy: async () => ({ Component: (await import("./feedback")).FeedbackPage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },

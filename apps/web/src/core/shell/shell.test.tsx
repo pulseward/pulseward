@@ -84,6 +84,8 @@ describe("navigation", () => {
     expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/observe/logs?project=web&env=prod");
     expect(await screen.findByText("Production")).toBeTruthy();
+    // No back link in the sidebar: the top bar's pickers lead up.
+    expect(screen.queryByRole("link", { name: "Beta" })).toBeNull();
 
     await userEvent.click(picker);
     expect(screen.queryByRole("menuitem", { name: /Errors/ })).toBeNull();
@@ -94,10 +96,10 @@ describe("navigation", () => {
   });
 
   it("asks for a project before rendering a per-project page", async () => {
-    mockApi(acme(["observe.overview.view"]));
-    open("/beta/observe/connect?env=prod");
+    mockApi(acme(["errors.overview.view", "errors.settings.manage"]));
+    open("/beta/errors/settings?env=prod");
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/observe/connect?env=prod&project=web");
+    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/errors/settings?env=prod&project=web");
   });
 
   it("filters an org-wide product by the projects the user can see in it", async () => {
@@ -122,10 +124,13 @@ describe("navigation", () => {
     expect((await main.findByRole("link", { name: "Open Errors" })).getAttribute("href")).toBe("/beta/errors");
     expect(main.getByRole("link", { name: "Open Observe" }).getAttribute("href")).toBe("/beta/observe");
     expect(main.queryByRole("link", { name: "Open Uptime" })).toBeNull();
-    expect((await main.findByRole("link", { name: /12\s*unresolved/ })).getAttribute("href")).toBe("/beta/errors/issues");
+    expect((await main.findByRole("link", { name: "unresolved: 12" })).getAttribute("href")).toBe("/beta/errors/issues");
     // A project opens its overview.
     expect(main.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/web");
     expect(main.getByRole("link", { name: "Api" }).getAttribute("href")).toBe("/beta/api");
+    // The top bar says the org overview covers all projects; there is no product picker without a product.
+    expect(screen.getByRole("button", { name: "Project: All projects" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Product:/ })).toBeNull();
   });
 
   it("opens a project with its overview: only the project's products, figures filtered to it", async () => {
@@ -134,8 +139,10 @@ describe("navigation", () => {
     expect(await screen.findByRole("heading", { name: "Web" })).toBeTruthy();
     const main = within(screen.getByRole("main"));
     expect((await main.findByRole("link", { name: "Open Errors" })).getAttribute("href")).toBe("/beta/errors?project=web");
-    expect((await main.findByRole("link", { name: /12\s*unresolved/ })).getAttribute("href")).toBe("/beta/errors/issues?project=web");
-    expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
+    expect((await main.findByRole("link", { name: "unresolved: 12" })).getAttribute("href")).toBe("/beta/errors/issues?project=web");
+    // The scope picker leads back to all projects (the org overview).
+    await userEvent.click(screen.getByRole("button", { name: "Project: Web" }));
+    expect((await screen.findByRole("menuitem", { name: /All projects/ })).textContent).toContain("Everything in Beta");
     cleanup();
     open("/beta/api");
     expect(await screen.findByRole("heading", { name: "Api" })).toBeTruthy();

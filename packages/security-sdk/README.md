@@ -208,7 +208,8 @@ type SecurityOptions = {
 }
 
 // Every event method returns Promise<void> that never rejects (fire and forget with `void`).
-type Fields = { userId?, email?, ip?, userAgent?, route?, method?, status?, outcome?, severity?, attributes? }
+type Fields = { userId?, email?, ip?, userAgent?, country?, route?, method?, status?, outcome?, severity?, attributes? }
+// country: ISO 3166-1 alpha-2 from a header your edge sets (cf-ipcountry, "T1" = Tor; x-vercel-ip-country); wins over Pulseward's GeoIP
 security.track(type: EventType, fields?: Fields)
 security.loginSucceeded(f & { authMethod? })    // auth.login.succeeded  (e.g. "password", "magic_link", "google")
 security.loginFailed(f & { reason? })           // auth.login.failed
@@ -223,7 +224,7 @@ security.adminAction(f & { action, target? })   // admin.action
 security.apiAbuse(f & { reason? })              // api.abuse
 security.recordAccess(userId, keys: string[], { alertOnly?, ip?, route? })
 security.check({ ip?, ipTrusted?, userId?, email?, account?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
-security.clear({ ip?, account? })               // lift local blocks of a subject
+security.clear({ ip?, account? })               // lift local blocks of a subject (in this process; "Lift local blocks" in the dashboard reaches every instance via the policy)
 security.refreshPolicy(); security.policy; security.mode; security.stats()
 security.flush(); security.shutdown()
 

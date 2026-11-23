@@ -1,20 +1,26 @@
-import { useContext, useEffect, useState } from "react";
+import { lazy, Suspense, useContext, useEffect, useState } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { ArrowRight, Building2, FolderKanban, Settings } from "lucide-react";
+import { ArrowRight, Building2, CircleAlert, FolderKanban, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
+import { Avatar } from "@a31labs/rax/avatar";
 import { Card, CardGrid, type CardLinkProps } from "@a31labs/rax/card";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
-import { Sparkline } from "@a31labs/rax/sparkline";
 import { Spinner } from "@a31labs/rax/spinner";
+import { StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { api } from "@/kernel/api";
+import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useTenant } from "@/kernel/context";
 import type { ModuleDef, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
 import { legacyTarget, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
+import { setupPrompt } from "./setup-prompt";
 import { projectsWith, ScopeCtx } from "./tenant";
+
+const ProductChart = lazy(() => import("./product-chart"));
 
 // rax Button renders a <button>; navigation stays a real link, styled with rax's button classes.
 const linkButton = "rax-btn rax-btn--primary";
@@ -53,11 +59,15 @@ function ProductPanel({ module, org, project }: { module: ModuleDef; org: string
     module.summary(org, ac.signal, project ?? undefined).then(setItems, () => !ac.signal.aborted && setItems([])); // ponytail: no figures is fine; the product page reports errors
     return () => ac.abort();
   }, [module, org, project]);
+  const trends = items?.filter((i) => i.trend && i.trend.length > 1) ?? [];
+  const shares = !!items?.length && items.every((i) => i.tone) && items.some((i) => i.value > 0);
+  const alert = items?.some((i) => i.tone === "danger" && i.value > 0);
   return (
     <Panel
       title={module.label}
       description={module.description}
       icon={<module.icon aria-hidden />}
+      iconTone={alert ? "danger" : "accent"}
       actions={
         <Link to={withFilters(`/${org}/${module.id}`, { project })} className="rax-btn rax-btn--ghost rax-btn--sm" aria-label={`Open ${module.label}`}>
           Open
@@ -66,35 +76,61 @@ function ProductPanel({ module, org, project }: { module: ModuleDef; org: string
       }
     >
       {items === null ? (
-        <Skeleton width="100%" className="h-20" />
+        <Skeleton width="100%" className="h-[200px]" />
       ) : items.length === 0 ? (
         <p className="m-0 text-sm text-ink-2">No figures yet.</p>
       ) : (
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-2">
-          {items.map((i) => {
-            const alert = i.tone === "danger" && i.value > 0;
-            return (
-              <Link key={i.label} to={summaryHref(org, module.id, i.path, project)} className="flex min-w-0 flex-col gap-1 rounded-ctl p-2 text-ink hover:bg-surface-2">
-                <span className={`text-2xl font-bold tabular-nums ${alert ? "text-danger" : ""}`}>{i.value.toLocaleString()}</span>
-                <span className="text-sm text-ink-2">{i.label}</span>
-                {i.trend && i.trend.length > 1 && (
-                  <Sparkline
-                    data={i.trend}
-                    width={160}
-                    height={36}
-                    area
-                    preserveAspectRatio="none"
-                    className={`mt-1 w-full ${alert ? "text-danger" : "text-chart-1"}`}
-                    label={`${i.label}: from ${i.trend[0]!.toLocaleString()} to ${i.trend.at(-1)!.toLocaleString()}, peak ${Math.max(...i.trend).toLocaleString()}`}
-                  />
-                )}
-              </Link>
-            );
-          })}
+        <div className="flex flex-col gap-3">
+          <StatGrid separate>
+            {items.map((i) => {
+              const n = trends.indexOf(i);
+              const attention = i.value > 0 && (i.tone === "danger" || i.tone === "warn") ? i.tone : undefined;
+              return (
+                <StatLink
+                  key={i.label}
+                  to={summaryHref(org, module.id, i.path, project)}
+                  label={i.label}
+                  value={i.value.toLocaleString()}
+                  className={`overview-stat ${attention ? `overview-stat--${attention}` : ""}`}
+                  {...(attention && { icon: <CircleAlert />, iconTone: attention })}
+                  {...(n >= 0 && trends.length > 1 && {
+                    hint: <span aria-hidden className="inline-block size-2.5 rounded-full" style={{ background: `var(--rax-chart-${n + 1})` }} />,
+                  })}
+                />
+              );
+            })}
+          </StatGrid>
+          {trends.length > 0 ? (
+            <Suspense fallback={<Skeleton width="100%" className="h-[140px]" />}>
+              <ProductChart items={items} label={module.label} />
+            </Suspense>
+          ) : (
+            shares && <ShareBar items={items} />
+          )}
         </div>
       )}
     </Panel>
   );
+}
+
+const shareTone = { danger: "bg-danger", warn: "bg-warn", ok: "bg-ok" } as const;
+
+/** The figures' shares of their total as one bar (e.g. monitors down / degraded / up). */
+function ShareBar({ items }: { items: SummaryItem[] }) {
+  const total = items.reduce((s, i) => s + i.value, 0);
+  return (
+    <div className="flex h-3 gap-0.5 overflow-hidden rounded-full" role="img" aria-label={items.map((i) => `${i.value.toLocaleString()} ${i.label}`).join(", ")}>
+      {items.map((i) => i.value > 0 && <span key={i.label} className={shareTone[i.tone!]} style={{ flexGrow: i.value / total }} />)}
+    </div>
+  );
+}
+
+/** Copies the guide for a coding assistant that connects an app to every product the user may see. */
+function SetupWithAI({ project }: { project: { slug: string; name: string } | null }) {
+  const { org, can } = useTenant();
+  const products = visibleModules(modules, can);
+  if (!products.some((m) => m.setupPrompt)) return null;
+  return <CopyForAI label="Copy AI setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />;
 }
 
 function ProductPanels({ org, project }: { org: string; project: string | null }) {
@@ -118,7 +154,7 @@ export function OrgOverview() {
   const scope = useContext(ScopeCtx)!;
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={org.name} icon={<Building2 />} />
+      <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} />} />
       <ProductPanels org={org.slug} project={null} />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Projects</h2>
@@ -127,11 +163,40 @@ export function OrgOverview() {
         ) : (
           <CardGrid>
             {scope.projects.map((p) => (
-              <Card key={p.slug} title={p.name} description={p.slug} href={`/${org.slug}/${p.slug}`} renderLink={cardLink} />
+              <Card
+                key={p.slug}
+                title={
+                  <span className="flex items-center gap-3">
+                    <Avatar name={p.name} aria-hidden />
+                    <span className="min-w-0">{p.name}</span>
+                  </span>
+                }
+                description={<span className="font-mono">{p.slug}</span>}
+                href={`/${org.slug}/${p.slug}`}
+                renderLink={cardLink}
+                actions={<ProjectProducts org={org.slug} project={p.slug} />}
+              />
             ))}
           </CardGrid>
         )}
       </section>
+    </div>
+  );
+}
+
+/** Shortcuts from a project card into the products the user may see in that project. */
+function ProjectProducts({ org, project }: { org: string; project: string }) {
+  const scope = useContext(ScopeCtx)!;
+  const products = modules.filter((m) => projectsWith(scope, m.viewPermission).some((p) => p.slug === project));
+  if (products.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {products.map((m) => (
+        <Link key={m.id} to={withFilters(`/${org}/${m.id}`, { project })} className="rax-btn rax-btn--ghost rax-btn--sm">
+          <m.icon aria-hidden />
+          {m.label}
+        </Link>
+      ))}
     </div>
   );
 }
@@ -147,12 +212,15 @@ export function ProjectOverview() {
         title={project.name}
         icon={<FolderKanban />}
         actions={
-          settings && (
-            <Link to={`/${org.slug}/${project.slug}/settings`} className="rax-btn rax-btn--secondary">
-              <Settings aria-hidden />
-              Project settings
-            </Link>
-          )
+          <>
+            <SetupWithAI project={project} />
+            {settings && (
+              <Link to={`/${org.slug}/${project.slug}/settings`} className="rax-btn rax-btn--secondary">
+                <Settings aria-hidden />
+                Project settings
+              </Link>
+            )}
+          </>
         }
       />
       <ProductPanels org={org.slug} project={project.slug} />

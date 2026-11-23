@@ -3,13 +3,14 @@ import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, Tria
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
 import { DataTable } from "@a31labs/rax/data-table";
-import { EmptyState } from "@a31labs/rax/empty-state";
+import { SetupGuide, StepLink } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
-import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { useMode } from "@a31labs/rax/theme-toggle";
-import { AccountLink, FilterLink, fmt, IpLink, LoadError, RangePicker, timeFmt, useApi, useSecurity } from "./lib";
+import { AccountLink, countryName, FilterLink, fmt, IpLink, LoadError, RangePicker, timeFmt, useApi, useSecurity } from "./lib";
 import { findingColumns } from "./findings";
 import { overviewMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -22,7 +23,7 @@ export function OverviewPage() {
   const res = useApi<Overview>(s.api("/overview", { from: s.range.from, to: s.range.to }));
   const d = res.stale;
   const range = { range: s.range.value === "24h" ? null : s.range.value };
-  const stat = (n: number | undefined, to: string) => (n === undefined ? "–" : <FilterLink to={to}>{fmt(n)}</FilterLink>);
+  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), to });
   const empty = res.data && res.data.totals.events === 0 && res.data.totals.openFindings === 0;
 
   return (
@@ -39,24 +40,36 @@ export function OverviewPage() {
       />
       {res.error && <LoadError title="Could not load the overview" error={res.error} retry={res.reload} />}
       {empty ? (
-        <Panel>
-          <EmptyState
-            title="No security events in this range"
-            description="Add the Pulseward security SDK to your app, or widen the time range."
-            action={
-              <Link to={s.href("/connect")} className="rax-btn rax-btn--primary">
-                Connect your app
-              </Link>
-            }
-          />
-        </Panel>
+        <SetupGuide
+          title="No security events in this range"
+          description="The Pulseward security SDK detects and blocks locally in your app and reports here. Already sending? Widen the time range."
+          prompt={async () => (await import("./connect")).integrationPrompt(`${window.location.origin}/ingest/security`)}
+          steps={[
+            {
+              label: "Create a Security key",
+              description: (
+                <>
+                  On <StepLink to={s.href("/connect")}>Connect</StepLink>, create an API key for the Security product (or ask a project admin for one).
+                </>
+              ),
+            },
+            {
+              label: "Add the SDK",
+              description: "Install @a31labs/pulseward-security and report sign-ins. Connect has the snippets.",
+            },
+            {
+              label: "Sign in to your app",
+              description: "A failed or successful sign-in shows up here as an event; findings follow when a detection rule matches.",
+            },
+          ]}
+        />
       ) : (
         <>
           <StatGrid separate>
-            <Stat label="Events" value={stat(d?.totals.events, s.href("/events", range))} icon={<List />} />
-            <Stat label="Failed sign-ins" value={stat(d?.totals.failedAuth, s.href("/events", { ...range, outcome: "failed" }))} icon={<UserX />} iconTone="danger" />
-            <Stat label="Blocked" value={stat(d?.totals.blocked, s.href("/events", { ...range, outcome: "blocked" }))} icon={<Ban />} iconTone="warn" />
-            <Stat label="Open findings" value={stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
+            <StatLink label="Events" {...stat(d?.totals.events, s.href("/events", range))} icon={<List />} />
+            <StatLink label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", { ...range, outcome: "failed" }))} icon={<UserX />} iconTone="danger" />
+            <StatLink label="Blocked" {...stat(d?.totals.blocked, s.href("/events", { ...range, outcome: "blocked" }))} icon={<Ban />} iconTone="warn" />
+            <StatLink label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
           </StatGrid>
           <Panel icon={<List />} title="Event volume" description="All events, failed sign-ins and blocked or denied requests.">
             <VolumeChart data={d} />
@@ -113,7 +126,7 @@ export function OverviewPage() {
               rows={d?.topIps ?? []}
               columns={[
                 { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} /> },
-                { id: "country", header: "Country", cell: (r) => r.country || "–" },
+                { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–") },
                 { id: "bad", header: "Suspicious", numeric: true, cell: (r) => fmt(r.failed) },
                 { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { ...range, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink> },
               ]}
@@ -130,7 +143,7 @@ export function OverviewPage() {
             description={d?.countries.length ? "Events by the country of their IP." : "Needs PULSEWARD_GEOIP_DB on the server."}
             rows={d?.countries ?? []}
             columns={[
-              { id: "country", header: "Country", cell: (c) => c.country },
+              { id: "country", header: "Country", cell: (c) => countryName(c.country) },
               { id: "total", header: "Events", numeric: true, cell: (c) => fmt(c.total) },
               { id: "failed", header: "Failed sign-ins", numeric: true, cell: (c) => fmt(c.failed) },
             ]}

@@ -1,0 +1,123 @@
+package security
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/a31labs/pulseward/apps/server/kernel"
+)
+
+// Integration coverage: which event classes of the SDK catalog (INTEGRATION_PROMPT.md) each project
+// has sent recently, so a user (or their coding assistant) can see what the integration still misses.
+//
+//	GET /coverage?project -> {since, projects: [{project, checks: [{key, label, hint, optional, type, lastSeen, count}]}]}
+//
+// Every visible project is listed (in kernel.ProjectsFrom order); the environment filter is ignored,
+// because test events from development count too.
+
+const coverageWindow = 7 * 24 * time.Hour
+
+type coverageCheck struct {
+	Key, Label, Hint string
+	Optional         bool
+	types            []string // exact types; one ending in "." matches by prefix ("" = any event)
+}
+
+var coverageChecks = []coverageCheck{
+	{Key: "events", Label: "Events arrive", Hint: "The SDK has an endpoint and a Security ingest key.", types: []string{""}},
+	{Key: "login_failed", Label: "Failed sign-in", Hint: "auth.login.failed: brute force and credential stuffing detection.", types: []string{"auth.login.failed"}},
+	{Key: "login_succeeded", Label: "Successful sign-in", Hint: "auth.login.succeeded: new countries, account takeover.", types: []string{"auth.login.succeeded"}},
+	{Key: "signup", Label: "Sign-up", Hint: "auth.signup: sign-up abuse.", types: []string{"auth.signup"}},
+	{Key: "password_reset", Label: "Password reset", Hint: "auth.password_reset.*: reset abuse, account takeover.", types: []string{"auth.password_reset."}},
+	{Key: "access_denied", Label: "Permission denied", Hint: "access.denied: authorization probing (IDOR).", types: []string{"access.denied"}},
+	{Key: "admin_action", Label: "Admin actions", Hint: "admin.action: role changes, deletes, exports.", Optional: true, types: []string{"admin.action"}},
+	{Key: "rate_limited", Label: "Rate limits", Hint: "rate.limited: the app's own limiters.", Optional: true, types: []string{"rate.limited"}},
+	{Key: "two_factor", Label: "Two-factor", Hint: "auth.2fa.*: wrong codes, lockouts.", Optional: true, types: []string{"auth.2fa."}},
+}
+
+func (c coverageCheck) matches(typ string) bool {
+	for _, t := range c.types {
+		if t == typ || strings.HasSuffix(t, ".") && strings.HasPrefix(typ, t) || t == "" {
+			return true
+		}
+	}
+	return false
+}
+
+type coverageItem struct {
+	Key      string     `json:"key"`
+	Label    string     `json:"label"`
+	Hint     string     `json:"hint"`
+	Optional bool       `json:"optional"`
+	Type     string     `json:"type"` // the events list's type filter for these events ("" = all)
+	LastSeen *time.Time `json:"lastSeen"`
+	Count    int        `json:"count"`
+}
+
+type projectCoverage struct {
+	Project string         `json:"project"`
+	Checks  []coverageItem `json:"checks"`
+}
+
+func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	since := time.Now().UTC().Add(-coverageWindow)
+	byID := map[string]*projectCoverage{}
+	out := struct {
+		Since    time.Time          `json:"since"`
+		Projects []*projectCoverage `json:"projects"`
+	}{Since: since, Projects: []*projectCoverage{}}
+	ids := kernel.ProjectIDs(ctx)
+	for _, p := range kernel.ProjectsFrom(ctx) {
+		if !slices.Contains(ids, p.ID) {
+			continue
+		}
+		pc := &projectCoverage{Project: p.Slug}
+		for _, c := range coverageChecks {
+			f := c.types[0]
+			if strings.HasSuffix(f, ".") {
+				f += "*"
+			}
+			pc.Checks = append(pc.Checks, coverageItem{Key: c.Key, Label: c.Label, Hint: c.Hint, Optional: c.Optional, Type: f})
+		}
+		byID[p.ID] = pc
+		out.Projects = append(out.Projects, pc)
+	}
+	// ponytail: one GROUP BY over 7 days of events; bounded by the distinct types per project.
+	rows, err := m.deps.Pool.Query(ctx, `SELECT project_id::text, type, max(timestamp), count(*) FROM security.events
+		WHERE project_id = ANY($1) AND timestamp >= $2 GROUP BY 1, 2`, ids, since)
+	if err != nil {
+		return fmt.Errorf("coverage: %w", err)
+	}
+	var pid, typ string
+	var last time.Time
+	var n int
+	_, err = pgx.ForEachRow(rows, []any{&pid, &typ, &last, &n}, func() error {
+		pc := byID[pid]
+		if pc == nil {
+			return nil
+		}
+		for i, c := range coverageChecks {
+			if !c.matches(typ) {
+				continue
+			}
+			it := &pc.Checks[i]
+			it.Count += n
+			if it.LastSeen == nil || last.After(*it.LastSeen) {
+				l := last
+				it.LastSeen = &l
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("coverage: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
+	return nil
+}

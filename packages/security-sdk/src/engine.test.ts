@@ -42,6 +42,18 @@ describe("counting rules", () => {
     expect(e.hit("hammering", ip("1.1.1.1"), T)).toBeNull();
   });
 
+  it("a policy clear entry lifts local blocks once per ID, not on every poll", () => {
+    const e = new Engine({ brute_force_ip: { limit: 1 }, brute_force_account: { limit: 1 } }, "enforce");
+    e.hit("brute_force_ip", ip("1.2.3.4"), T);
+    e.hit("brute_force_account", acct("u1"), T);
+    const lift = policy({ mode: "enforce", clear: [{ id: "c1", kind: "ip", value: "1.2.3.4" }, { id: "c2", kind: "account", value: "u1" }] });
+    e.setPolicy(lift);
+    expect(e.decide({ ip: "1.2.3.4", accounts: ["u1"] }, T + 1)).toEqual({ allowed: true });
+    e.hit("brute_force_ip", ip("1.2.3.4"), T + 2); // blocked again after the lift
+    e.setPolicy(lift); // the same entries on the next poll do not lift it again
+    expect(e.decide({ ip: "1.2.3.4" }, T + 3)).toMatchObject({ allowed: false, rule: "brute_force_ip" });
+  });
+
   it("flooding the windows with fresh keys never lifts an active block", () => {
     const e = new Engine({ brute_force_account: { limit: 2 } }, "enforce", 100);
     e.hit("brute_force_account", acct("victim"), T);

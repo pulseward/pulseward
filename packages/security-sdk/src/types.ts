@@ -55,6 +55,7 @@ export type WireEvent = {
   actor?: { id?: string; emailHash?: string };
   ip?: string;
   userAgent?: string;
+  country?: string;
   route?: string;
   method?: string;
   status?: number;
@@ -69,6 +70,12 @@ export type EventFields = {
   email?: string;
   ip?: string | null;
   userAgent?: string | null;
+  /**
+   * Country of the client as your edge reports it (ISO 3166-1 alpha-2), e.g. Cloudflare's
+   * cf-ipcountry header ("T1" = Tor) or Vercel's x-vercel-ip-country. Wins over Pulseward's GeoIP.
+   * Only from a header your platform sets and overwrites; anything else is dropped.
+   */
+  country?: string | null;
   route?: string;
   method?: string;
   status?: number;
@@ -85,6 +92,9 @@ export type LocalRule = "brute_force_ip" | "brute_force_account" | "authz_probe"
 
 export type PolicyEntry = { kind: "ip" | "cidr" | "account"; value: string; expiresAt?: string | null; reason?: string };
 
+/** Lift the local blocks and counters of a subject, once per entry ID (a "lift" in the dashboard, or a revoked block). */
+export type ClearEntry = { id: string; kind: "ip" | "account"; value: string };
+
 /** GET /v1/policy. */
 export type Policy = {
   version: number;
@@ -94,6 +104,7 @@ export type Policy = {
   blocklist: PolicyEntry[];
   allowlist: PolicyEntry[];
   stepUp: PolicyEntry[];
+  clear: ClearEntry[];
 };
 
 /** Result of `check` / `guard`. */

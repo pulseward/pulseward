@@ -261,6 +261,22 @@ func TestIngest(t *testing.T) {
 		got.Client["browser"] != "Firefox" {
 		t.Errorf("event: %+v", got)
 	}
+	// A country sent with the event wins over GeoIP (T1: Tor); XX means unknown.
+	r = e.send(p, ev("auth.login.failed", map[string]any{"ip": "192.0.2.10", "country": "t1"}), ev("auth.login.failed", map[string]any{"ip": "192.0.2.10", "country": "XX"}),
+		ev("auth.login.failed", map[string]any{"country": "Austria"}))
+	if r.Accepted != 2 || len(r.Rejected) != 1 {
+		t.Fatalf("country: %+v", r)
+	}
+	countries := map[string]bool{}
+	for _, e := range get[struct{ Events []eventJSON }](e, p.api("/events?ip=192.0.2.10"), p.owner).Events {
+		countries[e.Country] = true
+		if e.Country == "T1" && (e.Client["countryCode"] != "T1" || e.Client["city"] != nil) {
+			t.Errorf("client of a T1 event: %v", e.Client)
+		}
+	}
+	if !countries["T1"] || !countries["AT"] || len(countries) != 2 {
+		t.Errorf("countries: %v", countries)
+	}
 	// Filters: ip by address and account.
 	if n := len(get[struct{ Events []eventJSON }](e, p.api("/events?ip=192.0.2.10&account=u1"), p.owner).Events); n != 1 {
 		t.Errorf("filtered: %d", n)
@@ -562,15 +578,43 @@ func TestPolicyAndActions(t *testing.T) {
 	if code != 200 || !e.audit.has("security.action.revoked", created.Action.ID) {
 		t.Fatalf("revoke: %d %s", code, body)
 	}
-	if _, _, body := e.do("GET", "/ingest/security/v1/policy", auth, nil); strings.Contains(string(body), "203.0.113.7") {
-		t.Errorf("revoked block still in policy: %s", body)
+	// A revoked block leaves the blocklist and goes to the clear list (the SDKs lift their local blocks).
+	pol := func() policyDoc {
+		_, _, body := e.do("GET", "/ingest/security/v1/policy", auth, nil)
+		var d policyDoc
+		_ = json.Unmarshal(body, &d)
+		return d
+	}
+	if d := pol(); len(d.Blocklist) != 0 || len(d.Clear) != 1 || d.Clear[0] != (clearEntry{created.Action.ID, "ip", "203.0.113.7"}) {
+		t.Errorf("revoked block: %+v", d)
+	}
+	// clear: ip or account only, in the clear list for a day, not revocable.
+	if code, _, _ := e.do("POST", p.papi("/actions"), owner, map[string]any{"type": "clear", "kind": "cidr", "value": "203.0.113.0/24"}); code != 422 {
+		t.Errorf("clear cidr: %d", code)
+	}
+	code, _, body = e.do("POST", p.papi("/actions"), owner, map[string]any{"type": "clear", "kind": "account", "value": "Lift@Example.com", "minutes": 5})
+	var lift struct{ Action actionJSON }
+	_ = json.Unmarshal(body, &lift)
+	if code != 201 || lift.Action.ExpiresAt == nil || time.Until(*lift.Action.ExpiresAt) < 23*time.Hour {
+		t.Fatalf("clear: %d %s", code, body)
+	}
+	if d := pol(); len(d.Clear) != 2 || d.Clear[1] != (clearEntry{lift.Action.ID, "account", accountKey("lift@example.com")}) {
+		t.Errorf("clear entry: %+v", d.Clear)
+	}
+	if code, _, _ := e.do("POST", p.papi("/actions/"+lift.Action.ID+"/revoke"), owner, nil); code != 404 {
+		t.Errorf("revoke clear: %d", code)
 	}
 	// Policy settings, audited, with validation.
 	if code, _, _ := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlockMinutes": 60, "rules": map[string]any{"nope": map[string]any{}}}); code != 422 {
 		t.Errorf("unknown rule: %d", code)
 	}
+	for _, l := range []string{"javascript:alert({userId})", "https://app.example.com/users", "/users/{userId}"} {
+		if code, _, _ := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "monitor", "autoBlockMinutes": 60, "userLink": l}); code != 422 {
+			t.Errorf("user link %q: %d", l, code)
+		}
+	}
 	code, _, body = e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15,
-		"rules": map[string]any{"brute_force_ip": map[string]any{"enabled": true, "limit": 5, "windowSeconds": 600, "blockSeconds": 600}}})
+		"userLink": "https://app.example.com/users/{userId}", "rules": map[string]any{"brute_force_ip": map[string]any{"enabled": true, "limit": 5, "windowSeconds": 600, "blockSeconds": 600}}})
 	if code != 200 || !e.audit.has("security.policy.updated", p.id) {
 		t.Fatalf("put policy: %d %s", code, body)
 	}
@@ -610,6 +654,12 @@ func TestPolicyAndActions(t *testing.T) {
 	acc := get[struct{ Stats profileStats }](e, p.api("/accounts/"+hashOf("auto@x")), p.owner)
 	if acc.Stats.Failed != 5 || len(acc.Stats.Projects) != 1 {
 		t.Errorf("account profile: %+v", acc)
+	}
+	// The user link of the project leads to the app's page of each user ID (escaped).
+	e.send(p, ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.10", "actor": map[string]any{"id": "u/1", "emailHash": hashOf("auto@x")}}))
+	links := get[struct{ UserLinks []userLink }](e, p.api("/accounts/u%2F1"), p.owner).UserLinks
+	if len(links) != 1 || links[0] != (userLink{p.slug, "u/1", "https://app.example.com/users/u%2F1"}) {
+		t.Errorf("user links: %+v", links)
 	}
 	ov := get[map[string]any](e, p.api("/overview"), p.owner)
 	if ov["totals"].(map[string]any)["failedAuth"].(float64) != 5 {
@@ -724,5 +774,43 @@ func TestAccountByEmail(t *testing.T) {
 	b := e.project("", "")
 	if got := get[struct{ Stats profileStats }](e, b.api("/accounts/ann@example.com"), b.owner); got.Stats.Events != 0 {
 		t.Errorf("other org sees the account: %+v", got.Stats)
+	}
+}
+
+func TestCoverage(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.project("", ""), e.project("", "")
+	e.send(a, failedLogin("203.0.113.20", "c@a"), ev("auth.password_reset.requested", nil), ev("auth.password_reset.requested", nil))
+	type cov struct {
+		Projects []struct {
+			Project string
+			Checks  []coverageItem
+		}
+	}
+	seen := func(c cov, slug string) map[string]int {
+		out := map[string]int{}
+		for _, p := range c.Projects {
+			if p.Project != slug {
+				continue
+			}
+			for _, it := range p.Checks {
+				if it.LastSeen != nil {
+					out[it.Key] = it.Count
+				}
+			}
+		}
+		return out
+	}
+	got := seen(get[cov](e, a.api("/coverage"), a.owner), a.slug)
+	if got["events"] != 3 || got["login_failed"] != 1 || got["password_reset"] != 2 || len(got) != 3 {
+		t.Errorf("coverage of a: %v", got)
+	}
+	// b sees only its own (empty) project; a's org answers 404.
+	cb := get[cov](e, b.api("/coverage"), b.owner)
+	if len(cb.Projects) != 1 || cb.Projects[0].Project != b.slug || len(seen(cb, b.slug)) != 0 {
+		t.Errorf("coverage of b: %+v", cb)
+	}
+	if code, _, _ := e.do("GET", a.api("/coverage"), map[string]string{"X-Test-User": b.owner}, nil); code != 404 {
+		t.Errorf("a's coverage as stranger: %d", code)
 	}
 }

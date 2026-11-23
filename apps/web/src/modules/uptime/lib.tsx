@@ -83,7 +83,7 @@ export const TYPE_LABEL: Record<MonitorType, string> = {
   postgres: "PostgreSQL",
   mysql: "MySQL / MariaDB",
   redis: "Redis",
-  heartbeat: "Push",
+  heartbeat: "Heartbeat / push",
   group: "Group",
 };
 export const TYPES = Object.keys(TYPE_LABEL) as MonitorType[];

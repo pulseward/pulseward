@@ -103,12 +103,17 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// enrich adds the IP hash and what clientinfo knows (geo, browser); the raw IP stays in e.IP and
-// is stored only with PULSEWARD_SECURITY_STORE_IP=true.
+// enrich adds the IP hash and what clientinfo knows (geo, browser); a country sent with the event
+// wins over GeoIP. The raw IP stays in e.IP and is stored only with PULSEWARD_SECURITY_STORE_IP=true.
 func (m *Module) enrich(e *event) {
 	info := clientinfo.Lookup(e.IP, e.UserAgent)
 	info.IP = ""
-	e.Country = info.CountryCode
+	switch {
+	case e.Country == "":
+		e.Country = info.CountryCode
+	case e.Country != info.CountryCode: // the sender's country wins; the GeoIP place then is not trusted
+		info.Country, info.CountryCode, info.Region, info.City = "", e.Country, "", ""
+	}
 	b, _ := json.Marshal(info)
 	_ = json.Unmarshal(b, &e.Client)
 	if e.IP.IsValid() {
@@ -183,6 +188,15 @@ type policyDoc struct {
 	Blocklist      []policyEntry         `json:"blocklist"`
 	Allowlist      []policyEntry         `json:"allowlist"`
 	StepUp         []policyEntry         `json:"stepUp"`
+	Clear          []clearEntry          `json:"clear"`
+}
+
+// clearEntry asks the SDKs to lift their local rule blocks and counters of a subject, once per
+// instance (by ID): from a clear action or a revoked block, for a day.
+type clearEntry struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"` // ip | account
+	Value string `json:"value"`
 }
 
 type policyEntry struct {
@@ -197,6 +211,7 @@ type policySettings struct {
 	Rules            map[string]ruleConfig `json:"rules"` // stored overrides
 	AutoBlock        bool                  `json:"autoBlock"`
 	AutoBlockMinutes int                   `json:"autoBlockMinutes"`
+	UserLink         string                `json:"userLink"` // "" or a URL with {userId}
 	Version          int64                 `json:"version"`
 	UpdatedAt        *time.Time            `json:"updatedAt"`
 }
@@ -206,8 +221,8 @@ func (m *Module) settings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, projectID string) (policySettings, error) {
 	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60}
-	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, version, updated_at FROM security.policies WHERE project_id = $1`,
-		projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.Version, &s.UpdatedAt)
+	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, version, updated_at FROM security.policies
+		WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.Version, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
@@ -224,7 +239,7 @@ func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error
 		return policyDoc{}, err
 	}
 	doc := policyDoc{Version: s.Version, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
-		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}}
+		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason FROM security.actions
 		WHERE project_id = $1 AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at, id`, projectID)
@@ -243,6 +258,11 @@ func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error
 	})
 	if err != nil {
 		return policyDoc{}, fmt.Errorf("load policy entries: %w", err)
+	}
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, kind, value FROM security.actions WHERE project_id = $1 AND kind IN ('ip', 'account')
+		AND ((type = 'clear' AND expires_at > now()) OR (type = 'block' AND revoked_at > now() - interval '1 day')) ORDER BY created_at, id`, projectID)
+	if doc.Clear, err = pgx.CollectRows(rows, pgx.RowToStructByPos[clearEntry]); err != nil {
+		return policyDoc{}, fmt.Errorf("load policy clears: %w", err)
 	}
 	return doc, nil
 }

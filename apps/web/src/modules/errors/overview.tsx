@@ -3,13 +3,14 @@ import { Activity, Bug, CircleAlert, Flame, Sparkles } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { DataTable } from "@a31labs/rax/data-table";
-import { EmptyState } from "@a31labs/rax/empty-state";
+import { SetupGuide, StepLink } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
-import { EventsChart, fmt, linkButton, shortId, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, linkButton, shortId, useApi, useErrors } from "./lib";
 import { issueColumns } from "./issues";
 import type { Overview } from "./types";
 
@@ -18,7 +19,7 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const res = useApi<Overview>(e.api("/overview"));
   const d = res.data;
-  const stat = (n: number | undefined, to: string) => (n === undefined ? "–" : <Link to={to} className={textLink}>{fmt(n)}</Link>);
+  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), to });
   const noData = d && d.unresolved === 0 && d.events24h === 0 && d.topIssues.length === 0;
 
   return (
@@ -33,30 +34,38 @@ export function OverviewPage() {
         </Alert>
       )}
       {noData ? (
-        <Panel>
-          <EmptyState
-            title="No errors yet"
-            description={
-              e.can("errors.settings.manage")
-                ? "Point your app's Sentry SDK at Pulseward and errors show up here."
-                : "Ask an admin of this project to connect your app's Sentry SDK to Pulseward."
-            }
-            action={
-              e.can("errors.settings.manage") && (
-                <Link to={e.href("/settings")} className={linkButton.primary}>
-                  Connect your app
-                </Link>
-              )
-            }
-          />
-        </Panel>
+        <SetupGuide
+          title="No errors yet"
+          description="Pulseward speaks the Sentry protocol: your app keeps the official Sentry SDK, only its DSN points here."
+          prompt={async () => (await import("./connect")).integrationPrompt(window.location.origin)}
+          steps={[
+            {
+              label: "Get a DSN",
+              description: e.can("errors.settings.manage") ? (
+                <>
+                  Create a key and DSN for your project in <StepLink to={e.href("/settings")}>Errors settings</StepLink>.
+                </>
+              ) : (
+                "Ask an admin of this project for a DSN."
+              ),
+            },
+            {
+              label: "Add the Sentry SDK",
+              description: "Install the Sentry SDK for your platform (e.g. @sentry/nextjs, @sentry/node, sentry-sdk) and pass the DSN to Sentry.init. The settings page has snippets.",
+            },
+            {
+              label: "Send a test error",
+              description: 'Call Sentry.captureException(new Error("Pulseward test")) or throw an error in your app. It shows up here within seconds.',
+            },
+          ]}
+        />
       ) : (
         !res.error && (
           <>
             <StatGrid separate>
-              <Stat label="Unresolved issues" value={stat(d?.unresolved, e.href("/issues"))} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
-              <Stat label="New issues" value={stat(d?.newIssues24h, e.href("/issues", { status: "all", sort: "firstSeen", q: "age:-24h" }))} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
-              <Stat label="Events" value={stat(d?.events24h, e.href("/events"))} hint="last 24 hours" icon={<Activity />} />
+              <StatLink label="Unresolved issues" {...stat(d?.unresolved, e.href("/issues"))} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
+              <StatLink label="New issues" {...stat(d?.newIssues24h, e.href("/issues", { status: "all", sort: "firstSeen", q: "age:-24h" }))} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
+              <StatLink label="Events" {...stat(d?.events24h, e.href("/events"))} hint="last 24 hours" icon={<Activity />} />
             </StatGrid>
             <Panel icon={<Activity />} title="Events, last 24 hours">
               <EventsChart buckets={d?.hourly} unit="hour" label="Events, last 24 hours" />
