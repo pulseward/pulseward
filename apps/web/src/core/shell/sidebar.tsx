@@ -224,7 +224,7 @@ type PickerItem = { label: string; to: string; icon?: ReactNode; description?: s
 function Picker({ name, icon, value, items, selected }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean }) {
   return (
     <Menu
-      className="min-w-64"
+      className="min-w-64 max-w-80"
       items={items.map(({ to, ...i }) => ({ ...i, href: to }))}
       trigger={
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
