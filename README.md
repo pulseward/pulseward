@@ -36,7 +36,7 @@ Then ask the assistant in your app's repository to "set up Pulseward for this ap
 
 ## Development
 
-Requirements: Go 1.27, Node 24, pnpm 12, Docker. The UI uses [`@a31labs/rax`](https://github.com/a31labs/rax), packed into `third_party/` until it is published.
+Requirements: Go 1.27, Node 24, pnpm 12, Docker. The UI uses [`@a31labs/rax`](https://github.com/a31labs/rax) from npm.
 
 ```sh
 docker compose -f compose.dev.yml up -d   # optional: Postgres on localhost:5433

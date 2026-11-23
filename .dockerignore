@@ -4,8 +4,6 @@
 !pnpm-workspace.yaml
 !go.mod
 !go.sum
-!third_party/
-!third_party/*.tgz
 !scripts/
 !scripts/docker-entrypoint.sh
 !apps/

@@ -18,3 +18,9 @@
     cursor: pointer;
   }
 }
+/* Fixes from rax main not yet in a release (rax f5d35af). Remove with @a31labs/rax > 0.5.0.
+   Dialog body: room for the focus ring of full-width fields; DataTable: the Columns menu stays in view. */
+@layer rax {
+  .rax-dialog__body { padding: 4px; margin: -4px; }
+  .rax-table th.rax-col-tail { position: sticky; right: 0; z-index: 1; }
+}

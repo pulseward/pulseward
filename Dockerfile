@@ -4,7 +4,6 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/
 COPY packages/security-sdk/package.json packages/security-sdk/
-COPY third_party/ third_party/
 RUN pnpm install --frozen-lockfile
 COPY apps/web/ apps/web/
 COPY packages/security-sdk/ packages/security-sdk/
