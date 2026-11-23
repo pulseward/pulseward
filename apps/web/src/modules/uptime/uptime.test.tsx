@@ -100,13 +100,14 @@ const upMonitor: Monitor = { ...monitor, id: "0195f000-0000-7000-8000-0000000000
 const counts = { up: 4, down: 1, degraded: 0, pending: 0, paused: 2, maintenance: 0 };
 
 describe("uptime", () => {
-  it("filters the list with status chips, search and grouping, all in the URL", async () => {
+  it("filters the list by status, search and grouping, all in the URL", async () => {
     const calls = mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [monitor, upMonitor], counts } } });
     const location = open("/acme/uptime");
     expect(await screen.findByText("API health")).toBeTruthy();
     expect(screen.getByText("Docs")).toBeTruthy();
     expect(calls[0]?.url).toBe(`${API}/monitors`);
-    await userEvent.click(screen.getByRole("button", { name: /Down/ }));
+    await userEvent.click(screen.getByRole("combobox", { name: "Status" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Down (1)" }));
     await waitFor(() => expect(location()).toBe("/acme/uptime?status=down"));
     expect(screen.queryByText("Docs")).toBeNull();
     expect(screen.getByText("API health")).toBeTruthy();
