@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Copy, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
@@ -67,7 +66,7 @@ export function MonitorPage() {
             title="Monitor not found"
             description={res.error?.message ?? "It may have been deleted, or it belongs to a project you cannot see."}
             action={
-              <ButtonLink to={u.href("")} variant="primary">
+              <ButtonLink href={u.href("")} variant="primary">
                 Back to monitors
               </ButtonLink>
             }
@@ -123,12 +122,12 @@ export function MonitorPage() {
                 </Button>
               )}
               {canManage && (
-                <ButtonLink to={u.href("/monitors/new", { clone: m.id })}>
+                <ButtonLink href={u.href("/monitors/new", { clone: m.id })}>
                   <Copy aria-hidden size={16} /> Clone
                 </ButtonLink>
               )}
               {canManage && (
-                <ButtonLink to={u.href(`/monitors/${m.id}/edit`)}>
+                <ButtonLink href={u.href(`/monitors/${m.id}/edit`)}>
                   <Pencil aria-hidden size={16} /> Edit
                 </ButtonLink>
               )}

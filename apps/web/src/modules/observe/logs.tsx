@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, ScrollText, X } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { FilterBar } from "@a31labs/rax/filter-bar";
@@ -90,7 +89,7 @@ export function LogsPage() {
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
             {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink to={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline" size="sm">
+              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline" size="sm">
                 Create alert
               </ButtonLink>
             )}
@@ -219,7 +218,7 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
         <div className="flex flex-col gap-4 border-t border-line bg-surface-2 px-4 py-4 sm:pl-11">
           <div className="flex flex-wrap items-center gap-2">
             {l.traceId && (
-              <ButtonLink to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})} size="sm">
+              <ButtonLink href={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})} size="sm">
                 View trace
               </ButtonLink>
             )}

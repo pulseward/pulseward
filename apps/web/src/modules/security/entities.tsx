@@ -1,5 +1,5 @@
-import { Link, useNavigate } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { useNavigate } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Badge } from "@a31labs/rax/badge";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { api, orgPath } from "@/kernel/api";
@@ -26,7 +26,7 @@ function Profile({ s, p, filter, profileHref, reload }: { s: Sec; p: IpProfile |
     <>
       <div className="flex flex-wrap items-center gap-3">
         <BlockStatus actions={p.actions} />
-        <ButtonLink to={profileHref} size="sm">
+        <ButtonLink href={profileHref} size="sm">
           Full security profile
         </ButtonLink>
       </div>

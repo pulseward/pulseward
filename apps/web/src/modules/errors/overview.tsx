@@ -1,8 +1,7 @@
-import { Link, useNavigate } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { useNavigate } from "react-router";
 import { Activity, Bug, CircleAlert, Flame, Sparkles } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { DataTable } from "@a31labs/rax/data-table";
 import { SetupGuide, StepLink } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -78,7 +77,7 @@ export function OverviewPage() {
               title="Top issues"
               description="Unresolved issues with the most events in the last 24 hours."
               actions={
-                <ButtonLink to={e.href("/issues")} variant="ghost" size="sm">
+                <ButtonLink href={e.href("/issues")} variant="ghost" size="sm">
                   All issues
                 </ButtonLink>
               }

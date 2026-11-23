@@ -1,6 +1,5 @@
-import { Link } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
 import { KeyRound, Plug } from "lucide-react";
+import { ButtonLink } from "@a31labs/rax/button";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -27,7 +26,7 @@ export function ConnectPage() {
             <p className="m-0 text-sm text-ink-2">Select a project to create its DSN and see the setup snippets.</p>
           ) : e.can("errors.settings.manage") ? (
             <div>
-              <ButtonLink to={e.href("/settings")}>
+              <ButtonLink href={e.href("/settings")}>
                 Create a DSN for {e.project.name}
               </ButtonLink>
             </div>

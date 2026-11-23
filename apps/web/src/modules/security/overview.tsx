@@ -1,5 +1,5 @@
-import { Link, useNavigate } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { useNavigate } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, TriangleAlert, UserX } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
@@ -89,7 +89,7 @@ export function OverviewPage() {
                 : undefined
             }
             actions={
-              <ButtonLink to={s.href("/findings", { status: "active" })} variant="ghost" size="sm">
+              <ButtonLink href={s.href("/findings", { status: "active" })} variant="ghost" size="sm">
                 All open findings
               </ButtonLink>
             }

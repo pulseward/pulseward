@@ -1,9 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { ButtonLink } from "@/kernel/button-link";
-import { Link } from "react-router";
 import { Code, Plug, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { Field } from "@a31labs/rax/field";
@@ -162,7 +160,7 @@ export function SettingsPage() {
           {error && !nameError && <Alert tone="danger">{error.message}</Alert>}
           {canKeys && (
             <div>
-              <ButtonLink to={e.projectHref("/settings/keys")}>
+              <ButtonLink href={e.projectHref("/settings/keys")}>
                 Manage API keys
               </ButtonLink>
             </div>

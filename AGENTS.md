@@ -63,7 +63,7 @@ Every org member holds one predefined role (`viewer` < `member` < `admin` < `own
 
 ## Conventions
 
-- **Use rax components** via subpath imports (`@a31labs/rax/button`). Never hand-roll a component rax has. No raw colours or font families: use rax roles (`--rax-*`, Tailwind bridge classes like `bg-surface`, `text-ink-2`).
+- **Use rax components** via subpath imports (`@a31labs/rax/button`). Never hand-roll a component rax has. No raw colours or font families: use rax roles (`--rax-*`, Tailwind bridge classes like `bg-surface`, `text-ink-2`). Never use rax class names (`rax-btn`, ...) in app code: navigation that looks like a button is rax `ButtonLink` with `href`. Every rax link (ButtonLink, Menu items with `href`, Card, SidebarShell, Breadcrumbs, BarList) goes through react-router via the `LinkProvider` in `src/app.tsx`, so no `renderLink` per component; DataTable rows still use `onRowNavigate`.
 - **Styling**: Tailwind for layout only. `src/app.css` imports `@a31labs/rax/styles.css` first, then `tailwindcss`, then `@a31labs/rax/tailwind.css`. Do not reorder. No CSS-in-JS, no other component libraries.
 - **Dark mode**: rax `data-mode` on `<html>`, toggled by rax `ThemeToggle`.
 - **State**: React state and hooks plus router loaders. No Redux, Zustand or React Query unless agreed.

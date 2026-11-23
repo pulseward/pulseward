@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
-import { Link } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { FileCode, Terminal, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -141,7 +140,7 @@ SENTRY_PROJECT=${e.project.slug}`;
           </p>
           {e.can("tenancy.keys.manage") && (
             <div>
-              <ButtonLink to={e.projectHref("/settings/keys")}>
+              <ButtonLink href={e.projectHref("/settings/keys")}>
                 Create an Upload key
               </ButtonLink>
             </div>
