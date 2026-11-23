@@ -41,17 +41,15 @@ export function OverviewPage() {
           steps={[
             {
               label: "Get a DSN",
-              description: e.can("errors.settings.manage") ? (
+              description: (
                 <>
-                  Create a key and DSN for your project in <StepLink to={e.href("/settings")}>Errors settings</StepLink>.
+                  <StepLink to={e.href("/connect")}>Connect</StepLink> shows the DSN of your project and exactly what to set.
                 </>
-              ) : (
-                "Ask an admin of this project for a DSN."
               ),
             },
             {
               label: "Add the Sentry SDK",
-              description: "Install the Sentry SDK for your platform (e.g. @sentry/nextjs, @sentry/node, sentry-sdk) and pass the DSN to Sentry.init. The settings page has snippets.",
+              description: "Install the Sentry SDK for your platform (e.g. @sentry/nextjs, @sentry/node, sentry-sdk) and pass the DSN to Sentry.init. Connect has the snippets.",
             },
             {
               label: "Send a test error",
