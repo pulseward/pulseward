@@ -231,10 +231,10 @@ export function MonitorsPage() {
           value={f.group}
           onValueChange={(v) => set("group", v ?? "group")}
           items={[
-            { value: "group", label: "Group by group" },
-            { value: "project", label: "Group by project" },
-            { value: "tag", label: "Group by tag" },
-            { value: "none", label: "No grouping" },
+            { value: "group", label: "Group: groups" },
+            { value: "project", label: "Group: project" },
+            { value: "tag", label: "Group: tag" },
+            { value: "none", label: "Group: none" },
           ]}
         />
         <Select
