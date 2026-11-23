@@ -19,6 +19,7 @@ import { useSession, useTenant, type Role } from "@/kernel/context";
 import {
   ErrorAlert,
   assignableRoles,
+  ROLES,
   roleHas,
   roleLabel,
   useAction,
@@ -64,14 +65,15 @@ export function MembersPage() {
       cell: (m) => (m.userId === user?.id ? `${m.name} (you)` : m.name),
       sortValue: (m) => m.name,
     },
-    { id: "email", header: "Email", cell: (m) => <Copyable value={m.email} what="email" />, sortValue: (m) => m.email },
+    { id: "email", header: "Email", cell: (m) => <Copyable value={m.email} what="email" />, sortValue: (m) => m.email, hideable: true },
     ...(can("audit.log.view")
-      ? [{ id: "activity", header: "Activity", cell: (m: Member) => <Link to={`/${org.slug}/settings/audit?actor=${encodeURIComponent(m.userId)}`} className="text-accent-text underline underline-offset-2" aria-label={`Audit log of ${m.name || m.email}`}>Audit log</Link> }]
+      ? [{ id: "activity", header: "Activity", hideable: true, cell: (m: Member) => <Link to={`/${org.slug}/settings/audit?actor=${encodeURIComponent(m.userId)}`} className="text-accent-text underline underline-offset-2" aria-label={`Audit log of ${m.name || m.email}`}>Audit log</Link> }]
       : []),
     {
       id: "role",
       header: "Role",
-      sortValue: (m) => m.role,
+      sortValue: (m) => ROLES.indexOf(m.role),
+      hideable: true,
       cell: (m) =>
         canEditRole(m) ? (
           <Select aria-label={`Role of ${m.name}`} value={m.role} items={roles} onValueChange={(r) => void changeRole(m, r)} />
@@ -83,8 +85,10 @@ export function MembersPage() {
       id: "2fa",
       header: "Two-factor",
       cell: (m) => (m.twoFactorEnabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Off</Badge>),
+      sortValue: (m) => (m.twoFactorEnabled ? 1 : 0),
+      hideable: true,
     },
-    { id: "joined", header: "Joined", cell: (m) => <RelativeTime date={m.joinedAt} />, sortValue: (m) => m.joinedAt, firstSort: "desc" },
+    { id: "joined", header: "Joined", cell: (m) => <RelativeTime date={m.joinedAt} />, sortValue: (m) => m.joinedAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
       header: "",
@@ -180,8 +184,8 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
   const [revoking, setRevoking] = useState<Invitation | null>(null);
   const columns: Column<Invitation>[] = [
     { id: "email", header: "Email", cell: (i) => <Copyable value={i.email} what="email" />, sortValue: (i) => i.email },
-    { id: "role", header: "Role", cell: (i) => <Badge>{roleLabel(i.role)}</Badge> },
-    { id: "expires", header: "Expires", cell: (i) => <RelativeTime date={i.expiresAt} />, sortValue: (i) => i.expiresAt },
+    { id: "role", header: "Role", cell: (i) => <Badge>{roleLabel(i.role)}</Badge>, sortValue: (i) => ROLES.indexOf(i.role), hideable: true },
+    { id: "expires", header: "Expires", cell: (i) => <RelativeTime date={i.expiresAt} />, sortValue: (i) => i.expiresAt, hideable: true },
     {
       id: "actions",
       header: "",

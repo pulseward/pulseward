@@ -11,3 +11,10 @@
 .overview-stat .rax-stat__value { font-size: 1.875rem; line-height: 1.2; }
 .overview-stat--danger .rax-stat__value { color: var(--rax-danger); }
 .overview-stat--warn .rax-stat__value { color: var(--rax-warn); }
+/* Everything clickable shows the pointer (Tailwind's preflight gives buttons the default cursor). In the
+   base layer, so rax components and utilities that set their own cursor still win. */
+@layer base {
+  :where(button, [role="button"], [role="menuitem"], [role="option"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"], summary, label[for], select, input:is([type="checkbox"], [type="radio"], [type="file"], [type="submit"], [type="button"], [type="reset"])):not(:disabled, [aria-disabled="true"]) {
+    cursor: pointer;
+  }
+}

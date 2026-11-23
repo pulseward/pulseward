@@ -15,10 +15,10 @@ type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined
 /** RED columns; counts link to the traces or logs they count. */
 export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProject(o, [
   { id: "name", header: "Service", sortValue: (s) => s.name, cell: (s) => <span className="block max-w-56 truncate">{s.name}</span> },
-  { id: "rate", header: "Req/s", numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
+  { id: "rate", header: "Req/s", hideable: true, numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
   {
     id: "requests",
-    header: "Requests",
+    header: "Requests", hideable: true,
     numeric: true,
     sortValue: (s) => s.requests,
     firstSort: "desc",
@@ -26,7 +26,7 @@ export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProjec
   },
   {
     id: "errors",
-    header: "Errors",
+    header: "Errors", hideable: true,
     numeric: true,
     sortValue: (s) => s.errorRate,
     firstSort: "desc",
@@ -41,8 +41,8 @@ export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProjec
         "–"
       ),
   },
-  { id: "p95", header: "p95", numeric: true, sortValue: (s) => s.p95Ms, firstSort: "desc", cell: (s) => (s.requests ? fmtDuration(s.p95Ms) : "–") },
-  { id: "logs", header: "Logs", numeric: true, sortValue: (s) => s.logs, firstSort: "desc", cell: (s) => <FilterLink to={o.href("/logs", { service: s.name })}>{fmt(s.logs)}</FilterLink> },
+  { id: "p95", header: "p95", hideable: true, numeric: true, sortValue: (s) => s.p95Ms, firstSort: "desc", cell: (s) => (s.requests ? fmtDuration(s.p95Ms) : "–") },
+  { id: "logs", header: "Logs", hideable: true, numeric: true, sortValue: (s) => s.logs, firstSort: "desc", cell: (s) => <FilterLink to={o.href("/logs", { service: s.name })}>{fmt(s.logs)}</FilterLink> },
 ]);
 
 export function ServicesPage() {
@@ -52,7 +52,7 @@ export function ServicesPage() {
   const rows = res.stale?.services ?? [];
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI size="sm" getText={() => servicesMarkdown(rows, o.aiContext())} />} />
+      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI getText={() => servicesMarkdown(rows, o.aiContext())} />} />
       <TimeRangePicker range={o.range} />
       <DataTable
         label="Services"
@@ -80,16 +80,16 @@ export function ServicePage() {
   const d = res.stale;
   const opColumns: Column<Operation>[] = [
     { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate">{x.name}</span> },
-    { id: "requests", header: "Requests", numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
+    { id: "requests", header: "Requests", hideable: true, numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
     {
       id: "errors",
-      header: "Errors",
+      header: "Errors", hideable: true,
       numeric: true,
       sortValue: (x) => x.errors,
       firstSort: "desc",
       cell: (x) => (x.errors ? <FilterLink to={o.href("/traces", { service: name, q: x.name, status: "error" })}>{fmt(x.errors)}</FilterLink> : "0"),
     },
-    { id: "p95", header: "p95", numeric: true, sortValue: (x) => x.p95Ms, firstSort: "desc", cell: (x) => fmtDuration(x.p95Ms) },
+    { id: "p95", header: "p95", hideable: true, numeric: true, sortValue: (x) => x.p95Ms, firstSort: "desc", cell: (x) => fmtDuration(x.p95Ms) },
   ];
   return (
     <div className="flex flex-col gap-6">
@@ -100,11 +100,11 @@ export function ServicePage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Copyable value={name} what="service name" display={<span className="sr-only">{name}</span>} />
-            {d && <CopyForAI size="sm" getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
-            <ButtonLink href={o.href("/traces", { service: name })} size="sm">
+            {d && <CopyForAI getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
+            <ButtonLink href={o.href("/traces", { service: name })}>
               <Waypoints aria-hidden className="size-4" /> Traces
             </ButtonLink>
-            <ButtonLink href={o.href("/logs", { service: name })} size="sm">
+            <ButtonLink href={o.href("/logs", { service: name })}>
               <ScrollText aria-hidden className="size-4" /> Logs
             </ButtonLink>
           </div>

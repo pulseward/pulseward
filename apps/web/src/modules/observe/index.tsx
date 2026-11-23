@@ -7,7 +7,7 @@ import type { Overview as OverviewData } from "./types";
 /** OTLP/HTTP exporter settings for a key: the SDKs append /v1/{traces,metrics,logs} to the endpoint. */
 export const otlpConnection = (key: string, origin: string) => [
   { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: `${origin}/ingest/observe` },
-  { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: `Authorization=Bearer ${key}` },
+  { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: `Authorization=Bearer%20${key}` },
 ];
 
 // Entity page sections load with their page.
@@ -20,7 +20,7 @@ const Overview = lazy(() => import("./overview").then((m) => ({ default: m.Overv
 export const observe: ModuleDef = {
   id: "observe",
   label: "Observe",
-  description: "Logs, traces and metrics over OpenTelemetry (OTLP).",
+  description: "Logs, traces and metrics over OpenTelemetry.",
   icon: Activity,
   viewPermission: "observe.overview.view",
   // Every page works across projects; Connect asks for a project only to link to its keys. Alert rules are listed

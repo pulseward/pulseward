@@ -126,11 +126,16 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
   );
 }
 
+function actionState(a: Action): [tone: "info" | "idle" | "danger" | "ok", label: string] {
+  if (a.type === "lock_suggested") return ["info", "Recorded"];
+  if (a.type === "clear") return a.active ? ["info", "Sent to SDKs"] : ["idle", "Done"];
+  if (a.revokedAt) return ["idle", "Revoked"];
+  return a.active ? [a.type === "block" ? "danger" : "ok", "Active"] : ["idle", "Expired"];
+}
+
 export function actionStatus(a: Action) {
-  if (a.type === "lock_suggested") return <Badge tone="info">Recorded</Badge>;
-  if (a.type === "clear") return <Badge tone={a.active ? "info" : "idle"}>{a.active ? "Sent to SDKs" : "Done"}</Badge>;
-  if (a.revokedAt) return <Badge tone="idle">Revoked</Badge>;
-  return a.active ? <Badge tone={a.type === "block" ? "danger" : "ok"}>Active</Badge> : <Badge tone="idle">Expired</Badge>;
+  const [tone, label] = actionState(a);
+  return <Badge tone={tone}>{label}</Badge>;
 }
 
 /** Revokes an active action after a confirmation. */
@@ -176,9 +181,12 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
           </span>
         </span>
       ),
+      sortValue: describeAction,
     },
     {
       id: "value",
+      sortValue: (a) => a.value,
+      hideable: true,
       header: "Value",
       cell: (a) =>
         a.kind === "ip" ? (
@@ -189,10 +197,21 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
           <Copyable value={a.value} what="range" mono />
         ),
     },
-    { id: "status", header: "Status", cell: actionStatus },
-    { id: "expires", header: "Expires", cell: (a) => (a.type === "lock_suggested" || a.type === "clear" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never") },
+    { id: "status", header: "Status", cell: actionStatus, sortValue: (a) => actionState(a)[1], hideable: true },
+    {
+      id: "expires",
+      header: "Expires",
+      cell: (a) => (a.type === "lock_suggested" || a.type === "clear" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never"),
+      // "Never" sorts after every date; recorded-only actions have no expiry
+      sortValue: (a) => (a.type === "lock_suggested" || a.type === "clear" ? null : (a.expiresAt ?? "9999")),
+      firstSort: "desc",
+      hideable: true,
+    },
     {
       id: "by",
+      sortValue: (a) => a.createdAt,
+      firstSort: "desc",
+      hideable: true,
       header: "By",
       cell: (a) => (
         <span className="flex flex-col">
@@ -204,9 +223,11 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
     {
       id: "finding",
       header: "Finding",
+      sortValue: (a) => a.findingId || null,
+      hideable: true,
       cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)} aria-label={`Open finding ${a.findingId}`}>Open</Link> : "–"),
     },
-    { id: "reason", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, hideable: true },
+    { id: "reason", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
     { id: "revoke", header: "", cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
   ];
 }

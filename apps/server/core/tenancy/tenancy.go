@@ -50,6 +50,19 @@ func (m *Module) reservedProject(slug string) bool {
 	return false
 }
 
+// moduleListError sorts and dedupes a list of product module IDs in place and returns a
+// validation message, or "" when every entry names a registered product module.
+func (m *Module) moduleListError(list *[]string) string {
+	slices.Sort(*list)
+	*list = slices.Compact(*list)
+	for _, id := range *list {
+		if !slices.ContainsFunc(m.modules, func(mod kernel.Module) bool { i := mod.Info(); return !i.Core && i.ID == id }) {
+			return fmt.Sprintf("%q is not a product", id)
+		}
+	}
+	return ""
+}
+
 // reportReservedProjects logs existing projects whose slug is reserved (created before the
 // reservation). They keep working at /:org/:project/settings, but /:org/<slug> opens the product.
 // ponytail: a log line, no migration; rename them in the project settings.

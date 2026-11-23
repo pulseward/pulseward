@@ -19,6 +19,7 @@ export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[
   {
     id: "root",
     header: "Trace",
+    sortValue: (t) => t.rootName,
     cell: (t) => (
       <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
         <span className="truncate" title={t.rootName}>
@@ -31,10 +32,10 @@ export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[
       </span>
     ),
   },
-  { id: "status", header: "Status", cell: (t) => (t.errorCount > 0 ? <Badge tone="danger">{t.errorCount === 1 ? "1 error" : `${t.errorCount} errors`}</Badge> : <Badge tone="ok">OK</Badge>) },
-  { id: "duration", header: "Duration", numeric: true, cell: (t) => fmtDuration(t.durationMs) },
-  { id: "spans", header: "Spans", numeric: true, cell: (t) => fmt(t.spanCount) },
-  { id: "start", header: "Start", cell: (t) => <time dateTime={t.start} className="whitespace-nowrap">{timeFmt.format(new Date(t.start))}</time> },
+  { id: "status", header: "Status", hideable: true, sortValue: (t) => t.errorCount, firstSort: "desc", cell: (t) => (t.errorCount > 0 ? <Badge tone="danger">{t.errorCount === 1 ? "1 error" : `${t.errorCount} errors`}</Badge> : <Badge tone="ok">OK</Badge>) },
+  { id: "duration", header: "Duration", numeric: true, hideable: true, sortValue: (t) => t.durationMs, firstSort: "desc", cell: (t) => fmtDuration(t.durationMs) },
+  { id: "spans", header: "Spans", numeric: true, hideable: true, sortValue: (t) => t.spanCount, firstSort: "desc", cell: (t) => fmt(t.spanCount) },
+  { id: "start", header: "Start", hideable: true, sortValue: (t) => t.start, firstSort: "desc", cell: (t) => <time dateTime={t.start} className="whitespace-nowrap">{timeFmt.format(new Date(t.start))}</time> },
 ]);
 
 /** Trace list. Filters and the time range live in the URL. */
@@ -56,17 +57,17 @@ export function TracesPage() {
       <PageHeader icon={<Waypoints />} title="Traces" actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
-            {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} variant="outline" size="sm">
+            {o.can("observe.alerts.manage") && (
+              <ButtonLink href={o.href("/alerts", { signal: "spans", filters: alertFilters(params), project: o.project?.slug })} variant="outline">
                 Create alert
               </ButtonLink>
             )}
-            <CopyForAI size="sm" getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
+            <CopyForAI getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
           </div>
         }
       />
-      <TimeRangePicker range={o.range} />
       <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names">
+        <TimeRangePicker range={o.range} />
         <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
         <Select
           aria-label="Status"

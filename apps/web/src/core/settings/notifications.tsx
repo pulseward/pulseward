@@ -56,13 +56,14 @@ export type Delivery = {
 export const VIEW = "notify.channels.view";
 export const MANAGE = "notify.channels.manage";
 
+/** Generic webhook first (the default), then the rest by label. */
 export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: string }[] = [
-  { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
-  { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
-  { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
-  { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
   { value: "webhook", label: "Generic webhook", placeholder: "https://example.com/hooks/pulseward" },
   { value: "alphorn", label: "Alphorn", placeholder: "https://alphorn.example.com/n/…" },
+  { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
+  { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
+  { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
+  { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
 ];
 export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
 
@@ -138,10 +139,16 @@ export function NotificationsPage() {
       id: "status",
       header: "Status",
       cell: (c) => (c.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Disabled</Badge>),
+      sortValue: (c) => (c.enabled ? "Enabled" : "Disabled"),
+      hideable: true,
     },
     {
       id: "deliveries",
       header: "Last 7 days",
+      // failures first when sorted descending, then volume
+      sortValue: (c) => (c.stats ? c.stats.failed * 1e6 + c.stats.sent + c.stats.pending : 0),
+      firstSort: "desc",
+      hideable: true,
       cell: (c) => {
         const st = c.stats ?? { sent: 0, failed: 0, pending: 0 };
         const parts: [number, string, string][] = [
@@ -176,6 +183,7 @@ export function NotificationsPage() {
     {
       id: "status",
       header: "Status",
+      sortValue: (d) => d.status,
       cell: (d) => (
         <span className="flex flex-col items-start gap-1">
           <DeliveryStatus d={d} />
@@ -190,6 +198,8 @@ export function NotificationsPage() {
     {
       id: "notification",
       header: "Notification",
+      sortValue: (d) => d.title,
+      hideable: true,
       cell: (d) => (
         <span className="flex max-w-72 min-w-0 flex-col sm:max-w-lg">
           {d.url ? (
@@ -210,14 +220,16 @@ export function NotificationsPage() {
     {
       id: "channel",
       header: "Channel",
+      sortValue: (d) => d.channelName,
+      hideable: true,
       cell: (d) => (
         <Link to={logHref(d.channelId)} className="block max-w-48 truncate" title={`${d.channelName} (${channelTypeLabel(d.channelType)})`}>
           {d.channelName}
         </Link>
       ),
     },
-    { id: "attempts", header: "Attempts", numeric: true, cell: (d) => d.attempts },
-    { id: "time", header: "Created", cell: (d) => <RelativeTime date={d.createdAt} /> },
+    { id: "attempts", header: "Attempts", numeric: true, cell: (d) => d.attempts, sortValue: (d) => d.attempts, firstSort: "desc", hideable: true },
+    { id: "time", header: "Created", cell: (d) => <RelativeTime date={d.createdAt} />, sortValue: (d) => d.createdAt, firstSort: "desc", hideable: true },
   ];
 
   const channelItems = [{ value: ALL, label: "All channels" }, ...(channels.data?.channels ?? []).map((c) => ({ value: c.id, label: c.name }))];
@@ -268,10 +280,11 @@ export function NotificationsPage() {
               </div>
             }
             toolbar={
-              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:max-w-xl">
-                <Select aria-label="Channel" value={fChannel || ALL} onValueChange={(v) => setParam("channel", v === ALL ? null : v)} items={channelItems} />
+              <div className="flex flex-wrap items-center gap-3">
+                <Select aria-label="Channel" className="w-full sm:w-56" value={fChannel || ALL} onValueChange={(v) => setParam("channel", v === ALL ? null : v)} items={channelItems} />
                 <Select
                   aria-label="Status"
+                  className="w-full sm:w-40"
                   value={fStatus || ALL}
                   onValueChange={(v) => setParam("status", v === ALL ? null : v)}
                   items={[
@@ -343,7 +356,7 @@ function ChannelDrawer({
   onTested: () => void;
 }) {
   const [name, setName] = useState(channel?.name ?? "");
-  const [type, setType] = useState<ChannelType>(channel?.type ?? "slack");
+  const [type, setType] = useState<ChannelType>(channel?.type ?? "webhook");
   const [enabled, setEnabled] = useState(channel?.enabled ?? true);
   const [url, setUrl] = useState("");
   // undefined = keep the stored secret, "" = remove it.

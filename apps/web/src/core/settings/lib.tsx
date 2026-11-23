@@ -5,9 +5,12 @@ import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Alert } from "@a31labs/rax/alert";
+import { Checkbox } from "@a31labs/rax/checkbox";
+import { Panel } from "@a31labs/rax/panel";
 import { Tabs } from "@a31labs/rax/tabs";
 import { ApiError, api } from "@/kernel/api";
 import type { Role } from "@/kernel/context";
+import { modules } from "@/modules";
 
 // API shapes of core/tenancy and core/audit.
 export type Org = {
@@ -20,8 +23,11 @@ export type Org = {
   allowedSignIn: string[];
   /** Email domains invitations may go to; empty = any. */
   allowedEmailDomains: string[];
+  /** Product module IDs hidden for the whole org. */
+  disabledModules: string[];
 };
-export type Project = { id: string; slug: string; name: string };
+/** `disabledModules`: product module IDs hidden while this project is selected (omitted when none). */
+export type Project = { id: string; slug: string; name: string; disabledModules?: string[] };
 export type Environment = { id: string; slug: string; name: string };
 export type Member = {
   userId: string;
@@ -219,4 +225,61 @@ export function SettingsNav({ base, items }: { base: string; items: { value: str
   const segment = pathname.slice(base.length).split("/")[1] ?? "";
   const current = items.some((i) => i.value === segment) ? segment : first;
   return <Tabs value={current} onValueChange={(v) => navigate(v === first ? base : `${base}/${v}`)} items={items} />;
+}
+
+/**
+ * The products shown in the dashboard (org or project): unchecked ones are disabled, i.e. hidden.
+ * Saves `{disabledModules}` through `save`; ingest and APIs keep working.
+ */
+export function ProductsPanel({ disabled, canManage, description, save }: {
+  disabled: string[];
+  canManage: boolean;
+  description: string;
+  save: (disabledModules: string[]) => Promise<void>;
+}) {
+  const [edit, setEdit] = useState<string[] | null>(null);
+  const [saved, setSaved] = useState(false);
+  const act = useAction();
+  const v = edit ?? disabled;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setSaved(false);
+    void act.run(async () => {
+      await save(v); // ponytail: the edit stays as is; the reloaded tenant then shows the same list
+      setSaved(true);
+    });
+  };
+  return (
+    <form onSubmit={submit}>
+      <Panel
+        title="Products"
+        description={description}
+        footer={
+          canManage && (
+            <Button variant="primary" type="submit" loading={act.busy}>
+              Save
+            </Button>
+          )
+        }
+      >
+        <div className="flex flex-col gap-5">
+          <ErrorAlert message={act.message} />
+          {saved && <Alert tone="ok">Saved.</Alert>}
+          <Field label="Enabled products" error={act.field("disabledModules")} hint="Data keeps arriving for disabled products; they are only hidden.">
+            <div className="flex flex-col gap-2">
+              {modules.map((m) => (
+                <Checkbox
+                  key={m.id}
+                  label={m.label}
+                  checked={!v.includes(m.id)}
+                  disabled={!canManage}
+                  onCheckedChange={(c) => setEdit(c === true ? v.filter((x) => x !== m.id) : [...v, m.id])}
+                />
+              ))}
+            </div>
+          </Field>
+        </div>
+      </Panel>
+    </form>
+  );
 }

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { ChevronDown, ChevronRight, ScrollText, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, ScrollText, X } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { FilterBar } from "@a31labs/rax/filter-bar";
+import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -88,50 +89,46 @@ export function LogsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
-            {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline" size="sm">
+            {o.can("observe.alerts.manage") && (
+              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params), project: o.project?.slug })} variant="outline">
                 Create alert
               </ButtonLink>
             )}
-            <CopyForAI size="sm" getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
+            <CopyForAI getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
           </div>
         }
       />
-      <div className="flex flex-col gap-3">
+      <FilterBar query={text} onQueryChange={setText} placeholder="Search log bodies">
         <TimeRangePicker range={o.range} />
-        <FilterBar query={text} onQueryChange={setText} placeholder="Search log bodies">
-          <Select
-            aria-label="Minimum severity"
-            className="w-full sm:w-40"
-            value={severity || ALL}
-            onValueChange={(v) => set({ severity: v === ALL ? null : v })}
-            items={[{ value: ALL, label: "All severities" }, ...SEVERITIES.map((s) => ({ value: s, label: `${capitalize(s)}+` }))]}
-          />
-          <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
-        </FilterBar>
+        <Select
+          aria-label="Minimum severity"
+          className="w-full sm:w-36"
+          value={severity || ALL}
+          onValueChange={(v) => set({ severity: v === ALL ? null : v })}
+          items={[{ value: ALL, label: "All severities" }, ...SEVERITIES.map((s) => ({ value: s, label: `${capitalize(s)}+` }))]}
+        />
+        <Select aria-label="Service" className="w-full sm:w-36" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
         <form
-          className="flex flex-wrap items-center gap-2"
+          className="flex w-full items-center gap-2 sm:w-auto"
           onSubmit={(e) => {
             e.preventDefault();
             addAttr();
           }}
         >
-          <Input aria-label="Attribute filter" placeholder="key=value, e.g. http.route=/cart" className="min-w-0 flex-1 sm:max-w-80" value={draft} onChange={(e) => setDraft(e.target.value)} mono />
-          <Button type="submit" disabled={!/^[^=]+=.*$/.test(draft.trim())}>
-            Add filter
-          </Button>
-          {traceId && (
-            <Button size="sm" variant="outline" onClick={() => set({ traceId: null })} aria-label={`Remove trace filter ${traceId}`}>
-              trace {traceId.slice(0, 8)}… <X aria-hidden className="size-4" />
-            </Button>
-          )}
-          {attrs.map((a) => (
-            <Button key={a} size="sm" variant="outline" onClick={() => setAttrParams(attrs.filter((x) => x !== a))} aria-label={`Remove filter ${a}`}>
-              <span className="max-w-60 truncate font-mono">{a}</span> <X aria-hidden className="size-4" />
-            </Button>
-          ))}
+          <Input aria-label="Attribute filter" placeholder="key=value" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={draft} onChange={(e) => setDraft(e.target.value)} mono />
+          <IconButton type="submit" label="Add filter" icon={<Plus aria-hidden />} disabled={!/^[^=]+=.*$/.test(draft.trim())} />
         </form>
-      </div>
+        {traceId && (
+          <Button size="sm" variant="outline" onClick={() => set({ traceId: null })} aria-label={`Remove trace filter ${traceId}`}>
+            trace {traceId.slice(0, 8)}… <X aria-hidden className="size-4" />
+          </Button>
+        )}
+        {attrs.map((a) => (
+          <Button key={a} size="sm" variant="outline" onClick={() => setAttrParams(attrs.filter((x) => x !== a))} aria-label={`Remove filter ${a}`}>
+            <span className="max-w-60 truncate font-mono">{a}</span> <X aria-hidden className="size-4" />
+          </Button>
+        ))}
+      </FilterBar>
       <Panel>
         {hist.error ? (
           <LoadError title="Could not load the histogram" error={hist.error} retry={hist.reload} />

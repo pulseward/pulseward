@@ -22,6 +22,8 @@ const ANY = "*";
 
 /** Filter keys kept in the URL; the same names as the API's query parameters (dates as YYYY-MM-DD). */
 const FILTERS = ["action", "actor", "target", "from", "to"] as const;
+/** Columns the API sorts by (`sort`, with `order`); the list pages by cursor, so sorting happens on the server. */
+const SORTS = ["time", "action", "ip"];
 
 /** Local midnight of a YYYY-MM-DD date, or null. */
 function plainDate(s: string | null): Date | null {
@@ -32,7 +34,7 @@ function plainDate(s: string | null): Date | null {
 /** API query for the URL filters: plain dates become instants in the viewer's zone, `to` inclusive. */
 export function auditQuery(params: URLSearchParams): URLSearchParams {
   const q = new URLSearchParams();
-  for (const k of ["action", "actor", "target"] as const) {
+  for (const k of ["action", "actor", "target", "sort", "order"] as const) {
     const v = params.get(k)?.trim();
     if (v) q.set(k, v);
   }
@@ -162,11 +164,13 @@ export function AuditPage() {
     return `?${n}`;
   };
 
+  const sort = params.get("sort") ?? "time";
   const columns: Column<AuditEvent>[] = [
-    { id: "time", header: "Time", cell: (e) => <RelativeTime date={e.createdAt} /> },
+    { id: "time", header: "Time", cell: (e) => <RelativeTime date={e.createdAt} />, sortValue: (e) => e.createdAt, firstSort: "desc" },
     {
       id: "actor",
       header: "Actor",
+      hideable: true,
       cell: (e) =>
         e.actor.type === "user" && e.actor.id ? (
           <Link className="text-accent-text hover:underline" to={href("actor", e.actor.id)} onClick={(ev) => ev.stopPropagation()}>
@@ -176,10 +180,12 @@ export function AuditPage() {
           actorLabel(e)
         ),
     },
-    { id: "action", header: "Action", cell: (e) => <code className="font-mono">{e.action}</code> },
+    { id: "action", header: "Action", cell: (e) => <code className="font-mono">{e.action}</code>, sortValue: (e) => e.action, hideable: true },
     {
       id: "details",
       header: "Details",
+      hideable: true,
+      wrap: true,
       cell: (e) => {
         const meta = Object.entries(e.meta ?? {})
           .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
@@ -187,7 +193,7 @@ export function AuditPage() {
         return <span className="text-ink-2">{[e.targetType && `${e.targetType} ${e.targetId}`, meta].filter(Boolean).join(" · ")}</span>;
       },
     },
-    { id: "ip", header: "IP", cell: (e) => e.ip && <Copyable value={e.ip} what="IP" mono display={<Link className="text-accent-text hover:underline" to={entityHref(org.slug, "ip", e.ip)}>{e.ip}</Link>} />, hideable: true },
+    { id: "ip", header: "IP", cell: (e) => e.ip && <Copyable value={e.ip} what="IP" mono display={<Link className="text-accent-text hover:underline" to={entityHref(org.slug, "ip", e.ip)}>{e.ip}</Link>} />, sortValue: (e) => e.ip, hideable: true },
   ];
 
   const actors = [
@@ -206,41 +212,53 @@ export function AuditPage() {
     <div className="flex flex-col gap-4">
       <FilterBar query={action} onQueryChange={setAction} placeholder="Filter by action, e.g. tenancy.member">
         {members.data && (
-          <div className="w-full sm:w-56">
+          <div className="w-full sm:w-48">
             <Select aria-label="Actor" value={params.get("actor") ?? ANY} onValueChange={(v) => setFilter("actor", v === ANY ? null : v)} items={actors} />
           </div>
         )}
         <div className="flex w-full items-center gap-2 sm:w-auto">
-          <Input type="date" aria-label="From" value={params.get("from") ?? ""} max={params.get("to") ?? undefined} onChange={(e) => setFilter("from", e.target.value || null)} />
+          <Input type="date" aria-label="From" className="min-w-0 flex-1 sm:w-36 sm:flex-none" value={params.get("from") ?? ""} max={params.get("to") ?? undefined} onChange={(e) => setFilter("from", e.target.value || null)} />
           <span className="text-ink-3">to</span>
-          <Input type="date" aria-label="To" value={params.get("to") ?? ""} min={params.get("from") ?? undefined} onChange={(e) => setFilter("to", e.target.value || null)} />
+          <Input type="date" aria-label="To" className="min-w-0 flex-1 sm:w-36 sm:flex-none" value={params.get("to") ?? ""} min={params.get("from") ?? undefined} onChange={(e) => setFilter("to", e.target.value || null)} />
         </div>
-        <div className="flex items-center gap-2 sm:ml-auto">
-          <ButtonLink size="sm" href={exportHref("csv")} download>
-            <Download aria-hidden size={14} /> Export CSV
-          </ButtonLink>
-          <ButtonLink size="sm" href={exportHref("json")} download>
-            <Download aria-hidden size={14} /> Export JSON
-          </ButtonLink>
-        </div>
-      </FilterBar>
-      {hasFilters && (
-        <div className="flex flex-wrap items-center gap-2">
-          {target && (
-            <Button size="sm" onClick={() => setFilter("target", null)} aria-label="Remove target filter">
-              Target: <span className="font-mono">{target}</span> <X aria-hidden size={14} />
-            </Button>
-          )}
+        {target && (
+          <Button size="sm" onClick={() => setFilter("target", null)} aria-label="Remove target filter">
+            Target: <span className="max-w-40 truncate font-mono">{target}</span> <X aria-hidden size={14} />
+          </Button>
+        )}
+        {hasFilters && (
           <Button size="sm" variant="ghost" onClick={() => setParams({}, { replace: true })}>
             Clear filters
           </Button>
+        )}
+        <div className="flex items-center gap-2 sm:ml-auto">
+          <ButtonLink size="sm" href={exportHref("csv")} download aria-label="Export CSV">
+            <Download aria-hidden size={14} /> CSV
+          </ButtonLink>
+          <ButtonLink size="sm" href={exportHref("json")} download aria-label="Export JSON">
+            <Download aria-hidden size={14} /> JSON
+          </ButtonLink>
         </div>
-      )}
+      </FilterBar>
       <DataTable
         label="Audit entries"
         rows={events}
         columns={columns}
         getRowId={(e) => e.id}
+        manual={{
+          sort: SORTS.includes(sort) ? { id: sort, desc: params.get("order") !== "asc" } : null,
+          onSortChange: (s) =>
+            update((n) => {
+              if (!s || s.id === "time") n.delete("sort");
+              else n.set("sort", s.id);
+              if (s && !s.desc) n.set("order", "asc");
+              else n.delete("order");
+            }),
+          page: 0,
+          pageCount: 1,
+          onPageChange: () => {},
+          total: events.length,
+        }}
         state={first.state}
         error={first.error?.message}
         onRetry={first.reload}

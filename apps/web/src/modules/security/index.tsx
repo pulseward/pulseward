@@ -10,7 +10,7 @@ const entities = () => import("./entities");
 export const security: ModuleDef = {
   id: "security",
   label: "Security",
-  description: "Attack detection and response through the Pulseward security SDK.",
+  description: "Attack detection and response in your apps.",
   icon: ShieldCheck,
   viewPermission: "security.overview.view",
   orgWide: true,

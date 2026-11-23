@@ -35,8 +35,8 @@ function EntityPage({ kind, value, icon, title, summary, aiSummary, modules }: {
   aiSummary: () => string;
   modules: ModuleDef[];
 }) {
-  const { org, project, environment, can } = useTenant();
-  const sections = visibleModules(modules, can).flatMap((m) => (m.entities?.[kind] ? [{ m, def: m.entities[kind] }] : []));
+  const { org, project, environment, can, moduleEnabled } = useTenant();
+  const sections = visibleModules(modules, can, moduleEnabled).flatMap((m) => (m.entities?.[kind] ? [{ m, def: m.entities[kind] }] : []));
   const copy = async () => {
     const parts = await Promise.all(
       sections.map(({ def }) => def.markdown?.({ org: org.slug, project: project?.slug ?? null, environment, value }).catch(() => "") ?? ""),

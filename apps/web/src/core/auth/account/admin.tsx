@@ -74,19 +74,22 @@ export function InstanceAdminPage() {
       header: "Status",
       cell: (u) => (u.disabledAt ? <Badge tone="danger">Disabled</Badge> : <Badge tone="ok">Active</Badge>),
       sortValue: (u) => (u.disabledAt ? 1 : 0),
+      hideable: true,
     },
     {
       id: "2fa",
       header: "Two-factor",
       cell: (u) => (u.twoFactorEnabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Off</Badge>),
       sortValue: (u) => (u.twoFactorEnabled ? 1 : 0),
+      hideable: true,
     },
     {
       id: "seen",
       header: "Last active",
       cell: (u) => (u.lastSeenAt ? <RelativeTime date={u.lastSeenAt} /> : <span className="text-ink-3">Never</span>),
-      sortValue: (u) => u.lastSeenAt ?? "",
+      sortValue: (u) => u.lastSeenAt,
       firstSort: "desc",
+      hideable: true,
     },
     { id: "created", header: "Created", cell: (u) => <RelativeTime date={u.createdAt} />, sortValue: (u) => u.createdAt, firstSort: "desc", hideable: true },
     {

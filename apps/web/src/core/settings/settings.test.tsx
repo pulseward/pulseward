@@ -5,11 +5,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { SessionCtx, TenantCtx, type Role } from "@/kernel/context";
+import { SessionCtx, TenantCtx, type Role, type TenantContext } from "@/kernel/context";
 import { AuditPage, auditEntryText, auditQuery } from "./audit";
 import type { AuditEvent, Member, Org } from "./lib";
 import { MembersPage, parseEmails } from "./members";
 import { OrgGeneralPage } from "./org";
+import { ProjectGeneralPage } from "./project";
 
 type Reply = [number, unknown];
 const me = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: true };
@@ -26,13 +27,13 @@ function mockApi(replies: Record<string, Reply>) {
 }
 
 /** Renders element at path inside session and tenant context (org "acme"). */
-export function renderPage(element: ReactNode, path: string, permissions: string[], role: Role = "admin") {
+export function renderPage(element: ReactNode, path: string, permissions: string[], role: Role = "admin", project: TenantContext["project"] = null) {
   const router = createMemoryRouter([{ path: "*", element }], { initialEntries: [path] });
   render(
     <ToastProvider>
       <SessionCtx value={{ user: me, needsSetup: false, refresh: async () => {} }}>
         <TenantCtx
-          value={{ org: { id: "o1", slug: "acme", name: "Acme", role }, project: null, environment: null, can: (p) => permissions.includes(p), refresh: () => {} }}
+          value={{ org: { id: "o1", slug: "acme", name: "Acme", role }, project, environment: null, can: (p) => permissions.includes(p), refresh: () => {} }}
         >
           <RouterProvider router={router} />
         </TenantCtx>
@@ -86,6 +87,19 @@ describe("audit log", () => {
     expect(screen.getByRole("button", { name: "Copy IP" })).toBeTruthy();
   });
 
+  it("sorts on the server by column header", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
+    const at = renderPage(<AuditPage />, "/acme/settings/audit", ["audit.log.view"]);
+    await screen.findByText("tenancy.member.role_changed");
+    expect(screen.queryByRole("button", { name: "Actor" })).toBeNull(); // names are resolved after the query
+    await userEvent.click(screen.getByRole("button", { name: "Time" }));
+    await waitFor(() => expect(at()).toBe("/acme/settings/audit?order=asc"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("order=asc"));
+    await userEvent.click(screen.getByRole("button", { name: "Action" }));
+    await waitFor(() => expect(at()).toBe("/acme/settings/audit?order=asc&sort=action"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("sort=action&order=asc"));
+  });
+
   it("finds a linked entry on the loaded page without loading it again", async () => {
     const calls = mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
     renderPage(<AuditPage />, "/acme/settings/audit?entry=e1", ["audit.log.view"]);
@@ -102,7 +116,7 @@ describe("audit log", () => {
   });
 });
 
-const acme: Org = { id: "o1", slug: "acme", name: "Acme", role: "owner", requireTwoFactor: false, allowedSignIn: [], allowedEmailDomains: [] };
+const acme: Org = { id: "o1", slug: "acme", name: "Acme", role: "owner", requireTwoFactor: false, allowedSignIn: [], allowedEmailDomains: [], disabledModules: [] };
 const member = (userId: string, role: Member["role"], twoFactorEnabled: boolean): Member => ({
   userId,
   name: `User ${userId}`,
@@ -132,6 +146,36 @@ describe("org security settings", () => {
     expect(calls.find((c) => c.method === "PATCH")!.body).toEqual({ requireTwoFactor: false, allowedSignIn: ["google"], allowedEmailDomains: ["example.com"] });
   });
 
+});
+
+describe("products", () => {
+  it("disables a product for the org", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme": [200, acme] });
+    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.manage"], "owner");
+    const security = await screen.findByRole("checkbox", { name: "Security" });
+    expect(security.getAttribute("aria-checked")).toBe("true");
+    await userEvent.click(security);
+    await userEvent.click(screen.getAllByRole("button", { name: "Save" }).at(-1)!);
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ disabledModules: ["security"] }));
+  });
+
+  it("enables a product the project disabled", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme/projects/web": [200, { project: { id: "p1", slug: "web", name: "Web" } }] });
+    renderPage(<ProjectGeneralPage />, "/acme/web/settings", ["tenancy.projects.manage"], "admin", { id: "p1", slug: "web", name: "Web", disabledModules: ["uptime"] });
+    const uptime = await screen.findByRole("checkbox", { name: "Uptime" });
+    expect(uptime.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(uptime);
+    await userEvent.click(screen.getAllByRole("button", { name: "Save" })[1]!);
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ disabledModules: [] }));
+  });
+
+  it("is read-only without the manage permission", async () => {
+    mockApi({ "/api/v1/orgs/acme": [200, { ...acme, disabledModules: ["observe"] }] });
+    renderPage(<OrgGeneralPage />, "/acme/settings", [], "viewer");
+    const observe = await screen.findByRole("checkbox", { name: "Observe" });
+    expect(observe.getAttribute("aria-checked")).toBe("false");
+    expect(observe.hasAttribute("disabled") || observe.getAttribute("aria-disabled") === "true" || observe.hasAttribute("data-disabled")).toBe(true);
+  });
 });
 
 describe("org deletion", () => {
