@@ -105,7 +105,7 @@ export function IpPage() {
                 <Button onClick={() => setDraft({ type: "clear", kind: "ip", value: p.ip })}>Lift local blocks</Button>
               </>
             )}
-            <CopyForAI size="sm" getText={() => profileMarkdown("IP", p.ip || p.ipHash, p, events.data?.events ?? [])} />
+            <CopyForAI getText={() => profileMarkdown("IP", p.ip || p.ipHash, p, events.data?.events ?? [])} />
           </div>
         }
       />
@@ -169,7 +169,7 @@ export function AccountPage() {
                 <Button onClick={() => setDraft({ type: "clear", kind: "account", value: account })}>Lift local blocks</Button>
               </>
             )}
-            <CopyForAI size="sm" getText={() => profileMarkdown("account", account, p, events.data?.events ?? [])} />
+            <CopyForAI getText={() => profileMarkdown("account", account, p, events.data?.events ?? [])} />
           </div>
         }
       />

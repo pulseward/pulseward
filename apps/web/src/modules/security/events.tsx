@@ -108,7 +108,7 @@ export function EventsPage() {
       <PageHeader
         icon={<List />}
         title="Events"
-        actions={<CopyForAI size="sm" getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />}
+        actions={<CopyForAI getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />}
       />
       <RangePicker s={s} />
       <FilterBar query={filters.route} onQueryChange={(v) => set({ route: v.trim() || null })} placeholder="Exact route, e.g. /api/auth/login">

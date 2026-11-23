@@ -164,7 +164,7 @@ export function FindingPage() {
       <PageHeader
         icon={<ShieldAlert />}
         title={f.title}
-        actions={<CopyForAI size="sm" getText={() => findingMarkdown(f, d.evidence, d.actions)} />}
+        actions={<CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions)} />}
       />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Panel title="Details" className="xl:col-span-2">

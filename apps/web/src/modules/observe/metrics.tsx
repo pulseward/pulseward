@@ -86,7 +86,7 @@ export function MetricsPage() {
       <PageHeader icon={<ChartLine />} title="Metrics" actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="metrics" />
-            {s && <CopyForAI size="sm" getText={() => metricMarkdown(s, o.aiContext({ service: params.get("service") ?? undefined }))} />}
+            {s && <CopyForAI getText={() => metricMarkdown(s, o.aiContext({ service: params.get("service") ?? undefined }))} />}
           </div>
         }
       />
