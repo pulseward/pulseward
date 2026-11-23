@@ -91,3 +91,7 @@ pnpm run check                       # lint, typecheck, tests, build
 | `apps/server` | Go server: `kernel` (module contract), `core` (auth, tenancy, audit, notify, MCP), `modules` (errors, observe, security, uptime) |
 | `apps/web` | React dashboard, embedded into the binary at build time |
 | `packages/security-sdk` | `@pulseward/security`, the in-app security SDK (TypeScript, no runtime deps) |
+
+## License
+
+Pulseward is licensed under the [GNU Affero General Public License v3.0](LICENSE). The security SDK in `packages/security-sdk` is [MIT](packages/security-sdk/LICENSE), so it can be embedded in any application.
