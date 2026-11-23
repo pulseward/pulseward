@@ -23,14 +23,18 @@ type orgJSON struct {
 	AllowedSignIn []string `json:"allowedSignIn"`
 	// AllowedEmailDomains: domains invitations may go to; empty = any.
 	AllowedEmailDomains []string `json:"allowedEmailDomains"`
+	// DisabledModules: product module IDs hidden in the dashboard for the whole org (not blocked).
+	DisabledModules []string `json:"disabledModules"`
 }
 
-const orgColumns = `o.id::text, o.slug, o.name, ms.role, o.require_two_factor, o.allowed_sign_in, o.allowed_email_domains`
+const orgColumns = `o.id::text, o.slug, o.name, ms.role, o.require_two_factor, o.allowed_sign_in, o.allowed_email_domains, o.disabled_modules`
 
 type projectJSON struct {
 	ID   string `json:"id"`
 	Slug string `json:"slug"`
 	Name string `json:"name"`
+	// DisabledModules: product module IDs hidden while this project is selected (omitted in grants).
+	DisabledModules []string `json:"disabledModules,omitempty"`
 }
 
 type environmentJSON struct {
@@ -92,7 +96,7 @@ func (m *Module) loadOrg(ctx context.Context, orgID, userID string) (orgJSON, er
 	err := m.deps.Pool.QueryRow(ctx, `
 		SELECT `+orgColumns+`
 		FROM tenancy.organizations o JOIN tenancy.memberships ms ON ms.org_id = o.id AND ms.user_id = $2
-		WHERE o.id = $1`, orgID, userID).Scan(&o.ID, &o.Slug, &o.Name, &o.Role, &o.RequireTwoFactor, &o.AllowedSignIn, &o.AllowedEmailDomains)
+		WHERE o.id = $1`, orgID, userID).Scan(&o.ID, &o.Slug, &o.Name, &o.Role, &o.RequireTwoFactor, &o.AllowedSignIn, &o.AllowedEmailDomains, &o.DisabledModules)
 	return o, notFound(err)
 }
 
@@ -114,7 +118,7 @@ func (m *Module) createOrg(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	uid := principal(r).UserID
-	o := orgJSON{Slug: in.Slug, Name: in.Name, Role: kernel.RoleOwner, AllowedSignIn: []string{}, AllowedEmailDomains: []string{}}
+	o := orgJSON{Slug: in.Slug, Name: in.Name, Role: kernel.RoleOwner, AllowedSignIn: []string{}, AllowedEmailDomains: []string{}, DisabledModules: []string{}}
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO tenancy.organizations (slug, name) VALUES ($1, $2) RETURNING id::text`,
 			in.Slug, in.Name).Scan(&o.ID); err != nil {
@@ -150,6 +154,7 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 		RequireTwoFactor    *bool
 		AllowedSignIn       *[]string
 		AllowedEmailDomains *[]string
+		DisabledModules     *[]string
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -178,6 +183,11 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 			fields["allowedEmailDomains"] = e
 		}
 	}
+	if in.DisabledModules != nil {
+		if e := m.moduleListError(in.DisabledModules); e != "" {
+			fields["disabledModules"] = e
+		}
+	}
 	if len(fields) > 0 {
 		return kernel.Invalid(fields)
 	}
@@ -186,8 +196,8 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	if _, err := m.deps.Pool.Exec(ctx, `UPDATE tenancy.organizations
 		SET name = coalesce($2, name), require_two_factor = coalesce($3, require_two_factor),
 			allowed_sign_in = coalesce($4, allowed_sign_in), allowed_email_domains = coalesce($5, allowed_email_domains),
-			updated_at = now()
-		WHERE id = $1`, org.ID, in.Name, in.RequireTwoFactor, in.AllowedSignIn, in.AllowedEmailDomains); err != nil {
+			disabled_modules = coalesce($6, disabled_modules), updated_at = now()
+		WHERE id = $1`, org.ID, in.Name, in.RequireTwoFactor, in.AllowedSignIn, in.AllowedEmailDomains, in.DisabledModules); err != nil {
 		return fmt.Errorf("update org: %w", err)
 	}
 	meta := map[string]any{}
@@ -202,6 +212,9 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	}
 	if in.AllowedEmailDomains != nil {
 		meta["allowedEmailDomains"] = *in.AllowedEmailDomains
+	}
+	if in.DisabledModules != nil {
+		meta["disabledModules"] = *in.DisabledModules
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.org.updated", OrgID: org.ID, TargetType: "org", TargetID: org.ID, Meta: meta})
 	return m.getOrg(w, r)
@@ -231,7 +244,7 @@ func (m *Module) deleteOrg(w http.ResponseWriter, r *http.Request) error {
 // --- projects ---
 
 func (m *Module) listProjects(w http.ResponseWriter, r *http.Request) error {
-	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, slug, name FROM tenancy.projects
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, slug, name, disabled_modules FROM tenancy.projects
 		WHERE org_id = $1 ORDER BY lower(name), slug`, kernel.OrgFrom(r.Context()).ID)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[projectJSON])
 	if err != nil {
@@ -243,6 +256,8 @@ func (m *Module) listProjects(w http.ResponseWriter, r *http.Request) error {
 
 type nameSlug struct {
 	Name, Slug *string
+	// DisabledModules is only read by the project update.
+	DisabledModules *[]string
 }
 
 // validate checks the fields present; create requires both.
@@ -280,6 +295,9 @@ func (in nameSlug) meta() map[string]any {
 	}
 	if in.Slug != nil {
 		meta["slug"] = *in.Slug
+	}
+	if in.DisabledModules != nil {
+		meta["disabledModules"] = *in.DisabledModules
 	}
 	return meta
 }
@@ -334,9 +352,16 @@ func (m *Module) updateProject(w http.ResponseWriter, r *http.Request) error {
 	if err := in.validate(false, m.reservedProject); err != nil {
 		return err
 	}
+	if in.DisabledModules != nil {
+		if e := m.moduleListError(in.DisabledModules); e != "" {
+			return kernel.Invalid(map[string]string{"disabledModules": e})
+		}
+	}
 	p := projectJSON{ID: proj.ID}
-	err = m.deps.Pool.QueryRow(ctx, `UPDATE tenancy.projects SET name = coalesce($3, name), slug = coalesce($4, slug), updated_at = now()
-		WHERE id = $1 AND org_id = $2 RETURNING slug, name`, proj.ID, org.ID, in.Name, in.Slug).Scan(&p.Slug, &p.Name)
+	err = m.deps.Pool.QueryRow(ctx, `UPDATE tenancy.projects SET name = coalesce($3, name), slug = coalesce($4, slug),
+			disabled_modules = coalesce($5, disabled_modules), updated_at = now()
+		WHERE id = $1 AND org_id = $2 RETURNING slug, name, disabled_modules`, proj.ID, org.ID, in.Name, in.Slug, in.DisabledModules).
+		Scan(&p.Slug, &p.Name, &p.DisabledModules)
 	if isUnique(err) {
 		return kernel.Invalid(map[string]string{"slug": "is already taken"})
 	}
