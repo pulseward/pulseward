@@ -96,13 +96,13 @@ SENTRY_PROJECT=${e.project.slug}`;
 
   const columns: Column<ArtifactBundle>[] = [
     { id: "createdAt", header: "Uploaded", cell: (b) => <RelativeTime date={b.createdAt} />, sortValue: (b) => b.createdAt, firstSort: "desc" },
-    { id: "release", header: "Release", cell: (b) => (b.release ? <ReleaseLink e={e} version={b.release} /> : null), sortValue: (b) => b.release || null },
-    { id: "bundleId", header: "Bundle ID", cell: (b) => <Copyable value={b.bundleId} what="bundle ID" mono display={<span className="block max-w-28 truncate">{b.bundleId}</span>} />, defaultHidden: true, hideable: true },
-    { id: "dist", header: "Dist", cell: (b) => (b.dist ? <span className="font-mono">{b.dist}</span> : null) },
-    { id: "files", header: "Files", numeric: true, cell: (b) => fmt(b.files), sortValue: (b) => b.files },
-    { id: "debugIds", header: "Debug IDs", numeric: true, cell: (b) => fmt(b.debugIds), sortValue: (b) => b.debugIds },
-    { id: "size", header: "Size", numeric: true, cell: (b) => bytes(b.size), sortValue: (b) => b.size },
-    { id: "lastUsedAt", header: "Last used", cell: (b) => <RelativeTime date={b.lastUsedAt} />, sortValue: (b) => b.lastUsedAt, firstSort: "desc" },
+    { id: "release", header: "Release", cell: (b) => (b.release ? <ReleaseLink e={e} version={b.release} /> : null), sortValue: (b) => b.release || null, hideable: true },
+    { id: "bundleId", header: "Bundle ID", cell: (b) => <Copyable value={b.bundleId} what="bundle ID" mono display={<span className="block max-w-28 truncate">{b.bundleId}</span>} />, sortValue: (b) => b.bundleId, defaultHidden: true, hideable: true },
+    { id: "dist", header: "Dist", cell: (b) => (b.dist ? <span className="font-mono">{b.dist}</span> : null), sortValue: (b) => b.dist || null, hideable: true },
+    { id: "files", header: "Files", numeric: true, cell: (b) => fmt(b.files), sortValue: (b) => b.files, firstSort: "desc", hideable: true },
+    { id: "debugIds", header: "Debug IDs", numeric: true, cell: (b) => fmt(b.debugIds), sortValue: (b) => b.debugIds, firstSort: "desc", hideable: true },
+    { id: "size", header: "Size", numeric: true, cell: (b) => bytes(b.size), sortValue: (b) => b.size, firstSort: "desc", hideable: true },
+    { id: "lastUsedAt", header: "Last used", cell: (b) => <RelativeTime date={b.lastUsedAt} />, sortValue: (b) => b.lastUsedAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
       header: "Actions",

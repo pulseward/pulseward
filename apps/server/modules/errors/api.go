@@ -32,7 +32,7 @@ import (
 // are 32 lowercase hex.
 //
 //	GET    /overview                      -> Overview
-//	GET    /issues?status=&level=&q=&sort= -> {issues: Issue[], nextCursor}
+//	GET    /issues?status=&level=&q=&sort=&order=asc|desc -> {issues: Issue[], nextCursor}
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
 //	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, <tag>:, free
 //	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status
@@ -208,10 +208,19 @@ func cursor(v any, id string) *string {
 
 // keyset is the "after the cursor" condition for ORDER BY col DESC, idCol DESC.
 func keyset(a *args, col, idCol string, after []any) string {
+	return keysetDir(a, col, idCol, after, false)
+}
+
+// keysetDir is keyset for either direction: asc means ORDER BY col ASC, idCol ASC.
+func keysetDir(a *args, col, idCol string, after []any, asc bool) string {
 	if after == nil {
 		return ""
 	}
-	return fmt.Sprintf(" AND (%s, %s) < (%s, %s::uuid)", col, idCol, a.add(after[0]), a.add(after[1]))
+	op := "<"
+	if asc {
+		op = ">"
+	}
+	return fmt.Sprintf(" AND (%s, %s) %s (%s, %s::uuid)", col, idCol, op, a.add(after[0]), a.add(after[1]))
 }
 
 // envJoin joins issue i's row in errors.issue_environments for env as ie; inner drops issues
@@ -375,6 +384,7 @@ var issueSorts = map[string]struct {
 	"lastSeen":  {"i.last_seen", "ie.last_seen", true},
 	"firstSeen": {"i.first_seen", "ie.first_seen", true},
 	"events":    {"i.event_count", "ie.event_count", false},
+	"users":     {"i.user_count", "i.user_count", false}, // all environments, like the shown count
 }
 
 func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
@@ -392,7 +402,11 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	sortKey := cmp.Or(qs.Get("sort"), "lastSeen")
 	s, ok := issueSorts[sortKey]
 	if !ok {
-		bad["sort"] = "must be lastSeen, firstSeen or events"
+		bad["sort"] = "must be lastSeen, firstSeen, events or users"
+	}
+	order := cmp.Or(qs.Get("order"), "desc")
+	if order != "asc" && order != "desc" {
+		bad["order"] = "must be asc or desc"
 	}
 	limit, after := page(qs, s.isTime, bad)
 	if len(bad) > 0 {
@@ -429,7 +443,8 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	if env != "" {
 		col = s.envCol
 	}
-	sql += keyset(&a, col, "i.id", after) + fmt.Sprintf(" ORDER BY %s DESC, i.id DESC LIMIT %d", col, limit+1)
+	dir := strings.ToUpper(order) // a validated constant, never user text
+	sql += keysetDir(&a, col, "i.id", after, order == "asc") + fmt.Sprintf(" ORDER BY %s %s, i.id %s LIMIT %d", col, dir, dir, limit+1)
 	list, err := m.issues(r.Context(), sql, a)
 	if err != nil {
 		return err
@@ -438,7 +453,7 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	if len(list) > limit {
 		list = list[:limit]
 		last := list[limit-1]
-		v := map[string]any{"lastSeen": last.LastSeen, "firstSeen": last.FirstSeen, "events": last.EventCount}[sortKey]
+		v := map[string]any{"lastSeen": last.LastSeen, "firstSeen": last.FirstSeen, "events": last.EventCount, "users": last.UserCount}[sortKey]
 		next = cursor(v, last.ID)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"issues": list, "nextCursor": next})

@@ -21,6 +21,7 @@ export function FeedbackPage() {
     {
       id: "comments",
       header: "Feedback",
+      sortValue: (f) => f.comments,
       cell: (f) => (
         <span className="flex max-w-72 min-w-0 flex-col sm:max-w-md lg:max-w-xl">
           <span className="truncate" title={f.comments}>
@@ -33,6 +34,8 @@ export function FeedbackPage() {
     {
       id: "issue",
       header: "Issue",
+      sortValue: (f) => (f.issueNumber !== null ? shortId(f.project, f.issueNumber) : null),
+      hideable: true,
       cell: (f) =>
         f.issueNumber !== null && (
           <Link to={e.href(`/issues/${shortId(f.project, f.issueNumber)}`)} className={`block max-w-56 truncate font-mono ${textLink}`} title={f.issueTitle ?? ""}>
@@ -40,9 +43,9 @@ export function FeedbackPage() {
           </Link>
         ),
     },
-    { id: "email", header: "User", cell: (f) => f.email && <UserLink org={e.org.slug} user={f.email} className="max-w-56" /> },
-    { id: "source", header: "Source", cell: (f) => f.source.replaceAll("_", " ") },
-    { id: "time", header: "Received", cell: (f) => <RelativeTime date={f.createdAt} /> },
+    { id: "email", header: "User", sortValue: (f) => f.email, hideable: true, cell: (f) => f.email && <UserLink org={e.org.slug} user={f.email} className="max-w-56" /> },
+    { id: "source", header: "Source", cell: (f) => f.source.replaceAll("_", " "), sortValue: (f) => f.source, hideable: true },
+    { id: "time", header: "Received", cell: (f) => <RelativeTime date={f.createdAt} />, sortValue: (f) => f.createdAt, firstSort: "desc", hideable: true },
   ];
   return (
     <div className="flex flex-col gap-4">

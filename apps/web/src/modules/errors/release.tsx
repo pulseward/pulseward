@@ -67,11 +67,11 @@ export function ReleasePage() {
   const first = d.releases.map((r) => r.firstSeen).sort()[0]!;
   const last = d.releases.map((r) => r.lastSeen).sort().at(-1)!;
   const projects: Column<Release>[] = [
-    { id: "project", header: "Project", cell: (r) => <Link to={e.href(`/releases/${encodeURIComponent(version)}`, { project: r.project })} className={textLink}>{r.project}</Link> },
-    { id: "events", header: "Events", numeric: true, cell: (r) => <Link to={e.href("/events", { release: version, project: r.project })} className={textLink}>{fmt(r.eventCount)}</Link> },
-    { id: "newIssues", header: "New issues", numeric: true, cell: (r) => <Link to={e.href("/issues", { ...newIssuesQ, project: r.project })} className={textLink}>{fmt(r.newIssues)}</Link> },
-    { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} /> },
-    { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} /> },
+    { id: "project", header: "Project", cell: (r) => <Link to={e.href(`/releases/${encodeURIComponent(version)}`, { project: r.project })} className={textLink}>{r.project}</Link>, sortValue: (r) => r.project },
+    { id: "events", header: "Events", numeric: true, cell: (r) => <Link to={e.href("/events", { release: version, project: r.project })} className={textLink}>{fmt(r.eventCount)}</Link>, sortValue: (r) => r.eventCount, firstSort: "desc", hideable: true },
+    { id: "newIssues", header: "New issues", numeric: true, cell: (r) => <Link to={e.href("/issues", { ...newIssuesQ, project: r.project })} className={textLink}>{fmt(r.newIssues)}</Link>, sortValue: (r) => r.newIssues, firstSort: "desc", hideable: true },
+    { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc", hideable: true },
+    { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} />, sortValue: (r) => r.lastSeen, firstSort: "desc", hideable: true },
   ];
 
   return (
