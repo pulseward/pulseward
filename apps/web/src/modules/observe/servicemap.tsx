@@ -106,7 +106,7 @@ export function ServiceMapPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="servicemap" />
-            {m && <CopyForAI size="sm" getText={() => serviceMapMarkdown(m, o.range.from, o.range.to)} />}
+            {m && <CopyForAI getText={() => serviceMapMarkdown(m, o.range.from, o.range.to)} />}
           </div>
         }
       />

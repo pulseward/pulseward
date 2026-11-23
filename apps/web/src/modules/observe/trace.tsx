@@ -76,7 +76,7 @@ export function TracePage() {
         icon={<Waypoints />}
         title={root?.name ?? "Trace"}
         breadcrumbs={crumbs}
-        actions={<CopyForAI size="sm" getText={() => traceMarkdown(traceId, spans, logRows, o.aiContext({ trace: traceId }))} />}
+        actions={<CopyForAI getText={() => traceMarkdown(traceId, spans, logRows, o.aiContext({ trace: traceId }))} />}
       />
       <StatGrid separate>
         <Stat label="Duration" value={fmtDuration((t1 - t0) || (root?.durationMs ?? 0))} hint={timeFmt.format(new Date(t0))} icon={<Clock />} />

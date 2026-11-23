@@ -10,7 +10,7 @@ const entities = () => import("./entities");
 export const errors: ModuleDef = {
   id: "errors",
   label: "Errors",
-  description: "Error tracking for your apps, using the official Sentry SDKs.",
+  description: "Error tracking with the official Sentry SDKs.",
   icon: Bug,
   viewPermission: "errors.overview.view",
   orgWide: true,

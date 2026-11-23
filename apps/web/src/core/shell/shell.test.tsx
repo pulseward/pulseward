@@ -84,8 +84,8 @@ describe("navigation", () => {
     expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/observe/logs?project=web&env=prod");
     expect(await screen.findByText("Production")).toBeTruthy();
-    // No back link in the sidebar: the top bar's pickers lead up.
-    expect(screen.queryByRole("link", { name: "Beta" })).toBeNull();
+    // The sidebar leads up to the filtered project's overview, or the org's without a filter.
+    expect(screen.getByRole("link", { name: "Back to Web" }).getAttribute("href")).toBe("/beta/web");
 
     await userEvent.click(picker);
     expect(screen.queryByRole("menuitem", { name: /Errors/ })).toBeNull();
@@ -105,7 +105,9 @@ describe("navigation", () => {
   it("filters an org-wide product by the projects the user can see in it", async () => {
     mockApi(acme([], { web: ["errors.overview.view"], api: [] }));
     const at = open("/beta/errors/issues?status=all");
-    await userEvent.click(await screen.findByRole("button", { name: "Project: All projects" }));
+    const scopePicker = await screen.findByRole("button", { name: "Project: All projects" });
+    expect(screen.getByRole("link", { name: "Back to Beta" }).getAttribute("href")).toBe("/beta");
+    await userEvent.click(scopePicker);
     expect(screen.queryByRole("menuitem", { name: "Api" })).toBeNull();
     await userEvent.click(await screen.findByRole("menuitem", { name: "Web" }));
     await waitFor(() => expect(at()).toBe("/beta/errors/issues?status=all&project=web"));
@@ -131,6 +133,17 @@ describe("navigation", () => {
     // The top bar says the org overview covers all projects; there is no product picker without a product.
     expect(screen.getByRole("button", { name: "Project: All projects" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Product:/ })).toBeNull();
+    // Observe has no data yet: the setup prompt stays a labelled button.
+    expect(main.getByRole("button", { name: "Copy AI setup prompt" }).textContent).toContain("Copy AI setup prompt");
+  });
+
+  it("shrinks the setup prompt to an icon once every product shows data", async () => {
+    mockApi(acme(["errors.overview.view"]));
+    open("/beta");
+    await screen.findByRole("heading", { name: "Beta" });
+    const main = within(screen.getByRole("main"));
+    await main.findByRole("link", { name: "unresolved: 12" });
+    await waitFor(() => expect(main.getByRole("button", { name: "Copy AI setup prompt" }).textContent).toBe(""));
   });
 
   it("opens a project with its overview: only the project's products, figures filtered to it", async () => {
@@ -175,7 +188,7 @@ describe("navigation", () => {
     // A direct URL says so; without the settings permission it leads back to the org.
     open("/beta/observe/logs");
     expect(await screen.findByText("This product is disabled")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Back to Beta" })).toBeTruthy();
+    expect(within(screen.getByRole("main")).getByRole("link", { name: "Back to Beta" })).toBeTruthy();
     cleanup();
     mockApi(disabled(["tenancy.org.manage", "tenancy.projects.manage"]));
     open("/beta/observe");

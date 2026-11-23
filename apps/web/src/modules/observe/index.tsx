@@ -20,7 +20,7 @@ const Overview = lazy(() => import("./overview").then((m) => ({ default: m.Overv
 export const observe: ModuleDef = {
   id: "observe",
   label: "Observe",
-  description: "Logs, traces and metrics over OpenTelemetry (OTLP).",
+  description: "Logs, traces and metrics over OpenTelemetry.",
   icon: Activity,
   viewPermission: "observe.overview.view",
   // Every page works across projects; Connect asks for a project only to link to its keys. Alert rules are listed

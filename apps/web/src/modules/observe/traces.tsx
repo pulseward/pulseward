@@ -57,11 +57,11 @@ export function TracesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
             {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} variant="outline" size="sm">
+              <ButtonLink href={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} variant="outline">
                 Create alert
               </ButtonLink>
             )}
-            <CopyForAI size="sm" getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
+            <CopyForAI getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
           </div>
         }
       />
