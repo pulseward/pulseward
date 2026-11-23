@@ -125,9 +125,9 @@ export function IpPage() {
         title="Accounts from this IP"
         rows={p.accounts}
         columns={[
-          { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} /> },
-          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => fmt(a.failed) },
-          { id: "total", header: "Events", numeric: true, cell: (a) => fmt(a.total) },
+          { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} />, sortValue: (a) => a.account },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => fmt(a.failed), sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
+          { id: "total", header: "Events", numeric: true, cell: (a) => fmt(a.total), sortValue: (a) => a.total, firstSort: "desc", hideable: true },
         ]}
         getRowId={(a) => a.account}
         pageSize={1000}
@@ -191,10 +191,10 @@ export function AccountPage() {
         title="IPs of this account"
         rows={p.ips}
         columns={[
-          { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} /> },
-          { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–") },
-          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => fmt(r.failed) },
-          { id: "total", header: "Events", numeric: true, cell: (r) => fmt(r.total) },
+          { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} />, sortValue: (r) => r.ip || r.ipHash },
+          { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–"), sortValue: (r) => (r.country ? countryName(r.country) : null), hideable: true },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => fmt(r.failed), sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
+          { id: "total", header: "Events", numeric: true, cell: (r) => fmt(r.total), sortValue: (r) => r.total, firstSort: "desc", hideable: true },
         ]}
         getRowId={(r) => r.ipHash}
         pageSize={1000}

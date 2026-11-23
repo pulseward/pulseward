@@ -259,6 +259,8 @@ export const incidentColumns: Column<Incident>[] = [
   {
     id: "kind",
     header: "Incident",
+    sortValue: (i) => i.kind,
+    hideable: true, // first column on the monitor page, second on the Incidents page
     cell: (i) => (
       <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
         <span className="truncate">{i.kind === "down" ? "Down" : "Degraded"}</span>
@@ -268,9 +270,9 @@ export const incidentColumns: Column<Incident>[] = [
       </span>
     ),
   },
-  { id: "status", header: "Status", cell: (i) => <StatusBadge status={i.resolvedAt ? "up" : i.kind} /> },
-  { id: "started", header: "Started", cell: (i) => <RelativeTime date={i.startedAt} /> },
-  { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}` },
+  { id: "status", header: "Status", cell: (i) => <StatusBadge status={i.resolvedAt ? "up" : i.kind} />, sortValue: (i) => (i.resolvedAt ? "resolved" : i.kind), hideable: true },
+  { id: "started", header: "Started", cell: (i) => <RelativeTime date={i.startedAt} />, sortValue: (i) => i.startedAt, firstSort: "desc", hideable: true },
+  { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}`, sortValue: (i) => i.durationSeconds, firstSort: "desc", hideable: true },
 ];
 
 function GroupChildren({ group }: { group: Monitor }) {
@@ -476,20 +478,24 @@ function PushPanel({ m }: { m: Monitor }) {
   const kuma = `${origin}/api/push/${m.pushToken}`;
   const pings = useApi<{ pings: Ping[] }>(u.api(`/monitors/${m.id}/pings`));
   const columns: Column<Ping>[] = [
-    { id: "t", header: "Received", cell: (p) => <RelativeTime date={p.receivedAt} /> },
+    { id: "t", header: "Received", cell: (p) => <RelativeTime date={p.receivedAt} />, sortValue: (p) => p.receivedAt, firstSort: "desc" },
     {
       id: "kind",
       header: "Event",
+      sortValue: (p) => (p.kind === "fail" && p.exitCode !== null ? `exit ${p.exitCode}` : p.kind),
+      hideable: true,
       cell: (p) => (
         <Badge tone={p.kind === "fail" ? "danger" : p.kind === "success" ? "ok" : p.kind === "start" ? "info" : "neutral"}>
           {p.kind === "fail" && p.exitCode !== null ? `exit ${p.exitCode}` : p.kind}
         </Badge>
       ),
     },
-    { id: "dur", header: "Run time", numeric: true, cell: (p) => fmtMs(p.durationMs) },
+    { id: "dur", header: "Run time", numeric: true, cell: (p) => fmtMs(p.durationMs), sortValue: (p) => p.durationMs, firstSort: "desc", hideable: true },
     {
       id: "msg",
       header: "Message / body",
+      sortValue: (p) => p.message || p.body,
+      hideable: true,
       cell: (p) =>
         (p.message || p.body) && (
           <details className="max-w-xl">
@@ -542,12 +548,14 @@ function CheckLog({ id }: { id: string }) {
   const rows = [...(res.data?.results ?? []), ...(extra?.rows ?? [])];
   const next = extra ? extra.next : (res.data?.nextCursor ?? null);
   const columns: Column<CheckResult>[] = [
-    { id: "time", header: "Time", cell: (r) => <RelativeTime date={r.checkedAt} /> },
-    { id: "status", header: "Result", cell: (r) => <StatusBadge status={r.status} /> },
-    { id: "ms", header: "Response", numeric: true, cell: (r) => fmtMs(r.responseMs) },
+    { id: "time", header: "Time", cell: (r) => <RelativeTime date={r.checkedAt} />, sortValue: (r) => r.checkedAt, firstSort: "desc" },
+    { id: "status", header: "Result", cell: (r) => <StatusBadge status={r.status} />, sortValue: (r) => r.status, hideable: true },
+    { id: "ms", header: "Response", numeric: true, cell: (r) => fmtMs(r.responseMs), sortValue: (r) => r.responseMs, firstSort: "desc", hideable: true },
     {
       id: "message",
       header: "Message",
+      sortValue: (r) => r.message,
+      hideable: true,
       cell: (r) =>
         r.message && (
           <span className="block max-w-xl truncate" title={r.message}>
@@ -589,7 +597,7 @@ function CheckLog({ id }: { id: string }) {
         empty={{ title: filter === "all" ? "No checks yet" : "No failed checks", description: "Results appear after the first check." }}
       />
       {next && (
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button
             onClick={async () => {
               const page = await api<{ results: CheckResult[]; nextCursor: string | null }>(`${path}${path.includes("?") ? "&" : "?"}before=${encodeURIComponent(next)}`);
@@ -598,6 +606,7 @@ function CheckLog({ id }: { id: string }) {
           >
             Load older checks
           </Button>
+          <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>
         </div>
       )}
     </div>

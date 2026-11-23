@@ -44,8 +44,8 @@ export function LinkedAccountsPage() {
   const label = (id: string) => providers.find((p) => p.id === id)?.label ?? id;
   const columns: Column<Identity>[] = [
     { id: "provider", header: "Provider", cell: (r) => label(r.provider), sortValue: (r) => label(r.provider) },
-    { id: "email", header: "Email", cell: (r) => r.email || "–" },
-    { id: "created", header: "Linked", cell: (r) => <RelativeTime date={r.createdAt} /> },
+    { id: "email", header: "Email", cell: (r) => r.email || "–", sortValue: (r) => r.email || null, hideable: true },
+    { id: "created", header: "Linked", cell: (r) => <RelativeTime date={r.createdAt} />, sortValue: (r) => r.createdAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
       header: "",

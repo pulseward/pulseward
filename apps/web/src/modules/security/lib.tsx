@@ -156,10 +156,11 @@ export function LoadMore({ list }: { list: { next: string | null; loadMore: () =
     <>
       {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
       {list.next && (
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button onClick={() => void list.loadMore()} loading={list.loadingMore}>
             Load more
           </Button>
+          <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>
         </div>
       )}
     </>
@@ -190,6 +191,9 @@ export function fmtSeconds(s: number) {
 
 const severityTone = { info: "idle", low: "neutral", medium: "warn", high: "danger", critical: "danger" } as const;
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
+
+/** Sort key of a severity: critical highest. */
+export const severityRank = (s: Severity) => ["info", "low", "medium", "high", "critical"].indexOf(s);
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
   return <Badge tone={severityTone[severity] ?? "neutral"}>{capitalize(severity)}</Badge>;
