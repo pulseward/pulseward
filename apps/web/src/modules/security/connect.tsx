@@ -1,9 +1,7 @@
 import { useState } from "react";
-import { ButtonLink } from "@a31labs/rax/button";
 import { Link } from "react-router";
-import { KeyRound, ListChecks, Plug, RefreshCw } from "lucide-react";
+import { Code, KeyRound, ListChecks, Plug, RefreshCw } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
-import { CopyField } from "@a31labs/rax/copy-field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -11,6 +9,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Steps } from "@a31labs/rax/steps";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
+import { ConnectKey, useConnectKey } from "@/kernel/connect-key";
 import prompt from "@pulseward/security/INTEGRATION_PROMPT.md?raw";
 import { fmt, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { Coverage, CoverageCheck } from "./types";
@@ -20,11 +19,15 @@ const KEY = "<your security ingest key>";
 /** The integration prompt with this server's ingest endpoint filled in. */
 export const integrationPrompt = (endpoint: string) => prompt.replaceAll("{{ENDPOINT}}", endpoint);
 
-export function snippets(endpoint: string) {
+export function snippets(endpoint: string, key = KEY) {
   return {
     env: `PULSEWARD_SECURITY_ENDPOINT=${endpoint}
-PULSEWARD_SECURITY_KEY=${KEY}`,
-    client: `// src/lib/security.ts: one client per process
+PULSEWARD_SECURITY_KEY=${key}`,
+    client: `pnpm add @pulseward/security
+# Until it is on npm: pnpm pack in packages/security-sdk of the Pulseward repo, then
+# pnpm add ./vendor/pulseward-security-<version>.tgz
+
+// src/lib/security.ts: one client per process
 import "server-only";
 import { createSecurity, type Security } from "@pulseward/security";
 
@@ -62,7 +65,6 @@ export async function proxy(request: Request) {
 }
 
 const TABS = [
-  { value: "env", label: "Environment" },
   { value: "client", label: "Client" },
   { value: "auth", label: "Auth events" },
   { value: "proxy", label: "Proxy" },
@@ -70,50 +72,40 @@ const TABS = [
 
 export function ConnectPage() {
   const s = useSecurity();
+  const k = useConnectKey("security");
   const endpoint = `${window.location.origin}/ingest/security`;
-  const code = snippets(endpoint);
-  const [tab, setTab] = useState<string>("env");
-  const text = integrationPrompt(endpoint);
+  const code = snippets(endpoint, k.secret() ?? KEY);
+  const [tab, setTab] = useState<string>("client");
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
       <Panel
         icon={<KeyRound />}
-        title="Endpoint and key"
-        description="Apps send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here."
+        title="1. Get a Security key"
+        description="Apps send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. The key is a secret: server side only."
       >
         <div className="flex flex-col gap-4">
-          {s.project && s.can("tenancy.keys.manage") ? (
-            <div>
-              <ButtonLink href={s.settingsHref(s.project.slug, "/settings/keys")}>
-                Create a Security key for {s.project.name}
-              </ButtonLink>
-            </div>
-          ) : (
-            <p className="m-0 text-sm text-ink-2">
-              {s.project ? "Ask a project admin for an API key for the Security product." : "Select a project to create its Security ingest key (project settings, API keys)."}
-            </p>
-          )}
-          <CopyField label="Endpoint (PULSEWARD_SECURITY_ENDPOINT)" value={endpoint} />
+          <ConnectKey k={k} label="Security key" defaultName="Security SDK" value={(key) => key} />
+          <CodeBlock title="2. Set these in your app (.env)" language="shell" code={code.env} />
           <p className="m-0 text-sm text-ink-2">
             The SDK posts batches to /v1/events and polls /v1/policy every minute. Without endpoint and key it runs local-only: detection and blocking still work.
           </p>
         </div>
       </Panel>
-      <CoveragePanel s={s} />
-      <AiPromptPanel
-        description="Paste this prompt into the coding assistant working in your Next.js app. It finds the sign-in flows, permission checks, admin actions and API routes, wires the SDK in monitor mode, adds tests and reports what it changed."
-        text={text}
-      />
-      <Panel title="Manual setup">
+      <Panel icon={<Code />} title="3. Wire the SDK (Next.js)">
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
           {TABS.map((t) => (
             <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={code[t.value]} title={t.label} language={t.value === "env" ? "shell" : "ts"} />
+              <CodeBlock code={code[t.value]} title={t.label} language="ts" />
             </TabPanel>
           ))}
         </Tabs>
       </Panel>
+      <CoveragePanel s={s} />
+      <AiPromptPanel
+        description="Or copy a prompt for the coding assistant working in your Next.js app (Claude Code, Cursor, Codex, ...). It finds the sign-in flows, permission checks, admin actions and API routes, wires the SDK in monitor mode, adds tests and reports what it changed."
+        text={integrationPrompt(endpoint)}
+      />
     </div>
   );
 }
