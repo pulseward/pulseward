@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Siren } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -99,7 +99,7 @@ export function IncidentPage() {
             title="Incident not found"
             description={res.error?.message ?? "It may belong to a deleted monitor or a project you cannot see."}
             action={
-              <ButtonLink to={u.href("/incidents")} variant="primary">
+              <ButtonLink href={u.href("/incidents")} variant="primary">
                 Back to incidents
               </ButtonLink>
             }

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
-import { Link, useNavigate } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
+import { useNavigate } from "react-router";
 import { Activity, Boxes, LayoutDashboard, ScrollText, TriangleAlert, Waypoints } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { SetupGuide, StepLink } from "@/kernel/setup-guide";
@@ -89,7 +89,7 @@ export function OverviewPage() {
             title="Top services"
             description="By requests (server and consumer spans) in the range."
             actions={
-              <ButtonLink to={o.href("/services")} variant="ghost" size="sm">
+              <ButtonLink href={o.href("/services")} variant="ghost" size="sm">
                 All services
               </ButtonLink>
             }
@@ -110,7 +110,7 @@ export function OverviewPage() {
             iconTone="danger"
             title="Recent failing traces"
             actions={
-              <ButtonLink to={o.href("/traces", { status: "error" })} variant="ghost" size="sm">
+              <ButtonLink href={o.href("/traces", { status: "error" })} variant="ghost" size="sm">
                 All failing traces
               </ButtonLink>
             }
@@ -131,7 +131,7 @@ export function OverviewPage() {
             iconTone="danger"
             title="Recent error logs"
             actions={
-              <ButtonLink to={o.href("/logs", { severity: "error" })} variant="ghost" size="sm">
+              <ButtonLink href={o.href("/logs", { severity: "error" })} variant="ghost" size="sm">
                 All error logs
               </ButtonLink>
             }

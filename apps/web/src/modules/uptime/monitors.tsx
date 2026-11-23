@@ -1,9 +1,8 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ButtonLink } from "@/kernel/button-link";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ChipGroup } from "@a31labs/rax/chip-group";
 import { Combobox } from "@a31labs/rax/combobox";
@@ -193,7 +192,7 @@ export function MonitorsPage() {
               </Button>
             )}
             {canManage && (
-              <ButtonLink to={u.href("/monitors/new")} variant="primary">
+              <ButtonLink href={u.href("/monitors/new")} variant="primary">
                 <Plus aria-hidden size={16} /> New monitor
               </ButtonLink>
             )}
@@ -327,7 +326,7 @@ export function MonitorsPage() {
             description={filtered ? "Try a different filter or clear the search." : "Check a website, API, port, DNS record, certificate, database or a cron job's pushes."}
             action={
               !filtered && canManage ? (
-                <ButtonLink to={u.href("/monitors/new")} variant="primary">
+                <ButtonLink href={u.href("/monitors/new")} variant="primary">
                   <Plus aria-hidden size={16} /> New monitor
                 </ButtonLink>
               ) : undefined

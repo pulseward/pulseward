@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags, UserRound, Users } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
@@ -56,7 +55,7 @@ export function IssuePage() {
             title="Issue not found"
             description="It may have been deleted, or it belongs to a project you cannot see."
             action={
-              <ButtonLink to={e.href("/issues")} variant="primary">
+              <ButtonLink href={e.href("/issues")} variant="primary">
                 Back to issues
               </ButtonLink>
             }

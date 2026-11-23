@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams } from "react-router";
 import { Activity, CircleAlert, Clock, FileCode, FolderKanban, History, Layers, Sparkles, Tag } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -41,7 +40,7 @@ export function ReleasePage() {
           <EmptyState
             title="Release not found"
             description="No event of the projects in view carries this release."
-            action={<ButtonLink to={e.href("/releases")} variant="primary">Back to releases</ButtonLink>}
+            action={<ButtonLink href={e.href("/releases")} variant="primary">Back to releases</ButtonLink>}
           />
         </Panel>
       </div>
@@ -103,7 +102,7 @@ export function ReleasePage() {
             iconTone="danger"
             title="Issues new in this release"
             description="First seen in this release, newest first."
-            actions={<ButtonLink to={e.href("/issues", newIssuesQ)} variant="ghost" size="sm">All new issues</ButtonLink>}
+            actions={<ButtonLink href={e.href("/issues", newIssuesQ)} variant="ghost" size="sm">All new issues</ButtonLink>}
             rows={issues.data?.issues ?? []}
             columns={issueColumns}
             getRowId={(i) => i.id}

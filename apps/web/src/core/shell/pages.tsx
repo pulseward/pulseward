@@ -1,10 +1,10 @@
 import { lazy, Suspense, useContext, useEffect, useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Avatar } from "@a31labs/rax/avatar";
-import { Card, CardGrid, type CardLinkProps } from "@a31labs/rax/card";
+import { Card, CardGrid } from "@a31labs/rax/card";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -42,12 +42,6 @@ export function RootRedirect() {
   return <div className="grid place-items-center py-16"><Spinner /></div>;
 }
 
-const cardLink = ({ href, className, children }: CardLinkProps) => (
-  <Link to={href} className={className}>
-    {children}
-  </Link>
-);
-
 /** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
 function ProductPanel({ module, org, project }: { module: ModuleDef; org: string; project: string | null }) {
   const [items, setItems] = useState<SummaryItem[] | null>(module.summary ? null : []);
@@ -67,7 +61,7 @@ function ProductPanel({ module, org, project }: { module: ModuleDef; org: string
       icon={<module.icon aria-hidden />}
       iconTone={alert ? "danger" : "accent"}
       actions={
-        <ButtonLink to={withFilters(`/${org}/${module.id}`, { project })} variant="ghost" size="sm" aria-label={`Open ${module.label}`}>
+        <ButtonLink href={withFilters(`/${org}/${module.id}`, { project })} variant="ghost" size="sm" aria-label={`Open ${module.label}`}>
           Open
           <ArrowRight aria-hidden />
         </ButtonLink>
@@ -171,7 +165,6 @@ export function OrgOverview() {
                 }
                 description={<span className="font-mono">{p.slug}</span>}
                 href={`/${org.slug}/${p.slug}`}
-                renderLink={cardLink}
                 actions={<ProjectProducts org={org.slug} project={p.slug} />}
               />
             ))}
@@ -190,7 +183,7 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
   return (
     <div className="flex flex-wrap gap-1">
       {products.map((m) => (
-        <ButtonLink key={m.id} to={withFilters(`/${org}/${m.id}`, { project })} variant="ghost" size="sm">
+        <ButtonLink key={m.id} href={withFilters(`/${org}/${m.id}`, { project })} variant="ghost" size="sm">
           <m.icon aria-hidden />
           {m.label}
         </ButtonLink>
@@ -213,7 +206,7 @@ export function ProjectOverview() {
           <>
             <SetupWithAI project={project} />
             {settings && (
-              <ButtonLink to={`/${org.slug}/${project.slug}/settings`}>
+              <ButtonLink href={`/${org.slug}/${project.slug}/settings`}>
                 <Settings aria-hidden />
                 Project settings
               </ButtonLink>
@@ -256,7 +249,7 @@ export function ChooseProject({ module }: { module: ModuleDef }) {
       ) : (
         <CardGrid>
           {projects.map((p) => (
-            <Card key={p.slug} title={p.name} description={p.slug} href={to(p.slug)} renderLink={cardLink} />
+            <Card key={p.slug} title={p.name} description={p.slug} href={to(p.slug)} />
           ))}
         </CardGrid>
       )}
@@ -272,7 +265,7 @@ export function NotFound() {
     <EmptyState
       title="Not found"
       description="This organization or project does not exist, or you have no access to it."
-      action={<ButtonLink to="/" variant="primary">Go to your dashboard</ButtonLink>}
+      action={<ButtonLink href="/" variant="primary">Go to your dashboard</ButtonLink>}
     />
   );
 }
@@ -282,7 +275,7 @@ export function TwoFactorRequired() {
     <EmptyState
       title="Two-factor authentication required"
       description="This organization requires two-factor authentication. Turn it on for your account to continue."
-      action={<ButtonLink to="/account/security" variant="primary">Set up two-factor authentication</ButtonLink>}
+      action={<ButtonLink href="/account/security" variant="primary">Set up two-factor authentication</ButtonLink>}
     />
   );
 }

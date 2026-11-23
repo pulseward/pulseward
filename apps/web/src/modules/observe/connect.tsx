@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
-import { Link } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { KeyRound, Plug } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { CopyField } from "@a31labs/rax/copy-field";
@@ -165,7 +164,7 @@ export function ConnectPage() {
             <p className="m-0 text-sm text-ink-2">Keys belong to a project: select one to create an Observe key in its settings.</p>
           ) : o.can("tenancy.keys.manage") ? (
             <div>
-              <ButtonLink to={o.projectHref("/settings/keys")!}>
+              <ButtonLink href={o.projectHref("/settings/keys")!}>
                 Create an Observe key
               </ButtonLink>
             </div>

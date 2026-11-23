@@ -1,9 +1,8 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { Combobox } from "@a31labs/rax/combobox";
 import { Field, useBlurValidation } from "@a31labs/rax/field";
@@ -568,7 +567,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               <Send aria-hidden size={16} /> Test now
             </Button>
           )}
-          <ButtonLink to={back}>
+          <ButtonLink href={back}>
             Cancel
           </ButtonLink>
         </div>

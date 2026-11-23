@@ -1,5 +1,5 @@
-import { Link, useNavigate, useParams } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { useNavigate, useParams } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Boxes, Gauge, ListTree, ScrollText, Timer, Waypoints } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -101,10 +101,10 @@ export function ServicePage() {
           <div className="flex flex-wrap items-center gap-2">
             <Copyable value={name} what="service name" display={<span className="sr-only">{name}</span>} />
             {d && <CopyForAI size="sm" getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
-            <ButtonLink to={o.href("/traces", { service: name })} size="sm">
+            <ButtonLink href={o.href("/traces", { service: name })} size="sm">
               <Waypoints aria-hidden className="size-4" /> Traces
             </ButtonLink>
-            <ButtonLink to={o.href("/logs", { service: name })} size="sm">
+            <ButtonLink href={o.href("/logs", { service: name })} size="sm">
               <ScrollText aria-hidden className="size-4" /> Logs
             </ButtonLink>
           </div>

@@ -1,5 +1,5 @@
-import { Link, useNavigate } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { useNavigate } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { CircleAlert, List } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { api, orgPath } from "@/kernel/api";
@@ -31,7 +31,7 @@ function Section({ f, what }: { f: Filter; what: string }) {
         iconTone="danger"
         title="Issues"
         description={`Issues with events of this ${what}, most recent first.`}
-        actions={<ButtonLink to={e.href("/issues", issuesQ)} variant="ghost" size="sm">All issues</ButtonLink>}
+        actions={<ButtonLink href={e.href("/issues", issuesQ)} variant="ghost" size="sm">All issues</ButtonLink>}
         rows={issues.data?.issues ?? []}
         columns={issueColumns}
         getRowId={(i) => i.id}
@@ -47,7 +47,7 @@ function Section({ f, what }: { f: Filter; what: string }) {
         label={`Recent error events of this ${what}`}
         icon={<List />}
         title="Recent events"
-        actions={<ButtonLink to={e.href("/events", f.events)} variant="ghost" size="sm">All events</ButtonLink>}
+        actions={<ButtonLink href={e.href("/events", f.events)} variant="ghost" size="sm">All events</ButtonLink>}
         rows={events.data?.events ?? []}
         columns={eventColumns(e)}
         getRowId={(ev) => ev.eventId}
