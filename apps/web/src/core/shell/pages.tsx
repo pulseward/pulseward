@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Settings } from "lucide-react";
@@ -43,7 +43,7 @@ export function RootRedirect() {
 }
 
 /** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
-function ProductPanel({ module, org, project }: { module: ModuleDef; org: string; project: string | null }) {
+function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org: string; project: string | null; onData: OnData }) {
   const [items, setItems] = useState<SummaryItem[] | null>(module.summary ? null : []);
   useEffect(() => {
     if (!module.summary) return;
@@ -51,6 +51,9 @@ function ProductPanel({ module, org, project }: { module: ModuleDef; org: string
     module.summary(org, ac.signal, project ?? undefined).then(setItems, () => !ac.signal.aborted && setItems([])); // ponytail: no figures is fine; the product page reports errors
     return () => ac.abort();
   }, [module, org, project]);
+  useEffect(() => {
+    if (items) onData(module.id, items.some((i) => i.value > 0 || i.trend?.some((v) => v > 0)));
+  }, [items, module.id, onData]);
   const trends = items?.filter((i) => i.trend && i.trend.length > 1) ?? [];
   const shares = !!items?.length && items.every((i) => i.tone) && items.some((i) => i.value > 0);
   const alert = items?.some((i) => i.tone === "danger" && i.value > 0);
@@ -117,15 +120,29 @@ function ShareBar({ items }: { items: SummaryItem[] }) {
   );
 }
 
-/** Copies the guide for a coding assistant that connects an app to every product the user may see. */
-function SetupWithAI({ project }: { project: { slug: string; name: string } | null }) {
+type OnData = (module: string, hasData: boolean) => void;
+
+/**
+ * Whether setup looks done: every visible product with figures shows some data. From the panels'
+ * own summaries, so it costs no request. ponytail: a product with all figures at 0 counts as not set up.
+ */
+function useSetupDone(): [boolean, OnData] {
+  const { can, moduleEnabled } = useTenant();
+  const [withData, setWithData] = useState<Record<string, boolean>>({});
+  const onData = useCallback<OnData>((id, has) => setWithData((d) => (d[id] === has ? d : { ...d, [id]: has })), []);
+  const products = visibleModules(modules, can, moduleEnabled).filter((m) => m.summary);
+  return [products.length > 0 && products.every((m) => withData[m.id]), onData];
+}
+
+/** Copies the guide for a coding assistant that connects an app to every product the user may see; an icon once setup is done. */
+function SetupWithAI({ project, done }: { project: { slug: string; name: string } | null; done: boolean }) {
   const { org, can, moduleEnabled } = useTenant();
   const products = visibleModules(modules, can, moduleEnabled);
   if (!products.some((m) => m.setupPrompt)) return null;
-  return <CopyForAI label="Copy AI setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />;
+  return <CopyForAI label="Copy AI setup prompt" compact={done} max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />;
 }
 
-function ProductPanels({ org, project }: { org: string; project: string | null }) {
+function ProductPanels({ org, project, onData }: { org: string; project: string | null; onData: OnData }) {
   const { can, moduleEnabled } = useTenant();
   const products = visibleModules(modules, can, moduleEnabled);
   if (products.length === 0) {
@@ -134,7 +151,7 @@ function ProductPanels({ org, project }: { org: string; project: string | null }
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {products.map((m) => (
-        <ProductPanel key={m.id} module={m} org={org} project={project} />
+        <ProductPanel key={m.id} module={m} org={org} project={project} onData={onData} />
       ))}
     </div>
   );
@@ -144,10 +161,11 @@ function ProductPanels({ org, project }: { org: string; project: string | null }
 export function OrgOverview() {
   const { org } = useTenant();
   const scope = useContext(ScopeCtx)!;
+  const [done, onData] = useSetupDone();
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} />} />
-      <ProductPanels org={org.slug} project={null} />
+      <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} done={done} />} />
+      <ProductPanels org={org.slug} project={null} onData={onData} />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Projects</h2>
         {scope.projects.length === 0 ? (
@@ -197,6 +215,7 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
 /** /:org/:project: the products' figures and trends filtered to the project. */
 export function ProjectOverview() {
   const { org, project, can } = useTenant();
+  const [done, onData] = useSetupDone();
   if (!project) return <NotFound />; // OrgScope already answers unknown projects; this only narrows the type
   const settings = can("tenancy.environments.manage") || can("tenancy.keys.manage");
   return (
@@ -206,7 +225,7 @@ export function ProjectOverview() {
         icon={<FolderKanban />}
         actions={
           <>
-            <SetupWithAI project={project} />
+            <SetupWithAI project={project} done={done} />
             {settings && (
               <ButtonLink href={`/${org.slug}/${project.slug}/settings`}>
                 <Settings aria-hidden />
@@ -216,7 +235,7 @@ export function ProjectOverview() {
           </>
         }
       />
-      <ProductPanels org={org.slug} project={project.slug} />
+      <ProductPanels org={org.slug} project={project.slug} onData={onData} />
     </div>
   );
 }

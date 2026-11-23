@@ -14,7 +14,7 @@ import { ScopeCtx } from "./tenant";
 const ALL = "*"; // Select value for "all environments"; never a valid slug
 
 
-const backLink = "inline-flex items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
+const backLink = "inline-flex max-w-full items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
 
 /**
  * The signed-in frame: a top bar with the context pickers (organization / scope (all projects or one) / product / page)
@@ -49,8 +49,17 @@ export function Frame({ children }: { children?: ReactNode }) {
       </Link>
     );
   } else if (module && scope) {
-    // No link back to the org: the top bar's org and scope pickers are the way up.
-    navStart = <EnvironmentSelect environments={scope.environments} current={tenant.environment} />;
+    // Up from a product: to the overview of the filtered project, else the org's.
+    const up = tenant.project ? { to: `/${org.slug}/${tenant.project.slug}`, name: tenant.project.name } : { to: `/${org.slug}`, name: org.name };
+    navStart = (
+      <div className="flex flex-col gap-2">
+        <Link to={up.to} className={backLink}>
+          <ChevronLeft aria-hidden className="size-4 shrink-0" />
+          <span className="truncate">Back to {up.name}</span>
+        </Link>
+        <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
+      </div>
+    );
   }
 
   return (

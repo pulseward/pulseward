@@ -50,7 +50,7 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
     <Popover
       aria-label="Saved views"
       trigger={
-        <Button size="sm" variant="outline">
+        <Button variant="outline">
           <Bookmark aria-hidden className="size-4" /> Saved views
           {views.length ? ` (${views.length})` : ""}
         </Button>

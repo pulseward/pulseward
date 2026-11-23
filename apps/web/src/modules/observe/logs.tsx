@@ -89,11 +89,11 @@ export function LogsPage() {
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
             {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline" size="sm">
+              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline">
                 Create alert
               </ButtonLink>
             )}
-            <CopyForAI size="sm" getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
+            <CopyForAI getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
           </div>
         }
       />

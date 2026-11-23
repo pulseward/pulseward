@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Sparkles } from "lucide-react";
 import { Button } from "@a31labs/rax/button";
+import { IconButton } from "@a31labs/rax/icon-button";
 import { useCopy } from "./copy";
 
 /** Hard cap of a copied text, so a paste into an AI assistant stays usable. */
@@ -11,8 +12,22 @@ export const TRUNCATED = "[truncated]";
  * "Copy for AI": copies a self-contained Markdown description of what the user is looking at.
  * The module builds the text (`getText`, may load more data); the kernel caps it at MAX_AI_TEXT
  * (`max`: a higher cap for our own fixed texts such as integration prompts).
+ * Size: the default in page headers, like every other header action; `sm` only among small buttons
+ * of a panel, table or row. `compact`: the icon alone, the label as its accessible name and tooltip.
  */
-export function CopyForAI({ getText, label = "Copy for AI", size, max = MAX_AI_TEXT }: { getText: () => string | Promise<string>; label?: string; size?: "sm"; max?: number }) {
+export function CopyForAI({
+  getText,
+  label = "Copy for AI",
+  size,
+  compact,
+  max = MAX_AI_TEXT,
+}: {
+  getText: () => string | Promise<string>;
+  label?: string;
+  size?: "sm";
+  compact?: boolean;
+  max?: number;
+}) {
   const copy = useCopy();
   const [busy, setBusy] = useState(false);
   const run = async () => {
@@ -24,6 +39,8 @@ export function CopyForAI({ getText, label = "Copy for AI", size, max = MAX_AI_T
       setBusy(false);
     }
   };
+  // ponytail: IconButton's native title is the tooltip; a rax Tooltip on top would show it twice.
+  if (compact) return <IconButton size={size} label={label} icon={<Sparkles aria-hidden size={16} />} loading={busy} onClick={() => void run()} />;
   return (
     <Button size={size} loading={busy} onClick={() => void run()} title="Copies a Markdown description to paste into an AI assistant">
       <Sparkles aria-hidden size={16} /> {label}
