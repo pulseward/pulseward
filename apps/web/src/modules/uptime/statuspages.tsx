@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
+import { CodeBlock } from "@a31labs/rax/code-block";
+import { SortableList } from "@a31labs/rax/sortable-list";
 import { Link, useNavigate, useParams } from "react-router";
-import { ArrowDown, ArrowUp, Eye, Globe, Plus, Trash2 } from "lucide-react";
+import { Eye, Globe, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Checkbox } from "@a31labs/rax/checkbox";
@@ -19,7 +21,7 @@ import { api } from "@/kernel/api";
 import { withProjectColumn } from "@/kernel/project-column";
 import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
-import { textLink, useApi, useUptime, validId , ProjectField, useDefaultProject } from "./lib";
+import { textLink, useApi, useUptime, validId, ProjectField, useDefaultProject } from "./lib";
 import { PostView, StatusPageView } from "./public";
 import type { Monitor, PageMonitor, Post, PublicPage, StatusPage } from "./types";
 
@@ -135,12 +137,6 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
   const pageProject = page?.project ?? project;
   const available = (monitors.data?.monitors ?? []).filter((m) => (!pageProject || m.project === pageProject) && !picked.some((p) => p.monitorId === m.id));
   const nameOf = (id: string) => monitors.data?.monitors.find((m) => m.id === id)?.name ?? id;
-  const move = (i: number, d: number) =>
-    setPicked((ps) => {
-      const next = [...ps];
-      next.splice(i + d, 0, ...next.splice(i, 1));
-      return next;
-    });
 
   const save = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -205,24 +201,35 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
           </Panel>
           <Panel title="Monitors" description="Only the names and groups you set here are public; targets and error messages never are.">
             <div className="flex flex-col gap-4">
-              {picked.map((p, i) => (
-                <div key={p.monitorId} className="flex flex-col gap-2 rounded-[10px] border border-line p-3">
-                  <div className="flex items-center gap-1">
-                    <span className="min-w-0 flex-1 truncate text-sm text-ink-2">Monitor: {nameOf(p.monitorId)}</span>
-                    <IconButton label="Move up" icon={<ArrowUp />} variant="ghost" size="sm" disabled={i === 0} onClick={() => move(i, -1)} />
-                    <IconButton label="Move down" icon={<ArrowDown />} variant="ghost" size="sm" disabled={i === picked.length - 1} onClick={() => move(i, 1)} />
-                    <IconButton label={`Remove ${p.displayName}`} icon={<Trash2 />} variant="ghost" size="sm" onClick={() => setPicked((ps) => ps.filter((_, j) => j !== i))} />
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Public name" error={f[`monitors.${i}.displayName`]}>
-                      <Input value={p.displayName} onChange={(e) => setPicked((ps) => ps.map((x, j) => (j === i ? { ...x, displayName: e.target.value } : x)))} />
-                    </Field>
-                    <Field label="Group" hint="Optional, e.g. API" error={f[`monitors.${i}.group`]}>
-                      <Input value={p.group} onChange={(e) => setPicked((ps) => ps.map((x, j) => (j === i ? { ...x, group: e.target.value } : x)))} />
-                    </Field>
-                  </div>
-                </div>
-              ))}
+              {picked.length > 0 && (
+                <SortableList
+                  label="Monitors on the page"
+                  items={picked}
+                  getId={(p) => p.monitorId}
+                  itemLabel={(p) => p.displayName || nameOf(p.monitorId)}
+                  onReorder={setPicked}
+                  renderItem={(p) => {
+                    const i = picked.findIndex((x) => x.monitorId === p.monitorId);
+                    const update = (patch: Partial<PageMonitor>) => setPicked((ps) => ps.map((x) => (x.monitorId === p.monitorId ? { ...x, ...patch } : x)));
+                    return (
+                      <div className="flex min-w-0 flex-1 flex-col gap-2">
+                        <div className="flex items-center gap-1">
+                          <span className="min-w-0 flex-1 truncate text-sm text-ink-2">Monitor: {nameOf(p.monitorId)}</span>
+                          <IconButton label={`Remove ${p.displayName}`} icon={<Trash2 />} variant="ghost" size="sm" onClick={() => setPicked((ps) => ps.filter((x) => x.monitorId !== p.monitorId))} />
+                        </div>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <Field label="Public name" error={f[`monitors.${i}.displayName`]}>
+                            <Input value={p.displayName} onChange={(e) => update({ displayName: e.target.value })} />
+                          </Field>
+                          <Field label="Group" hint="Optional, e.g. API" error={f[`monitors.${i}.group`]}>
+                            <Input value={p.group} onChange={(e) => update({ group: e.target.value })} />
+                          </Field>
+                        </div>
+                      </div>
+                    );
+                  }}
+                />
+              )}
               {f.monitors && <Alert tone="danger">Monitors: {f.monitors}</Alert>}
               {available.length > 0 ? (
                 <Select
@@ -263,11 +270,15 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
             <span className="font-mono">/status/{page.slug}</span> and pass <span className="font-mono">/assets/*</span> and{" "}
             <span className="font-mono">/api/v1/uptime/public/*</span> through unchanged. Caddy:
           </p>
-          <pre className="mt-3 overflow-x-auto rounded-[6px] bg-surface-2 p-3 font-mono text-sm">{`status.example.com {
+          <CodeBlock
+            className="mt-3"
+            title="Caddyfile"
+            code={`status.example.com {
   @page path /
   rewrite @page /status/${page.slug}
   reverse_proxy pulseward:8080
-}`}</pre>
+}`}
+          />
         </Panel>
       )}
       {page && (
@@ -320,7 +331,7 @@ function Posts({ page, can, onChange }: { page: StatusPage; can: boolean; onChan
           <PostItem key={p.id} page={page} post={p} can={can} onChange={onChange} />
         ))}
         {can && (
-          <form onSubmit={(ev) => void create(ev)} noValidate className="flex flex-col gap-4 rounded-[10px] border border-line p-4">
+          <form onSubmit={(ev) => void create(ev)} noValidate className="flex flex-col gap-4 rounded-panel border border-line p-4">
             <h3 className="m-0 text-base font-semibold">New post</h3>
             <Field label="Title" error={f.title}>
               <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="Elevated error rates" />

@@ -2,6 +2,8 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
+import { numOrNull, numText } from "@/kernel/format";
+import { NumberInput } from "@a31labs/rax/number-input";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
@@ -388,11 +390,12 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   )}
                   {fs.hostPort && (
                     <Field label="Port" error={sf["config.port"]}>
-                      <Input
-                        type="number"
-                        inputMode="numeric"
-                        value={str(c.port)}
-                        onChange={(e) => set("port", num(e.target.value))}
+                      <NumberInput
+                        min={1}
+                        max={65535}
+                        format={{ useGrouping: false }}
+                        value={c.port || null}
+                        onValueChange={(v) => set("port", v ?? 0)}
                         placeholder={
                           (
                             {
@@ -420,7 +423,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               )}
               {type === "ping" && (
                 <Field label="Packets per check" hint="1 to 10; some lost = degraded, all lost = down." error={sf["config.count"]}>
-                  <Input type="number" inputMode="numeric" value={str(c.count)} onChange={(e) => set("count", num(e.target.value))} placeholder="3" />
+                  <NumberInput min={0} value={c.count || null} onValueChange={(v) => set("count", v ?? 0)} placeholder="3" />
                 </Field>
               )}
               {type === "grpc" && (
@@ -481,7 +484,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   />
                   {schedule === "interval" ? (
                     <Field label="Expected every" hint="seconds (3600 = hourly)" error={sf.interval}>
-                      <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
+                      <NumberInput min={0} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
                     </Field>
                   ) : (
                     <div className="grid gap-4 sm:grid-cols-2">
@@ -494,7 +497,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     </div>
                   )}
                   <Field label="Grace period" hint="seconds a push may be late before the monitor is down" error={sf["config.graceSeconds"]}>
-                    <Input type="number" inputMode="numeric" value={String(c.graceSeconds ?? 0)} onChange={(e) => set("graceSeconds", num(e.target.value))} />
+                    <NumberInput min={0} value={c.graceSeconds ?? 0} onValueChange={(v) => set("graceSeconds", v ?? 0)} />
                   </Field>
                   <p className="m-0 text-sm text-ink-2">The push URL (Uptime Kuma and Healthchecks.io style) appears on the monitor's page after saving.</p>
                 </>
@@ -519,27 +522,27 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   {fs.checks && (
                     <div className="grid gap-4 sm:grid-cols-3">
                       <Field label="Interval" hint="seconds (20 to 86400)" error={sf.interval}>
-                        <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
+                        <NumberInput min={0} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
                       </Field>
                       <Field label="Timeout" hint="seconds (1 to 30)" error={sf.timeout}>
-                        <Input type="number" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />
+                        <NumberInput min={0} value={numOrNull(timeout)} onValueChange={(v) => setTimeoutS(numText(v))} />
                       </Field>
                       <Field label="Degraded above" hint="ms; empty = off" error={sf["config.maxResponseMs"]}>
-                        <Input type="number" inputMode="numeric" value={str(c.maxResponseMs)} onChange={(e) => set("maxResponseMs", num(e.target.value))} />
+                        <NumberInput min={0} value={c.maxResponseMs || null} onValueChange={(v) => set("maxResponseMs", v ?? 0)} />
                       </Field>
                     </div>
                   )}
                   <div className="grid gap-4 sm:grid-cols-3">
                     <Field label="Retries before down" hint="failures in a row tolerated" error={sf.retries}>
-                      <Input type="number" inputMode="numeric" value={retries} onChange={(e) => setRetries(e.target.value)} />
+                      <NumberInput min={0} value={numOrNull(retries)} onValueChange={(v) => setRetries(numText(v))} />
                     </Field>
                     {fs.checks && (
                       <Field label="Retry interval" hint="seconds; empty = min(interval, 20)" error={sf.retryInterval}>
-                        <Input type="number" inputMode="numeric" value={retryInterval} onChange={(e) => setRetryInterval(e.target.value)} />
+                        <NumberInput min={0} value={numOrNull(retryInterval)} onValueChange={(v) => setRetryInterval(numText(v))} />
                       </Field>
                     )}
                     <Field label="Resend alert every" hint="down checks; empty = once" error={sf.resendEvery}>
-                      <Input type="number" inputMode="numeric" value={resendEvery} onChange={(e) => setResendEvery(e.target.value)} />
+                      <NumberInput min={0} value={numOrNull(resendEvery)} onValueChange={(v) => setResendEvery(numText(v))} />
                     </Field>
                   </div>
                   {fs.checks && type !== "change" && (
@@ -560,7 +563,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   {fs.certs && (
                     <div className="grid gap-4 sm:grid-cols-2">
                       <Field label="Certificate expiry warning" hint="days left that make it degraded; empty = off" error={sf["config.warnDays"]}>
-                        <Input type="number" inputMode="numeric" value={str(c.warnDays)} onChange={(e) => set("warnDays", num(e.target.value))} placeholder={type === "tls" ? "14" : ""} />
+                        <NumberInput min={0} value={c.warnDays || null} onValueChange={(v) => set("warnDays", v ?? 0)} placeholder={type === "tls" ? "14" : ""} />
                       </Field>
                       <div className="flex items-end pb-2">
                         <Checkbox label="Ignore TLS errors (still reported)" checked={!!c.ignoreTls} onCheckedChange={(v) => set("ignoreTls", v)} />
@@ -591,7 +594,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                       <Checkbox label="Follow redirects" checked={!!c.followRedirects} onCheckedChange={(v) => set("followRedirects", v)} />
                       {c.followRedirects && (
                         <Field label="Max redirects" hint="each hop passes the same address checks" error={sf["config.maxRedirects"]} className="sm:max-w-xs">
-                          <Input type="number" inputMode="numeric" value={str(c.maxRedirects)} onChange={(e) => set("maxRedirects", num(e.target.value))} placeholder="10" />
+                          <NumberInput min={0} value={c.maxRedirects || null} onValueChange={(v) => set("maxRedirects", v ?? 0)} placeholder="10" />
                         </Field>
                       )}
                       <Field label="Authentication" error={sf["config.authMethod"]}>

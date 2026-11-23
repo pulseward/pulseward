@@ -526,7 +526,7 @@ function PushPanel({ m }: { m: Monitor }) {
         (p.message || p.body) && (
           <details className="max-w-xl">
             <summary className="cursor-pointer truncate">{p.message || p.body.slice(0, 80)}</summary>
-            {p.body && <pre className="m-0 mt-1 max-h-48 overflow-auto rounded-ctl bg-surface-2 p-2 text-sm whitespace-pre-wrap">{p.body}</pre>}
+            {p.body && <CodeBlock className="mt-1 max-h-48 overflow-auto" title="Request body" code={p.body} wrap />}
           </details>
         ),
     },

@@ -10,8 +10,8 @@ import { FilterLink, fmt, fmtDuration, fmtPercent, LoadError, TimeRangePicker, u
 import { SavedViews } from "./views";
 import type { MapEdge, MapNode, ServiceMap } from "./types";
 
-const NODE_W = 168;
-const NODE_H = 52;
+const NODE_W = 196;
+const NODE_H = 58;
 const COL_GAP = 96;
 const ROW_GAP = 28;
 
@@ -183,7 +183,7 @@ function MapGraph({ map, href }: { map: ServiceMap; href: (name: string) => stri
                   strokeWidth={1.5}
                   markerEnd={`url(#${err ? "pw-arrow-err" : "pw-arrow"})`}
                 />
-                <text x={mid} y={(y1 + y2) / 2 - 4} textAnchor="middle" fontSize="11" fill="var(--rax-ink-2)">
+                <text x={mid} y={(y1 + y2) / 2 - 4} textAnchor="middle" fontSize="14" fill="var(--rax-ink-2)">
                   {fmt(e.calls)}
                 </text>
               </g>
@@ -212,10 +212,10 @@ function MapGraph({ map, href }: { map: ServiceMap; href: (name: string) => stri
                   fill="var(--rax-surface-2)"
                   stroke={err ? "var(--rax-danger)" : "var(--rax-line-strong)"}
                 />
-                <text x={p.x + 10} y={p.y + 21} fontSize="13" fontWeight={600} fill="var(--rax-ink)">
+                <text x={p.x + 10} y={p.y + 23} fontSize="14" fontWeight={600} fill="var(--rax-ink)">
                   {n.length > 20 ? `${n.slice(0, 19)}…` : n}
                 </text>
-                <text x={p.x + 10} y={p.y + 39} fontSize="11" fill="var(--rax-ink-2)">
+                <text x={p.x + 10} y={p.y + 44} fontSize="14" fill="var(--rax-ink-2)">
                   {node && node.requests ? `${fmt(node.requests)} req · ${fmtPercent(node.errors / node.requests)} err` : "no requests"}
                 </text>
               </a>

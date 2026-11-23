@@ -1,17 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { BellRing, Send } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
+import { NumberInput } from "@a31labs/rax/number-input";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { Field } from "@a31labs/rax/field";
-import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { useToast } from "@a31labs/rax/toast";
 import { api, orgPath } from "@/kernel/api";
+import { numOrNull, numText } from "@/kernel/format";
 import { ChannelPicker, useChannels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { useApi, useUptime } from "./lib";
@@ -197,7 +198,7 @@ function RuleForm({ title, description, rule, path, onSaved, canReset }: { title
           <Checkbox label="Also alert when a monitor is degraded (slow, certificate expiring)" checked={onDegraded} onCheckedChange={(v) => setOnDegraded(v)} />
           <Checkbox label="Send a recovery notice when an alerted incident ends" checked={onRecovery} onCheckedChange={(v) => setOnRecovery(v)} />
           <Field label="Remind every" hint="minutes while a monitor stays down; empty = no reminders" error={f.remindMinutes}>
-            <Input type="number" inputMode="numeric" min={0} max={1440} value={remind} onChange={(e) => setRemind(e.target.value)} />
+            <NumberInput min={0} max={1440} value={numOrNull(remind)} onValueChange={(v) => setRemind(numText(v))} />
           </Field>
           <p className="m-0 text-sm text-ink-2">Monitors in a maintenance window send no alerts; their incidents are still recorded.</p>
         </div>

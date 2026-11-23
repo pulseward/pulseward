@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { Plus, Trash2, Wrench } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
+import { NumberInput } from "@a31labs/rax/number-input";
 import { Badge } from "@a31labs/rax/badge";
 import { ChipGroup } from "@a31labs/rax/chip-group";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
@@ -18,6 +19,7 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { api } from "@/kernel/api";
+import { numOrNull, numText } from "@/kernel/format";
 import { withProjectColumn } from "@/kernel/project-column";
 import { useAction } from "@/kernel/data";
 import { ProjectField, useApi, useDefaultProject, useUptime } from "./lib";
@@ -263,7 +265,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
             )}
             {repeat === "monthly" && (
               <Field label="Day of the month">
-                <Input type="number" inputMode="numeric" min={1} max={31} value={dom} onChange={(e) => setDom(e.target.value)} />
+                <NumberInput min={1} max={31} value={numOrNull(dom)} onValueChange={(v) => setDom(numText(v))} />
               </Field>
             )}
             {repeat === "cron" ? (
@@ -279,7 +281,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
               <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} />
             </Field>
             <Field label="Duration" hint="minutes" error={f.durationMinutes}>
-              <Input type="number" inputMode="numeric" value={duration} onChange={(e) => setDuration(e.target.value)} />
+              <NumberInput min={1} value={numOrNull(duration)} onValueChange={(v) => setDuration(numText(v))} />
             </Field>
             <Field label="Active until" hint="Optional; empty = no end." error={f.endsAt}>
               <Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />

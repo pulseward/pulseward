@@ -152,19 +152,19 @@ export function HeartbeatBar({ beats, slots = 50, label, height = 24, onSelect }
 
 /** A tag as a small coloured pill; the colour is decoration next to the name (never alone). */
 export function TagPill({ tag, onClick }: { tag: Tag; onClick?: () => void }) {
-  const cls = "inline-flex max-w-40 items-center gap-1 rounded-badge border border-line-strong px-1.5 text-sm leading-5 text-ink-2";
-  const inner = (
-    <>
+  const badge = (
+    <Badge tone="neutral" className="max-w-40">
       <span aria-hidden className="inline-block size-2 shrink-0 rounded-full" style={{ background: tag.color }} />
       <span className="truncate">{tag.name}</span>
-    </>
+    </Badge>
   );
+  // ponytail: rax Badge has no clickable form; the button only adds the filter action around it.
   return onClick ? (
-    <button type="button" className={`${cls} hover:bg-surface-2`} onClick={onClick} title={`Filter by tag ${tag.name}`}>
-      {inner}
+    <button type="button" className="cursor-pointer rounded-badge border-0 bg-transparent p-0" onClick={onClick} title={`Filter by tag ${tag.name}`}>
+      {badge}
     </button>
   ) : (
-    <span className={cls}>{inner}</span>
+    badge
   );
 }
 
