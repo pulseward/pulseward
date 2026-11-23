@@ -138,9 +138,9 @@ func (m *Module) createToken(w http.ResponseWriter, r *http.Request) error {
 		t := time.Now().Add(time.Duration(in.ExpiresInDays) * 24 * time.Hour)
 		expires = &t
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `INSERT INTO auth.api_tokens (user_id, name, prefix, token_hash, scopes, org_id, method, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+tokenCols,
-		p.UserID, in.Name, raw[:tokenPrefixLen], hashToken(raw), in.Scopes, orgID, p.Method, expires)
+	rows, _ := m.deps.Pool.Query(ctx, `INSERT INTO auth.api_tokens (user_id, name, prefix, token_hash, scopes, org_id, method, two_factor, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+tokenCols,
+		p.UserID, in.Name, raw[:tokenPrefixLen], hashToken(raw), in.Scopes, orgID, p.Method, p.TwoFactor, expires)
 	t, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[tokenJSON])
 	if err != nil {
 		return fmt.Errorf("create token: %w", err)
@@ -209,7 +209,7 @@ func (m *Module) authenticateToken(ctx context.Context, raw string) (kernel.Prin
 		lastUsed *time.Time
 	)
 	err := m.deps.Pool.QueryRow(ctx, `SELECT t.id::text, u.id::text, t.scopes, t.org_id::text, t.method, t.last_used_at,
-			EXISTS (SELECT 1 FROM auth.totp x WHERE x.user_id = u.id AND x.enabled_at IS NOT NULL)
+			t.two_factor AND EXISTS (SELECT 1 FROM auth.totp x WHERE x.user_id = u.id AND x.enabled_at IS NOT NULL)
 		FROM auth.api_tokens t JOIN auth.users u ON u.id = t.user_id
 		WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND u.disabled_at IS NULL
 		  AND (t.expires_at IS NULL OR t.expires_at > now())`, hashToken(raw)).

@@ -12,6 +12,8 @@ CREATE TABLE auth.api_tokens (
     org_id uuid,
     -- The sign-in method of the session that created the token: org sign-in policies apply to it.
     method text NOT NULL DEFAULT '',
+    -- The creating session had passed 2FA: the token counts as 2FA only then (and while 2FA stays on).
+    two_factor boolean NOT NULL DEFAULT false,
     expires_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     last_used_at timestamptz,

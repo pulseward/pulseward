@@ -1004,6 +1004,7 @@ func TestTokenScopes(t *testing.T) {
 	e.want(call("POST", "/api/v1/orgs/"+slug+"/projects", "*.*.view|", map[string]string{"name": "API", "slug": "api"}), 404)
 	e.want(call("POST", "/api/v1/orgs/"+slug+"/projects", "tenancy.*|", map[string]string{"name": "API", "slug": "api"}), 201)
 	e.want(call("POST", "/api/v1/orgs", "*|", map[string]string{"name": "New", "slug": "t-" + uniq()}), 403)
+	e.want(call("DELETE", "/api/v1/orgs/"+slug+"/membership", "*.*.view|", nil), 403)
 	r = e.want(call("GET", "/api/v1/orgs/"+slug+"/access?project=web", "demo.*,tenancy.org.view|", nil), 200)
 	if perms := r.body["permissions"].([]any); len(perms) != 5 { // the four demo permissions and tenancy.org.view
 		t.Errorf("access of a demo.* token: %s", r.raw)

@@ -78,7 +78,7 @@ func (m *Module) getSession(w http.ResponseWriter, r *http.Request) error {
 	if out.NeedsSetup, err = m.needsSetup(ctx); err != nil {
 		return err
 	}
-	p, err := m.Authenticate(r)
+	p, err := m.authenticateSession(r)
 	if err != nil && !errors.Is(err, kernel.ErrUnauthenticated) {
 		return err
 	}
