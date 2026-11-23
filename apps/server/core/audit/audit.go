@@ -186,6 +186,15 @@ func parseFilter(q url.Values) (filter, error) {
 	return f, nil
 }
 
+// visible is the SQL predicate for events of alias a the current org may see ($1 org, $9/$10 members and since).
+// The cursor row is checked too, so a foreign event ID never reveals its position in the order.
+func visible(a string) string {
+	return strings.NewReplacer("e.", a+".").Replace(`(e.org_id = $1 OR (e.org_id IS NULL AND e.action LIKE 'auth.%' AND EXISTS (
+				SELECT 1 FROM unnest($9::text[], $10::timestamptz[]) AS mb(id, since)
+				WHERE e.created_at >= mb.since AND ((e.actor_type = 'user' AND e.actor_id = mb.id)
+					OR (e.target_type = 'user' AND e.target_id = mb.id)))))`)
+}
+
 // query returns up to limit events of the current org matching f in f's order (default newest first). Besides the org's
 // own events it includes account events (auth.*, no org) of current members since they joined:
 // sign-ins, 2FA and password changes, and what an instance admin did to their account.
@@ -214,11 +223,8 @@ func (m *Module) query(ctx context.Context, f filter, limit int) ([]eventJSON, e
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT e.id::text, e.action, e.actor_type, e.actor_id, e.project_id::text,
 			e.target_type, e.target_id, e.meta, e.ip, e.user_agent, e.created_at
 		FROM audit.events e
-		WHERE (e.org_id = $1 OR (e.org_id IS NULL AND e.action LIKE 'auth.%' AND EXISTS (
-				SELECT 1 FROM unnest($9::text[], $10::timestamptz[]) AS mb(id, since)
-				WHERE e.created_at >= mb.since AND ((e.actor_type = 'user' AND e.actor_id = mb.id)
-					OR (e.target_type = 'user' AND e.target_id = mb.id)))))
-		  AND ($2::text IS NULL OR (`+keys+`) `+op+` (SELECT `+strings.ReplaceAll(keys, "e.", "c.")+` FROM audit.events c WHERE c.id = $2::uuid))
+		WHERE `+visible("e")+`
+		  AND ($2::text IS NULL OR (`+keys+`) `+op+` (SELECT `+strings.ReplaceAll(keys, "e.", "c.")+` FROM audit.events c WHERE c.id = $2::uuid AND `+visible("c")+`))
 		  AND ($3::text IS NULL OR (e.actor_type = 'user' AND e.actor_id = $3))
 		  AND ($4::text IS NULL OR e.action LIKE $4)
 		  AND ($6::text IS NULL OR e.target_id = $6)
