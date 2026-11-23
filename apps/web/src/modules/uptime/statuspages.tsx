@@ -33,6 +33,7 @@ export function StatusPagesPage() {
     {
       id: "title",
       header: "Page",
+      sortValue: (p) => p.title,
       cell: (p) => (
         <span className="flex max-w-64 min-w-0 flex-col">
           <span className="truncate">{p.title}</span>
@@ -43,11 +44,13 @@ export function StatusPagesPage() {
         </span>
       ),
     },
-    { id: "published", header: "Visibility", cell: (p) => (p.published ? <Badge tone="ok">Published</Badge> : <Badge tone="idle">Draft</Badge>) },
-    { id: "monitors", header: "Monitors", numeric: true, cell: (p) => p.monitors.length },
+    { id: "published", header: "Visibility", cell: (p) => (p.published ? <Badge tone="ok">Published</Badge> : <Badge tone="idle">Draft</Badge>), sortValue: (p) => (p.published ? "Published" : "Draft"), hideable: true },
+    { id: "monitors", header: "Monitors", numeric: true, cell: (p) => p.monitors.length, sortValue: (p) => p.monitors.length, firstSort: "desc", hideable: true },
     {
       id: "url",
       header: "Public URL",
+      sortValue: (p) => (p.published ? publicURL(p.slug) : undefined),
+      hideable: true,
       cell: (p) =>
         p.published ? (
           <Copyable
