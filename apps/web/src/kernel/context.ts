@@ -26,13 +26,14 @@ export type Role = "viewer" | "member" | "admin" | "owner";
  * Product views are org-wide (/:org/<module>/...): `project` is the project filter.
  */
 export type TenantContext = {
-  org: Tenant & { role: Role };
+  /** `disabledModules`: product IDs the org hides (org settings > Products); read `moduleEnabled` instead. */
+  org: Tenant & { role: Role; disabledModules?: string[] };
   /**
    * The selected project filter (`?project=<slug>` on product views), or the project of project
    * settings (/:org/:project/settings). null = all projects the user may see: send no `project`
    * parameter to OrgWide API routes then; with a project, send `?project=<slug>`.
    */
-  project: Tenant | null;
+  project: (Tenant & { disabledModules?: string[] }) | null;
   /**
    * Selected environment slug, null = all environments. Kept in the `env` query parameter. Offered
    * from the selected project's environments, or from all projects' (merged by slug) when unfiltered.
@@ -61,6 +62,13 @@ export type TenantContext = {
    * project pickers on org-wide pages. Optional so test fixtures may omit it; the shell provides it.
    */
   projectsWith?: (permission: string) => Tenant[];
+  /**
+   * Whether a product is enabled for the current view (dashboard visibility only; ingest and APIs
+   * keep working). Off when the org disables it; with a project selected, off when that project
+   * disables it; unfiltered, off only when every project of the org disables it. Optional so test
+   * fixtures may omit it (= everything enabled); the shell provides it.
+   */
+  moduleEnabled?: (module: string) => boolean;
   /** Reloads org, projects, environments and permissions, e.g. after a rename or a grant change. */
   refresh: () => void;
 };

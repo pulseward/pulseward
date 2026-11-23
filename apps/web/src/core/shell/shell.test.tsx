@@ -150,6 +150,42 @@ describe("navigation", () => {
     expect(screen.getByRole("link", { name: "Open Observe" }).getAttribute("href")).toBe("/beta/observe?project=api");
   });
 
+  it("hides disabled products and explains a disabled product's URL", async () => {
+    // Observe is off for the org, Errors only for project web.
+    const disabled = (permissions: string[]) => ({
+      ...acme(["errors.overview.view", "observe.overview.view", "uptime.overview.view", ...permissions]),
+      "/api/v1/orgs/beta": [200, { id: "o2", slug: "beta", name: "Beta", role: "admin", requireTwoFactor: false, disabledModules: ["observe"] }],
+      "/api/v1/orgs/beta/projects": [200, { projects: [{ id: "p2", slug: "api", name: "Api" }, { id: "p1", slug: "web", name: "Web", disabledModules: ["errors"] }] }],
+    }) satisfies Record<string, Reply>;
+    mockApi(disabled([]));
+    open("/beta");
+    await screen.findByRole("heading", { name: "Beta" });
+    let main = within(screen.getByRole("main"));
+    // Unfiltered: Errors stays, project api has it enabled.
+    expect(await main.findByRole("link", { name: "Open Errors" })).toBeTruthy();
+    expect(main.queryByRole("link", { name: "Open Observe" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Observe" })).toBeNull();
+    cleanup();
+    open("/beta/web");
+    await screen.findByRole("heading", { name: "Web" });
+    main = within(screen.getByRole("main"));
+    expect(await main.findByRole("link", { name: "Open Uptime" })).toBeTruthy();
+    expect(main.queryByRole("link", { name: "Open Errors" })).toBeNull();
+    cleanup();
+    // A direct URL says so; without the settings permission it leads back to the org.
+    open("/beta/observe/logs");
+    expect(await screen.findByText("This product is disabled")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Back to Beta" })).toBeTruthy();
+    cleanup();
+    mockApi(disabled(["tenancy.org.manage", "tenancy.projects.manage"]));
+    open("/beta/observe");
+    expect((await screen.findByRole("link", { name: "Open settings" })).getAttribute("href")).toBe("/beta/settings");
+    cleanup();
+    open("/beta/errors/issues?project=web");
+    expect(await screen.findByText(/Errors is turned off for project Web/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open settings" }).getAttribute("href")).toBe("/beta/web/settings");
+  });
+
   it("explains a missing org and an org requiring two-factor authentication", async () => {
     mockApi({ ...acme([]), "/api/v1/orgs/strict": [403, { error: { code: "two_factor_required", message: "2FA" } }] });
     open("/nope");

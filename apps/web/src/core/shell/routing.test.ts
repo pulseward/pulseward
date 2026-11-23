@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { modules } from "@/modules";
-import { activeModule, guardRedirect, lastOrgKey, legacyTarget, rootTarget, summaryHref, visibleModules, visibleNav, withEnv, withFilters } from "./routing";
+import { activeModule, guardRedirect, lastOrgKey, legacyTarget, moduleEnabled, rootTarget, summaryHref, visibleModules, visibleNav, withEnv, withFilters } from "./routing";
 
 describe("guardRedirect", () => {
   const user = { id: "u1" };
@@ -32,6 +32,10 @@ describe("permissions", () => {
   const can = (granted: string[]) => (p: string) => granted.includes(p);
   it("shows only products the user may view", () => {
     expect(visibleModules(modules, can(["observe.overview.view", "uptime.overview.view"])).map((m) => m.id)).toEqual(["observe", "uptime"]);
+  });
+  it("hides disabled products", () => {
+    const all = can(modules.map((m) => m.viewPermission));
+    expect(visibleModules(modules, all, (id) => id !== "security").map((m) => m.id)).toEqual(["errors", "observe", "uptime"]);
   });
   it("hides nav entries that need a missing permission", () => {
     const errors = modules.find((m) => m.id === "errors")!;
@@ -76,4 +80,21 @@ it("withFilters keeps the project filter and environment in links", () => {
 it("withEnv keeps the environment in links", () => {
   expect(withEnv("/a/b/errors", "prod")).toBe("/a/b/errors?env=prod");
   expect(withEnv("/a/b/errors", null)).toBe("/a/b/errors");
+});
+
+describe("moduleEnabled", () => {
+  const projects = [{ slug: "web", disabledModules: ["errors"] }, { slug: "api" }];
+  it("is off everywhere when the org disables it", () => {
+    expect(moduleEnabled("errors", { disabledModules: ["errors"] }, [{ slug: "api" }], null)).toBe(false);
+    expect(moduleEnabled("errors", { disabledModules: ["errors"] }, [{ slug: "api" }], "api")).toBe(false);
+  });
+  it("follows the selected project", () => {
+    expect(moduleEnabled("errors", {}, projects, "web")).toBe(false);
+    expect(moduleEnabled("errors", {}, projects, "api")).toBe(true);
+  });
+  it("stays on unfiltered while any project has it enabled", () => {
+    expect(moduleEnabled("errors", {}, projects, null)).toBe(true);
+    expect(moduleEnabled("errors", {}, [projects[0]!], null)).toBe(false);
+    expect(moduleEnabled("errors", {}, [], null)).toBe(true);
+  });
 });
