@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -6,6 +6,7 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
+import { useApi } from "@/kernel/data";
 
 type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; method: string };
 
@@ -15,22 +16,8 @@ export const methodLabel = (m: string) => (m === "password" ? "Password" : m.sta
 export function SessionsPage() {
   const session = useSession();
   const navigate = useNavigate();
-  const [rows, setRows] = useState<Session[]>([]);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const res = useApi<{ sessions: Session[] }>("/api/v1/account/sessions");
   const [busy, setBusy] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      setRows((await api<{ sessions: Session[] }>("/api/v1/account/sessions")).sessions);
-      setState("ready");
-    } catch {
-      setState("error");
-    }
-  }, []);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch; setState runs after the await
-    load();
-  }, [load]);
 
   async function revoke(s: Session) {
     setBusy(s.id);
@@ -41,7 +28,7 @@ export function SessionsPage() {
         navigate("/login", { replace: true });
         return;
       }
-      await load();
+      res.reload();
     } finally {
       setBusy(null);
     }
@@ -78,12 +65,12 @@ export function SessionsPage() {
       title="Sessions"
       description="Devices signed in to your account. Revoke any you do not recognise."
       label="Sessions"
-      rows={rows}
+      rows={res.data?.sessions ?? []}
       columns={columns}
       getRowId={(r) => r.id}
-      state={state}
-      error="Could not load sessions."
-      onRetry={load}
+      state={res.state}
+      error={res.error?.message}
+      onRetry={res.reload}
     />
   );
 }

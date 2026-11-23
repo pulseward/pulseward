@@ -39,14 +39,18 @@ export const observe: ModuleDef = {
   summary: async (org, signal, project) => {
     const from = new Date(Date.now() - 24 * 3600e3).toISOString();
     const o = await api<OverviewData>(`${orgPath(org)}/observe/overview?${new URLSearchParams({ from, ...(project ? { project } : {}) })}`, { signal });
-    return [
-      { label: "logs (24 h)", value: o.logCount, path: "logs?range=24h", trend: o.logs.map((b) => b.count), trendStart: o.logs[0]?.t, trendStep: o.interval },
-      { label: "spans (24 h)", value: o.spanCount, path: "traces?range=24h", trend: o.spans.map((b) => b.count), trendStart: o.spans[0]?.t, trendStep: o.interval },
-      { label: "failed spans (24 h)", value: o.errorSpans, path: "traces?range=24h&status=error", tone: "danger" },
-    ];
+    return {
+      setUp: o.setUp,
+      items: [
+        { label: "logs (24 h)", value: o.logCount, path: "logs?range=24h", trend: o.logs.map((b) => b.count), trendStart: o.logs[0]?.t, trendStep: o.interval },
+        { label: "spans (24 h)", value: o.spanCount, path: "traces?range=24h", trend: o.spans.map((b) => b.count), trendStart: o.spans[0]?.t, trendStep: o.interval },
+        { label: "failed spans (24 h)", value: o.errorSpans, path: "traces?range=24h&status=error", tone: "danger" },
+      ],
+    };
   },
   ingest: { connection: otlpConnection },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
+  lookup: (q) => (/^[0-9a-f]{32}$/i.test(q) ? [{ label: q.toLowerCase(), hint: "Trace", path: `traces/${q.toLowerCase()}` }] : []),
   entities: {
     ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
     user: { Section: lazy(() => entities().then((m) => ({ default: m.UserSection }))), markdown: async (ctx) => (await entities()).userMarkdown(ctx) },

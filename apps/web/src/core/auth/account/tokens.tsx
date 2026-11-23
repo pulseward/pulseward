@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -14,7 +14,8 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
-import { api, ApiError } from "@/kernel/api";
+import { api } from "@/kernel/api";
+import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 
 type Token = {
@@ -60,26 +61,11 @@ export function mcpSnippets(origin: string, token: string) {
 }
 
 export function TokensPage() {
-  const [rows, setRows] = useState<Token[]>([]);
-  const [orgs, setOrgs] = useState<Org[]>([]);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const tokens = useApi<{ tokens: Token[] }>("/api/v1/account/tokens");
+  const orgList = useApi<{ orgs: Org[] }>("/api/v1/orgs");
+  const orgs = orgList.data?.orgs ?? [];
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<Token | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const [t, o] = await Promise.all([api<{ tokens: Token[] }>("/api/v1/account/tokens"), api<{ orgs: Org[] }>("/api/v1/orgs")]);
-      setRows(t.tokens);
-      setOrgs(o.orgs);
-      setState("ready");
-    } catch {
-      setState("error");
-    }
-  }, []);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch; setState runs after the await
-    load();
-  }, [load]);
 
   const orgName = (id: string | null) => (id ? (orgs.find((o) => o.id === id)?.name ?? "Former organization") : "All");
   const snippets = mcpSnippets(window.location.origin, "<your token>");
@@ -124,12 +110,15 @@ export function TokensPage() {
         title="API tokens"
         description="Tokens let scripts and AI assistants use the Pulseward API as you, limited to the access you choose. They can never do more than your account. Changing or resetting your password revokes all of them."
         label="API tokens"
-        rows={rows}
+        rows={tokens.data?.tokens ?? []}
         columns={columns}
         getRowId={(t) => t.id}
-        state={state}
-        error="Could not load API tokens."
-        onRetry={load}
+        state={tokens.error || orgList.error ? "error" : tokens.data && orgList.data ? "ready" : "loading"}
+        error={(tokens.error ?? orgList.error)?.message}
+        onRetry={() => {
+          tokens.reload();
+          orgList.reload();
+        }}
         empty={{ title: "No API tokens", description: "Create one to connect an AI assistant over MCP or to script the API." }}
         actions={
           <Button variant="primary" onClick={() => setCreating(true)}>
@@ -152,7 +141,7 @@ export function TokensPage() {
           orgs={orgs}
           onClose={() => {
             setCreating(false);
-            load();
+            tokens.reload();
           }}
         />
       )}
@@ -166,7 +155,7 @@ export function TokensPage() {
           if (!revoking) return;
           await api(`/api/v1/account/tokens/${revoking.id}`, { method: "DELETE" });
           setRevoking(null);
-          await load();
+          tokens.reload();
         }}
       />
     </>
@@ -186,33 +175,22 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
   const [expiry, setExpiry] = useState("90");
   const [access, setAccess] = useState<Access>("full");
   const [perModule, setPerModule] = useState<Record<string, ModuleAccess>>({});
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const scopes = useApi<Catalog>("/api/v1/account/tokens/scopes");
+  const catalog = scopes.data;
   const [secret, setSecret] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const { busy, field } = act;
+  const message = act.message ?? scopes.error?.message;
 
-  useEffect(() => {
-    api<Catalog>("/api/v1/account/tokens/scopes").then(setCatalog, setError);
-  }, []);
-
-  const field = (f: string) => (error instanceof ApiError ? error.fields[f] : undefined);
-  const message = error && !(error instanceof ApiError && Object.keys(error.fields).length > 0) ? error.message : undefined;
-
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
+    void act.run(async () => {
       const res = await api<{ secret: string }>("/api/v1/account/tokens", {
         method: "POST",
         body: { name, org, expiresInDays: Number(expiry), scopes: scopesFor(access, perModule) },
       });
       setSecret(res.secret);
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const snippets = secret ? mcpSnippets(window.location.origin, secret) : null;
@@ -221,6 +199,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
       open
       onOpenChange={(o) => !o && onClose()}
       title="New API token"
+      className="w-[min(760px,calc(100vw-32px))]"
       footer={
         secret ? (
           <Button variant="primary" onClick={onClose}>

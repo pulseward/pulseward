@@ -94,7 +94,7 @@ describe("alerts", () => {
     await waitFor(() => expect(at()).toBe(`/acme/errors/alerts?rule=${rule.id}`));
     const dialog = await screen.findByRole("dialog");
     expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Production errors");
-    expect((within(dialog).getByRole("checkbox", { name: "#ops" }) as HTMLElement).getAttribute("aria-checked")).toBe("true");
+    expect((within(dialog).getByRole("checkbox", { name: "#ops (slack)" }) as HTMLElement).getAttribute("aria-checked")).toBe("true");
   });
 
   it("points to org settings when there are no channels", async () => {
@@ -116,7 +116,7 @@ describe("alerts", () => {
     await userEvent.type(within(dialog).getByLabelText("Name"), "Prod");
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "A resolved issue comes back (regression)" })); // off
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "An issue affects many users" }));
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops" }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops (slack)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Filters: all events" }));
     await userEvent.type(within(dialog).getByLabelText("Environment"), "production");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
@@ -148,7 +148,7 @@ describe("alerts", () => {
     await userEvent.click(within(dialog).getByRole("radio", { name: /Error spike/ }));
     expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Error spike");
     expect(within(dialog).getByRole("button", { name: "Filters: error or worse" })).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops" }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops (slack)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
     expect(await within(dialog).findByText("must be at least the window")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: /^Advanced/ }).getAttribute("aria-expanded")).toBe("true");

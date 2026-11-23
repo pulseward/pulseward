@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { BookOpen, Building2, ChevronDown, FolderKanban, KeyRound, KeySquare, Layers, LayoutGrid, MonitorSmartphone, Settings, ShieldCheck, UserRound } from "lucide-react";
+import { BookOpen, Building2, ChevronDown, FolderKanban, KeyRound, KeySquare, Layers, LayoutGrid, MonitorSmartphone, Plug, Settings, ShieldCheck, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
@@ -9,11 +9,12 @@ import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
+import { CommandPalette } from "./command-palette";
 import { LogoMark } from "./logo";
 import { activeModule, visibleModules, visibleNav, withFilters } from "./routing";
 import { projectsWith, ScopeCtx, type Scope } from "./tenant";
 
-const accountNav = [
+export const accountNav = [
   { label: "Profile", path: "profile", icon: UserRound },
   { label: "Security", path: "security", icon: ShieldCheck },
   { label: "Linked accounts", path: "linked", icon: KeyRound },
@@ -56,7 +57,12 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
   // Org overview, org settings and project settings: products, projects, administration.
   const admin = can("tenancy.members.view") ? [{ label: "Administration", items: [settings(`/${org.slug}/settings`, "Organization settings")] }] : [];
   return [
-    { items: [{ label: "Overview", href: `/${org.slug}`, icon: <LayoutGrid />, current: pathname === `/${org.slug}` }] },
+    {
+      items: [
+        { label: "Overview", href: `/${org.slug}`, icon: <LayoutGrid />, current: pathname === `/${org.slug}` },
+        { label: "Connect", href: withFilters(`/${org.slug}/connect`, { project: project?.slug }), icon: <Plug />, current: pathname === `/${org.slug}/connect` },
+      ],
+    },
     {
       label: "Products",
       items: visibleModules(modules, can, tenant.moduleEnabled).map((m) => ({ label: m.label, href: withFilters(`/${org.slug}/${m.id}`, { project: project?.slug }), icon: <m.icon /> })),
@@ -92,6 +98,7 @@ export function TopBar() {
   else if (active.module) page = active.entry?.label ?? active.module.label;
   else if (pathname.startsWith(`/${org.slug}/ip/`)) page = "IP address";
   else if (pathname.startsWith(`/${org.slug}/user/`)) page = "User";
+  else if (pathname.startsWith(`/${org.slug}/connect`)) page = "Connect";
   else page = "Overview";
 
   const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];
@@ -134,6 +141,7 @@ export function TopBar() {
             current: p.slug === project?.slug,
             to: to(p.slug),
           })),
+          ...(can("tenancy.projects.manage") ? [{ label: "Create project", to: `/${org.slug}/settings/projects?new` }] : []),
         ]}
       />,
     );
@@ -189,7 +197,8 @@ export function TopBar() {
           </span>
         )}
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-1 pr-2">
+        <CommandPalette />
         <ThemeToggle />
         <UserMenu />
       </div>
@@ -251,8 +260,12 @@ function UserMenu() {
   };
   return (
     <Menu
+      className="min-w-56"
       items={[
-        { label: "Account", description: user.email, icon: <UserRound aria-hidden />, href: "/account" },
+        // Who is signed in (the email under Profile), then the account pages people open most.
+        { label: "Profile", description: user.email, icon: <UserRound aria-hidden />, href: "/account/profile" },
+        { label: "Security", href: "/account/security" },
+        { label: "API tokens", href: "/account/tokens" },
         { label: "Sign out", onSelect: () => void signOut() },
       ]}
       trigger={

@@ -38,6 +38,8 @@ export const accountRoutes: RouteObject[] = [
       { path: "sessions", element: <SessionsPage /> },
       { path: "tokens", element: <TokensPage /> },
       { path: "api", element: <ApiReferencePage /> },
+      // Scalar is large: loaded only here.
+      { path: "api/explorer", lazy: async () => ({ Component: (await import("./account/explorer")).ApiExplorerPage }) },
       { path: "admin", element: <InstanceAdminPage /> },
     ],
   },

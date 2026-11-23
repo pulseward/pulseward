@@ -15,7 +15,9 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
-import { api, ApiError } from "@/kernel/api";
+import { api } from "@/kernel/api";
+import { withProjectColumn } from "@/kernel/project-column";
+import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { textLink, useApi, useUptime, validId , ProjectField, useDefaultProject } from "./lib";
 import { PostView, StatusPageView } from "./public";
@@ -29,7 +31,7 @@ export function StatusPagesPage() {
   const navigate = useNavigate();
   const res = useApi<{ pages: StatusPage[] }>(u.api("/status-pages"));
   const can = u.can(MANAGE_PAGES);
-  const columns: Column<StatusPage>[] = [
+  const columns: Column<StatusPage>[] = withProjectColumn(!u.project, [
     {
       id: "title",
       header: "Page",
@@ -39,7 +41,6 @@ export function StatusPagesPage() {
           <span className="truncate">{p.title}</span>
           <span className="truncate text-sm font-normal text-ink-2">
             /status/{p.slug}
-            {!u.project && ` · ${p.project}`}
           </span>
         </span>
       ),
@@ -64,7 +65,7 @@ export function StatusPagesPage() {
           />
         ) : null,
     },
-  ];
+  ]);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -116,7 +117,7 @@ export function StatusPageEditorPage() {
 function Editor({ page, reload }: { page: StatusPage | null; reload: () => void }) {
   const u = useUptime();
   const navigate = useNavigate();
-  const can = u.can(MANAGE_PAGES);
+  const can = page ? u.canIn(page.project, MANAGE_PAGES) : u.can(MANAGE_PAGES);
   const monitors = useApi<{ monitors: Monitor[] }>(u.api("/monitors"));
   const [project, setProject] = useState(useDefaultProject("uptime.statuspages.manage"));
   const [title, setTitle] = useState(page?.title ?? "");
@@ -127,10 +128,10 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
   const [showCert, setShowCert] = useState(page?.showCertExpiry ?? false);
   const [published, setPublished] = useState(page?.published ?? false);
   const [picked, setPicked] = useState<PageMonitor[]>(page?.monitors ?? []);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const { busy } = act;
   const [confirm, setConfirm] = useState(false);
-  const f = error instanceof ApiError ? error.fields : {};
+  const f = act.fields;
   const pageProject = page?.project ?? project;
   const available = (monitors.data?.monitors ?? []).filter((m) => (!pageProject || m.project === pageProject) && !picked.some((p) => p.monitorId === m.id));
   const nameOf = (id: string) => monitors.data?.monitors.find((m) => m.id === id)?.name ?? id;
@@ -143,18 +144,12 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
 
   const save = async (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, monitors: picked };
-      const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
-      if (page) reload();
-      else navigate(u.href(`/status-pages/${r.page.id}`));
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(false);
-    }
+    await act.run(async () => {
+        const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, monitors: picked };
+        const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
+        if (page) reload();
+        else navigate(u.href(`/status-pages/${r.page.id}`));
+    });
   };
 
   return (
@@ -246,7 +241,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
             </div>
           </Panel>
         </fieldset>
-        {error && Object.keys(f).length === 0 && <Alert tone="danger">{error.message}</Alert>}
+        {act.message && <Alert tone="danger">{act.message}</Alert>}
         {can && (
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" type="submit" loading={busy}>
@@ -306,23 +301,17 @@ function Posts({ page, can, onChange }: { page: StatusPage; can: boolean; onChan
   const [impact, setImpact] = useState("major");
   const [status, setStatus] = useState("investigating");
   const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-  const f = error instanceof ApiError ? error.fields : {};
+  const act = useAction();
+  const { busy } = act;
+  const f = act.fields;
   const create = async (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await api(`${u.apiBase}/status-pages/${page.id}/posts`, { method: "POST", body: { title, impact, status: impact === "none" ? "update" : status, body } });
-      setTitle("");
-      setBody("");
-      onChange();
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(false);
-    }
+    await act.run(async () => {
+        await api(`${u.apiBase}/status-pages/${page.id}/posts`, { method: "POST", body: { title, impact, status: impact === "none" ? "update" : status, body } });
+        setTitle("");
+        setBody("");
+        onChange();
+    });
   };
   return (
     <Panel title="Incidents and announcements" description="Written for visitors and shown on the public page (open ones and those resolved in the last 14 days).">
@@ -349,7 +338,7 @@ function Posts({ page, can, onChange }: { page: StatusPage; can: boolean; onChan
             <Field label="Message" error={f.body}>
               <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={3} />
             </Field>
-            {error && Object.keys(f).length === 0 && <Alert tone="danger">{error.message}</Alert>}
+            {act.message && <Alert tone="danger">{act.message}</Alert>}
             <div>
               <Button type="submit" variant="primary" loading={busy}>
                 Publish post
@@ -366,19 +355,16 @@ function PostItem({ page, post, can, onChange }: { page: StatusPage; post: Post;
   const u = useUptime();
   const [status, setStatus] = useState(post.resolvedAt ? "update" : "monitoring");
   const [body, setBody] = useState("");
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
   const [confirm, setConfirm] = useState(false);
-  const f = error instanceof ApiError ? error.fields : {};
+  const f = act.fields;
   const add = async (ev: FormEvent) => {
     ev.preventDefault();
-    setError(null);
-    try {
+    await act.run(async () => {
       await api(`${u.apiBase}/status-pages/${page.id}/posts/${post.id}/updates`, { method: "POST", body: { status, body } });
       setBody("");
       onChange();
-    } catch (e) {
-      setError(e as Error);
-    }
+    });
   };
   return (
     <div className="flex flex-col gap-3 border-b border-line pb-6">
@@ -391,10 +377,13 @@ function PostItem({ page, post, can, onChange }: { page: StatusPage; post: Post;
           <Field label="Update" error={f.body ?? f.status}>
             <Input value={body} onChange={(e) => setBody(e.target.value)} placeholder="We deployed a fix." />
           </Field>
-          <Button type="submit">Add update</Button>
+          <Button type="submit" loading={act.busy}>
+            Add update
+          </Button>
           <IconButton label={`Delete "${post.title}"`} icon={<Trash2 />} variant="ghost" onClick={() => setConfirm(true)} />
         </form>
       )}
+      {act.message && <Alert tone="danger">{act.message}</Alert>}
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}

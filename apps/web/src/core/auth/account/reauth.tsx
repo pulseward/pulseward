@@ -1,0 +1,113 @@
+import { useRef, useState, type FormEvent } from "react";
+import { Alert } from "@a31labs/rax/alert";
+import { Button } from "@a31labs/rax/button";
+import { Dialog } from "@a31labs/rax/dialog";
+import { Field } from "@a31labs/rax/field";
+import { Input } from "@a31labs/rax/input";
+import { api, ApiError } from "@/kernel/api";
+import { useSession } from "@/kernel/context";
+import { useApi } from "@/kernel/data";
+import { oauthStart, useAction, type Provider } from "../lib";
+
+/**
+ * Sensitive account changes (authenticator, recovery codes, linked accounts) answer 403
+ * `reauth_required` when the session did not sign in or confirm in the last minutes.
+ * `guard(fn)` runs fn; on that error it asks to confirm (2FA code, else password, else a new
+ * sign-in with a linked account) and runs fn again. Render `dialog` once.
+ */
+export function useReauth() {
+  const [open, setOpen] = useState(false);
+  const pending = useRef<(() => Promise<unknown>) | null>(null);
+
+  const guard = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      if (!(e instanceof ApiError && e.code === "reauth_required")) throw e;
+      pending.current = fn;
+      setOpen(true);
+    }
+  };
+  const ask = (retry: () => Promise<unknown>) => {
+    pending.current = retry;
+    setOpen(true);
+  };
+  const dialog = (
+    <ReauthDialog
+      open={open}
+      onClose={() => setOpen(false)}
+      onConfirmed={async () => {
+        setOpen(false);
+        await pending.current?.();
+      }}
+    />
+  );
+  return { guard, ask, dialog };
+}
+
+function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
+  const { user } = useSession();
+  const [value, setValue] = useState("");
+  const a = useAction();
+  const byCode = user?.twoFactorEnabled ?? false;
+  const byPassword = !byCode && (user?.hasPassword ?? false);
+  const providers = useApi<{ providers: Provider[] }>(open && !byCode && !byPassword ? "/api/v1/auth/providers" : null);
+  const here = window.location.pathname + window.location.search;
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    void a.run(async () => {
+      await api("/api/v1/account/reauth", { method: "POST", body: byCode ? { code: value } : { password: value } });
+      setValue("");
+      await onConfirmed();
+    });
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      title="Confirm it's you"
+      description={
+        byCode || byPassword
+          ? "This change gives lasting access to your account. Confirm it to continue."
+          : "This change gives lasting access to your account. Sign in again with a linked account to continue."
+      }
+      footer={
+        byCode || byPassword ? (
+          <>
+            <Button onClick={onClose}>Cancel</Button>
+            <Button variant="primary" type="submit" form="reauth" loading={a.busy}>
+              Confirm
+            </Button>
+          </>
+        ) : (
+          <Button onClick={onClose}>Cancel</Button>
+        )
+      }
+    >
+      {byCode || byPassword ? (
+        <form id="reauth" onSubmit={submit} className="flex flex-col gap-4" noValidate>
+          {a.message && <Alert tone="danger">{a.message}</Alert>}
+          {byCode ? (
+            <Field label="Authenticator or recovery code" error={a.fields.code}>
+              <Input autoFocus autoComplete="one-time-code" value={value} onChange={(e) => setValue(e.target.value)} />
+            </Field>
+          ) : (
+            <Field label="Password" error={a.fields.password}>
+              <Input autoFocus type="password" autoComplete="current-password" value={value} onChange={(e) => setValue(e.target.value)} />
+            </Field>
+          )}
+        </form>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {(providers.data?.providers ?? []).map((p) => (
+            <Button key={p.id} onClick={() => window.location.assign(oauthStart(p.id, { redirect: here }))}>
+              Sign in with {p.label}
+            </Button>
+          ))}
+        </div>
+      )}
+    </Dialog>
+  );
+}

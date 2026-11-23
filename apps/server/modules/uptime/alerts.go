@@ -30,7 +30,8 @@ import (
 //
 // Events: monitor.down, heartbeat.missed (a heartbeat's deadline passed), monitor.degraded,
 // certificate.expiring (a certificate is within the monitor's warning days or expired),
-// certificate.changed (another certificate than at the last check; no incident), monitor.up
+// certificate.changed (another certificate than at the last check; no incident),
+// content.changed (a change monitor saw new content; no incident), monitor.up
 // (recovery, only for incidents that were alerted) and test. Reminders repeat monitor.down every
 // remind_minutes while an incident stays open, and every resend_every down checks of a monitor
 // (Data.reminder = true). Monitors in a maintenance window send nothing.
@@ -244,7 +245,7 @@ func (m *Module) testRule(w http.ResponseWriter, r *http.Request) error {
 
 // pendingAlert is an alert decided inside record's transaction, sent after the commit.
 type pendingAlert struct {
-	event string // down | degraded | up | reminder | cert_changed
+	event string // down | degraded | up | reminder | cert_changed | content_changed
 	inc   incidentInfo
 }
 
@@ -377,6 +378,9 @@ func (m *Module) notification(mon monitor, event string, inc incidentInfo) kerne
 		n.Fields = append(n.Fields, since)
 	case "cert_changed":
 		n.Event, n.Severity, n.Body, n.Title = "certificate.changed", kernel.SeverityInfo, inc.Cause, "Certificate changed: "+mon.Name
+		delete(n.Data, "incident")
+	case "content_changed":
+		n.Event, n.Severity, n.Body, n.Title = "content.changed", kernel.SeverityInfo, inc.Cause, "Content changed: "+mon.Name
 		delete(n.Data, "incident")
 	case "up":
 		n.Event, n.Severity, n.Title = "monitor.up", kernel.SeverityResolved, "Recovered: "+mon.Name

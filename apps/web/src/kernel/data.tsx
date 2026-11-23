@@ -1,0 +1,186 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Alert } from "@a31labs/rax/alert";
+import { Button, ButtonLink } from "@a31labs/rax/button";
+import { EmptyState } from "@a31labs/rax/empty-state";
+import { Panel } from "@a31labs/rax/panel";
+import { Spinner } from "@a31labs/rax/spinner";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { api, ApiError } from "./api";
+
+/** GET path (null = skip). Keeps the last data while reloading. */
+export function useApi<T>(path: string | null) {
+  const [state, setState] = useState<{ key: string; data?: T; error?: Error }>();
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!path) return;
+    const ac = new AbortController();
+    api<T>(path, { signal: ac.signal }).then(
+      (data) => setState({ key: path, data }),
+      (error: Error) => {
+        if (!ac.signal.aborted) setState({ key: path, error });
+      },
+    );
+    return () => ac.abort();
+  }, [path, n]);
+  const current = state?.key === path ? state : undefined;
+  return {
+    data: current?.data,
+    /** The last data, also while the next path loads (charts do not flicker). */
+    stale: state?.data,
+    error: current?.error,
+    state: (current?.error ? "error" : current?.data ? "ready" : "loading") as "ready" | "loading" | "error",
+    reload: () => setN((x) => x + 1),
+  };
+}
+
+/**
+ * A keyset-paginated list (`{<key>: T[], nextCursor}`) with "Load more"; pages reset when `path`
+ * changes. `cursor` names other layouts, e.g. the audit log's `{next}` answered by `?before=`.
+ */
+export function useCursorList<T>(path: string | null, key: string, cursor = { next: "nextCursor", param: "cursor" }) {
+  type Page = Record<string, unknown>;
+  const first = useApi<Page>(path);
+  const [more, setMore] = useState<{ for: string; rows: T[]; next: string | null } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+  const extra = more?.for === path ? more : null; // pages loaded for older filters are dropped
+  const rows = [...((first.data?.[key] as T[] | undefined) ?? []), ...(extra?.rows ?? [])];
+  const next = extra ? extra.next : ((first.data?.[cursor.next] as string | null | undefined) ?? null);
+  const loadMore = async () => {
+    if (!next || !path) return;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const page = await api<Page>(`${path}${path.includes("?") ? "&" : "?"}${cursor.param}=${encodeURIComponent(next)}`);
+      setMore({ for: path, rows: [...(extra?.rows ?? []), ...((page[key] as T[]) ?? [])], next: (page[cursor.next] as string | null) ?? null });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  return { ...first, rows, next, loadMore, loadingMore: loading, moreError: error };
+}
+
+/** "Load more" below a cursor list, with its error. `serverSort`: the table sorts on the server, so no hint that sorting covers only the loaded rows. */
+export function LoadMore({ list, serverSort }: { list: { next: string | null; loadMore: () => Promise<void>; loadingMore: boolean; moreError?: string }; serverSort?: boolean }) {
+  return (
+    <>
+      {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
+      {list.next && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={() => void list.loadMore()} loading={list.loadingMore}>
+            Load more
+          </Button>
+          {!serverSort && <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** A failed load (not a 404) with a retry button. */
+export function LoadError({ title, error, retry }: { title: string; error: Error; retry: () => void }) {
+  return (
+    <Alert tone="danger" title={title}>
+      {error.message}{" "}
+      <Button size="sm" onClick={retry}>
+        Retry
+      </Button>
+    </Alert>
+  );
+}
+
+/** Placeholder rows while a list that is not a DataTable (log or event rows) loads. */
+export function ListSkeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="flex flex-col gap-2 p-4" aria-label="Loading">
+      {Array.from({ length: rows }, (_, i) => (
+        <Skeleton key={i} width="100%" />
+      ))}
+    </div>
+  );
+}
+
+/** Anything thrown as an ApiError: a failed fetch (TypeError) reads "Could not reach the server.". */
+const toApiError = (e: unknown) =>
+  e instanceof ApiError ? e : new ApiError(0, "network", e instanceof TypeError ? "Could not reach the server." : e instanceof Error ? e.message : String(e));
+
+/**
+ * Runs a form or button action: `busy` while it runs, the error kept for display. `field(name)` or
+ * `fields` go next to inputs (rax Field), `message` (only when no field carries the error) into an Alert.
+ * Several buttons share one action through `run(fn, key)`: `running` names the one in flight.
+ */
+export function useAction() {
+  const [running, setRunning] = useState<string | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const run = async (fn: () => Promise<unknown>, key = "run") => {
+    setRunning(key);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(toApiError(e));
+    } finally {
+      setRunning(null);
+    }
+  };
+  const fields = error?.fields ?? {};
+  return {
+    run,
+    busy: running !== null,
+    running,
+    error,
+    fields,
+    field: (name: string): string | undefined => fields[name],
+    message: error && Object.keys(fields).length === 0 ? error.message : undefined,
+    reset: () => setError(null),
+  };
+}
+
+/**
+ * What a detail page shows instead of its content: "<What> not found" (404, with a way back), a
+ * failed load with Retry, or a spinner; null once `res` has data. The page header stays.
+ * `what` names the entity in lower case ("finding"), `description` explains a 404.
+ */
+export function DetailFallback({
+  res,
+  header,
+  what,
+  description,
+  back,
+}: {
+  res: { data?: unknown; error?: Error; reload: () => void };
+  header: ReactNode;
+  what: string;
+  description: string;
+  back: { label: string; href: string };
+}) {
+  if (res.data) return null;
+  const body =
+    res.error instanceof ApiError && res.error.status === 404 ? (
+      <Panel>
+        <EmptyState
+          title={`${what.charAt(0).toUpperCase()}${what.slice(1)} not found`}
+          description={description}
+          action={
+            <ButtonLink href={back.href} variant="primary">
+              {back.label}
+            </ButtonLink>
+          }
+        />
+      </Panel>
+    ) : res.error ? (
+      <LoadError title={`Could not load the ${what}`} error={res.error} retry={res.reload} />
+    ) : (
+      <div className="grid place-items-center py-16">
+        <Spinner />
+      </div>
+    );
+  return (
+    <div className="flex flex-col gap-6">
+      {header}
+      {body}
+    </div>
+  );
+}

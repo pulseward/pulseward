@@ -2,7 +2,7 @@
   "name": "pulseward-workspace",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.23.0",
   "scripts": {
     "dev": "pnpm --filter web dev",
     "dev:all": "set -a; . ./.env; set +a; go run ./apps/server/cmd/pulseward & pnpm --filter web dev",

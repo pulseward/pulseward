@@ -6,9 +6,10 @@ import { DataTable } from "@a31labs/rax/data-table";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { Skeleton } from "@a31labs/rax/skeleton";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { RelativeTime } from "@a31labs/rax/relative-time";
 import { StatLink } from "@/kernel/stat-link";
+import { DetailFallback } from "@/kernel/data";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
@@ -16,8 +17,10 @@ import { profileMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
 import { findingColumns } from "./findings";
-import { AccountLink, countryName, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import { AccountLink, countryName, FilterLink, fmt, IpLink, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
+import { ListSkeleton } from "@/kernel/data";
+import { EmptyState } from "@a31labs/rax/empty-state";
 
 export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
   const link = (n: number, extra: Record<string, string> = {}) => ({ value: fmt(n), to: s.href("/events", { range: "30d", ...filter, ...extra }) });
@@ -59,8 +62,8 @@ export function Summary({ s, st, extra, filter }: { s: Sec; st: ProfileStats; ex
         className="break-all"
         items={[
           ...extra,
-          { key: "First seen", value: fmtTime(st.firstSeen) },
-          { key: "Last seen", value: fmtTime(st.lastSeen) },
+          { key: "First seen", value: st.firstSeen ? <RelativeTime date={st.firstSeen} /> : "–" },
+          { key: "Last seen", value: st.lastSeen ? <RelativeTime date={st.lastSeen} /> : "–" },
           { key: "Projects", value: st.projects.length ? <span className="flex flex-wrap gap-x-2">{st.projects.map((p) => <FilterLink key={p} to={s.href("/events", { project: p, range: "30d", ...filter })}>{p}</FilterLink>)}</span> : "–" },
           { key: "Countries", value: st.countries.map((x) => `${countryName(x.key)} (${fmt(x.count)})`).join(", ") || "–" },
           ...(place ? [{ key: "Last location", value: place }] : []),
@@ -86,15 +89,25 @@ export function IpPage() {
   const res = useApi<IpProfile>(s.api(`/ips/${encodeURIComponent(ip)}`));
   const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { ip, from: since }));
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  if (res.error) return <LoadError title="Could not load the IP" error={res.error} retry={res.reload} />;
+  const crumbs = [{ label: "Events", href: s.href("/events") }, { label: res.data?.ip || ip }];
   const p = res.data;
-  if (!p) return <Skeleton width="100%" className="h-64" />;
+  if (!p)
+    return (
+      <DetailFallback
+        res={res}
+        header={<PageHeader icon={<Network />} title={`IP ${ip}`} breadcrumbs={crumbs} />}
+        what="IP"
+        description="No security events from this address reached a project you can see."
+        back={{ label: "Back to events", href: s.href("/events") }}
+      />
+    );
   const label = p.ip || `hash ${p.ipHash.slice(0, 10)}…`;
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         icon={<Network />}
         title={`IP ${label}`}
+        breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
             {p.ip && s.projectsWith("security.actions.manage", p.stats.projects).length > 0 && (
@@ -149,15 +162,26 @@ export function AccountPage() {
   const res = useApi<AccountProfile>(s.api(`/accounts/${encodeURIComponent(account)}`));
   const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { account, from: since }));
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  if (res.error) return <LoadError title="Could not load the account" error={res.error} retry={res.reload} />;
+  const shortAccount = /^[0-9a-f]{64}$/.test(account) ? `${account.slice(0, 10)}…` : account;
+  const crumbs = [{ label: "Events", href: s.href("/events") }, { label: shortAccount }];
   const p = res.data;
-  if (!p) return <Skeleton width="100%" className="h-64" />;
+  if (!p)
+    return (
+      <DetailFallback
+        res={res}
+        header={<PageHeader icon={<KeyRound />} title={`Account ${shortAccount}`} breadcrumbs={crumbs} />}
+        what="account"
+        description="No security events of this account reached a project you can see."
+        back={{ label: "Back to events", href: s.href("/events") }}
+      />
+    );
   const canAct = s.projectsWith("security.actions.manage", p.stats.projects).length > 0;
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         icon={<KeyRound />}
-        title={`Account ${/^[0-9a-f]{64}$/.test(account) ? `${account.slice(0, 10)}…` : account}`}
+        title={`Account ${shortAccount}`}
+        breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
             {canAct && (
@@ -230,7 +254,7 @@ export function Related({ s, p, navigate, reload }: { s: Sec; p: IpProfile | Acc
 function RecentEvents({ s, events }: { s: Sec; events: SecurityEvent[] | undefined }) {
   return (
     <Panel flush title="Recent events" description="The last 50 in the last 30 days.">
-      {!events ? <p className="m-0 p-4 text-sm text-ink-2">Loading…</p> : events.length === 0 ? <p className="m-0 p-4 text-sm text-ink-2">No events in the last 30 days.</p> : <EventList s={s} events={events} label="Recent events" />}
+      {!events ? <ListSkeleton /> : events.length === 0 ? <EmptyState title="No events" description="Nothing in the last 30 days." /> : <EventList s={s} events={events} label="Recent events" />}
     </Panel>
   );
 }

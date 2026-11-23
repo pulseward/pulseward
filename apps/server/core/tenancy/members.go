@@ -220,10 +220,14 @@ func (m *Module) changeRole(w http.ResponseWriter, r *http.Request) error {
 	}
 	var old kernel.Role
 	var dropped []string
+	var droppedGrants []droppedGrant
 	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
 		old = cur
 		if err := checkRoleChange(actor, cur, in.Role); err != nil {
 			return err
+		}
+		if !m.tokenCovers(principal(r), org.ID, cur, in.Role) {
+			return errTokenRole
 		}
 		if cur == kernel.RoleOwner && in.Role != kernel.RoleOwner && owners <= 1 {
 			return errLastOwner
@@ -232,13 +236,19 @@ func (m *Module) changeRole(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		var err error
-		dropped, err = dropInvitations(ctx, tx, org.ID, target, in.Role)
+		if dropped, err = dropInvitations(ctx, tx, org.ID, target, in.Role); err != nil {
+			return err
+		}
+		if in.Role.Rank() < cur.Rank() {
+			droppedGrants, err = m.dropIssuedGrants(ctx, tx, org.ID, target, in.Role)
+		}
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	m.auditDropped(ctx, org.ID, dropped, "inviter_demoted")
+	m.auditDroppedGrants(ctx, org.ID, droppedGrants, "granter_demoted")
 	if old != in.Role {
 		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.role_changed", OrgID: org.ID, TargetType: "user", TargetID: target,
 			Meta: map[string]any{"old": old, "new": in.Role}})
@@ -252,29 +262,32 @@ func (m *Module) removeMember(w http.ResponseWriter, r *http.Request) error {
 	if !isUUID(target) {
 		return errNotFound
 	}
-	return m.remove(w, r, target, true)
+	return m.remove(w, r, kernel.OrgFrom(r.Context()), target, true)
 }
 
-// leave removes the caller from the org.
+// leave removes the caller from the org (a session-only User route: no permission, no org
+// session policy; non-members get 404 from memberTx).
 func (m *Module) leave(w http.ResponseWriter, r *http.Request) error {
-	// Leaving is guarded only by tenancy.org.view (every member may leave): not for a token, whose
-	// read-only scopes would otherwise allow it.
-	if principal(r).TokenID != "" {
-		return kernel.Errorf(http.StatusForbidden, "token_not_allowed", "API tokens cannot use this route. Sign in to the dashboard.")
+	org, err := m.Org(r.Context(), r.PathValue("org"))
+	if err != nil {
+		return notFound(err)
 	}
-	return m.remove(w, r, principal(r).UserID, false)
+	return m.remove(w, r, org, principal(r).UserID, false)
 }
 
-func (m *Module) remove(w http.ResponseWriter, r *http.Request, target string, checkRank bool) error {
+func (m *Module) remove(w http.ResponseWriter, r *http.Request, org kernel.Org, target string, checkRank bool) error {
 	ctx := r.Context()
-	org := kernel.OrgFrom(ctx)
 	var role kernel.Role
 	var dropped []string
+	var droppedGrants []droppedGrant
 	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
 		role = cur
 		if checkRank {
 			if err := checkRoleChange(actor, cur, cur); err != nil {
 				return err
+			}
+			if !m.tokenCovers(principal(r), org.ID, cur) {
+				return errTokenRole
 			}
 		}
 		if cur == kernel.RoleOwner && owners <= 1 {
@@ -282,6 +295,9 @@ func (m *Module) remove(w http.ResponseWriter, r *http.Request, target string, c
 		}
 		var err error
 		if dropped, err = dropInvitations(ctx, tx, org.ID, target, ""); err != nil {
+			return err
+		}
+		if droppedGrants, err = m.dropIssuedGrants(ctx, tx, org.ID, target, ""); err != nil {
 			return err
 		}
 		// Grants go with the membership (FK ON DELETE CASCADE).
@@ -292,6 +308,7 @@ func (m *Module) remove(w http.ResponseWriter, r *http.Request, target string, c
 		return err
 	}
 	m.auditDropped(ctx, org.ID, dropped, "inviter_removed")
+	m.auditDroppedGrants(ctx, org.ID, droppedGrants, "granter_removed")
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.removed", OrgID: org.ID, TargetType: "user", TargetID: target,
 		Meta: map[string]any{"role": role}})
 	w.WriteHeader(http.StatusNoContent)
@@ -366,6 +383,9 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 	if in.Role.Rank() > actor.Rank() {
 		return forbidden("You cannot invite someone with a role above your own.")
 	}
+	if !m.tokenCovers(principal(r), org.ID, in.Role) {
+		return errTokenRole
+	}
 	var domains []string
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT allowed_email_domains FROM tenancy.organizations WHERE id = $1`, org.ID).Scan(&domains); err != nil {
 		return fmt.Errorf("invite: %w", err)
@@ -385,21 +405,34 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 
 	token := rand.Text() + rand.Text() // 52 base32 characters, 260 bits
 	var inv invitationJSON
+	var replaced []string
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
-		// A new invitation replaces a pending one for the same address.
-		if _, err := tx.Exec(ctx, `DELETE FROM tenancy.invitations WHERE org_id = $1 AND lower(email) = lower($2) AND accepted_at IS NULL`,
-			org.ID, in.Email); err != nil {
+		// A new invitation replaces a pending one for the same address, unless that one hands out
+		// more than the caller could (revoking it would be refused too).
+		rows, _ := tx.Query(ctx, `DELETE FROM tenancy.invitations WHERE org_id = $1 AND lower(email) = lower($2) AND accepted_at IS NULL
+			RETURNING id::text, role`, org.ID, in.Email)
+		old, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+			ID   string
+			Role kernel.Role
+		}])
+		if err != nil {
 			return err
 		}
-		rows, _ := tx.Query(ctx, `INSERT INTO tenancy.invitations (org_id, email, role, token_hash, invited_by)
+		for _, o := range old {
+			if o.Role.Rank() > actor.Rank() || !m.tokenCovers(principal(r), org.ID, o.Role) {
+				return errInvitationAbove
+			}
+			replaced = append(replaced, o.ID)
+		}
+		rows, _ = tx.Query(ctx, `INSERT INTO tenancy.invitations (org_id, email, role, token_hash, invited_by)
 			VALUES ($1, $2, $3, $4, $5) RETURNING `+invitationColumns, org.ID, in.Email, in.Role, hash(token), uid)
-		var err error
 		inv, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[invitationJSON])
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("invite: %w", err)
 	}
+	m.auditDropped(ctx, org.ID, replaced, "replaced")
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.invited", OrgID: org.ID, TargetType: "invitation", TargetID: inv.ID,
 		Meta: map[string]any{"role": in.Role}})
 	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"invitation": inv, "token": token})
@@ -412,6 +445,17 @@ func (m *Module) revokeInvitation(w http.ResponseWriter, r *http.Request) error 
 	id := r.PathValue("id")
 	if !isUUID(id) {
 		return errNotFound
+	}
+	// Nobody revokes an invitation above their own role (as for role changes).
+	var role, actor kernel.Role
+	err := m.deps.Pool.QueryRow(ctx, `SELECT i.role, ms.role FROM tenancy.invitations i
+		JOIN tenancy.memberships ms ON ms.org_id = i.org_id AND ms.user_id = $3
+		WHERE i.id = $1 AND i.org_id = $2 AND i.accepted_at IS NULL`, id, org.ID, principal(r).UserID).Scan(&role, &actor)
+	if err != nil {
+		return notFound(err)
+	}
+	if role.Rank() > actor.Rank() || !m.tokenCovers(principal(r), org.ID, role) {
+		return errInvitationAbove
 	}
 	tag, err := m.deps.Pool.Exec(ctx, `DELETE FROM tenancy.invitations WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL`, id, org.ID)
 	if err != nil {
@@ -476,6 +520,53 @@ func dropInvitations(ctx context.Context, tx pgx.Tx, orgID, target string, maxRo
 		  AND ($3 = '' OR array_position(ARRAY['viewer','member','admin','owner'], role) > array_position(ARRAY['viewer','member','admin','owner'], $3))
 		RETURNING id::text`, orgID, target, string(maxRole))
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+var (
+	errTokenRole       = forbidden("This API token's scopes do not cover every permission of that role.")
+	errInvitationAbove = forbidden("A pending invitation for this address hands out a role above your own.")
+)
+
+// tokenCovers reports whether p's API token (if any) covers every permission of each role: a token
+// never hands out, or acts on members with, more than its scopes. Sessions always pass.
+func (m *Module) tokenCovers(p kernel.Principal, orgID string, roles ...kernel.Role) bool {
+	if p.TokenID == "" {
+		return true
+	}
+	for _, perm := range m.perms.All() {
+		for _, role := range roles {
+			if m.perms.RoleHas(role, perm.Key) && !p.TokenAllows(perm.Key, orgID) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type droppedGrant struct{ UserID, Permission, ProjectID string }
+
+// dropIssuedGrants deletes the grants member issued that role does not hold ("" = every grant, the
+// member is leaving), like dropInvitations: a grant stays only while its granter's role could give
+// it. Without this, members who granted each other a role's power keep it after a demotion.
+// ponytail: checks the granter's role only; a permission the granter held by a grant of its own
+// goes too, which errs on the side of less access.
+func (m *Module) dropIssuedGrants(ctx context.Context, tx pgx.Tx, orgID, member string, role kernel.Role) ([]droppedGrant, error) {
+	keys := []string{}
+	for _, p := range m.perms.All() {
+		if role == "" || !m.perms.RoleHas(role, p.Key) {
+			keys = append(keys, p.Key)
+		}
+	}
+	rows, _ := tx.Query(ctx, `DELETE FROM tenancy.grants WHERE org_id = $1 AND granted_by = $2 AND permission = ANY($3)
+		RETURNING user_id::text, permission, coalesce(project_id::text, '')`, orgID, member, keys)
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[droppedGrant])
+}
+
+func (m *Module) auditDroppedGrants(ctx context.Context, orgID string, gs []droppedGrant, reason string) {
+	for _, g := range gs {
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.grant.removed", OrgID: orgID, ProjectID: g.ProjectID,
+			TargetType: "user", TargetID: g.UserID, Meta: map[string]any{"permission": g.Permission, "reason": reason}})
+	}
 }
 
 func (m *Module) auditDropped(ctx context.Context, orgID string, ids []string, reason string) {

@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Link, Outlet, useNavigate } from "react-router";
+import { useRef, useState, type FormEvent } from "react";
+import { Link, Outlet, useNavigate, useSearchParams } from "react-router";
 import { Check, Plus, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -12,6 +12,7 @@ import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { useToast } from "@a31labs/rax/toast";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { api, orgPath } from "@/kernel/api";
 import { useSession, useTenant } from "@/kernel/context";
@@ -59,7 +60,7 @@ export function OrgGeneralPage() {
   const canManage = can("tenancy.org.manage");
   const [name, setName] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const toast = useToast();
   const act = useAction();
 
   if (!res.data) return res.state === "error" ? <Alert tone="danger">{res.error?.message}</Alert> : null;
@@ -67,12 +68,11 @@ export function OrgGeneralPage() {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    setSaved(false);
     void act.run(async () => {
       await api(orgPath(org.slug), { method: "PATCH", body: { name: name ?? data.name } });
       setName(null);
       res.reload();
-      setSaved(true);
+      toast.show({ title: "Settings saved", tone: "ok" });
       refresh();
     });
   };
@@ -92,7 +92,6 @@ export function OrgGeneralPage() {
         >
           <div className="flex flex-col gap-5">
             <ErrorAlert message={act.message} />
-            {saved && <Alert tone="ok">Saved.</Alert>}
             <Field label="Name" error={act.field("name")}>
               <Input value={name ?? data.name} readOnly={!canManage} onChange={(e) => setName(e.target.value)} maxLength={100} />
             </Field>
@@ -102,7 +101,7 @@ export function OrgGeneralPage() {
           </div>
         </Panel>
       </form>
-      <SecurityPanel org={data} canManage={canManage} onSaved={() => res.reload()} />
+      <SecurityPanel org={data} canManage={can("tenancy.org.security")} onSaved={() => res.reload()} />
       <ProductsPanel
         disabled={data.disabledModules}
         canManage={canManage}
@@ -174,7 +173,7 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
   const providers = useApi<{ providers: { id: string; label: string }[] }>("/api/v1/auth/providers");
   const members = useApi<{ members: Member[] }>(can("tenancy.members.view") ? `${orgPath(tenant.slug)}/members` : null);
   const [edit, setEdit] = useState<Policy | null>(null);
-  const [saved, setSaved] = useState(false);
+  const toast = useToast();
   const act = useAction();
   const v = edit ?? { requireTwoFactor: org.requireTwoFactor, allowedSignIn: org.allowedSignIn, allowedEmailDomains: org.allowedEmailDomains };
   const methods = [{ id: "password", label: "Email and password" }, ...(providers.data?.providers ?? [])];
@@ -186,12 +185,11 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    setSaved(false);
     void act.run(async () => {
       await api(orgPath(tenant.slug), { method: "PATCH", body: v });
       setEdit(null);
       onSaved();
-      setSaved(true);
+      toast.show({ title: "Sign-in policy saved", tone: "ok" });
       refresh();
     });
   };
@@ -211,7 +209,6 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
       >
         <div className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />
-          {saved && <Alert tone="ok">Saved.</Alert>}
           <Field
             label="Two-factor authentication"
             error={act.field("requireTwoFactor")}
@@ -278,7 +275,11 @@ export function OrgProjectsPage() {
   const navigate = useNavigate();
   const res = useApi<{ projects: Project[] }>(`${orgPath(org.slug)}/projects`);
   const canManage = can("tenancy.projects.manage");
-  const [creating, setCreating] = useState(false);
+  // ?new (the top bar's "Create project") opens the dialog and goes to the new project afterwards.
+  const [params, setParams] = useSearchParams();
+  const fromTopBar = params.has("new");
+  const [creating, setCreating] = useState(fromTopBar);
+  const created = useRef<string | null>(null);
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [deleting, setDeleting] = useState<Project | null>(null);
 
@@ -326,11 +327,17 @@ export function OrgProjectsPage() {
       {creating && (
         <NameSlugDialog
           open
-          onOpenChange={setCreating}
+          onOpenChange={(o) => {
+            setCreating(o);
+            if (o || !fromTopBar) return;
+            if (created.current) navigate(`/${org.slug}/${created.current}`);
+            else setParams({}, { replace: true });
+          }}
           title="New project"
           submitLabel="Create project"
           onSubmit={async (v) => {
-            await api(`${orgPath(org.slug)}/projects`, { method: "POST", body: v });
+            const r = await api<{ project: Project }>(`${orgPath(org.slug)}/projects`, { method: "POST", body: v });
+            created.current = r.project.slug;
             res.reload();
           }}
         />

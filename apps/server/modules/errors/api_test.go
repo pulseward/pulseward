@@ -707,7 +707,7 @@ func TestAPIOverviewAndDetail(t *testing.T) {
 	if ov.Unresolved != 2 || ov.NewIssues24h != 1 || ov.Events24h != 14 || !slices.Equal(numbers(ov.TopIssues), []int64{1}) {
 		t.Fatalf("production overview: %+v", ov)
 	}
-	if ov = apiGet[Overview](e, b+"/overview?env=nope", u); ov.Unresolved != 0 || ov.Events24h != 0 || len(ov.Hourly) != 24 || len(ov.TopIssues) != 0 {
+	if ov = apiGet[Overview](e, b+"/overview?env=nope", u); ov.Unresolved != 0 || ov.Events24h != 0 || len(ov.Hourly) != 24 || len(ov.TopIssues) != 0 || !ov.SetUp { // set up: any environment
 		t.Fatalf("unknown env overview: %+v", ov)
 	}
 

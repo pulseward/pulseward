@@ -13,7 +13,8 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Switch } from "@a31labs/rax/switch";
 import { useToast } from "@a31labs/rax/toast";
-import { api, ApiError } from "@/kernel/api";
+import { api } from "@/kernel/api";
+import { useAction } from "@/kernel/data";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { fmtSeconds, LoadError, useApi, useCursorList, useSecurity } from "./lib";
 import type { Action, PolicyResponse, RuleConfig } from "./types";
@@ -83,22 +84,17 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [minutes, setMinutes] = useState(String(data.settings.autoBlockMinutes));
   const [userLink, setUserLink] = useState(data.settings.userLink);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<ApiError | null>(null);
+  const act = useAction();
+  const { busy, error: err } = act;
+  // Rule table cells have no Field of their own: their errors are listed in the alert.
+  const ruleErrors = Object.entries(act.fields).filter(([k]) => k !== "autoBlockMinutes" && k !== "userLink");
   const setRule = (name: string, patch: Partial<RuleConfig>) => setRules((r) => ({ ...r, [name]: { ...r[name]!, ...patch } }));
-  const save = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink } });
-      toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
-      onSaved();
-    } catch (e) {
-      setErr(e instanceof ApiError ? e : new ApiError(0, "error", (e as Error).message));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const save = () =>
+    act.run(async () => {
+    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink } });
+    toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
+    onSaved();
+    });
   const num = (name: string, key: keyof Omit<RuleConfig, "enabled">, label: string) => (
     <Input
       aria-label={`${name} ${label}`}
@@ -124,7 +120,11 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         }
       >
         <div className="flex flex-col gap-4">
-          {err && <Alert tone="danger" title="Could not save">{err.message} {Object.entries(err.fields).map(([k, v]) => `${k}: ${v}`).join("; ")}</Alert>}
+          {(act.message || ruleErrors.length > 0) && (
+            <Alert tone="danger" title="Could not save">
+              {act.message ?? ruleErrors.map(([k, v]) => `${k.replace(/^rules\./, "")}: ${v}`).join("; ")}
+            </Alert>
+          )}
           <SegmentedControl
             label="Mode"
             value={mode}

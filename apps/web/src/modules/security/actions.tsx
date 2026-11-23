@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { Ban } from "lucide-react";
+import { Ban, Plus } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
@@ -12,11 +12,15 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { useToast } from "@a31labs/rax/toast";
-import { api, ApiError } from "@/kernel/api";
+import { RelativeTime } from "@a31labs/rax/relative-time";
+import { FilterBar } from "@a31labs/rax/filter-bar";
+import { useDebouncedParam } from "@/kernel/url-state";
+import { api } from "@/kernel/api";
+import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { actionsMarkdown } from "./ai";
-import { AccountLink, describeAction, fmtTime, IpLink, LoadError, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, describeAction, fmtTime, IpLink, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
 import type { Action } from "./types";
 
 type ActionType = Action["type"];
@@ -52,25 +56,18 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
   const [minutes, setMinutes] = useState(draft?.type === "allow" ? "never" : "60");
   const [reason, setReason] = useState(draft?.reason ?? "");
   const [project, setProject] = useState(projects[0] ?? "");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<ApiError | null>(null);
+  const act = useAction();
+  const { busy, error: err } = act;
   const kinds = TYPES.find((t) => t.value === type)!.kinds;
-  const submit = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      const res = await api<{ action: Action }>(s.projectApi(project, "/actions"), {
-        method: "POST",
-        body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || type === "clear" || minutes === "never" ? null : Number(minutes) },
-      });
-      toast.show({ title: `${describeAction(res.action)}: ${res.action.value}`, description: "The SDKs pick it up within a minute.", tone: "ok" });
-      onDone(res.action);
-    } catch (e) {
-      setErr(e instanceof ApiError ? e : new ApiError(0, "error", (e as Error).message));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const submit = () =>
+    act.run(async () => {
+    const res = await api<{ action: Action }>(s.projectApi(project, "/actions"), {
+      method: "POST",
+      body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || type === "clear" || minutes === "never" ? null : Number(minutes) },
+    });
+    toast.show({ title: `${describeAction(res.action)}: ${res.action.value}`, description: "The SDKs pick it up within a minute.", tone: "ok" });
+    onDone(res.action);
+    });
   return (
     <Dialog
       open={draft !== null}
@@ -89,7 +86,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
       }
     >
       <div className="flex flex-col gap-4">
-        {err && !Object.keys(err.fields).length && <p className="m-0 text-sm text-danger-text">{err.message}</p>}
+        {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
         {projects.length > 1 && (
           <Field label="Project">
             <Select value={project} onValueChange={setProject} items={projects.map((p) => ({ value: p, label: p }))} />
@@ -216,7 +213,9 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
       cell: (a) => (
         <span className="flex flex-col">
           <span>{a.automatic ? "Pulseward (auto block)" : personName(a.createdBy)}</span>
-          <span className="text-sm text-ink-2">{fmtTime(a.createdAt)}</span>
+          <span className="text-sm text-ink-2">
+            <RelativeTime date={a.createdAt} />
+          </span>
         </span>
       ),
     },
@@ -238,6 +237,7 @@ export function ActionsPage() {
   const navigate = useNavigate();
   const { params, set } = useParam();
   const active = params.get("active") === "true";
+  const [query, setQuery, applied] = useDebouncedParam("q");
   const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null }), "actions");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
   const actIn = s.projectsWith("security.actions.manage");
@@ -251,29 +251,33 @@ export function ActionsPage() {
             <CopyForAI getText={() => actionsMarkdown(list.rows, s.scopeName)} />
             {actIn.length > 0 && (
               <Button variant="primary" onClick={() => setDraft({})}>
-                New action
+                <Plus aria-hidden /> New action
               </Button>
             )}
           </div>
         }
       />
-      <SegmentedControl
-        label="Show"
-        value={active ? "active" : "all"}
-        onValueChange={(v) => set({ active: v === "active" ? "true" : null })}
-        items={[
-          { value: "all", label: "All actions" },
-          { value: "active", label: "Active" },
-        ]}
-      />
-      {list.error && <LoadError title="Could not load actions" error={list.error} retry={list.reload} />}
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search value or reason">
+        <SegmentedControl
+          label="Show"
+          value={active ? "active" : "all"}
+          onValueChange={(v) => set({ active: v === "active" ? "true" : null })}
+          items={[
+            { value: "all", label: "All actions" },
+            { value: "active", label: "Active" },
+          ]}
+        />
+      </FilterBar>
       <DataTable
         label="Actions"
         title="Actions log"
         rows={list.rows}
         columns={actionColumns(s, list.reload)}
         getRowId={(a) => a.id}
+        globalFilter={applied}
         state={list.state}
+        error={list.error?.message}
+        onRetry={list.reload}
         pageSize={1000}
         onRowNavigate={(h) => navigate(h)}
         empty={{ title: "No actions", description: "Blocks and other responses appear here, with who took them and when." }}

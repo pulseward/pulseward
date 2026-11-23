@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { Activity, CircleAlert, Clock, FileCode, FolderKanban, History, Layers, Sparkles, Tag } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
-import { Button, ButtonLink } from "@a31labs/rax/button";
+import { ButtonLink } from "@a31labs/rax/button";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -17,7 +17,7 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { releaseMarkdown } from "./ai";
 import { issueColumns } from "./issues";
-import { EventsChart, fmt, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LoadError, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
 import type { ArtifactBundle, Issue, Release, ReleaseDetail, SourceMaps } from "./types";
 
 const bytes = (n: number) => (n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
@@ -47,12 +47,7 @@ export function ReleasePage() {
     );
   if (res.error)
     return (
-      <Alert tone="danger" title="Could not load the release">
-        {res.error.message}{" "}
-        <Button size="sm" onClick={res.reload}>
-          Retry
-        </Button>
-      </Alert>
+      <LoadError title="Could not load the release" error={res.error} retry={res.reload} />
     );
   const d = res.data;
   if (!d)

@@ -12,33 +12,14 @@ import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
-import { Skeleton } from "@a31labs/rax/skeleton";
 import { Switch } from "@a31labs/rax/switch";
 import { api } from "@/kernel/api";
+import { ListSkeleton } from "@/kernel/data";
 import { SavedViews } from "./views";
 import { logMarkdown, logsMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
-import {
-  AttrList,
-  capitalize,
-  ClientSummary,
-  FilterLink,
-  LoadError,
-  LoadMore,
-  SEVERITIES,
-  SeverityBadge,
-  TimeRangePicker,
-  timeFmt,
-  useApi,
-  useCursorList,
-  useObserve,
-  useParam,
-  useQueryParam,
-  serviceItems,
-  alertFilters,
-  VolumeChart,
-} from "./lib";
+import { AttrList, capitalize, ClientSummary, FilterLink, LoadError, LoadMore, SEVERITIES, SeverityBadge, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, serviceItems, alertFilters, VolumeChart } from "./lib";
 import type { FieldList, Histogram, LogPage, LogRecord, ServiceSummary } from "./types";
 
 const ALL = "*";
@@ -160,11 +141,7 @@ export function LogsPage() {
         <LoadError title="Could not load logs" error={(live ? tail.error : list.error)!} retry={list.reload} />
       ) : !live && list.state === "loading" && list.rows.length === 0 ? (
         <Panel flush>
-          <div className="flex flex-col gap-2 p-4">
-            {Array.from({ length: 6 }, (_, i) => (
-              <Skeleton key={i} width="100%" />
-            ))}
-          </div>
+          <ListSkeleton rows={6} />
         </Panel>
       ) : rows.length === 0 ? (
         <Panel>

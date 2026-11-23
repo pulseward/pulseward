@@ -5,13 +5,15 @@ import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { Select } from "@a31labs/rax/select";
 import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { api, orgPath } from "@/kernel/api";
+import { personName } from "@/kernel/format";
+import { useAction } from "@/kernel/data";
 import { useApi, useErrors } from "./lib";
 import type { Issue, IssueStatus, Person } from "./types";
 
 const NONE = "-";
 
 /** A person's display name; people who lost access show as "Former member". */
-export const personName = (p: Person) => (p.former ? "Former member" : p.name || p.id);
+export { personName } from "@/kernel/format";
 
 /**
  * The members who can be assigned. The org member list needs tenancy.members.view; without it the
@@ -33,25 +35,17 @@ function useAssignees(current: Person | null) {
 export function AssigneeSelect({ issue, issueId, onChanged }: { issue: Issue; issueId: string; onChanged: () => void }) {
   const e = useErrors();
   const items = useAssignees(issue.assignee);
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const act = useAction();
   if (!e.canIn(issue.project, "errors.issues.manage")) return <span>{issue.assignee ? personName(issue.assignee) : "Unassigned"}</span>;
-  const change = async (v: string) => {
-    setBusy(true);
-    setError(undefined);
-    try {
+  const change = (v: string) =>
+    act.run(async () => {
       await api(e.issueApi(issueId), { method: "PATCH", body: { assignee: v === NONE ? "" : v } });
       onChanged();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <Select aria-label="Assignee" className="w-full" value={issue.assignee?.id ?? NONE} onValueChange={(v) => void change(v)} items={items} disabled={busy} />
-      {error && <Alert tone="danger">{error}</Alert>}
+      <Select aria-label="Assignee" className="w-full" value={issue.assignee?.id ?? NONE} onValueChange={(v) => void change(v)} items={items} disabled={act.busy} />
+      {act.error && <Alert tone="danger">{act.error.message}</Alert>}
     </div>
   );
 }
@@ -59,26 +53,19 @@ export function AssigneeSelect({ issue, issueId, onChanged }: { issue: Issue; is
 /** Bulk actions on the selected issues of the list: status, assign to me, unassign, delete. */
 export function BulkActions({ selected, onClear, onDone }: { selected: Set<string>; onClear: () => void; onDone: () => void }) {
   const e = useErrors();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string>();
+  const act = useAction();
+  const busy = act.running;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState(false);
   const issues = [...selected]; // short IDs
   // Merging needs issues of one project.
   const oneProject = new Set(issues.map((i) => i.slice(0, i.lastIndexOf("-")))).size === 1;
-  const run = async (key: string, call: () => Promise<unknown>) => {
-    setBusy(key);
-    setError(undefined);
-    try {
+  const run = (key: string, call: () => Promise<unknown>) =>
+    act.run(async () => {
       await call();
       onClear();
       onDone();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
+    }, key);
   const patch = (key: string, body: { status?: IssueStatus; assignee?: string }) =>
     run(key, () => api(e.api("/issues"), { method: "PATCH", body: { issues, ...body } }));
   const button = (key: string, label: string, body: { status?: IssueStatus; assignee?: string }) => (
@@ -106,7 +93,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
           </Button>
         )}
       </SelectionBar>
-      {error && <Alert tone="danger">{error}</Alert>}
+      {act.error && <Alert tone="danger">{act.error.message}</Alert>}
       <ConfirmDialog
         open={confirmMerge}
         onOpenChange={setConfirmMerge}

@@ -30,7 +30,10 @@ export default function ProductChart({ items, label }: { items: SummaryItem[]; l
         <CartesianGrid vertical={false} />
         <XAxis dataKey="t" hide={!timed} tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={48} />
         <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={48} tickCount={3} />
-        <ChartTooltip content={<ChartTooltipContent />} labelFormatter={(t) => (timed ? when(Number(t)) : "")} />
+        {/* ponytail: custom tooltip content gets the raw x value, recharts' labelFormatter is not applied to it */}
+        <ChartTooltip
+          content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={timed && p.active ? when(Number(p.label)) : undefined} hideLabel={!timed} />}
+        />
         {series.map((_, n) => (
           <Area
             key={n}

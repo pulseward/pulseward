@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { SetupSteps } from "./setup-guide";
+import { SetupOverlay, SetupSteps } from "./setup-guide";
 
 afterEach(cleanup);
 
@@ -31,5 +31,30 @@ describe("SetupSteps", () => {
     render(<SetupSteps steps={steps} />);
     expect(screen.queryByRole("heading", { name: "Or by hand" })).toBeNull();
     expect(screen.getByText("Send data")).toBeTruthy();
+  });
+});
+
+describe("SetupOverlay", () => {
+  it("greys out the empty view and offers setup while active", () => {
+    render(
+      <ToastProvider>
+        <SetupOverlay active href="/acme/errors/connect" prompt={async () => "p"} title="No errors yet">
+          <button>Behind</button>
+        </SetupOverlay>
+      </ToastProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Behind" })).toBeNull(); // aria-hidden and inert
+    expect(screen.getByRole("link", { name: /Start setup/ }).getAttribute("href")).toBe("/acme/errors/connect");
+    expect(screen.getByRole("button", { name: /Set up with AI/ })).toBeTruthy();
+  });
+
+  it("shows only the view once set up", () => {
+    render(
+      <SetupOverlay active={false} href="/x">
+        <button>Behind</button>
+      </SetupOverlay>,
+    );
+    expect(screen.getByRole("button", { name: "Behind" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Start setup/ })).toBeNull();
   });
 });

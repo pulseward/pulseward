@@ -536,8 +536,15 @@ func TestQueries(t *testing.T) {
 
 	t.Run("overview", func(t *testing.T) {
 		o := get[Overview](e, p, "/overview")
-		if o.LogCount != 4 || o.ErrorLogs != 1 || o.SpanCount != 102 || o.ErrorSpans != 6 || o.Interval != 60 {
+		if o.LogCount != 4 || o.ErrorLogs != 1 || o.SpanCount != 102 || o.ErrorSpans != 6 || o.Interval != 60 || !o.SetUp {
 			t.Errorf("overview %+v", o)
+		}
+		// Set up means data at any time: a range without data keeps it, a project without any does not.
+		if o := get[Overview](e, p, "/overview?from=2000-01-01T00:00:00Z&to=2000-01-02T00:00:00Z"); o.LogCount != 0 || !o.SetUp {
+			t.Errorf("empty range overview %+v", o)
+		}
+		if o := get[Overview](e, e.project(), "/overview"); o.SetUp {
+			t.Errorf("fresh project overview %+v", o)
 		}
 		if o := get[Overview](e, p, "/overview?env=prod"); o.LogCount != 3 || o.SpanCount != 2 {
 			t.Errorf("prod overview %+v", o)

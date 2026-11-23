@@ -1,5 +1,6 @@
 import { lazy } from "react";
-import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Plug, Settings, Tag } from "lucide-react";
+import { Navigate } from "react-router";
+import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Plug, Tag } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview } from "./types";
@@ -25,14 +26,21 @@ export const errors: ModuleDef = {
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
     // Per-project configuration (Project API routes).
     { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true },
-    { label: "Settings", path: "settings", icon: Settings, permission: "errors.settings.manage", project: true },
   ],
   summary: async (org, signal, project) => {
     const o = await api<Overview>(`${orgPath(org)}/errors/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
-    return [
-      { label: "unresolved", value: o.unresolved, path: "issues" }, // the issue list defaults to unresolved
-      { label: "events (24 h)", value: o.events24h, path: "events", trend: o.hourly.map((b) => b.count), trendStart: o.hourly[0]?.t, trendStep: 3600 },
-    ];
+    return {
+      setUp: o.setUp,
+      items: [
+        { label: "unresolved", value: o.unresolved, path: "issues" }, // the issue list defaults to unresolved
+        { label: "events (24 h)", value: o.events24h, path: "events", trend: o.hourly.map((b) => b.count), trendStart: o.hourly[0]?.t, trendStep: 3600 },
+      ],
+    };
+  },
+  // A short ID (WEB-42) of a project the user may see opens its issue.
+  lookup: (q, projects) => {
+    const m = /^([a-z0-9][a-z0-9-]*)-([1-9]\d*)$/i.exec(q);
+    return m && projects.includes(m[1]!.toLowerCase()) ? [{ label: q.toUpperCase(), hint: "Issue", path: `issues/${q.toUpperCase()}` }] : [];
   },
   entities: {
     ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
@@ -65,6 +73,7 @@ export const errors: ModuleDef = {
     { path: "feedback", lazy: async () => ({ Component: (await import("./feedback")).FeedbackPage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
     { path: "sourcemaps", lazy: async () => ({ Component: (await import("./sourcemaps")).SourceMapsPage }) },
-    { path: "settings", lazy: async () => ({ Component: (await import("./settings")).SettingsPage }) },
+    // The former per-project settings page only held what Connect shows (DSN, SDK setup).
+    { path: "settings", element: <Navigate to="../connect" replace /> },
   ],
 };

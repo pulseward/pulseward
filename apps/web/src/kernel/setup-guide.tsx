@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { Bot, Rocket } from "lucide-react";
+import { Bot, Plug, Rocket } from "lucide-react";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Panel } from "@a31labs/rax/panel";
 import { Steps } from "@a31labs/rax/steps";
 import { CopyForAI } from "./copy-for-ai";
@@ -10,12 +11,44 @@ export type SetupStep = { label: ReactNode; description?: ReactNode };
 /** The product's integration prompt (lazy) for the "With your AI assistant" option above the manual steps. */
 export type SetupPrompt = () => Promise<string>;
 
-/** Numbered first steps for a product without data yet: replaces the empty state of an overview or list. */
-export function SetupGuide({ title, description, steps, prompt }: { title: string; description?: string; steps: SetupStep[]; prompt?: SetupPrompt }) {
+/**
+ * A product view not set up yet (`active`): its empty figures and charts stay behind, greyed out and inert, with
+ * "Start setup" (`href`, the product's Connect page) and "Set up with AI" (`prompt`) in front. With `title`, the
+ * buttons sit in a card near the top (a whole page); without, centred (a panel). `className` lays out the children.
+ */
+export function SetupOverlay({ active, href, prompt, title, description, className, children }: {
+  active: boolean;
+  href: string;
+  prompt?: SetupPrompt;
+  title?: string;
+  description?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const buttons = (
+    <div className="flex flex-wrap gap-2">
+      <ButtonLink href={href} variant="primary">
+        <Plug aria-hidden /> Start setup
+      </ButtonLink>
+      {prompt && <CopyForAI label="Set up with AI" max={Infinity} getText={prompt} />}
+    </div>
+  );
   return (
-    <Panel icon={<Rocket />} title={title} description={description}>
-      <SetupSteps steps={steps} prompt={prompt} />
-    </Panel>
+    <div className="relative h-full">
+      <div className={`${className ?? ""} ${active ? "pointer-events-none opacity-40 grayscale select-none" : ""}`} inert={active} aria-hidden={active || undefined}>
+        {children}
+      </div>
+      {active &&
+        (title ? (
+          <div className="absolute inset-x-0 top-0 flex justify-center px-4 pt-16">
+            <Panel className="w-full max-w-md" icon={<Rocket />} title={title} description={description}>
+              {buttons}
+            </Panel>
+          </div>
+        ) : (
+          <div className="absolute inset-0 grid place-items-center">{buttons}</div>
+        ))}
+    </div>
   );
 }
 

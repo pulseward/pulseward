@@ -9,9 +9,11 @@ import { CopyField } from "@a31labs/rax/copy-field";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Panel } from "@a31labs/rax/panel";
+import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
 import { useAction } from "../lib";
+import { useReauth } from "./reauth";
 
 export function SecurityPage() {
   const [codes, setCodes] = useState<string[] | null>(null);
@@ -28,11 +30,10 @@ function PasswordPanel() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [code, setCode] = useState("");
-  const [saved, setSaved] = useState(false);
+  const toast = useToast();
   const a = useAction();
   function submit(e: FormEvent) {
     e.preventDefault();
-    setSaved(false);
     a.run(async () => {
       await api("/api/v1/account/password", {
         method: "POST",
@@ -41,14 +42,13 @@ function PasswordPanel() {
       setCurrent("");
       setNext("");
       setCode("");
-      setSaved(true);
+      toast.show({ title: "Password changed", description: "Other sessions were signed out.", tone: "ok" });
     });
   }
   return (
     <Panel title="Password" description="Changing the password signs out all your other sessions.">
       <form onSubmit={submit} className="flex flex-col gap-5" noValidate>
         {a.message && <Alert tone="danger">{a.message}</Alert>}
-        {saved && <Alert tone="ok">Password changed. Other sessions were signed out.</Alert>}
         <Field label="Current password" hint="Leave empty if you only signed in with a linked account so far." error={a.fields.currentPassword}>
           <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
         </Field>
@@ -89,12 +89,15 @@ function EnableTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   const [setup, setSetup] = useState<{ secret: string; qr: string } | null>(null);
   const [code, setCode] = useState("");
   const a = useAction();
+  const reauth = useReauth();
 
   const start = () =>
-    a.run(async () => {
-      const r = await api<{ secret: string; otpauthUrl: string }>("/api/v1/account/2fa/setup", { method: "POST" });
-      setSetup({ secret: r.secret, qr: await QRCode.toDataURL(r.otpauthUrl, { margin: 1, width: 192 }) });
-    });
+    a.run(() =>
+      reauth.guard(async () => {
+        const r = await api<{ secret: string; otpauthUrl: string }>("/api/v1/account/2fa/setup", { method: "POST" });
+        setSetup({ secret: r.secret, qr: await QRCode.toDataURL(r.otpauthUrl, { margin: 1, width: 192 }) });
+      }),
+    );
 
   function enable(e: FormEvent) {
     e.preventDefault();
@@ -108,6 +111,7 @@ function EnableTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   if (!setup) {
     return (
       <div className="flex flex-col gap-4">
+        {reauth.dialog}
         {a.message && <Alert tone="danger">{a.message}</Alert>}
         <div>
           <Button variant="primary" loading={a.busy} onClick={start}>
@@ -120,7 +124,7 @@ function EnableTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   return (
     <form onSubmit={enable} className="flex flex-col gap-5" noValidate>
       {a.message && <Alert tone="danger">{a.message}</Alert>}
-      <p className="text-ink-2">Scan the QR code with your authenticator app, or enter the key by hand. Then enter the 6-digit code it shows.</p>
+      <p className="text-ink-2">Scan the QR code with your authenticator app, or enter the key by hand. Then enter the 6-digit code it shows. Enabling it signs out your other sessions.</p>
       <img src={setup.qr} alt="QR code for your authenticator app" width={192} height={192} className="rounded-ctl bg-surface" />
       <CopyField label="Setup key" value={setup.secret} />
       <Field label="Code" error={a.fields.code}>
@@ -140,11 +144,13 @@ function ManageTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   const [confirm, setConfirm] = useState(false);
   const [code, setCode] = useState("");
   const a = useAction();
+  const reauth = useReauth();
 
-  async function regenerate() {
-    const r = await api<{ recoveryCodes: string[] }>("/api/v1/account/2fa/recovery-codes", { method: "POST" });
-    onCodes(r.recoveryCodes);
-  }
+  const regenerate = () =>
+    reauth.guard(async () => {
+      const r = await api<{ recoveryCodes: string[] }>("/api/v1/account/2fa/recovery-codes", { method: "POST" });
+      onCodes(r.recoveryCodes);
+    });
 
   function disable(e: FormEvent) {
     e.preventDefault();
@@ -157,6 +163,7 @@ function ManageTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-3">
+        {reauth.dialog}
         <Button onClick={() => setConfirm(true)}>Generate new recovery codes</Button>
         <ConfirmDialog
           open={confirm}

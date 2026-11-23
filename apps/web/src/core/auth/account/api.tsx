@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -7,7 +7,7 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
-import { api } from "@/kernel/api";
+import { useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 
 export type ApiRoute = { method: string; path: string; module: string; permission?: string; scope: "user" | "org" | "project" | "orgwide" };
@@ -44,23 +44,10 @@ export function routeMatches(r: ApiRoute, module: string, query: string): boolea
 
 /** Account > API reference: how to call the API, every route (from the server), the request reference. */
 export function ApiReferencePage() {
-  const [data, setData] = useState<Reference | null>(null);
-  const [error, setError] = useState<string>();
+  const ref = useApi<Reference>("/api/v1/reference");
+  const data = ref.data;
   const [query, setQuery] = useState("");
   const [module, setModule] = useState("");
-
-  const load = useCallback(async () => {
-    try {
-      setData(await api<Reference>("/api/v1/reference"));
-      setError(undefined);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch; setState runs after the await
-    load();
-  }, [load]);
 
   const origin = window.location.origin;
   const modules = [...new Set((data?.routes ?? []).map((r) => r.module))].sort();
@@ -83,6 +70,15 @@ export function ApiReferencePage() {
           <p className="m-0 text-sm text-ink-2">
             Create a token under <Link to="/account/tokens" className="text-accent-text hover:underline">API tokens</Link>. A 422 answer lists the invalid fields, a 404 means missing or not permitted (the
             same answer on purpose), a 403 <code className="font-mono">token_not_allowed</code> means the route needs a dashboard session.
+          </p>
+          <div>
+            <Link to="/account/api/explorer" className="rax-btn rax-btn--secondary">
+              Open the API explorer
+            </Link>
+          </div>
+          <p className="m-0 text-sm text-ink-2">
+            The explorer lists the same routes with their parameters and sends requests as you (or with a token you enter). The OpenAPI description is at{" "}
+            <code className="font-mono">/api/v1/openapi.json</code>.
           </p>
           <CopyField label="Base URL" value={`${origin}/api/v1`} />
           <CodeBlock
@@ -117,9 +113,9 @@ export function ApiReferencePage() {
         rows={rows}
         columns={columns}
         getRowId={(r) => `${r.method} ${r.path}`}
-        state={error ? "error" : data ? "ready" : "loading"}
-        error={error}
-        onRetry={load}
+        state={ref.state}
+        error={ref.error?.message}
+        onRetry={ref.reload}
         pageSize={50}
         toolbar={
           <FilterBar query={query} onQueryChange={setQuery} placeholder="Search path or permission">

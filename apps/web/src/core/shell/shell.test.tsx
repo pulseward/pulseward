@@ -27,7 +27,7 @@ function acme(permissions: string[], projects: Record<string, string[]> = { web:
     "/api/v1/orgs/beta/projects": [200, { projects: [{ id: "p2", slug: "api", name: "Api" }, { id: "p1", slug: "web", name: "Web" }] }],
     "/api/v1/orgs/beta/access": [200, { role: "viewer", permissions, projects }],
     "/api/v1/orgs/beta/environments": [200, { environments: [{ id: "e1", slug: "prod", name: "Production" }] }],
-    "/api/v1/orgs/beta/errors/overview": [200, { unresolved: 12, newIssues24h: 1, events24h: 3, hourly: [], topIssues: [] }],
+    "/api/v1/orgs/beta/errors/overview": [200, { unresolved: 12, newIssues24h: 1, events24h: 3, hourly: [], topIssues: [], setUp: true }],
     "/api/v1/orgs/beta/errors/issues": [200, { issues: [], nextCursor: null }],
     "/api/v1/orgs/beta/projects/web/observe/overview": [200, { module: "observe", project: "web", environment: "prod" }],
   };
@@ -97,9 +97,9 @@ describe("navigation", () => {
 
   it("asks for a project before rendering a per-project page", async () => {
     mockApi(acme(["errors.overview.view", "errors.settings.manage"]));
-    open("/beta/errors/settings?env=prod");
+    open("/beta/errors/sourcemaps?env=prod");
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/errors/settings?env=prod&project=web");
+    expect(screen.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/errors/sourcemaps?env=prod&project=web");
   });
 
   it("filters an org-wide product by the projects the user can see in it", async () => {
@@ -118,6 +118,17 @@ describe("navigation", () => {
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
   });
 
+  it("opens the account pages from the user menu", async () => {
+    mockApi(acme(["errors.overview.view"]));
+    open("/beta");
+    await screen.findByRole("heading", { name: "Beta" }); // the shell re-renders until the org has loaded
+    await userEvent.click(screen.getByRole("button", { name: "Account: Ada" }));
+    expect((await screen.findByRole("menuitem", { name: /Profile/ })).getAttribute("href")).toBe("/account/profile");
+    expect(screen.getByRole("menuitem", { name: "Security" }).getAttribute("href")).toBe("/account/security");
+    expect(screen.getByRole("menuitem", { name: "API tokens" }).getAttribute("href")).toBe("/account/tokens");
+    expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
+  });
+
   it("makes the org overview actionable: products, their figures and projects link to the views", async () => {
     mockApi(acme(["observe.overview.view"], { web: ["errors.overview.view"], api: [] }));
     open("/beta");
@@ -133,17 +144,50 @@ describe("navigation", () => {
     // The top bar says the org overview covers all projects; there is no product picker without a product.
     expect(screen.getByRole("button", { name: "Project: All projects" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Product:/ })).toBeNull();
-    // Observe has no data yet: the setup prompt stays a labelled button.
-    expect(main.getByRole("button", { name: "Copy AI setup prompt" }).textContent).toContain("Copy AI setup prompt");
+    // Errors has data: the header no longer offers the setup prompt for all products.
+    expect(main.queryByRole("button", { name: "Copy AI setup prompt" })).toBeNull();
   });
 
-  it("shrinks the setup prompt to an icon once every product shows data", async () => {
+  it("offers the full setup prompt while no product shows data", async () => {
+    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/orgs/beta/errors/overview": [200, { unresolved: 0, newIssues24h: 0, events24h: 0, hourly: [], topIssues: [], setUp: false }] });
+    open("/beta");
+    await screen.findByRole("heading", { name: "Beta" });
+    const main = within(screen.getByRole("main"));
+    expect((await main.findByRole("button", { name: "Copy AI setup prompt" })).textContent).toContain("Copy AI setup prompt");
+    expect(main.getByRole("link", { name: /Connect via MCP/ })).toBeTruthy();
+    expect(main.getAllByRole("button", { name: "Set up with AI" })).toHaveLength(1);
+  });
+
+  it("has a Connect page with one step per product, linked from the sidebar", async () => {
+    mockApi(acme(["errors.overview.view", "uptime.overview.view"]));
+    open("/beta/connect?project=web");
+    expect(await screen.findByRole("heading", { name: "Connect" })).toBeTruthy();
+    const main = within(screen.getByRole("main"));
+    expect(main.getByRole("button", { name: "Copy setup prompt" })).toBeTruthy();
+    expect(main.getByText("Connect Errors")).toBeTruthy();
+    expect(main.getByText("Connect Uptime")).toBeTruthy();
+    expect(main.getAllByRole("link", { name: "Open its setup" })[0]!.getAttribute("href")).toBe("/beta/errors/connect?project=web");
+    expect(screen.getByRole("link", { name: "Connect" }).getAttribute("href")).toBe("/beta/connect?project=web");
+  });
+
+  it("treats a product with data only outside the figures' period as set up", async () => {
+    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/orgs/beta/errors/overview": [200, { unresolved: 0, newIssues24h: 0, events24h: 0, hourly: [], topIssues: [], setUp: true }] });
+    open("/beta");
+    await screen.findByRole("heading", { name: "Beta" });
+    const main = within(screen.getByRole("main"));
+    expect(await main.findByRole("link", { name: "unresolved: 0" })).toBeTruthy();
+    expect(main.queryByRole("link", { name: /Start setup/ })).toBeNull();
+    expect(main.queryByRole("button", { name: "Copy AI setup prompt" })).toBeNull();
+  });
+
+  it("hides the setup prompt once every product shows data", async () => {
     mockApi(acme(["errors.overview.view"]));
     open("/beta");
     await screen.findByRole("heading", { name: "Beta" });
     const main = within(screen.getByRole("main"));
     await main.findByRole("link", { name: "unresolved: 12" });
-    await waitFor(() => expect(main.getByRole("button", { name: "Copy AI setup prompt" }).textContent).toBe(""));
+    expect(main.queryByRole("button", { name: "Copy AI setup prompt" })).toBeNull();
+    expect(main.queryByRole("button", { name: "Set up with AI" })).toBeNull();
   });
 
   it("opens a project with its overview: only the project's products, figures filtered to it", async () => {
@@ -208,3 +252,58 @@ describe("navigation", () => {
     expect(await screen.findByRole("link", { name: "Set up two-factor authentication" })).toBeTruthy();
   });
 });
+
+describe("quick menu", () => {
+  it("opens with Ctrl+K, filters by permission and navigates with the keyboard", async () => {
+    mockApi(acme(["errors.overview.view"], { web: ["errors.overview.view"], api: [] }));
+    const at = open("/beta/errors?project=web");
+    await screen.findByRole("button", { name: /Quick menu/ });
+    await userEvent.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox", { name: "Search pages and actions" });
+    const list = screen.getByRole("listbox", { name: "Results" });
+    // Only what a click could reach: no project creation without tenancy.projects.manage.
+    expect(within(list).queryByText("Create project")).toBeNull();
+    await screen.findByText("Acme"); // the other organization, loaded on open
+    await userEvent.type(input, "issues");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(at()).toBe("/beta/errors/issues?project=web"));
+    expect(screen.queryByRole("listbox", { name: "Results" })).toBeNull();
+  });
+  it("opens a typed IP on its entity page", async () => {
+    mockApi(acme(["errors.overview.view"]));
+    const at = open("/beta");
+    await screen.findByRole("button", { name: "Project: All projects" }); // org loaded
+    await userEvent.click(screen.getByRole("button", { name: /Quick menu/ }));
+    await userEvent.type(await screen.findByRole("combobox", { name: "Search pages and actions" }), "10.0.0.1{Enter}");
+    await waitFor(() => expect(at()).toBe("/beta/ip/10.0.0.1"));
+  });
+  it("offers setup: a product's Connect page and its AI setup prompt", async () => {
+    mockApi(acme(["errors.overview.view"], { web: ["errors.overview.view"], api: [] }));
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const at = open("/beta/errors?project=web");
+    await screen.findByRole("button", { name: "Project: Web" }); // org loaded
+    await userEvent.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox", { name: "Search pages and actions" });
+    await userEvent.type(input, "copy errors prompt{Enter}");
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Errors")));
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await userEvent.type(await screen.findByRole("combobox", { name: "Search pages and actions" }), "set up errors{Enter}");
+    await waitFor(() => expect(at()).toBe("/beta/errors/connect?project=web"));
+  });
+  it("recognises a short ID of a visible project, never one the user may not see", async () => {
+    mockApi(acme([], { web: ["errors.overview.view"], api: [] }));
+    const at = open("/beta");
+    await screen.findByRole("button", { name: "Project: All projects" }); // org loaded
+    await userEvent.keyboard("{Control>}k{/Control}");
+    const input = await screen.findByRole("combobox", { name: "Search pages and actions" });
+    await userEvent.type(input, "api-7");
+    expect(within(screen.getByRole("listbox", { name: "Results" })).queryByText("Errors Issue")).toBeNull();
+    await userEvent.clear(input);
+    await userEvent.type(input, "web-42");
+    expect(within(screen.getByRole("listbox", { name: "Results" })).getByText("Errors Issue")).toBeTruthy();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(at()).toBe("/beta/errors/issues/WEB-42"));
+  });
+});
+

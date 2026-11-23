@@ -123,14 +123,6 @@ func (m *Module) createToken(w http.ResponseWriter, r *http.Request) error {
 	if len(fields) > 0 {
 		return kernel.Invalid(fields)
 	}
-	var active int
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM auth.api_tokens WHERE user_id = $1 AND revoked_at IS NULL
-		AND (expires_at IS NULL OR expires_at > now())`, p.UserID).Scan(&active); err != nil {
-		return fmt.Errorf("count tokens: %w", err)
-	}
-	if active >= maxTokens {
-		return kernel.Errorf(http.StatusConflict, "too_many_tokens", "You have %d active tokens. Revoke one first.", maxTokens)
-	}
 	tok, _ := newToken()
 	raw := tokenPrefix + tok
 	var expires *time.Time
@@ -138,10 +130,27 @@ func (m *Module) createToken(w http.ResponseWriter, r *http.Request) error {
 		t := time.Now().Add(time.Duration(in.ExpiresInDays) * 24 * time.Hour)
 		expires = &t
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `INSERT INTO auth.api_tokens (user_id, name, prefix, token_hash, scopes, org_id, method, two_factor, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+tokenCols,
-		p.UserID, in.Name, raw[:tokenPrefixLen], hashToken(raw), in.Scopes, orgID, p.Method, p.TwoFactor, expires)
-	t, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[tokenJSON])
+	var t tokenJSON
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		// The user row lock serialises concurrent creates, so the cap holds.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM auth.users WHERE id = $1 FOR UPDATE`, p.UserID); err != nil {
+			return err
+		}
+		var active int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM auth.api_tokens WHERE user_id = $1 AND revoked_at IS NULL
+			AND (expires_at IS NULL OR expires_at > now())`, p.UserID).Scan(&active); err != nil {
+			return fmt.Errorf("count tokens: %w", err)
+		}
+		if active >= maxTokens {
+			return kernel.Errorf(http.StatusConflict, "too_many_tokens", "You have %d active tokens. Revoke one first.", maxTokens)
+		}
+		rows, _ := tx.Query(ctx, `INSERT INTO auth.api_tokens (user_id, name, prefix, token_hash, scopes, org_id, method, two_factor, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+tokenCols,
+			p.UserID, in.Name, raw[:tokenPrefixLen], hashToken(raw), in.Scopes, orgID, p.Method, p.TwoFactor, expires)
+		var err error
+		t, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[tokenJSON])
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("create token: %w", err)
 	}

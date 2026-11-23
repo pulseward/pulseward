@@ -248,7 +248,7 @@ func (m *Module) metrics(w http.ResponseWriter, r *http.Request) error {
 			return fmt.Errorf("scan metrics: %w", err)
 		}
 		target, host := "", mon.Config.Host
-		if mon.Type == "http" || mon.Type == "websocket" {
+		if mon.Type == "http" || mon.Type == "websocket" || mon.Type == "change" {
 			target = cleanURL(mon.Config.URL)
 		}
 		labels := fmt.Sprintf(`monitor_id="%s",monitor_name="%s",monitor_type="%s",monitor_url="%s",monitor_hostname="%s",monitor_port="%d",project="%s"`,

@@ -6,6 +6,7 @@ import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { ProjectCell } from "@/kernel/project-column";
 import { eventsMarkdown, releasesMarkdown } from "./ai";
 import { fmt, IpLink, isIp, LevelBadge, LEVELS, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, UserLink, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
@@ -101,7 +102,7 @@ export function ReleasesPage() {
       sortValue: (r) => r.version,
     },
     // Unfiltered, releases of several projects share the list.
-    ...(e.project ? [] : [{ id: "project", header: "Project", cell: (r: Release) => r.project, sortValue: (r: Release) => r.project, hideable: true }]),
+    ...(e.project ? [] : [{ id: "project", header: "Project", cell: (r: Release) => <ProjectCell slug={r.project} />, sortValue: (r: Release) => r.project, hideable: true }]),
     {
       id: "events",
       header: "Events",

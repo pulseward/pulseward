@@ -42,7 +42,7 @@ type config struct {
 	Keyword           string   `json:"keyword,omitempty"`
 	KeywordAbsent     bool     `json:"keywordAbsent,omitempty"`     // the keyword must not appear
 	KeywordIgnoreCase bool     `json:"keywordIgnoreCase,omitempty"` // default: case-sensitive (like Uptime Kuma)
-	JSONPath          string   `json:"jsonPath,omitempty"`          // e.g. "status" or "$.data.items[0].state"
+	JSONPath          string   `json:"jsonPath,omitempty"`          // e.g. "status" or "$.data.items[0].state"; change: compare only this value
 	JSONOp            string   `json:"jsonOp,omitempty"`            // == (default), !=, <, <=, >, >=, contains
 	JSONExpected      string   `json:"jsonExpected,omitempty"`      // "" = the path only has to exist
 	MaxResponseMs     int      `json:"maxResponseMs,omitempty"`     // slower = degraded; 0 = off
@@ -57,6 +57,9 @@ type config struct {
 	BearerToken       string   `json:"bearerToken,omitempty"` // secret
 	ClientCert        string   `json:"clientCert,omitempty"`  // PEM, mTLS (also grpc)
 	ClientKey         string   `json:"clientKey,omitempty"`   // secret, PEM
+	// change (also takes the http fields): regular expressions whose matches are removed before
+	// comparing (timestamps, nonces)
+	Ignore []string `json:"ignore,omitempty"`
 	// tcp, dns, tls, ping, grpc, smtp; postgres, mysql, redis: parsed from the connection string
 	Host string `json:"host,omitempty"`
 	Port int    `json:"port,omitempty"`
@@ -129,10 +132,12 @@ type tlsInfo struct {
 }
 
 type result struct {
-	Status int
-	Ms     *int
-	Msg    string
-	TLS    *tlsInfo
+	Status  int
+	Ms      *int
+	Msg     string
+	TLS     *tlsInfo
+	Content *content // change monitors: what was compared
+	body    []byte   // http: the response body (read up to bodyCap)
 }
 
 func down(format string, a ...any) result {
@@ -169,6 +174,8 @@ func (c *checker) run(ctx context.Context, m monitor) result {
 	switch m.Type {
 	case "http":
 		r = c.http(ctx, m)
+	case "change":
+		r = c.change(ctx, m)
 	case "tcp":
 		r = c.tcp(ctx, m)
 	case "tls":
@@ -277,7 +284,7 @@ func certMessage(err error) string {
 
 // tlsHost is the name a monitor's certificate must be valid for.
 func tlsHost(m monitor) string {
-	if m.Type == "http" || m.Type == "websocket" {
+	if m.Type == "http" || m.Type == "websocket" || m.Type == "change" {
 		if u, err := url.Parse(m.Config.URL); err == nil {
 			return u.Hostname()
 		}
@@ -360,7 +367,7 @@ func (c *checker) tcp(ctx context.Context, m monitor) result {
 	return result{Status: resUp}
 }
 
-func (c *checker) httpClient(cfg config) (*http.Client, error) {
+func (c *checker) httpClient(cfg config, maxBody int64) (*http.Client, error) {
 	tc, err := c.tlsConfig(cfg, "") // server name per request (redirects may change the host)
 	if err != nil {
 		return nil, err
@@ -370,7 +377,7 @@ func (c *checker) httpClient(cfg config) (*http.Client, error) {
 		redirects = cmpInt(cfg.MaxRedirects, 10)
 	}
 	return safehttp.New(safehttp.Options{AllowPrivate: c.allowPrivate, Timeout: maxTimeout, MaxRedirects: redirects, TLS: tc,
-		DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily)}), nil
+		DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily), MaxBody: maxBody}), nil
 }
 
 func (c *checker) http(ctx context.Context, m monitor) result {
@@ -413,7 +420,11 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 			req.Header.Set(h.Name, v)
 		}
 	}
-	client, err := c.httpClient(cfg)
+	var maxBody int64 // safehttp's 64 KiB
+	if m.Type == "change" {
+		maxBody = changeMaxBody
+	}
+	client, err := c.httpClient(cfg, maxBody)
 	if err != nil {
 		return down("%v", err)
 	}
@@ -422,13 +433,13 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 	if err != nil {
 		return c.failed(ctx, m, err)
 	}
-	b, err := io.ReadAll(res.Body) // capped by safehttp (64 KiB)
+	b, err := io.ReadAll(res.Body) // capped by safehttp (64 KiB, change: changeMaxBody)
 	_ = res.Body.Close()
 	if err != nil {
 		return c.failed(ctx, m, err)
 	}
 	ms := int(time.Since(start).Milliseconds())
-	r := result{Status: resUp, Ms: &ms}
+	r := result{Status: resUp, Ms: &ms, body: b}
 	if res.TLS != nil {
 		r.TLS = c.certInfo(res.TLS.PeerCertificates, res.Request.URL.Hostname())
 	}

@@ -662,7 +662,7 @@ func TestPolicyAndActions(t *testing.T) {
 		t.Errorf("user links: %+v", links)
 	}
 	ov := get[map[string]any](e, p.api("/overview"), p.owner)
-	if ov["totals"].(map[string]any)["failedAuth"].(float64) != 5 {
+	if ov["totals"].(map[string]any)["failedAuth"].(float64) != 5 || ov["setUp"] != true {
 		t.Errorf("overview: %v", ov["totals"])
 	}
 }

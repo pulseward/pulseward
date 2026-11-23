@@ -6,6 +6,7 @@ import { Field } from "@a31labs/rax/field";
 import { FileDrop } from "@a31labs/rax/file-drop";
 import { Textarea } from "@a31labs/rax/textarea";
 import { api, ApiError } from "@/kernel/api";
+import { useAction } from "@/kernel/data";
 import { ProjectField, useDefaultProject, useUptime } from "./lib";
 
 type Result = { created: number; skipped: { name: string; reason: string }[] };
@@ -15,28 +16,22 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
   const u = useUptime();
   const [project, setProject] = useState(useDefaultProject("uptime.monitors.manage"));
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const { busy } = act;
   const [result, setResult] = useState<Result | null>(null);
-  const f = error instanceof ApiError ? error.fields : {};
+  const f = act.fields;
   const run = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      let data: unknown;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        throw new ApiError(422, "invalid", "Not JSON", { data: "is not valid JSON" });
-      }
-      const r = await api<Result>(`${u.apiBase}/monitors/import`, { method: "POST", body: { project, data } });
-      setResult(r);
-      onDone();
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(false);
-    }
+    await act.run(async () => {
+        let data: unknown;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new ApiError(422, "invalid", "Not JSON", { data: "is not valid JSON" });
+        }
+        const r = await api<Result>(`${u.apiBase}/monitors/import`, { method: "POST", body: { project, data } });
+        setResult(r);
+        onDone();
+    });
   };
   return (
     <Dialog
@@ -78,7 +73,7 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
           <Field label="JSON" error={f.data}>
             <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} className="font-mono" placeholder='{"format": "pulseward-uptime", ...} or an Uptime Kuma backup' />
           </Field>
-          {error && Object.keys(f).length === 0 && <Alert tone="danger">{error.message}</Alert>}
+          {act.message && <Alert tone="danger">{act.message}</Alert>}
         </div>
       )}
     </Dialog>

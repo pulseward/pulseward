@@ -11,8 +11,10 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { eventsMarkdown } from "./ai";
-import { AccountLink, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, capitalize, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, useCursorList, useParam, useSecurity } from "./lib";
 import type { SecurityEvent } from "./types";
+import { ListSkeleton } from "@/kernel/data";
+import { EmptyState } from "@a31labs/rax/empty-state";
 
 const ALL = "*";
 const OUTCOMES = ["succeeded", "failed", "denied", "blocked", "detected"];
@@ -118,7 +120,7 @@ export function EventsPage() {
           className="w-full sm:w-40"
           value={filters.outcome || ALL}
           onValueChange={(v) => set({ outcome: v === ALL ? null : v })}
-          items={[{ value: ALL, label: "Any outcome" }, ...OUTCOMES.map((o) => ({ value: o, label: o }))]}
+          items={[{ value: ALL, label: "All outcomes" }, ...OUTCOMES.map((o) => ({ value: o, label: capitalize(o) }))]}
         />
         {chips.map((k) => (
           <Button key={k} size="sm" onClick={() => set({ [k]: null })} aria-label={`Remove filter ${k}`}>
@@ -129,9 +131,9 @@ export function EventsPage() {
       {list.error && <LoadError title="Could not load events" error={list.error} retry={list.reload} />}
       <Panel flush title={`${list.rows.length}${list.next ? "+" : ""} events`}>
         {list.state === "loading" && list.rows.length === 0 ? (
-          <p className="m-0 p-4 text-sm text-ink-2">Loading…</p>
+          <ListSkeleton />
         ) : list.rows.length === 0 ? (
-          <p className="m-0 p-4 text-sm text-ink-2">No events match. Widen the time range or remove a filter.</p>
+          <EmptyState title="No events match" description="Widen the time range or remove a filter." />
         ) : (
           <EventList s={s} events={list.rows} label="Security events" />
         )}

@@ -1,3 +1,4 @@
+import { lazy } from "react";
 import { BellRing, Globe, Plug, Radio, Siren, Wrench } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
@@ -21,12 +22,16 @@ export const uptime: ModuleDef = {
   summary: async (org, signal, project) => {
     const r = await api<{ counts: Counts }>(`${orgPath(org)}/uptime/monitors?${new URLSearchParams({ status: "down", ...(project ? { project } : {}) })}`, { signal });
     const c = r.counts;
-    return [
-      { label: "down", value: c.down, path: "?status=down", tone: "danger" },
-      { label: "degraded", value: c.degraded, path: "?status=degraded", tone: "warn" },
-      { label: "up", value: c.up, path: "?status=up", tone: "ok" },
-    ];
+    return {
+      setUp: c.up + c.down + c.degraded + c.pending + c.paused > 0, // any monitor
+      items: [
+        { label: "down", value: c.down, path: "?status=down", tone: "danger" },
+        { label: "degraded", value: c.degraded, path: "?status=degraded", tone: "warn" },
+        { label: "up", value: c.up, path: "?status=up", tone: "ok" },
+      ],
+    };
   },
+  SummaryView: lazy(async () => ({ default: (await import("./summary-view")).MonitorsSummary })),
   // Heartbeats can also be pinged with an uptime ingest key (see the monitor's push URL panel).
   ingest: {
     connection: (key, origin) => [

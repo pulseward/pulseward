@@ -1,23 +1,21 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
 import { BellRing, Send } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
-import { Combobox } from "@a31labs/rax/combobox";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { TagInput } from "@a31labs/rax/tag-input";
-import { api, ApiError, orgPath } from "@/kernel/api";
-import { textLink, useApi, useUptime } from "./lib";
+import { useToast } from "@a31labs/rax/toast";
+import { api, orgPath } from "@/kernel/api";
+import { ChannelPicker, useChannels } from "@/kernel/channels";
+import { useAction } from "@/kernel/data";
+import { useApi, useUptime } from "./lib";
 import type { AlertRule } from "./types";
-
-/** A channel of the org (core/notify, GET /api/v1/orgs/{org}/notify/channels). */
-type NotifyChannel = { id: string; name: string; type: string };
 
 export const MANAGE_ALERTS = "uptime.settings.manage";
 
@@ -83,11 +81,27 @@ function MetricsToken() {
   const u = useUptime();
   const tok = useApi<{ token: { prefix: string; createdAt: string } | null }>(`${u.projectApi}/metrics-token`);
   const [secret, setSecret] = useState<string | null>(null);
-  const create = async () => {
-    const r = await api<{ secret: string }>(`${u.projectApi}/metrics-token`, { method: "POST" });
-    setSecret(r.secret);
+  const [confirm, setConfirm] = useState<"rotate" | "revoke" | null>(null);
+  const [error, setError] = useState<string>();
+  const run = async (fn: () => Promise<void>) => {
+    setError(undefined);
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    }
     tok.reload();
   };
+  const create = () =>
+    run(async () => {
+      const r = await api<{ secret: string }>(`${u.projectApi}/metrics-token`, { method: "POST" });
+      setSecret(r.secret);
+    });
+  const revoke = () =>
+    run(async () => {
+      await api(`${u.projectApi}/metrics-token`, { method: "DELETE" });
+      setSecret(null);
+    });
   const url = `${window.location.origin}/api/v1/uptime/metrics`;
   return (
     <Panel title="Prometheus metrics" description="A read-only token for this project's monitor metrics (Uptime Kuma metric names). Push and ingest keys cannot read metrics.">
@@ -98,97 +112,88 @@ function MetricsToken() {
           {tok.data?.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
           <span className="font-mono">authorization: credentials</span> (Bearer) in the scrape config.
         </p>
+        {error && <Alert tone="danger">{error}</Alert>}
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => void create()}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>
+          <Button onClick={() => (tok.data?.token ? setConfirm("rotate") : void create())}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>
           {tok.data?.token && (
-            <Button
-              variant="danger"
-              onClick={async () => {
-                await api(`${u.projectApi}/metrics-token`, { method: "DELETE" });
-                setSecret(null);
-                tok.reload();
-              }}
-            >
+            <Button variant="danger" onClick={() => setConfirm("revoke")}>
               Revoke
             </Button>
           )}
         </div>
       </div>
+      <ConfirmDialog
+        open={confirm !== null}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={confirm === "rotate" ? "Rotate the metrics token?" : "Revoke the metrics token?"}
+        description={
+          confirm === "rotate"
+            ? "A new token replaces the current one. Scrapers using the old token stop working until you update them."
+            : "Scrapers using this token stop working. You can create a new token later."
+        }
+        confirmLabel={confirm === "rotate" ? "Rotate token" : "Revoke token"}
+        onConfirm={() => (confirm === "rotate" ? create() : revoke())}
+      />
     </Panel>
   );
 }
 
 function RuleForm({ title, description, rule, path, onSaved, canReset }: { title: string; description: string; rule: AlertRule; path: string; onSaved: () => void; canReset?: boolean }) {
   const u = useUptime();
-  // core/notify may not exist yet: without the channel list, IDs are typed in.
-  const channels = useApi<{ channels: NotifyChannel[] }>(`${orgPath(u.org.slug)}/notify/channels`);
+  const channels = useChannels();
   const [ids, setIds] = useState<string[]>(rule.channelIds);
   const [onDegraded, setOnDegraded] = useState(rule.onDegraded);
   const [onRecovery, setOnRecovery] = useState(rule.onRecovery);
   const [remind, setRemind] = useState(String(rule.remindMinutes || ""));
-  const [busy, setBusy] = useState<"save" | "test" | null>(null);
-  const [error, setError] = useState<Error | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const f = error instanceof ApiError ? error.fields : {};
+  const act = useAction();
+  const busy = act.running;
+  const toast = useToast();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const f = act.fields;
 
-  const save = async (ev: FormEvent) => {
+  const save = (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy("save");
-    setError(null);
-    setNotice(null);
-    try {
+    void act.run(async () => {
       await api(path, { method: "PUT", body: { channelIds: ids, onDegraded, onRecovery, remindMinutes: Number(remind || 0) } });
-      setNotice("Saved.");
+      toast.show({ title: "Alerts saved", tone: "ok" });
       onSaved();
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(null);
-    }
+    }, "save");
   };
-  const test = async () => {
-    setBusy("test");
-    setError(null);
-    setNotice(null);
-    try {
+  const test = () =>
+    act.run(async () => {
       await api(`${orgPath(u.org.slug)}/projects/${u.project?.slug ?? ""}/uptime/alerts/test`, { method: "POST", body: { channelIds: ids } });
-      setNotice("Test alert queued. It arrives in the chosen channels within a few seconds.");
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(null);
-    }
-  };
+      toast.show({ title: "Test alert queued", description: "It arrives in the chosen channels within a few seconds.", tone: "ok" });
+    }, "test");
 
   return (
     <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
-      <Panel title={title} description={description}>
-        <div className="flex flex-col gap-5">
-          <Field
-            label="Notification channels"
-            hint={channels.data ? "Channels are set up once for the organization." : "Channel IDs from Organization settings > Notifications."}
-            error={f.channelIds}
-          >
-            {channels.data ? (
-              <Combobox
-                multiple
-                value={ids}
-                onValueChange={(v) => setIds(v as string[])}
-                items={channels.data.channels.map((c) => ({ value: c.id, label: `${c.name} (${c.type})` }))}
-                placeholder="Choose channels"
-                emptyText="No channels yet"
-              />
-            ) : (
-              <TagInput value={ids} onValueChange={setIds} mono placeholder="Channel ID" max={20} />
+      <Panel
+        title={title}
+        description={description}
+        footer={
+          <div className="flex w-full flex-wrap gap-2">
+            {u.project && (
+              <Button onClick={() => void test()} loading={busy === "test"} disabled={busy !== null || ids.length === 0}>
+                <Send aria-hidden size={16} /> Send test
+              </Button>
             )}
-          </Field>
-          <p className="m-0 text-sm text-ink-2">
-            Manage channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn) in{" "}
-            <Link to={`/${u.org.slug}/settings/notifications`} className={textLink}>
-              Organization settings &gt; Notifications
-            </Link>
-            .
-          </p>
+            {canReset && (
+              <Button onClick={() => setConfirmReset(true)} disabled={busy !== null}>
+                Use organization defaults
+              </Button>
+            )}
+            <Button variant="primary" type="submit" loading={busy === "save"} disabled={busy !== null && busy !== "save"} className="ml-auto">
+              Save alerts
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-5">
+          {act.message && <Alert tone="danger">{act.message}</Alert>}
+          <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+            <legend className="mb-2 text-sm font-semibold">Notification channels</legend>
+            <ChannelPicker channels={channels} value={ids} onChange={setIds} error={f.channelIds} />
+          </fieldset>
           <Checkbox label="Also alert when a monitor is degraded (slow, certificate expiring)" checked={onDegraded} onCheckedChange={(v) => setOnDegraded(v)} />
           <Checkbox label="Send a recovery notice when an alerted incident ends" checked={onRecovery} onCheckedChange={(v) => setOnRecovery(v)} />
           <Field label="Remind every" hint="minutes while a monitor stays down; empty = no reminders" error={f.remindMinutes}>
@@ -197,28 +202,20 @@ function RuleForm({ title, description, rule, path, onSaved, canReset }: { title
           <p className="m-0 text-sm text-ink-2">Monitors in a maintenance window send no alerts; their incidents are still recorded.</p>
         </div>
       </Panel>
-      {notice && <Alert tone="ok">{notice}</Alert>}
-      {error && Object.keys(f).length === 0 && <Alert tone="danger">{error.message}</Alert>}
-      <div className="flex flex-wrap gap-2">
-        <Button variant="primary" type="submit" loading={busy === "save"} disabled={busy === "test"}>
-          Save alerts
-        </Button>
-        {u.project && (
-          <Button onClick={() => void test()} loading={busy === "test"} disabled={busy === "save" || ids.length === 0}>
-            <Send aria-hidden size={16} /> Send test
-          </Button>
-        )}
-        {canReset && (
-          <Button
-            onClick={async () => {
-              await api(path, { method: "DELETE" });
-              onSaved();
-            }}
-          >
-            Use organization defaults
-          </Button>
-        )}
-      </div>
+      <ConfirmDialog
+        open={confirmReset}
+        onOpenChange={setConfirmReset}
+        title="Use the organization defaults?"
+        description="This project's own rule is deleted; its monitors then alert the organization's default channels."
+        confirmLabel="Delete project rule"
+        onConfirm={async () => {
+          setConfirmReset(false);
+          await act.run(async () => {
+            await api(path, { method: "DELETE" });
+            onSaved();
+          }, "reset");
+        }}
+      />
     </form>
   );
 }

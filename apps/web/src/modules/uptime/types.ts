@@ -1,5 +1,5 @@
 // Mirrors apps/server/modules/uptime (api.go, api_more.go, alerts.go, status.go).
-export type MonitorType = "http" | "tcp" | "ping" | "dns" | "tls" | "grpc" | "websocket" | "smtp" | "postgres" | "mysql" | "redis" | "heartbeat" | "group";
+export type MonitorType = "http" | "tcp" | "ping" | "dns" | "tls" | "grpc" | "websocket" | "smtp" | "postgres" | "mysql" | "redis" | "heartbeat" | "group" | "change";
 export type MonitorStatus = "pending" | "up" | "down" | "degraded";
 
 export type MonitorConfig = {
@@ -15,6 +15,8 @@ export type MonitorConfig = {
   jsonOp?: string;
   jsonExpected?: string;
   maxResponseMs?: number;
+  /** change: regular expressions removed before comparing. */
+  ignore?: string[];
   followRedirects?: boolean;
   maxRedirects?: number;
   ignoreTls?: boolean;
@@ -96,6 +98,9 @@ export type Monitor = {
   /** Detail: 90 days. */
   days?: Day[];
 };
+
+/** A change seen by a content change monitor (GET /monitors/{id}/changes). */
+export type ContentChange = { id: string; detectedAt: string; added: number; removed: number; diff: string; sizeBytes: number };
 
 export type Counts = Record<"up" | "down" | "degraded" | "pending" | "paused" | "maintenance", number>;
 

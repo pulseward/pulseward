@@ -6,6 +6,7 @@
 package safehttp
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -119,12 +120,20 @@ type Options struct {
 	// DisableKeepAlives opens a fresh connection per request (uptime checks measure DNS, connect
 	// and TLS every time and see a changed certificate at once).
 	DisableKeepAlives bool
+	// MaxBody raises the response body cap above the default MaxBody (uptime content-change
+	// checks hash whole files); 0 = MaxBody.
+	MaxBody int64
 }
 
 // New returns a guarded client configured by o.
 func New(o Options) *http.Client {
 	c := newClient(o.Lookup, blockedFunc(o.AllowPrivate))
-	tr := c.Transport.(guard).next.(*http.Transport)
+	g := c.Transport.(guard)
+	tr := g.next.(*http.Transport)
+	if o.MaxBody > 0 {
+		g.max = o.MaxBody
+		c.Transport = g
+	}
 	if o.Timeout > 0 {
 		c.Timeout = o.Timeout
 		tr.ResponseHeaderTimeout = o.Timeout
@@ -208,7 +217,7 @@ func dialer(lookup Lookup, blocked func(netip.Addr) bool) func(ctx context.Conte
 func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
-		Transport: guard{&http.Transport{
+		Transport: guard{next: &http.Transport{
 			Proxy:                 nil, // a proxy from the environment would dial on our behalf, unchecked
 			DialContext:           dialer(lookup, blocked),
 			TLSHandshakeTimeout:   5 * time.Second,
@@ -220,8 +229,11 @@ func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
 	}
 }
 
-// guard allows only http and https and caps response bodies.
-type guard struct{ next http.RoundTripper }
+// guard allows only http and https and caps response bodies (max, 0 = MaxBody).
+type guard struct {
+	next http.RoundTripper
+	max  int64
+}
 
 func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.URL.Scheme != "http" && r.URL.Scheme != "https" {
@@ -231,7 +243,7 @@ func (g guard) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	res.Body = capped{io.LimitReader(res.Body, MaxBody), res.Body}
+	res.Body = capped{io.LimitReader(res.Body, cmp.Or(g.max, MaxBody)), res.Body}
 	return res, nil
 }
 

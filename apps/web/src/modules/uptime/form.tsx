@@ -1,10 +1,10 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
+import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
-import { Combobox } from "@a31labs/rax/combobox";
 import { Field, useBlurValidation } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
@@ -15,7 +15,9 @@ import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { Textarea } from "@a31labs/rax/textarea";
 import { TileGroup } from "@a31labs/rax/tile-group";
-import { api, ApiError, orgPath } from "@/kernel/api";
+import { api, ApiError } from "@/kernel/api";
+import { ChannelPicker, useChannels } from "@/kernel/channels";
+import { useAction } from "@/kernel/data";
 import { fmtMs, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
 import type { CheckResult, Monitor, MonitorConfig, MonitorType, Tag } from "./types";
 
@@ -31,12 +33,19 @@ const TYPE_HELP: Record<MonitorType, string> = {
   postgres: "Connect and run SELECT 1 (read-only).",
   mysql: "Connect, authenticate and ping.",
   redis: "Connect, authenticate and PING.",
+  change: "A web page or a file at a URL changes (with a diff of what changed).",
   heartbeat: "A cron job, worker or health check pushes to a URL (like Healthchecks.io); a missed push is an incident.",
   group: "Shows the worst status of the monitors in it.",
 };
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((m) => ({ value: m, label: m }));
-const RECORDS = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"].map((m) => ({ value: m, label: m }));
-const OPS = ["==", "!=", "<", "<=", ">", ">=", "contains"].map((m) => ({ value: m, label: m }));
+const RECORDS = ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"].map((m) => ({
+  value: m,
+  label: m,
+}));
+const OPS = ["==", "!=", "<", "<=", ">", ">=", "contains"].map((m) => ({
+  value: m,
+  label: m,
+}));
 const CONN_EXAMPLE: Partial<Record<MonitorType, string>> = {
   postgres: "postgres://monitor:password@db.example.com:5432/app?sslmode=require",
   mysql: "mysql://monitor:password@db.example.com:3306/app?tls=true",
@@ -64,20 +73,50 @@ export function MonitorFormPage() {
 type Header = { name: string; value: string; set?: boolean };
 const num = (s: string) => (s.trim() === "" ? 0 : Number(s));
 const str = (n: number | undefined) => (n ? String(n) : "");
-type Channel = { id: string; name: string; type: string };
 
 /** Which config fields a type shows (the rest are not sent). */
 export const fieldsFor = (t: MonitorType) => ({
-  url: t === "http" || t === "websocket",
+  url: t === "http" || t === "websocket" || t === "change",
   http: t === "http",
+  request: t === "http" || t === "change",
   hostPort: ["tcp", "tls", "grpc", "smtp"].includes(t),
   host: ["tcp", "tls", "grpc", "smtp", "ping", "dns"].includes(t),
   conn: ["postgres", "mysql", "redis"].includes(t),
-  certs: ["http", "websocket", "tls", "grpc", "smtp", "redis"].includes(t),
+  certs: ["http", "change", "websocket", "tls", "grpc", "smtp", "redis"].includes(t),
   checks: t !== "heartbeat" && t !== "group",
-  headers: t === "http" || t === "websocket",
+  headers: t === "http" || t === "websocket" || t === "change",
   ipFamily: !["heartbeat", "group", "dns", "postgres", "mysql", "redis"].includes(t),
 });
+
+/** The collapsed form section that shows a server field error. */
+const SECTION_FIELDS: Record<string, string[]> = {
+  schedule: ["interval", "timeout", "retries", "retryInterval", "resendEvery", "config.maxResponseMs"],
+  connection: [
+    "config.ipFamily",
+    "config.warnDays",
+    "config.userAgent",
+    "config.maxRedirects",
+    "config.authMethod",
+    "config.basicUser",
+    "config.basicPass",
+    "config.bearerToken",
+    "config.clientCert",
+    "config.clientKey",
+    "config.headers",
+  ],
+  notifications: ["notifyMode", "channelIds"],
+  details: ["description", "parentId", "tags"],
+};
+export const sectionsWithErrors = (keys: string[]) =>
+  Object.entries(SECTION_FIELDS)
+    .filter(([, fields]) => keys.some((k) => fields.some((f) => k === f || k.startsWith(`${f}.`))))
+    .map(([s]) => s);
+const NOTIFY_LABEL: Record<Monitor["notifyMode"], string> = {
+  default: "default channels",
+  add: "default channels plus own",
+  only: "own channels only",
+  none: "muted",
+};
 
 function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: Monitor | null }) {
   const u = useUptime();
@@ -111,23 +150,34 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
   const set = <K extends keyof MonitorConfig>(k: K, v: MonitorConfig[K]) => setCfg((x) => ({ ...x, [k]: v }));
   const [headers, setHeaders] = useState<Header[]>(base?.headers.map((h) => ({ name: h.name, value: "", set: true })) ?? []);
   const [schedule, setSchedule] = useState(base?.config.cron ? "cron" : "interval");
-  const [busy, setBusy] = useState<"save" | "test" | null>(null);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const busy = act.running;
   const [test, setTest] = useState<CheckResult | null>(null);
+  const [sections, setSections] = useState<string[]>([]);
   const monitors = useApi<{ monitors: Monitor[] }>(u.api("/monitors", { type: "group" }));
   const knownTags = useApi<{ tags: Tag[] }>(u.api("/tags"));
-  const channels = useApi<{ channels: Channel[] }>(`${orgPath(u.org.slug)}/notify/channels`);
+  const channels = useChannels();
   const fs = fieldsFor(type);
   const secrets = base?.secrets ?? {};
 
   const nameCheck = useBlurValidation(name, (v) => (v.trim() ? undefined : "is required"));
   const urlCheck = useBlurValidation(c.url ?? "", (v) =>
-    !fs.url ? undefined : !v.trim() ? "is required" : type === "websocket" ? (/^wss?:\/\/./.test(v) ? undefined : "must start with ws:// or wss://") : /^https?:\/\/./.test(v) ? undefined : "must start with http:// or https://",
+    !fs.url
+      ? undefined
+      : !v.trim()
+        ? "is required"
+        : type === "websocket"
+          ? /^wss?:\/\/./.test(v)
+            ? undefined
+            : "must start with ws:// or wss://"
+          : /^https?:\/\/./.test(v)
+            ? undefined
+            : "must start with http:// or https://",
   );
   const hostCheck = useBlurValidation(c.host ?? "", (v) => (fs.host && !v.trim() ? "is required" : undefined));
-  const sf = error instanceof ApiError ? error.fields : {};
+  const sf = act.fields;
   const f = (k: string, local?: string) => sf[k] ?? local;
-  const general = error && (!(error instanceof ApiError) || Object.keys(error.fields).length === 0) ? error.message : null;
+  const general = act.message;
   const groupProject = monitor?.project ?? project;
   const groups = (monitors.data?.monitors ?? []).filter((m) => m.id !== monitor?.id && (!groupProject || m.project === groupProject));
   const tagColor = (n: string) => knownTags.data?.tags.find((t) => t.name === n)?.color;
@@ -141,11 +191,15 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     if (fs.url) pick("url", "userAgent");
     if (fs.headers) config.headers = headers.filter((h) => h.name.trim()).map((h) => ({ name: h.name.trim(), value: h.value }));
     if (fs.http) {
-      pick("method", "statusCodes", "keyword", "keywordAbsent", "keywordIgnoreCase", "jsonPath", "jsonOp", "jsonExpected", "followRedirects", "maxRedirects", "authMethod", "clientCert", "clientKey");
+      pick("method", "statusCodes", "keyword", "keywordAbsent", "keywordIgnoreCase", "jsonPath", "jsonOp", "jsonExpected");
       config.body = c.method === "GET" || c.method === "HEAD" ? "" : c.body;
+    }
+    if (fs.request) {
+      pick("followRedirects", "maxRedirects", "authMethod", "clientCert", "clientKey");
       if (c.authMethod === "basic") pick("basicUser", "basicPass");
       if (c.authMethod === "bearer") pick("bearerToken");
     }
+    if (type === "change") pick("jsonPath", "ignore");
     if (fs.host) pick("host");
     if (fs.hostPort) pick("port");
     if (type === "ping") pick("count");
@@ -154,7 +208,11 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     if (type === "smtp") pick("security");
     if (fs.conn) pick("connectionString");
     if (type === "mysql") pick("allowInsecureAuth");
-    if (type === "heartbeat") Object.assign(config, { graceSeconds: c.graceSeconds ?? 0, ...(schedule === "cron" && { cron: c.cron, timezone: c.timezone }) });
+    if (type === "heartbeat")
+      Object.assign(config, {
+        graceSeconds: c.graceSeconds ?? 0,
+        ...(schedule === "cron" && { cron: c.cron, timezone: c.timezone }),
+      });
     return {
       ...(!monitor && { project, ...(cloneOf && { cloneFrom: cloneOf.id }) }),
       name,
@@ -174,36 +232,51 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     };
   };
 
-  const save = async (ev: FormEvent) => {
+  // Like act.run, but opens the collapsed sections that hold a field error.
+  const run = (fn: () => Promise<void>, key: "save" | "test") =>
+    act.run(async () => {
+      try {
+        await fn();
+      } catch (err) {
+        const open = sectionsWithErrors(err instanceof ApiError ? Object.keys(err.fields) : []);
+        if (open.length) setSections((s) => [...new Set([...s, ...open])]);
+        throw err;
+      }
+    }, key);
+
+  const save = (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy("save");
-    setError(null);
-    try {
+    void run(async () => {
       const r = await api<{ monitor: Monitor }>(monitor ? `${u.apiBase}/monitors/${monitor.id}` : `${u.apiBase}/monitors`, { method: monitor ? "PUT" : "POST", body: input() });
       navigate(u.href(`/monitors/${r.monitor.id}`));
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(null);
-    }
+    }, "save");
   };
 
-  const runTest = async () => {
-    setBusy("test");
-    setError(null);
+  const runTest = () => {
     setTest(null);
-    try {
-      const r = await api<{ result: CheckResult }>(`${u.apiBase}/monitors/test`, { method: "POST", body: { ...input(), ...(monitor && { id: monitor.id }) } });
+    return run(async () => {
+      const r = await api<{ result: CheckResult }>(`${u.apiBase}/monitors/test`, {
+        method: "POST",
+        body: { ...input(), ...(monitor && { id: monitor.id }) },
+      });
       setTest(r.result);
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(null);
-    }
+    }, "test");
   };
 
   const title = monitor ? `Edit ${monitor.name}` : cloneOf ? `Clone ${cloneOf.name}` : "New monitor";
   const back = monitor ? u.href(`/monitors/${monitor.id}`) : u.href("");
+  const groupName = groups.find((g) => g.id === parentId)?.name;
+  const connectionSummary = [
+    fs.request && c.authMethod && `${c.authMethod} auth`,
+    fs.headers && headers.length > 0 && `${headers.length} ${headers.length === 1 ? "header" : "headers"}`,
+    fs.request && c.clientCert && "client certificate",
+    fs.ipFamily && c.ipFamily && `IPv${c.ipFamily} only`,
+    fs.certs && c.ignoreTls && "TLS errors ignored",
+    fs.certs && c.warnDays && `certificate warning at ${c.warnDays} days`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const detailsSummary = [groupName && `in ${groupName}`, tags.length > 0 && tags.join(", "), description && "described"].filter(Boolean).join(", ");
   const secretHint = (k: keyof Monitor["secrets"]) => (secrets[k] ? "Saved, leave empty to keep (only for the same destination)" : "");
 
   return (
@@ -213,23 +286,28 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
         <Panel title="General">
           <div className="flex flex-col gap-5">
             {!monitor && !cloneOf && (
-              <TileGroup label="Type" value={type} onValueChange={(v) => setType(v as MonitorType)} items={TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t], description: TYPE_HELP[t] }))} columns={3} />
+              <TileGroup
+                label="Type"
+                value={type}
+                onValueChange={(v) => setType(v as MonitorType)}
+                items={TYPES.map((t) => ({
+                  value: t,
+                  label: TYPE_LABEL[t],
+                  description: TYPE_HELP[t],
+                }))}
+                columns={3}
+              />
             )}
             {!monitor && <ProjectField value={project} onChange={setProject} permission="uptime.monitors.manage" error={sf.project} />}
             <Field label="Name" error={f("name", nameCheck.error)}>
-              <Input value={name} onChange={(e) => setName(e.target.value)} onBlur={nameCheck.onBlur} maxLength={100} placeholder={type === "heartbeat" ? "Nightly backup" : "API health"} />
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={nameCheck.onBlur}
+                maxLength={100}
+                placeholder={type === "heartbeat" ? "Nightly backup" : type === "change" ? "Pricing page" : "API health"}
+              />
             </Field>
-            <Field label="Description" hint="Optional; shown on the monitor's page." error={sf.description}>
-              <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} maxLength={2000} />
-            </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Group" hint="The group shows the worst status of its monitors." error={sf.parentId}>
-                <Select value={parentId || "-"} onValueChange={(v) => setParentId(v === "-" ? "" : (v ?? ""))} items={[{ value: "-", label: "No group" }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} />
-              </Field>
-              <Field label="Tags" hint="Enter or comma adds a tag, e.g. prod or team:api." error={sf.tags}>
-                <TagInput value={tags} onValueChange={setTags} max={20} suggestions={knownTags.data?.tags.map((t) => t.name)} placeholder={tags.length ? "" : "prod"} />
-              </Field>
-            </div>
           </div>
         </Panel>
 
@@ -238,23 +316,45 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
             <div className="flex flex-col gap-5">
               {fs.url && (
                 <Field label="URL" hint="Private addresses need PULSEWARD_UPTIME_ALLOW_PRIVATE on this instance." error={f("config.url", urlCheck.error)}>
-                  <Input type="url" mono value={c.url ?? ""} onChange={(e) => set("url", e.target.value)} onBlur={urlCheck.onBlur} placeholder={type === "websocket" ? "wss://example.com/socket" : "https://example.com/health"} />
+                  <Input
+                    type="url"
+                    mono
+                    value={c.url ?? ""}
+                    onChange={(e) => set("url", e.target.value)}
+                    onBlur={urlCheck.onBlur}
+                    placeholder={type === "websocket" ? "wss://example.com/socket" : type === "change" ? "https://example.com/pricing" : "https://example.com/health"}
+                  />
                 </Field>
+              )}
+              {type === "change" && (
+                <>
+                  <Field label="Ignore" hint="Regular expressions removed before comparing, e.g. timestamps or tokens that change on every load. Enter adds one." error={sf["config.ignore"]}>
+                    <TagInput value={c.ignore ?? []} onValueChange={(v) => set("ignore", v)} mono max={10} placeholder={c.ignore?.length ? "" : "\\d{2}:\\d{2}:\\d{2}"} />
+                  </Field>
+                  <Field label="JSON path" hint="Optional: compare only this value of a JSON response, e.g. data.version." error={sf["config.jsonPath"]}>
+                    <Input mono value={c.jsonPath ?? ""} onChange={(e) => set("jsonPath", e.target.value)} />
+                  </Field>
+                  <p className="m-0 text-sm text-ink-2">
+                    The first check stores the current content. Each later change is kept with a diff and sent to the monitor's channels; the monitor stays up.
+                  </p>
+                </>
               )}
               {fs.http && (
                 <>
-                  <Field label="Method" error={sf["config.method"]}>
-                    <Select value={c.method ?? "GET"} onValueChange={(v) => set("method", v ?? "GET")} items={METHODS} />
-                  </Field>
+                  <div className="grid gap-4 sm:grid-cols-[10rem_1fr]">
+                    <Field label="Method" error={sf["config.method"]}>
+                      <Select value={c.method ?? "GET"} onValueChange={(v) => set("method", v ?? "GET")} items={METHODS} />
+                    </Field>
+                    <Field label="Accepted status codes" hint="Codes or ranges such as 200-299 or 301. Empty accepts 200-299." error={sf["config.statusCodes"]}>
+                      <TagInput value={c.statusCodes ?? []} onValueChange={(v) => set("statusCodes", v)} placeholder="200-299" mono max={10} />
+                    </Field>
+                  </div>
                   {c.method !== "GET" && c.method !== "HEAD" && (
                     <Field label="Body" hint="JSON bodies are sent as application/json." error={sf["config.body"]}>
                       <Textarea value={c.body ?? ""} onChange={(e) => set("body", e.target.value)} rows={4} className="font-mono" />
                     </Field>
                   )}
-                  <Field label="Accepted status codes" hint="Codes or ranges such as 200-299 or 301. Empty accepts 200-299." error={sf["config.statusCodes"]}>
-                    <TagInput value={c.statusCodes ?? []} onValueChange={(v) => set("statusCodes", v)} placeholder="200-299" mono max={10} />
-                  </Field>
-                  <Field label="Keyword" hint="Searched in the first 64 KiB of the body." error={sf["config.keyword"]}>
+                  <Field label="Keyword" hint="Optional; searched in the first 64 KiB of the body." error={sf["config.keyword"]}>
                     <Input value={c.keyword ?? ""} onChange={(e) => set("keyword", e.target.value)} placeholder="ok" />
                   </Field>
                   {c.keyword && (
@@ -264,7 +364,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     </div>
                   )}
                   <div className="grid gap-4 sm:grid-cols-[1fr_7rem_1fr]">
-                    <Field label="JSON path" hint="e.g. status or data.items[0].n" error={sf["config.jsonPath"]}>
+                    <Field label="JSON path" hint="Optional, e.g. status or data.items[0].n" error={sf["config.jsonPath"]}>
                       <Input mono value={c.jsonPath ?? ""} onChange={(e) => set("jsonPath", e.target.value)} />
                     </Field>
                     <Field label="Operator" error={sf["config.jsonOp"]}>
@@ -288,7 +388,22 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   )}
                   {fs.hostPort && (
                     <Field label="Port" error={sf["config.port"]}>
-                      <Input type="number" inputMode="numeric" value={str(c.port)} onChange={(e) => set("port", num(e.target.value))} placeholder={({ tls: "443", grpc: "50051", smtp: "587", tcp: "5432" } as Record<string, string>)[type] ?? ""} />
+                      <Input
+                        type="number"
+                        inputMode="numeric"
+                        value={str(c.port)}
+                        onChange={(e) => set("port", num(e.target.value))}
+                        placeholder={
+                          (
+                            {
+                              tls: "443",
+                              grpc: "50051",
+                              smtp: "587",
+                              tcp: "5432",
+                            } as Record<string, string>
+                          )[type] ?? ""
+                        }
+                      />
                     </Field>
                   )}
                 </div>
@@ -331,8 +446,19 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                 </Field>
               )}
               {fs.conn && (
-                <Field label="Connection string" hint={`Stored encrypted, never shown again${secrets.connectionString ? "; leave empty to keep it" : ""}. e.g. ${CONN_EXAMPLE[type]}`} error={sf["config.connectionString"]}>
-                  <Input mono type="password" autoComplete="off" value={c.connectionString ?? ""} onChange={(e) => set("connectionString", e.target.value)} placeholder={secrets.connectionString ? "Saved" : CONN_EXAMPLE[type]} />
+                <Field
+                  label="Connection string"
+                  hint={`Stored encrypted, never shown again${secrets.connectionString ? "; leave empty to keep it" : ""}. e.g. ${CONN_EXAMPLE[type]}`}
+                  error={sf["config.connectionString"]}
+                >
+                  <Input
+                    mono
+                    type="password"
+                    autoComplete="off"
+                    value={c.connectionString ?? ""}
+                    onChange={(e) => set("connectionString", e.target.value)}
+                    placeholder={secrets.connectionString ? "Saved" : CONN_EXAMPLE[type]}
+                  />
                 </Field>
               )}
               {type === "mysql" && (
@@ -377,176 +503,239 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
           </Panel>
         )}
 
-        {type !== "group" && (
-          <Panel title="Advanced" description="Schedule, retries and the finer points of the check.">
-            <div className="flex flex-col gap-5">
-              {fs.checks && (
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <Field label="Interval" hint="seconds (20 to 86400)" error={sf.interval}>
-                    <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
-                  </Field>
-                  <Field label="Timeout" hint="seconds (1 to 30)" error={sf.timeout}>
-                    <Input type="number" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />
-                  </Field>
-                  <Field label="Degraded above" hint="ms; empty = off" error={sf["config.maxResponseMs"]}>
-                    <Input type="number" inputMode="numeric" value={str(c.maxResponseMs)} onChange={(e) => set("maxResponseMs", num(e.target.value))} />
-                  </Field>
-                </div>
-              )}
-              <div className="grid gap-4 sm:grid-cols-3">
-                <Field label="Retries before down" hint="failures in a row tolerated" error={sf.retries}>
-                  <Input type="number" inputMode="numeric" value={retries} onChange={(e) => setRetries(e.target.value)} />
-                </Field>
-                {fs.checks && (
-                  <Field label="Retry interval" hint="seconds; empty = min(interval, 20)" error={sf.retryInterval}>
-                    <Input type="number" inputMode="numeric" value={retryInterval} onChange={(e) => setRetryInterval(e.target.value)} />
-                  </Field>
-                )}
-                <Field label="Resend alert every" hint="down checks; empty = once" error={sf.resendEvery}>
-                  <Input type="number" inputMode="numeric" value={resendEvery} onChange={(e) => setResendEvery(e.target.value)} />
-                </Field>
-              </div>
-              {fs.certs && (
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Certificate expiry warning" hint="days left that make it degraded; empty = off" error={sf["config.warnDays"]}>
-                    <Input type="number" inputMode="numeric" value={str(c.warnDays)} onChange={(e) => set("warnDays", num(e.target.value))} placeholder={type === "tls" ? "14" : ""} />
-                  </Field>
-                  <div className="flex items-end pb-2">
-                    <Checkbox label="Ignore TLS errors (still reported)" checked={!!c.ignoreTls} onCheckedChange={(v) => set("ignoreTls", v)} />
-                  </div>
-                </div>
-              )}
-              {fs.ipFamily && (
-                <Field label="IP version" error={sf["config.ipFamily"]}>
-                  <SegmentedControl
-                    label="IP version"
-                    value={c.ipFamily || "any"}
-                    onValueChange={(v) => set("ipFamily", (v === "any" ? "" : v) as MonitorConfig["ipFamily"])}
-                    items={[
-                      { value: "any", label: "Any" },
-                      { value: "4", label: "IPv4" },
-                      { value: "6", label: "IPv6" },
-                    ]}
-                  />
-                </Field>
-              )}
-              {fs.url && (
-                <Field label="User agent" hint="Empty: Pulseward-Uptime/1" error={sf["config.userAgent"]}>
-                  <Input value={c.userAgent ?? ""} onChange={(e) => set("userAgent", e.target.value)} />
-                </Field>
-              )}
-              {fs.http && (
-                <>
-                  <Checkbox label="Follow redirects" checked={!!c.followRedirects} onCheckedChange={(v) => set("followRedirects", v)} />
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {c.followRedirects && (
-                      <Field label="Max redirects" hint="each hop passes the same address checks" error={sf["config.maxRedirects"]}>
-                        <Input type="number" inputMode="numeric" value={str(c.maxRedirects)} onChange={(e) => set("maxRedirects", num(e.target.value))} placeholder="10" />
+        <Accordion
+          multiple
+          value={sections}
+          onValueChange={setSections}
+          items={[
+            type !== "group" && {
+              value: "schedule",
+              title:
+                type === "heartbeat"
+                  ? `Retries and reminders${retries !== "0" ? `: ${retries} retries` : ""}`
+                  : `Schedule: every ${interval || 60} s, timeout ${timeout || 10} s${num(retries) > 0 ? `, ${retries} retries` : ""}`,
+              content: (
+                <div className="flex flex-col gap-5">
+                  {fs.checks && (
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      <Field label="Interval" hint="seconds (20 to 86400)" error={sf.interval}>
+                        <Input type="number" inputMode="numeric" value={interval} onChange={(e) => setIntervalS(e.target.value)} />
+                      </Field>
+                      <Field label="Timeout" hint="seconds (1 to 30)" error={sf.timeout}>
+                        <Input type="number" inputMode="numeric" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} />
+                      </Field>
+                      <Field label="Degraded above" hint="ms; empty = off" error={sf["config.maxResponseMs"]}>
+                        <Input type="number" inputMode="numeric" value={str(c.maxResponseMs)} onChange={(e) => set("maxResponseMs", num(e.target.value))} />
+                      </Field>
+                    </div>
+                  )}
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <Field label="Retries before down" hint="failures in a row tolerated" error={sf.retries}>
+                      <Input type="number" inputMode="numeric" value={retries} onChange={(e) => setRetries(e.target.value)} />
+                    </Field>
+                    {fs.checks && (
+                      <Field label="Retry interval" hint="seconds; empty = min(interval, 20)" error={sf.retryInterval}>
+                        <Input type="number" inputMode="numeric" value={retryInterval} onChange={(e) => setRetryInterval(e.target.value)} />
                       </Field>
                     )}
+                    <Field label="Resend alert every" hint="down checks; empty = once" error={sf.resendEvery}>
+                      <Input type="number" inputMode="numeric" value={resendEvery} onChange={(e) => setResendEvery(e.target.value)} />
+                    </Field>
                   </div>
-                  <Field label="Authentication" error={sf["config.authMethod"]}>
-                    <SegmentedControl
-                      label="Authentication"
-                      value={c.authMethod || "none"}
-                      onValueChange={(v) => set("authMethod", (v === "none" ? "" : v) as MonitorConfig["authMethod"])}
+                  {fs.checks && type !== "change" && (
+                    <Checkbox
+                      label="Upside down: the monitor is up when the check fails (e.g. a port that must stay closed)"
+                      checked={upsideDown}
+                      onCheckedChange={(v) => setUpsideDown(v)}
+                    />
+                  )}
+                </div>
+              ),
+            },
+            (fs.certs || fs.ipFamily || fs.url) && {
+              value: "connection",
+              title: `${fs.request ? "Request and connection" : "Connection"}: ${connectionSummary || "defaults"}`,
+              content: (
+                <div className="flex flex-col gap-5">
+                  {fs.certs && (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Certificate expiry warning" hint="days left that make it degraded; empty = off" error={sf["config.warnDays"]}>
+                        <Input type="number" inputMode="numeric" value={str(c.warnDays)} onChange={(e) => set("warnDays", num(e.target.value))} placeholder={type === "tls" ? "14" : ""} />
+                      </Field>
+                      <div className="flex items-end pb-2">
+                        <Checkbox label="Ignore TLS errors (still reported)" checked={!!c.ignoreTls} onCheckedChange={(v) => set("ignoreTls", v)} />
+                      </div>
+                    </div>
+                  )}
+                  {fs.ipFamily && (
+                    <Field label="IP version" error={sf["config.ipFamily"]}>
+                      <SegmentedControl
+                        label="IP version"
+                        value={c.ipFamily || "any"}
+                        onValueChange={(v) => set("ipFamily", (v === "any" ? "" : v) as MonitorConfig["ipFamily"])}
+                        items={[
+                          { value: "any", label: "Any" },
+                          { value: "4", label: "IPv4" },
+                          { value: "6", label: "IPv6" },
+                        ]}
+                      />
+                    </Field>
+                  )}
+                  {fs.url && (
+                    <Field label="User agent" hint="Empty: Pulseward-Uptime/1" error={sf["config.userAgent"]}>
+                      <Input value={c.userAgent ?? ""} onChange={(e) => set("userAgent", e.target.value)} />
+                    </Field>
+                  )}
+                  {fs.request && (
+                    <>
+                      <Checkbox label="Follow redirects" checked={!!c.followRedirects} onCheckedChange={(v) => set("followRedirects", v)} />
+                      {c.followRedirects && (
+                        <Field label="Max redirects" hint="each hop passes the same address checks" error={sf["config.maxRedirects"]} className="sm:max-w-xs">
+                          <Input type="number" inputMode="numeric" value={str(c.maxRedirects)} onChange={(e) => set("maxRedirects", num(e.target.value))} placeholder="10" />
+                        </Field>
+                      )}
+                      <Field label="Authentication" error={sf["config.authMethod"]}>
+                        <SegmentedControl
+                          label="Authentication"
+                          value={c.authMethod || "none"}
+                          onValueChange={(v) => set("authMethod", (v === "none" ? "" : v) as MonitorConfig["authMethod"])}
+                          items={[
+                            { value: "none", label: "None" },
+                            { value: "basic", label: "Basic" },
+                            { value: "bearer", label: "Bearer" },
+                          ]}
+                        />
+                      </Field>
+                      {c.authMethod === "basic" && (
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <Field label="User" error={sf["config.basicUser"]}>
+                            <Input value={c.basicUser ?? ""} onChange={(e) => set("basicUser", e.target.value)} autoComplete="off" />
+                          </Field>
+                          <Field label="Password" hint={secretHint("basicPass")} error={sf["config.basicPass"]}>
+                            <Input type="password" autoComplete="off" value={c.basicPass ?? ""} onChange={(e) => set("basicPass", e.target.value)} />
+                          </Field>
+                        </div>
+                      )}
+                      {c.authMethod === "bearer" && (
+                        <Field label="Bearer token" hint={secretHint("bearerToken")} error={sf["config.bearerToken"]}>
+                          <Input type="password" mono autoComplete="off" value={c.bearerToken ?? ""} onChange={(e) => set("bearerToken", e.target.value)} />
+                        </Field>
+                      )}
+                      <Section title="Client certificate (mTLS)">
+                        <Field label="Certificate (PEM)" error={sf["config.clientCert"]}>
+                          <Textarea rows={3} className="font-mono" value={c.clientCert ?? ""} onChange={(e) => set("clientCert", e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />
+                        </Field>
+                        {c.clientCert && (
+                          <Field label="Private key (PEM)" hint={secretHint("clientKey") || "Stored encrypted, never shown again."} error={sf["config.clientKey"]}>
+                            <Textarea
+                              rows={3}
+                              className="font-mono"
+                              value={c.clientKey ?? ""}
+                              onChange={(e) => set("clientKey", e.target.value)}
+                              placeholder={secrets.clientKey ? "Saved" : "-----BEGIN PRIVATE KEY-----"}
+                            />
+                          </Field>
+                        )}
+                      </Section>
+                    </>
+                  )}
+                  {fs.headers && (
+                    <Section title="Request headers" hint="Values are stored encrypted and never shown again.">
+                      {headers.map((h, i) => (
+                        <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                          <Field label={`Header ${i + 1} name`} error={sf[`config.headers.${i}.name`]}>
+                            <Input mono value={h.name} onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="X-Api-Key" />
+                          </Field>
+                          <Field label="Value" error={sf[`config.headers.${i}.value`]}>
+                            <Input
+                              mono
+                              type="password"
+                              autoComplete="off"
+                              value={h.value}
+                              onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
+                              placeholder={h.set ? "Saved, leave empty to keep" : ""}
+                            />
+                          </Field>
+                          <IconButton label={`Remove header ${i + 1}`} icon={<Trash2 />} variant="ghost" onClick={() => setHeaders((hs) => hs.filter((_, j) => j !== i))} />
+                        </div>
+                      ))}
+                      {sf["config.headers"] && <Alert tone="danger">Headers: {sf["config.headers"]}</Alert>}
+                      <div>
+                        <Button size="sm" onClick={() => setHeaders((hs) => [...hs, { name: "", value: "" }])} disabled={headers.length >= 20}>
+                          <Plus aria-hidden size={16} /> Add header
+                        </Button>
+                      </div>
+                    </Section>
+                  )}
+                </div>
+              ),
+            },
+            {
+              value: "notifications",
+              title: `Notifications: ${NOTIFY_LABEL[notifyMode]}`,
+              content: (
+                <div className="flex flex-col gap-4">
+                  <Field label="Channels" hint="Default channels are set for the organization or per project on the Alerts page." error={sf.notifyMode}>
+                    <Select
+                      value={notifyMode}
+                      onValueChange={(v) => setNotifyMode((v ?? "default") as Monitor["notifyMode"])}
                       items={[
-                        { value: "none", label: "None" },
-                        { value: "basic", label: "Basic" },
-                        { value: "bearer", label: "Bearer" },
+                        { value: "default", label: "Use the default channels" },
+                        { value: "add", label: "Default channels plus these" },
+                        { value: "only", label: "Only these channels" },
+                        { value: "none", label: "None (muted)" },
                       ]}
                     />
                   </Field>
-                  {c.authMethod === "basic" && (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="User" error={sf["config.basicUser"]}>
-                        <Input value={c.basicUser ?? ""} onChange={(e) => set("basicUser", e.target.value)} autoComplete="off" />
-                      </Field>
-                      <Field label="Password" hint={secretHint("basicPass")} error={sf["config.basicPass"]}>
-                        <Input type="password" autoComplete="off" value={c.basicPass ?? ""} onChange={(e) => set("basicPass", e.target.value)} />
-                      </Field>
-                    </div>
+                  {(notifyMode === "add" || notifyMode === "only") && (
+                    <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
+                      <legend className="mb-2 text-sm font-semibold">Notification channels</legend>
+                      <ChannelPicker channels={channels} value={channelIds} onChange={setChannelIds} error={sf.channelIds} />
+                    </fieldset>
                   )}
-                  {c.authMethod === "bearer" && (
-                    <Field label="Bearer token" hint={secretHint("bearerToken")} error={sf["config.bearerToken"]}>
-                      <Input type="password" mono autoComplete="off" value={c.bearerToken ?? ""} onChange={(e) => set("bearerToken", e.target.value)} />
+                  <p className="m-0 text-sm text-ink-2">
+                    <Link to={u.href("/alerts")} className={textLink}>
+                      Default channels
+                    </Link>{" "}
+                    ·{" "}
+                    <Link to={`/${u.org.slug}/settings/notifications`} className={textLink}>
+                      Notification channels
+                    </Link>
+                  </p>
+                </div>
+              ),
+            },
+            {
+              value: "details",
+              title: `Details: ${detailsSummary || "description, group and tags"}`,
+              content: (
+                <div className="flex flex-col gap-5">
+                  <Field label="Description" hint="Optional; shown on the monitor's page." error={sf.description}>
+                    <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} maxLength={2000} />
+                  </Field>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Group" hint="The group shows the worst status of its monitors." error={sf.parentId}>
+                      <Select
+                        value={parentId || "-"}
+                        onValueChange={(v) => setParentId(v === "-" ? "" : (v ?? ""))}
+                        items={[
+                          { value: "-", label: "No group" },
+                          ...groups.map((g) => ({
+                            value: g.id,
+                            label: g.name,
+                          })),
+                        ]}
+                      />
                     </Field>
-                  )}
-                  <Section title="Client certificate (mTLS)">
-                    <Field label="Certificate (PEM)" error={sf["config.clientCert"]}>
-                      <Textarea rows={3} className="font-mono" value={c.clientCert ?? ""} onChange={(e) => set("clientCert", e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" />
+                    <Field label="Tags" hint="Enter or comma adds a tag, e.g. prod or team:api." error={sf.tags}>
+                      <TagInput value={tags} onValueChange={setTags} max={20} suggestions={knownTags.data?.tags.map((t) => t.name)} placeholder={tags.length ? "" : "prod"} />
                     </Field>
-                    {c.clientCert && (
-                      <Field label="Private key (PEM)" hint={secretHint("clientKey") || "Stored encrypted, never shown again."} error={sf["config.clientKey"]}>
-                        <Textarea rows={3} className="font-mono" value={c.clientKey ?? ""} onChange={(e) => set("clientKey", e.target.value)} placeholder={secrets.clientKey ? "Saved" : "-----BEGIN PRIVATE KEY-----"} />
-                      </Field>
-                    )}
-                  </Section>
-                </>
-              )}
-              {fs.headers && (
-                <Section title="Request headers" hint="Values are stored encrypted and never shown again.">
-                  {headers.map((h, i) => (
-                    <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                      <Field label={`Header ${i + 1} name`} error={sf[`config.headers.${i}.name`]}>
-                        <Input mono value={h.name} onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="X-Api-Key" />
-                      </Field>
-                      <Field label="Value" error={sf[`config.headers.${i}.value`]}>
-                        <Input mono type="password" autoComplete="off" value={h.value} onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} placeholder={h.set ? "Saved, leave empty to keep" : ""} />
-                      </Field>
-                      <IconButton label={`Remove header ${i + 1}`} icon={<Trash2 />} variant="ghost" onClick={() => setHeaders((hs) => hs.filter((_, j) => j !== i))} />
-                    </div>
-                  ))}
-                  {sf["config.headers"] && <Alert tone="danger">Headers: {sf["config.headers"]}</Alert>}
-                  <div>
-                    <Button size="sm" onClick={() => setHeaders((hs) => [...hs, { name: "", value: "" }])} disabled={headers.length >= 20}>
-                      <Plus aria-hidden size={16} /> Add header
-                    </Button>
                   </div>
-                </Section>
-              )}
-              {fs.checks && <Checkbox label="Upside down: the monitor is up when the check fails (e.g. a port that must stay closed)" checked={upsideDown} onCheckedChange={(v) => setUpsideDown(v)} />}
-            </div>
-          </Panel>
-        )}
-
-        <Panel title="Notifications" description="Who gets this monitor's alerts. Default channels are set for the organization or per project on the Alerts page.">
-          <div className="flex flex-col gap-4">
-            <Field label="Channels" error={sf.notifyMode}>
-              <Select
-                value={notifyMode}
-                onValueChange={(v) => setNotifyMode((v ?? "default") as Monitor["notifyMode"])}
-                items={[
-                  { value: "default", label: "Use the default channels" },
-                  { value: "add", label: "Default channels plus these" },
-                  { value: "only", label: "Only these channels" },
-                  { value: "none", label: "None (muted)" },
-                ]}
-              />
-            </Field>
-            {(notifyMode === "add" || notifyMode === "only") && (
-              <Field label="Notification channels" error={sf.channelIds}>
-                <Combobox
-                  multiple
-                  value={channelIds}
-                  onValueChange={(v) => setChannelIds(v as string[])}
-                  items={(channels.data?.channels ?? []).map((ch) => ({ value: ch.id, label: `${ch.name} (${ch.type})` }))}
-                  placeholder="Choose channels"
-                  emptyText="No channels yet"
-                />
-              </Field>
-            )}
-            <p className="m-0 text-sm text-ink-2">
-              <Link to={u.href("/alerts")} className={textLink}>
-                Default channels
-              </Link>{" "}
-              ·{" "}
-              <Link to={`/${u.org.slug}/settings/notifications`} className={textLink}>
-                Organization settings &gt; Notifications
-              </Link>
-            </p>
-          </div>
-        </Panel>
+                </div>
+              ),
+            },
+          ].filter((x) => !!x)}
+        />
 
         {test && (
           <Alert tone={test.status === "up" ? "ok" : test.status === "degraded" ? "warn" : "danger"} title="Test result" aria-live="polite">
@@ -567,9 +756,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               <Send aria-hidden size={16} /> Test now
             </Button>
           )}
-          <ButtonLink href={back}>
-            Cancel
-          </ButtonLink>
+          <ButtonLink href={back}>Cancel</ButtonLink>
         </div>
       </form>
     </div>

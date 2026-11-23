@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -16,10 +16,10 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { SetupSteps, StepLink } from "@/kernel/setup-guide";
+import { SetupOverlay } from "@/kernel/setup-guide";
 import { monitorsMarkdown } from "./ai";
 import { ImportDialog } from "./import";
-import { CertBadge, fmtMs, fmtPct, HeartbeatBar, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
+import { CertBadge, fmtMs, fmtPct, HeartbeatBar, LoadError, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
 import type { Monitor } from "./types";
 
 /** Status chips: what a person filters by (paused wins, maintenance is shown on its own). */
@@ -125,10 +125,11 @@ export function MonitorsPage() {
   const [importing, setImporting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const canManage = u.can("uptime.monitors.manage");
+  const canSelect = (m: Monitor) => u.canIn(m.project, "uptime.monitors.manage");
 
   const statusCounts = Object.fromEntries(STATUS_CHIPS.map((c) => [c, filterMonitors(all, { ...f, status: [c] }).length])) as Record<Chip, number>;
   const tagOptions = [...new Map(all.flatMap((m) => m.tags).map((t) => [t.name, t])).values()].sort((a, b) => a.name.localeCompare(b.name));
-  const visibleIds = [...new Set(secs.flatMap((s) => (collapsed.has(s.key) ? [] : s.rows.map((m) => m.id))))];
+  const visibleIds = [...new Set(secs.flatMap((s) => (collapsed.has(s.key) ? [] : s.rows.filter(canSelect).map((m) => m.id))))];
   const toggle = (id: string) =>
     setSelected((s) => {
       const n = new Set(s);
@@ -159,18 +160,26 @@ export function MonitorsPage() {
     URL.revokeObjectURL(url);
   };
 
-  // Keyboard: arrow keys move between rows, x toggles the focused row's selection.
-  const onKey = (ev: KeyboardEvent<HTMLDivElement>) => {
+  // Keyboard, anywhere on the page but in text fields and open dialogs or menus: arrow keys move
+  // between rows (from outside the list to the first one), x toggles the focused row's selection.
+  const onKey = (ev: KeyboardEvent) => {
+    const t = ev.target as HTMLElement;
+    if (ev.altKey || ev.ctrlKey || ev.metaKey || t.closest("input:not([type=checkbox]), textarea, select, [contenteditable=true], [role=dialog], [role=menu], [role=listbox]")) return;
     const rows = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-row-link]") ?? [])];
     const i = rows.indexOf(document.activeElement as HTMLElement);
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
       ev.preventDefault();
       rows[Math.max(0, Math.min(rows.length - 1, i + (ev.key === "ArrowDown" ? 1 : -1)))]?.focus();
-    } else if (ev.key === "x" && i >= 0 && canManage) {
+    } else if (ev.key === "x" && i >= 0 && all.some((m) => m.id === rows[i]!.dataset.rowLink && canSelect(m))) {
       ev.preventDefault();
       toggle(rows[i]!.dataset.rowLink!);
     }
   };
+
+  useEffect(() => {
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }); // ponytail: re-subscribes each render so onKey sees the current rows and selection
 
   const filtered = !!(f.q || f.status.length || f.type || f.tags.length);
 
@@ -204,7 +213,7 @@ export function MonitorsPage() {
           className="w-full sm:w-40"
           value={f.status as Chip[]}
           onValueChange={(v) => set("status", v)}
-          placeholder="Any status"
+          placeholder="All statuses"
           items={STATUS_CHIPS.map((c) => ({ value: c, label: `${CHIP_LABEL[c]} (${statusCounts[c]})` }))}
         />
         <Select
@@ -222,12 +231,12 @@ export function MonitorsPage() {
             value={f.tags}
             onValueChange={(v) => set("tag", v as string[])}
             items={tagOptions.map((t) => ({ value: t.name, label: t.name }))}
-            placeholder="Any tag"
+            placeholder="All tags"
           />
         )}
         <Select
           aria-label="Group by"
-          className="w-full sm:w-36"
+          className="w-full sm:w-44"
           value={f.group}
           onValueChange={(v) => set("group", v ?? "group")}
           items={[
@@ -271,9 +280,7 @@ export function MonitorsPage() {
       <Panel flush>
         {res.state === "error" ? (
           <div className="p-4">
-            <Alert tone="danger" title="Could not load monitors">
-              {res.error?.message}
-            </Alert>
+            <LoadError title="Could not load monitors" error={res.error!} retry={res.reload} />
           </div>
         ) : res.state === "loading" ? (
           <div className="flex flex-col gap-3 p-4" aria-label="Loading monitors">
@@ -282,45 +289,20 @@ export function MonitorsPage() {
             ))}
           </div>
         ) : all.length === 0 ? (
-          <div className="flex flex-col gap-4 p-6">
-            <div>
-              <h2 className="m-0 text-base font-semibold">Get started</h2>
-              <p className="m-0 text-sm text-ink-2">Check a website, API, port, DNS record, certificate, database or a cron job's pushes.</p>
-            </div>
-            <SetupSteps
-              prompt={canManage ? async () => (await import("./connect")).integrationPrompt(window.location.origin) : undefined}
-              steps={[
-                {
-                  label: "Add a monitor",
-                  description: canManage ? (
-                    <>
-                      <StepLink to={u.href("/monitors/new")}>Create a monitor</StepLink> for a URL or host, or import an Uptime Kuma backup.
-                    </>
-                  ) : (
-                    "Ask a project admin to add a monitor."
-                  ),
-                },
-                {
-                  label: "Choose who gets alerted",
-                  description: u.can("uptime.settings.manage") ? (
-                    <>
-                      Pick notification channels on the <StepLink to={u.href("/alerts")}>Alerts</StepLink> page; downs, recoveries and certificate warnings go there.
-                    </>
-                  ) : (
-                    "Downs, recoveries and certificate warnings go to the channels an admin set on the Alerts page."
-                  ),
-                },
-                {
-                  label: "Share a status page",
-                  description: (
-                    <>
-                      Optionally publish a public <StepLink to={u.href("/status-pages")}>status page</StepLink> for your users.
-                    </>
-                  ),
-                },
-              ]}
-            />
-          </div>
+          // No monitors yet: what the list will look like (the integration prompt's baseline), the setup in front.
+          <SetupOverlay
+            active
+            href={u.href("/connect")}
+            prompt={canManage ? async () => (await import("./connect")).integrationPrompt(window.location.origin) : undefined}
+            title="No monitors yet"
+            description="Check your website, health endpoint, certificates, DNS and cron jobs. Start with a monitor file from your AI assistant, or add monitors by hand."
+          >
+            <ul className="m-0 min-h-80 list-none p-0">
+              {EXAMPLES.map((m) => (
+                <MonitorRow key={m.id} m={m} href="" showProject={false} selectable={false} selected={false} onToggle={() => {}} onTag={() => {}} onOpen={() => {}} />
+              ))}
+            </ul>
+          </SetupOverlay>
         ) : secs.length === 0 ? (
           <EmptyState
             title={filtered ? "No matching monitors" : "No monitors yet"}
@@ -334,7 +316,7 @@ export function MonitorsPage() {
             }
           />
         ) : (
-          <div ref={listRef} onKeyDown={onKey}>
+          <div ref={listRef}>
             {canManage && (
               <div className="flex items-center gap-3 border-b border-line bg-surface-2 px-4 py-2 text-sm text-ink-2">
                 <Checkbox
@@ -384,7 +366,7 @@ export function MonitorsPage() {
                           m={m}
                           href={u.href(`/monitors/${m.id}`)}
                           showProject={!u.project}
-                          selectable={canManage}
+                          selectable={canSelect(m)}
                           selected={selected.has(m.id)}
                           onToggle={() => toggle(m.id)}
                           onTag={(t) => set("tag", [...new Set([...f.tags, t])])}
@@ -473,6 +455,16 @@ function MonitorRow(p: {
     </li>
   );
 }
+
+/** Placeholder rows behind the setup of an empty list: only the fields MonitorRow reads. */
+const EXAMPLES = (
+  [
+    ["Website", "http", "https://example.com/"],
+    ["API health", "http", "https://example.com/api/health"],
+    ["DNS example.com", "dns", "example.com A"],
+    ["Nightly backup", "heartbeat", "push"],
+  ] as const
+).map(([name, type, target]) => ({ id: name, name, type, target, project: "", tags: [], status: "pending", paused: false, inMaintenance: false, beats: [], uptime24h: null, lastResponseMs: null, tlsExpiresAt: null }) as unknown as Monitor);
 
 /** Old /heartbeats links: the list filtered to push monitors. */
 export function HeartbeatsPage() {

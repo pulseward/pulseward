@@ -1,6 +1,8 @@
 package httpserver
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -51,5 +53,34 @@ func TestRoutes(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
 		t.Errorf("/: got the API 404 instead of the dashboard")
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	h := securityHeaders(http.NotFoundHandler(), "default-src 'self'")
+	for path, frame := range map[string]string{"/": "DENY", "/api/v1/account": "DENY", "/status/acme": ""} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := rec.Header().Get("X-Frame-Options"); got != frame {
+			t.Errorf("%s: X-Frame-Options %q, want %q", path, got, frame)
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Referrer-Policy") != "same-origin" {
+			t.Errorf("%s: headers %v", path, rec.Header())
+		}
+	}
+}
+
+// The inline theme script is allowed by its hash, nothing else inline.
+func TestContentSecurityPolicy(t *testing.T) {
+	csp := contentSecurityPolicy(fstest.MapFS{"index.html": {Data: []byte(`<script>var m="dark"</script><script type="module" src="/assets/x.js"></script>`)}})
+	want := "script-src 'self' 'sha256-" + func() string {
+		s := sha256.Sum256([]byte(`var m="dark"`))
+		return base64.StdEncoding.EncodeToString(s[:])
+	}() + "';"
+	if !strings.Contains(csp, want) || strings.Count(csp, "sha256-") != 1 {
+		t.Errorf("csp = %s", csp)
+	}
+	if csp := contentSecurityPolicy(fstest.MapFS{}); !strings.Contains(csp, "script-src 'self';") {
+		t.Errorf("csp without a build = %s", csp)
 	}
 }
