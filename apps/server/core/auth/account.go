@@ -58,10 +58,14 @@ func (m *Module) patchAccount(w http.ResponseWriter, r *http.Request) error {
 	return m.getAccount(w, r)
 }
 
-// revokeAll revokes every session of userID except keep (may be "") and drops pending 2FA logins.
+// revokeAll revokes every session of userID except keep (may be "") and every API token, and drops pending 2FA logins.
 func (m *Module) revokeAll(ctx context.Context, tx pgx.Tx, userID, keep string) error {
 	if _, err := tx.Exec(ctx, `UPDATE auth.sessions SET revoked_at = now()
 		WHERE user_id = $1 AND revoked_at IS NULL AND id::text <> $2`, userID, keep); err != nil {
+		return err
+	}
+	// API tokens too: a password change or reset (or disabling the user) must lock out whoever had access.
+	if _, err := tx.Exec(ctx, `UPDATE auth.api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `DELETE FROM auth.pending_logins WHERE user_id = $1`, userID)

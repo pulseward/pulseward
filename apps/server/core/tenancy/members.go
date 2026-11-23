@@ -257,6 +257,11 @@ func (m *Module) removeMember(w http.ResponseWriter, r *http.Request) error {
 
 // leave removes the caller from the org.
 func (m *Module) leave(w http.ResponseWriter, r *http.Request) error {
+	// Leaving is guarded only by tenancy.org.view (every member may leave): not for a token, whose
+	// read-only scopes would otherwise allow it.
+	if principal(r).TokenID != "" {
+		return kernel.Errorf(http.StatusForbidden, "token_not_allowed", "API tokens cannot use this route. Sign in to the dashboard.")
+	}
 	return m.remove(w, r, principal(r).UserID, false)
 }
 

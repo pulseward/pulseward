@@ -85,6 +85,34 @@ func TestAPITokens(t *testing.T) {
 		t.Errorf("revoked token: %v", err)
 	}
 
+	// The token counts as 2FA only if its creating session had 2FA (this one had not).
+	out = c.must(201, "pwt_", "POST", "/api/v1/account/tokens", map[string]any{"name": "ai3", "scopes": []string{"*"}})
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO auth.totp (user_id, secret, enabled_at) SELECT id, '\x00', now() FROM auth.users`); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := authn(out["secret"].(string)); err != nil || p.TwoFactor {
+		t.Errorf("token from a session without 2FA: %+v, %v", p, err)
+	}
+	if _, err := e.pool.Exec(context.Background(), `DELETE FROM auth.totp`); err != nil {
+		t.Fatal(err)
+	}
+
+	// The account's own pages never accept the token: no session info, no OAuth identity linking.
+	if s := req("GET", "/api/v1/auth/session"); s != 200 {
+		t.Errorf("session info: %d", s)
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Authorization", "Bearer "+out["secret"].(string))
+	if _, err := e.mod.authenticateSession(r); err != kernel.ErrUnauthenticated {
+		t.Errorf("authenticateSession accepted a token: %v", err)
+	}
+
+	// A password change revokes every token.
+	c.must(200, "", "POST", "/api/v1/account/password", map[string]string{"currentPassword": pw, "newPassword": pw + "!"})
+	if _, err := authn(out["secret"].(string)); err != kernel.ErrUnauthenticated {
+		t.Errorf("token after a password change: %v", err)
+	}
+
 	// Disabled users' tokens stop working.
 	out = c.must(201, "pwt_", "POST", "/api/v1/account/tokens", map[string]any{"name": "ai2", "scopes": []string{"*"}})
 	if _, err := e.pool.Exec(context.Background(), `UPDATE auth.users SET disabled_at = now()`); err != nil {

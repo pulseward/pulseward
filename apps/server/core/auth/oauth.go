@@ -312,7 +312,7 @@ func (m *Module) oauthStart(w http.ResponseWriter, r *http.Request) error {
 	st := oauthState{Provider: p.ID, State: state, Verifier: oauth2.GenerateVerifier(), Nonce: nonce,
 		Redirect: safeRedirect(q.Get("redirect")), Invite: truncate(q.Get("invite"), 256), Exp: time.Now().Add(oauthTTL).Unix()}
 	if q.Get("link") == "1" {
-		pr, err := m.Authenticate(r)
+		pr, err := m.authenticateSession(r)
 		if err != nil {
 			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(st.Redirect), http.StatusFound)
 			return nil
@@ -421,7 +421,7 @@ func (m *Module) finishOAuth(w http.ResponseWriter, r *http.Request) error {
 
 	case st.LinkUser != "":
 		// The flow must end in the same signed-in session it started in.
-		if pr, err := m.Authenticate(r); err != nil || pr.UserID != st.LinkUser {
+		if pr, err := m.authenticateSession(r); err != nil || pr.UserID != st.LinkUser {
 			return fail("oauth_failed", "link_session", err)
 		}
 		var identityID string

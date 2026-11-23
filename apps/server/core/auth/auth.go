@@ -163,6 +163,12 @@ func (m *Module) Authenticate(r *http.Request) (kernel.Principal, error) {
 	if raw := kernel.BearerKey(r); raw != "" {
 		return m.authenticateToken(r.Context(), raw)
 	}
+	return m.authenticateSession(r)
+}
+
+// authenticateSession is Authenticate without API tokens: for the public auth handlers that act on
+// the account itself (session info, OAuth identity linking), which a token must never reach.
+func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated

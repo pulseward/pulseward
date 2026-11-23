@@ -120,7 +120,7 @@ export function TokensPage() {
     <>
       <DataTable
         title="API tokens"
-        description="Tokens let scripts and AI assistants use the Pulseward API as you, limited to the access you choose. They can never do more than your account."
+        description="Tokens let scripts and AI assistants use the Pulseward API as you, limited to the access you choose. They can never do more than your account. Changing or resetting your password revokes all of them."
         label="API tokens"
         rows={rows}
         columns={columns}
