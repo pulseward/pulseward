@@ -46,7 +46,12 @@ func (m *Module) access(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("access: %w", err)
 	}
 	// held: by role, an org-wide grant, or a grant for project ("" = no project).
+	// An API token sees only what its scopes cover.
+	pr := principal(r)
 	held := func(p kernel.Permission, project string) bool {
+		if !pr.TokenAllows(p.Key, org.ID) {
+			return false
+		}
 		return m.perms.RoleHas(role, p.Key) || slices.ContainsFunc(grants, func(g grant) bool {
 			return g.Perm == p.Key && (g.Project == "" || g.Project == project)
 		})

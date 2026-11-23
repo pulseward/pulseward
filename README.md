@@ -22,6 +22,18 @@ To build on a host with only the Compose file, copy `compose.host.yml` there as 
 
 Once the image is published on Docker Hub, copy only `compose.host.yml` to the host as `compose.yaml`, replace the `build:` line with `image: pulseward/pulseward:<version>`, and run `docker compose up -d --wait`.
 
+## API and AI assistants (MCP)
+
+Everything the dashboard does is available over the HTTP API (`/api/v1/...`) with a personal API token: create one in Account > API tokens, choose its access (full, read only or per area), optionally one organization and an expiry, and send it as `Authorization: Bearer pwt_...`. A token acts as you and can never do more than your account.
+
+The same token connects an AI assistant through the MCP endpoint `<PULSEWARD_BASE_URL>/mcp` (Streamable HTTP). With Claude Code:
+
+```sh
+claude mcp add --transport http pulseward https://pulseward.example.com/mcp --header "Authorization: Bearer pwt_..."
+```
+
+Then ask the assistant in your app's repository to "set up Pulseward for this app": it reads the integration guides, creates the project, API keys, uptime monitors and alert rules, and wires the app.
+
 ## Development
 
 Requirements: Go 1.27, Node 24, pnpm 12, Docker. The UI uses [`@a31labs/rax`](https://github.com/a31labs/rax), packed into `third_party/` until it is published.

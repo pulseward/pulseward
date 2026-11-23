@@ -30,7 +30,23 @@ type Platform struct {
 	tenancy Tenancy
 
 	preflight map[string]bool // ingest paths that already answer OPTIONS
+	routes    []APIRoute
 }
+
+// APIRoute is a dashboard API route an API token can call (the catalog for API clients and MCP).
+type APIRoute struct {
+	Method string `json:"method"`
+	// Path is the full pattern, e.g. /api/v1/orgs/{org}/uptime/monitors.
+	Path   string `json:"path"`
+	Module string `json:"module"`
+	// Permission the route checks ("" for signed-in user routes such as GET /api/v1/orgs).
+	Permission string `json:"permission,omitempty"`
+	// Scope: "user" (no org), "org", "project" ({project} in the path) or "orgwide" (?project= filters).
+	Scope string `json:"scope"`
+}
+
+// Routes returns every route an API token may call, in registration order.
+func (p *Platform) Routes() []APIRoute { return p.routes }
 
 func NewPlatform(deps Deps, mux *http.ServeMux) *Platform {
 	return &Platform{Deps: deps, Perms: NewRegistry(), mux: mux, preflight: map[string]bool{}}
@@ -114,7 +130,10 @@ func (p *Platform) Run(ctx context.Context) error {
 //	PublicAt <absolute path>                                        no authentication
 //
 // [/<id>] is omitted for core modules. Unsafe methods on session routes require the header
-// X-Requested-With: pulseward (CSRF: a cross-site form cannot set it, and CORS is never enabled).
+// X-Requested-With: pulseward (CSRF: a cross-site form cannot set it, and CORS is never enabled),
+// unless a personal API token authenticates the request (Authorization: Bearer, no cookies used).
+// Org, Project and OrgWide routes accept API tokens (Tenancy.Can applies their scopes); User
+// routes only when mounted with UserOrToken, so account and token management stay session-only.
 type Router struct {
 	p    *Platform
 	info Info
@@ -147,12 +166,37 @@ func (r *Router) Public(method, path string, h HandlerFunc) {
 	r.handle(method, "/api/v1"+r.base(), path, r.run(h))
 }
 
+// User mounts a route for a signed-in dashboard session. API tokens get 403 (see UserOrToken).
 func (r *Router) User(method, path string, h HandlerFunc) {
+	r.handle(method, "/api/v1"+r.base(), path, r.p.session(sessionOnly(r.run(h))))
+}
+
+// UserOrToken is User that also accepts personal API tokens. Only for routes a token may use
+// whatever its scopes (reading the user's own organizations); never for account or token management.
+func (r *Router) UserOrToken(method, path string, h HandlerFunc) {
+	r.catalog(method, "/api/v1"+r.base()+path, "", "user")
 	r.handle(method, "/api/v1"+r.base(), path, r.p.session(r.run(h)))
+}
+
+func (r *Router) catalog(method, path, perm, scope string) {
+	r.p.routes = append(r.p.routes, APIRoute{Method: method, Path: path, Module: r.info.ID, Permission: perm, Scope: scope})
+}
+
+var errTokenNotAllowed = Errorf(http.StatusForbidden, "token_not_allowed", "API tokens cannot use this route. Sign in to the dashboard.")
+
+func sessionOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, _ := PrincipalFrom(r.Context()); p.TokenID != "" {
+			WriteError(w, errTokenNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (r *Router) Org(method, path, perm string, h HandlerFunc) {
 	r.mustPerm(perm)
+	r.catalog(method, "/api/v1/orgs/{org}"+r.base()+path, perm, "org")
 	r.handle(method, "/api/v1/orgs/{org}"+r.base(), path, r.p.session(r.p.org(perm, false, r.run(h))))
 }
 
@@ -161,6 +205,7 @@ func (r *Router) Project(method, path, perm string, h HandlerFunc) {
 	if p, _ := r.p.Perms.Get(perm); p.Scope != ScopeProject {
 		panic(fmt.Sprintf("%s: project route uses org-scoped permission %q", r.info.ID, perm))
 	}
+	r.catalog(method, "/api/v1/orgs/{org}/projects/{project}"+r.base()+path, perm, "project")
 	r.handle(method, "/api/v1/orgs/{org}/projects/{project}"+r.base(), path, r.p.session(r.p.org(perm, true, r.run(h))))
 }
 
@@ -174,6 +219,7 @@ func (r *Router) OrgWide(method, path, perm string, h HandlerFunc) {
 	if p, _ := r.p.Perms.Get(perm); p.Scope != ScopeProject {
 		panic(fmt.Sprintf("%s: org-wide route uses org-scoped permission %q", r.info.ID, perm))
 	}
+	r.catalog(method, "/api/v1/orgs/{org}"+r.base()+path, perm, "orgwide")
 	r.handle(method, "/api/v1/orgs/{org}"+r.base(), path, r.p.session(r.p.orgWide(perm, r.run(h))))
 }
 
@@ -343,7 +389,9 @@ func unsafe(method string) bool {
 
 func (p *Platform) session(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if unsafe(r.Method) && r.Header.Get("X-Requested-With") != "pulseward" {
+		// A bearer token is the request's only credential (Authenticate then ignores cookies), and a
+		// cross-site page cannot set Authorization without CORS, which is never enabled: no CSRF.
+		if unsafe(r.Method) && BearerKey(r) == "" && r.Header.Get("X-Requested-With") != "pulseward" {
 			WriteError(w, errCSRF)
 			return
 		}

@@ -2,13 +2,32 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import type { Plugin } from "vite";
 
 // The Go server (pnpm run server:dev); follows PULSEWARD_ADDR when the .env is exported.
 const server =
   process.env.PULSEWARD_API ?? `http://localhost:${(process.env.PULSEWARD_ADDR || ":8080").split(":").pop()}`;
 
+// The integration prompts also go into the build as prompts/<module>.md: the Go server's MCP endpoint
+// (core/mcp) hands them to AI assistants. Security's ships with its SDK.
+function integrationPrompts(): Plugin {
+  const modules = new URL("./src/modules/", import.meta.url);
+  const files: Record<string, URL> = { security: new URL("../../packages/security-sdk/INTEGRATION_PROMPT.md", import.meta.url) };
+  for (const id of readdirSync(modules)) {
+    const f = new URL(`${id}/INTEGRATION_PROMPT.md`, modules);
+    if (existsSync(f)) files[id] = f;
+  }
+  return {
+    name: "integration-prompts",
+    generateBundle() {
+      for (const [id, f] of Object.entries(files)) this.emitFile({ type: "asset", fileName: `prompts/${id}.md`, source: readFileSync(f, "utf8") });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), integrationPrompts()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   // The Go server embeds this build (apps/server/internal/webui).
   build: { outDir: "../server/internal/webui/dist", emptyOutDir: true },

@@ -5,6 +5,7 @@ import { LinkedAccountsPage } from "./account/linked";
 import { ProfilePage } from "./account/profile";
 import { SecurityPage } from "./account/security";
 import { SessionsPage } from "./account/sessions";
+import { TokensPage } from "./account/tokens";
 import { AuthLayout, LoginPage, RegisterPage, ResetPasswordPage, SetupPage, TwoFactorPage } from "./pages";
 
 // Owned by the auth area. The shell mounts these; it never imports anything else from here.
@@ -23,7 +24,7 @@ export const authRoutes: RouteObject[] = [
   },
 ];
 
-/** Signed-in, tenant-independent pages under /account: profile, password, 2FA, linked accounts, sessions, and for
+/** Signed-in, tenant-independent pages under /account: profile, password, 2FA, linked accounts, sessions, API tokens, and for
  * instance admins the instance's users (admin). */
 export const accountRoutes: RouteObject[] = [
   {
@@ -34,6 +35,7 @@ export const accountRoutes: RouteObject[] = [
       { path: "security", element: <SecurityPage /> },
       { path: "linked", element: <LinkedAccountsPage /> },
       { path: "sessions", element: <SessionsPage /> },
+      { path: "tokens", element: <TokensPage /> },
       { path: "admin", element: <InstanceAdminPage /> },
     ],
   },

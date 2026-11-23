@@ -78,7 +78,7 @@ func (m *Module) listOrgs(w http.ResponseWriter, r *http.Request) error {
 	rows, _ := m.deps.Pool.Query(r.Context(), `
 		SELECT `+orgColumns+`
 		FROM tenancy.memberships ms JOIN tenancy.organizations o ON o.id = ms.org_id
-		WHERE ms.user_id = $1 ORDER BY lower(o.name), o.slug`, principal(r).UserID)
+		WHERE ms.user_id = $1 AND ($2 = '' OR o.id::text = $2) ORDER BY lower(o.name), o.slug`, principal(r).UserID, principal(r).TokenOrg)
 	orgs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[orgJSON])
 	if err != nil {
 		return fmt.Errorf("list orgs: %w", err)

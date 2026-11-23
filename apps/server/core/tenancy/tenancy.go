@@ -104,7 +104,7 @@ func (m *Module) Permissions() []kernel.Permission {
 }
 
 func (m *Module) Register(r *kernel.Router) error {
-	r.User("GET", "/orgs", m.h(m.listOrgs))
+	r.UserOrToken("GET", "/orgs", m.h(m.listOrgs))
 	r.User("POST", "/orgs", m.h(m.createOrg))
 	r.Public("GET", "/invitations/{token}", m.h(m.getInvitation))
 	r.User("POST", "/invitations/{token}/accept", m.h(m.acceptInvitation))
@@ -197,8 +197,9 @@ func signInMethod(method string) string { return strings.TrimPrefix(method, "oau
 // can is Can; policy=false skips the org's session requirements, for checks on behalf of someone
 // who is not making the request (an inviter at acceptance).
 func (m *Module) can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project, policy bool) (bool, error) {
-	// Keys are ingestion-only; instance admins get no implicit org access.
-	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) {
+	// Keys are ingestion-only; instance admins get no implicit org access. An API token narrows
+	// its user's permissions to its scopes and org (never widens them).
+	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) || !p.TokenAllows(perm, org.ID) {
 		return false, nil
 	}
 	if _, ok := m.perms.Get(perm); !ok {
@@ -242,7 +243,7 @@ func (m *Module) can(ctx context.Context, p kernel.Principal, perm string, org k
 // ProjectsWith implements kernel.Tenancy: the org's projects where p holds the project-scoped
 // perm by role, by an org-wide grant, or by a grant for that project.
 func (m *Module) ProjectsWith(ctx context.Context, p kernel.Principal, perm string, org kernel.Org) ([]kernel.Project, error) {
-	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) {
+	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) || !p.TokenAllows(perm, org.ID) {
 		return nil, nil
 	}
 	if _, ok := m.perms.Get(perm); !ok {

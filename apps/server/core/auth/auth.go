@@ -70,6 +70,8 @@ type Module struct {
 	byIP      *limiter // rate limits per client IP
 	byAccount *limiter // rate limits per email or user
 	providers []*provider
+	perms     *kernel.Registry // token scopes (SetCatalog)
+	modules   []kernel.Module
 }
 
 func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
@@ -123,6 +125,11 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("POST", "/account/2fa/recovery-codes", m.regenerateRecoveryCodes)
 	r.User("GET", "/account/identities", m.listIdentities)
 	r.User("DELETE", "/account/identities/{id}", m.deleteIdentity)
+	// Personal API tokens: managed in a session only, so a token can never mint another token.
+	r.User("GET", "/account/tokens", m.listTokens)
+	r.User("POST", "/account/tokens", m.createToken)
+	r.User("DELETE", "/account/tokens/{id}", m.revokeToken)
+	r.User("GET", "/account/tokens/scopes", m.tokenScopes)
 	r.User("GET", "/account/sessions", m.listSessions)
 	r.User("DELETE", "/account/sessions/{id}", m.deleteSession)
 	r.User("POST", "/auth/admin/users/{id}/reset-link", m.adminResetLink)
@@ -149,9 +156,13 @@ func geoip(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// Authenticate implements kernel.Authenticator: a valid, unrevoked pw_session cookie within the
-// idle (7 days, rolling) and absolute (30 days) lifetime.
+// Authenticate implements kernel.Authenticator: a personal API token when the request carries
+// "Authorization: Bearer" (cookies are then ignored), else a valid, unrevoked pw_session cookie
+// within the idle (7 days, rolling) and absolute (30 days) lifetime.
 func (m *Module) Authenticate(r *http.Request) (kernel.Principal, error) {
+	if raw := kernel.BearerKey(r); raw != "" {
+		return m.authenticateToken(r.Context(), raw)
+	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || c.Value == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated

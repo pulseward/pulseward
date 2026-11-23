@@ -16,6 +16,12 @@ import (
 type fakeCore struct{}
 
 func (fakeCore) Authenticate(r *http.Request) (Principal, error) {
+	if k := BearerKey(r); k != "" {
+		if k == "t1" { // u1's API token
+			return Principal{Kind: PrincipalUser, UserID: "u1", TokenID: "t1", Scopes: []string{"*"}}, nil
+		}
+		return Principal{}, ErrUnauthenticated
+	}
 	if c, err := r.Cookie("s"); err == nil && c.Value == "u1" {
 		return Principal{Kind: PrincipalUser, UserID: "u1"}, nil
 	}
@@ -101,6 +107,8 @@ func TestRouter(t *testing.T) {
 	h := newTestPlatform(t, func(r *Router) {
 		r.Public("GET", "/ping", ok)
 		r.User("POST", "/things", ok)
+		r.UserOrToken("POST", "/mine", ok)
+		r.Project("POST", "/items", "demo.items.view", ok)
 		r.Org("GET", "/settings", "demo.settings.manage", ok)
 		r.Project("GET", "/items", "demo.items.view", ok)
 		r.OrgWide("GET", "/all", "demo.items.view", func(w http.ResponseWriter, r *http.Request) error {
@@ -124,6 +132,12 @@ func TestRouter(t *testing.T) {
 		{"user without session", "POST", "/api/v1/demo/things", "", "", "pulseward", 401, "unauthenticated"},
 		{"user without csrf header", "POST", "/api/v1/demo/things", "u1", "", "", 403, "csrf"},
 		{"user ok", "POST", "/api/v1/demo/things", "u1", "", "pulseward", 200, ""},
+		{"user route refuses api token", "POST", "/api/v1/demo/things", "", "Bearer t1", "", 403, "token_not_allowed"},
+		{"user-or-token route with api token, no csrf header", "POST", "/api/v1/demo/mine", "", "Bearer t1", "", 200, ""},
+		{"user-or-token route with session", "POST", "/api/v1/demo/mine", "u1", "", "pulseward", 200, ""},
+		{"user-or-token route session needs csrf", "POST", "/api/v1/demo/mine", "u1", "", "", 403, "csrf"},
+		{"project write with api token, no csrf header", "POST", "/api/v1/orgs/acme/projects/web/demo/items", "", "Bearer t1", "", 200, `"project":"web"`},
+		{"invalid api token ignores session", "POST", "/api/v1/orgs/acme/projects/web/demo/items", "u1", "Bearer nope", "pulseward", 401, "unauthenticated"},
 		{"project with permission", "GET", "/api/v1/orgs/acme/projects/web/demo/items", "u1", "", "", 200, `"project":"web"`},
 		{"project without permission", "GET", "/api/v1/orgs/acme/projects/api/demo/items", "u1", "", "", 404, "not_found"},
 		{"unknown project", "GET", "/api/v1/orgs/acme/projects/nope/demo/items", "u1", "", "", 404, "not_found"},
@@ -296,5 +310,59 @@ func TestRouterLogsInternalErrors(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/demo/bad", nil))
 	if rec.Code != 400 || buf.Len() != 0 {
 		t.Errorf("client error: status %d, log %q (want 400, nothing logged)", rec.Code, buf.String())
+	}
+}
+
+func TestScopeMatch(t *testing.T) {
+	cases := []struct {
+		pattern, perm string
+		want          bool
+	}{
+		{"*", "uptime.monitors.manage", true},
+		{"uptime.*", "uptime.monitors.manage", true},
+		{"uptime.*", "errors.issues.manage", false},
+		{"*.*.view", "uptime.monitors.view", true},
+		{"*.*.view", "uptime.monitors.manage", false},
+		{"uptime.*.view", "uptime.overview.view", true},
+		{"uptime.monitors.view", "uptime.monitors.view", true},
+		{"uptime.monitors", "uptime.monitors.view", false},
+		{"uptime.monitors.view.x", "uptime.monitors.view", false},
+		{"*.view", "uptime.monitors.view", false},
+		{"", "uptime.monitors.view", false},
+	}
+	for _, c := range cases {
+		if got := ScopeMatch(c.pattern, c.perm); got != c.want {
+			t.Errorf("ScopeMatch(%q, %q) = %v", c.pattern, c.perm, got)
+		}
+	}
+	tok := Principal{TokenID: "t", Scopes: []string{"uptime.*"}, TokenOrg: "o1"}
+	if !tok.TokenAllows("uptime.monitors.view", "o1") || tok.TokenAllows("uptime.monitors.view", "o2") || tok.TokenAllows("errors.issues.manage", "o1") {
+		t.Error("TokenAllows ignores scopes or org")
+	}
+	if !(Principal{}).TokenAllows("errors.issues.manage", "o2") {
+		t.Error("sessions are not narrowed")
+	}
+}
+
+func TestRouteCatalog(t *testing.T) {
+	mux := http.NewServeMux()
+	p := NewPlatform(Deps{Log: slog.New(slog.DiscardHandler)}, mux)
+	p.SetCore(fakeCore{}, fakeCore{}, fakeCore{})
+	_ = p.Add(demo{func(r *Router) {
+		r.User("GET", "/account", ok)
+		r.UserOrToken("GET", "/mine", ok)
+		r.OrgWide("GET", "/all", "demo.items.view", ok)
+		r.Ingest("POST", "/events", ok)
+	}})
+	if err := p.Register(); err != nil {
+		t.Fatal(err)
+	}
+	got := p.Routes()
+	want := []APIRoute{
+		{Method: "GET", Path: "/api/v1/demo/mine", Module: "demo", Scope: "user"},
+		{Method: "GET", Path: "/api/v1/orgs/{org}/demo/all", Module: "demo", Permission: "demo.items.view", Scope: "orgwide"},
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("Routes() = %+v", got)
 	}
 }

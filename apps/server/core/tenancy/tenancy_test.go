@@ -33,8 +33,14 @@ func (fakeAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
 	if id == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
-	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: r.Header.Get("X-Test-2FA") == "1",
-		Method: r.Header.Get("X-Test-Method")}, nil
+	p := kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: r.Header.Get("X-Test-2FA") == "1",
+		Method: r.Header.Get("X-Test-Method")}
+	// X-Test-Token: "<scope>,<scope>|<org ID>" makes it an API token request.
+	if t := r.Header.Get("X-Test-Token"); t != "" {
+		scopes, org, _ := strings.Cut(t, "|")
+		p.TokenID, p.Scopes, p.TokenOrg = "tok", strings.Split(scopes, ","), org
+	}
+	return p, nil
 }
 
 type recorder struct {
@@ -938,4 +944,68 @@ func TestSignInAndDomainPolicies(t *testing.T) {
 	e.want(e.do("PATCH", base, gs, map[string]any{"allowedEmailDomains": []string{}, "allowedSignIn": []string{}}), 200)
 	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", invitee), 200)
 	e.want(e.do("GET", base, member+"#password"), 200)
+}
+
+// An API token narrows its user's permissions to its scopes and org, everywhere Can is used.
+func TestTokenScopes(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	other, otherID := e.org(owner)
+	org := kernel.Org{ID: orgID, Slug: slug}
+	web := e.project(slug, "web")
+	tok := kernel.Principal{Kind: kernel.PrincipalUser, UserID: owner, TokenID: "t", Scopes: []string{"demo.items.view", "tenancy.org.view"}, TokenOrg: orgID}
+
+	for perm, want := range map[string]bool{"demo.items.view": true, "demo.items.edit": false, "tenancy.org.view": true, "tenancy.projects.manage": false} {
+		proj := &web
+		if perm == "tenancy.org.view" || perm == "tenancy.projects.manage" {
+			proj = nil
+		}
+		if got, err := e.ten.Can(ctx, tok, perm, org, proj); err != nil || got != want {
+			t.Errorf("token Can(%s) = %v, %v; want %v", perm, got, err, want)
+		}
+	}
+	if got, _ := e.ten.Can(ctx, tok, "tenancy.org.view", kernel.Org{ID: otherID, Slug: other}, nil); got {
+		t.Error("token restricted to one org reached another")
+	}
+	if ps, _ := e.ten.ProjectsWith(ctx, tok, "demo.items.edit", org); len(ps) != 0 {
+		t.Errorf("ProjectsWith beyond scopes: %v", ps)
+	}
+	if ps, _ := e.ten.ProjectsWith(ctx, tok, "demo.items.view", org); len(ps) != 1 {
+		t.Errorf("ProjectsWith within scopes: %v", ps)
+	}
+
+	// Over HTTP: the org list honours the org restriction, writes outside the scopes are 404,
+	// the access endpoint reports only covered permissions.
+	call := func(method, path, token string, body any) resp {
+		rd := bytes.NewReader(nil)
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, path, rd)
+		req.Header.Set("X-Test-User", owner)
+		req.Header.Set("X-Test-Token", token)
+		req.Header.Set("Authorization", "Bearer pwt_test") // no CSRF header with a token
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		out := resp{code: rec.Code, raw: rec.Body.String()}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out.body)
+		return out
+	}
+	r := e.want(call("GET", "/api/v1/orgs", "*|"+orgID, nil), 200)
+	if orgs := r.body["orgs"].([]any); len(orgs) != 1 || orgs[0].(map[string]any)["slug"] != slug {
+		t.Errorf("org list of an org-restricted token: %s", r.raw)
+	}
+	if r := e.want(call("GET", "/api/v1/orgs", "*|", nil), 200); len(r.body["orgs"].([]any)) != 2 {
+		t.Errorf("org list of an unrestricted token: %s", r.raw)
+	}
+	e.want(call("POST", "/api/v1/orgs/"+slug+"/projects", "*.*.view|", map[string]string{"name": "API", "slug": "api"}), 404)
+	e.want(call("POST", "/api/v1/orgs/"+slug+"/projects", "tenancy.*|", map[string]string{"name": "API", "slug": "api"}), 201)
+	e.want(call("POST", "/api/v1/orgs", "*|", map[string]string{"name": "New", "slug": "t-" + uniq()}), 403)
+	r = e.want(call("GET", "/api/v1/orgs/"+slug+"/access?project=web", "demo.*,tenancy.org.view|", nil), 200)
+	if perms := r.body["permissions"].([]any); len(perms) != 5 { // the four demo permissions and tenancy.org.view
+		t.Errorf("access of a demo.* token: %s", r.raw)
+	}
 }
