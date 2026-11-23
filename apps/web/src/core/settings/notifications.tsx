@@ -56,13 +56,14 @@ export type Delivery = {
 export const VIEW = "notify.channels.view";
 export const MANAGE = "notify.channels.manage";
 
+/** Generic webhook first (the default), then the rest by label. */
 export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: string }[] = [
-  { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
-  { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
-  { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
-  { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
   { value: "webhook", label: "Generic webhook", placeholder: "https://example.com/hooks/pulseward" },
   { value: "alphorn", label: "Alphorn", placeholder: "https://alphorn.example.com/n/…" },
+  { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
+  { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
+  { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
+  { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
 ];
 export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
 
@@ -343,7 +344,7 @@ function ChannelDrawer({
   onTested: () => void;
 }) {
   const [name, setName] = useState(channel?.name ?? "");
-  const [type, setType] = useState<ChannelType>(channel?.type ?? "slack");
+  const [type, setType] = useState<ChannelType>(channel?.type ?? "webhook");
   const [enabled, setEnabled] = useState(channel?.enabled ?? true);
   const [url, setUrl] = useState("");
   // undefined = keep the stored secret, "" = remove it.

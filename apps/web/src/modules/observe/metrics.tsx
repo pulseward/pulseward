@@ -2,6 +2,7 @@ import { useNavigate } from "react-router";
 import { ChartLine, List } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Combobox } from "@a31labs/rax/combobox";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -15,10 +16,17 @@ import { metricMarkdown } from "./ai";
 import { SavedViews } from "./views";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
-import { FilterLink, LinesChart, LoadError, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
+import { alertFilters, FilterLink, LinesChart, LoadError, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
 import type { Agg, Exemplar, MetricInfo, MetricSeries } from "./types";
 
 const NONE = "*";
+
+/** The metric page's filters an alert rule can use (service, attr, env): without the metric, aggregation and grouping. */
+const metricAlertFilters = (params: URLSearchParams) => {
+  const p = new URLSearchParams(alertFilters(params));
+  for (const k of ["name", "agg", "groupBy"]) p.delete(k);
+  return p.toString();
+};
 const histogram = (m: MetricInfo) => m.type === "histogram" || m.type === "exponential_histogram";
 
 const AGG_LABELS: Record<Agg, string> = {
@@ -86,6 +94,14 @@ export function MetricsPage() {
       <PageHeader icon={<ChartLine />} title="Metrics" actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="metrics" />
+            {metric && o.can("observe.alerts.manage") && (
+              <ButtonLink
+                href={o.href("/alerts", { signal: "metrics", metric: name, agg: agg || aggs[0]?.value, filters: metricAlertFilters(params), project: o.project?.slug })}
+                variant="outline"
+              >
+                Create alert
+              </ButtonLink>
+            )}
             {s && <CopyForAI getText={() => metricMarkdown(s, o.aiContext({ service: params.get("service") ?? undefined }))} />}
           </div>
         }
