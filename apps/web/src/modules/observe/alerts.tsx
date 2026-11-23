@@ -150,6 +150,8 @@ export function AlertsPage() {
     {
       id: "condition",
       header: "Condition",
+      hideable: true,
+      sortValue: (r) => condition(r),
       cell: (r) => (
         <Link
           to={o.href(`/${page[r.signal]}`, { ...Object.fromEntries(new URLSearchParams(r.filters)), ...(r.signal === "metrics" ? { name: r.metric, agg: r.agg } : {}) })}
@@ -163,6 +165,7 @@ export function AlertsPage() {
     {
       id: "state",
       header: "State",
+      hideable: true,
       sortValue: (r) => r.state,
       cell: (r) =>
         !r.enabled ? (
@@ -177,9 +180,9 @@ export function AlertsPage() {
           <Badge tone="ok">OK</Badge>
         ),
     },
-    { id: "channels", header: "Channels", cell: (r) => <span className="block max-w-48 truncate">{r.channels.map(channelName).join(", ")}</span> },
-    { id: "value", header: "Last value", numeric: true, cell: (r) => (r.lastValue === null ? "–" : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
-    { id: "fired", header: "Last fired", sortValue: (r) => r.lastFiredAt ?? "", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : "never") },
+    { id: "channels", header: "Channels", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate">{r.channels.map(channelName).join(", ")}</span> },
+    { id: "value", header: "Last value", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? "–" : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
+    { id: "fired", header: "Last fired", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : "never") },
     {
       id: "actions",
       header: "",
