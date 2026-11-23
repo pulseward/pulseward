@@ -29,22 +29,23 @@ export function IssueTitle({ issue }: { issue: Issue }) {
 }
 
 export const issueColumns: Column<Issue>[] = [
-  { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} /> },
-  { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} /> },
-  { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount) },
-  { id: "users", header: "Users", numeric: true, cell: (i) => fmt(i.userCount) },
-  { id: "assignee", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span> },
-  { id: "lastSeen", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} /> },
-  { id: "firstSeen", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} /> },
+  { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} />, sortValue: (i) => i.title },
+  // fatal first when sorted descending
+  { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} />, sortValue: (i) => LEVELS.length - LEVELS.indexOf(i.level), firstSort: "desc", hideable: true },
+  { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount), sortValue: (i) => i.eventCount, firstSort: "desc", hideable: true },
+  { id: "users", header: "Users", numeric: true, cell: (i) => fmt(i.userCount), sortValue: (i) => i.userCount, firstSort: "desc", hideable: true },
+  { id: "assignee", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span>, sortValue: (i) => (i.assignee ? personName(i.assignee) : null), hideable: true },
+  { id: "lastSeen", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} />, sortValue: (i) => i.lastSeen, firstSort: "desc", hideable: true },
+  { id: "firstSeen", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} />, sortValue: (i) => i.firstSeen, firstSort: "desc", hideable: true },
 ];
+
+/** Sort keys of the issues API (`sort`, with `order`); the issue list sorts by these columns on the server. */
+const SORTS: Record<string, string> = { lastSeen: "last seen", firstSeen: "first seen", events: "events", users: "users" };
+/** The issue list pages by cursor, so only the server's sort keys are sortable there. */
+const serverColumns = issueColumns.map((c) => (c.id in SORTS ? c : { ...c, sortValue: undefined }));
 
 const STATUSES = ["unresolved", "resolved", "ignored", "all"] as const;
 const ALL = "*";
-const SORTS = [
-  { value: "lastSeen", label: "Last seen" },
-  { value: "firstSeen", label: "First seen" },
-  { value: "events", label: "Most events" },
-];
 
 /** Issue list. Filters live in the URL next to `env`, so a filtered list survives reload and can be shared. */
 export function IssuesPage() {
@@ -54,6 +55,7 @@ export function IssuesPage() {
   const status = params.get("status") ?? "unresolved";
   const level = params.get("level") ?? "";
   const sort = params.get("sort") ?? "lastSeen";
+  const order = params.get("order") === "asc" ? "asc" : "desc";
 
   const set = (key: string, value: string, fallback: string) =>
     setParams((p) => {
@@ -64,7 +66,7 @@ export function IssuesPage() {
 
   const [query, setQuery, q] = useUrlSearch();
 
-  const list = useCursorList<Issue>(e.api("/issues", { status, level, q, sort }), "issues");
+  const list = useCursorList<Issue>(e.api("/issues", { status, level, q, sort, order: order === "asc" ? order : "" }), "issues");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const canTriage = e.can("errors.issues.manage");
 
@@ -78,7 +80,7 @@ export function IssuesPage() {
             getText={() =>
               issuesMarkdown(
                 e.scopeName,
-                [`status ${status}`, level && `level ${level}`, q && `search "${q}"`, `sorted by ${SORTS.find((s) => s.value === sort)?.label ?? sort}`, e.environment ? `environment ${e.environment}` : "all environments", `${list.rows.length} shown`]
+                [`status ${status}`, level && `level ${level}`, q && `search "${q}"`, `sorted by ${SORTS[sort] ?? sort}${order === "asc" ? " (ascending)" : ""}`, e.environment ? `environment ${e.environment}` : "all environments", `${list.rows.length} shown`]
                   .filter(Boolean)
                   .join(", "),
                 list.rows,
@@ -101,13 +103,27 @@ export function IssuesPage() {
           onValueChange={(v) => set("level", v === ALL ? "" : v, "")}
           items={[{ value: ALL, label: "All levels" }, ...LEVELS.map((l) => ({ value: l, label: capitalize(l) }))]}
         />
-        <Select aria-label="Sort" className="w-full sm:w-44" value={sort} onValueChange={(v) => set("sort", v, "lastSeen")} items={SORTS} />
       </FilterBar>
       <DataTable
         label="Issues"
         rows={list.rows}
-        columns={issueColumns}
+        columns={serverColumns}
         getRowId={(i) => shortId(i.project, i.number)}
+        manual={{
+          sort: { id: sort, desc: order === "desc" },
+          onSortChange: (s) =>
+            setParams((p) => {
+              if (!s || s.id === "lastSeen") p.delete("sort");
+              else p.set("sort", s.id);
+              if (s && !s.desc) p.set("order", "asc");
+              else p.delete("order");
+              return p;
+            }),
+          page: 0,
+          pageCount: 1,
+          onPageChange: () => {},
+          total: list.rows.length,
+        }}
         selectable={canTriage}
         selected={selected}
         onSelectedChange={setSelected}
@@ -123,7 +139,7 @@ export function IssuesPage() {
             : { title: "No matching issues", description: "Try a different filter." }
         }
       />
-      <LoadMore list={list} />
+      <LoadMore list={list} serverSort />
       <BulkActions selected={selected} onClear={() => setSelected(new Set())} onDone={list.reload} />
     </div>
   );

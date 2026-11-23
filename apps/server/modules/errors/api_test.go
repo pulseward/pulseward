@@ -450,6 +450,8 @@ func TestAPIIssueList(t *testing.T) {
 		{"status=ignored", []int64{4}},         //
 		{"status=all&sort=firstSeen", []int64{5, 2, 3, 1, 4}},
 		{"status=all&sort=events", []int64{3, 1, 5, 4, 2}}, // ties on count: id DESC
+		{"status=all&sort=events&order=asc", []int64{2, 4, 5, 1, 3}},
+		{"status=all&order=asc", []int64{4, 3, 2, 5, 1}},
 		{"status=all&level=error", []int64{1, 4}},
 		{"status=all&level=debug", []int64{}},
 		{"status=all&q=TYPEERROR", []int64{1, 5}},
@@ -479,7 +481,7 @@ func TestAPIIssueList(t *testing.T) {
 		t.Fatalf("eventCount without env: %d", all[0].EventCount)
 	}
 
-	for _, q := range []string{"status=open", "level=critical", "sort=name", "limit=0", "limit=101", "limit=x", "cursor=nope",
+	for _, q := range []string{"status=open", "level=critical", "sort=name", "order=up", "limit=0", "limit=101", "limit=x", "cursor=nope",
 		"cursor=" + url.QueryEscape(*cursor(time.Now(), "not-a-uuid")), "sort=events&cursor=" + *cursor(time.Now(), "0190d3a1-0000-7000-8000-000000000000")} {
 		e.want("GET", b+"/issues?"+q, u, nil, 422)
 	}
@@ -504,7 +506,7 @@ func TestAPIPagination(t *testing.T) {
 			issue1 = id
 		}
 	}
-	for _, q := range []string{"sort=lastSeen", "sort=firstSeen", "sort=events", "env=production", "env=production&sort=events"} {
+	for _, q := range []string{"sort=lastSeen", "sort=firstSeen", "sort=events", "env=production", "env=production&sort=events", "sort=events&order=asc", "order=asc", "sort=users"} {
 		seen := []int64{}
 		path := b + "/issues?limit=3&" + q
 		for pages := 0; ; pages++ {
