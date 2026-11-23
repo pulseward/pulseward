@@ -6,11 +6,13 @@ import { api, ApiError, orgPath } from "@/kernel/api";
 import { TenantCtx, type Role, type Tenant, type TenantContext } from "@/kernel/context";
 import { Frame } from "./frame";
 import { NotFound, TwoFactorRequired } from "./pages";
-import { lastOrgKey, store } from "./routing";
+import { lastOrgKey, moduleEnabled, store } from "./routing";
+
+type Disabling = { disabledModules?: string[] };
 
 export type Scope = {
-  org: Tenant & { role: Role; requireTwoFactor: boolean };
-  projects: Tenant[];
+  org: Tenant & Disabling & { role: Role; requireTwoFactor: boolean };
+  projects: (Tenant & Disabling)[];
   /** Of the selected project, or of all projects merged by slug when unfiltered. */
   environments: Tenant[];
   /** Org-wide permissions (role and org-wide grants). */
@@ -31,7 +33,7 @@ async function loadScope(org: string, project: string | undefined, signal: Abort
   const o = await api<Scope["org"]>(orgPath(org), opts); // first: answers 404 and two_factor_required
   const query = project ? `?project=${encodeURIComponent(project)}` : "";
   const [p, a, e] = await Promise.all([
-    api<{ projects: Tenant[] }>(`${orgPath(org)}/projects`, opts),
+    api<{ projects: Scope["projects"] }>(`${orgPath(org)}/projects`, opts),
     api<{ permissions: string[]; projects: Record<string, string[]> }>(`${orgPath(org)}/access`, opts),
     // Org-wide: 404 when the user may see no project (or not the selected one): no environments then.
     api<{ environments: Tenant[] }>(`${orgPath(org)}/environments${query}`, opts).catch((err: unknown) => {
@@ -90,6 +92,7 @@ export function OrgScope() {
       canIn: (slug, permission) => scope.permissions.includes(permission) || !!scope.projectPermissions[slug]?.includes(permission),
       projects: scope.projects,
       projectsWith: (permission) => projectsWith(scope, permission),
+      moduleEnabled: (id) => moduleEnabled(id, scope.org, scope.projects, projectTenant?.slug ?? null),
       refresh: () => setVersion((v) => v + 1),
     };
   }, [scope, project, env]);
