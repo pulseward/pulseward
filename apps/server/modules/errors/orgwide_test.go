@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // The dashboard API is org-wide: lists span the projects the user may see, ?project narrows them,

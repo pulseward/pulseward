@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
+import { Button, ButtonLink as RaxButtonLink } from "@a31labs/rax/button";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowDown, ArrowUp, Eye, Globe, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
-import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -17,7 +18,7 @@ import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
 import { api, ApiError } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
-import { linkButton, textLink, useApi, useUptime, validId , ProjectField, useDefaultProject } from "./lib";
+import { textLink, useApi, useUptime, validId , ProjectField, useDefaultProject } from "./lib";
 import { PostView, StatusPageView } from "./public";
 import type { Monitor, PageMonitor, Post, PublicPage, StatusPage } from "./types";
 
@@ -69,9 +70,9 @@ export function StatusPagesPage() {
         title="Status pages"
         actions={
           can && (
-            <Link to={u.href("/status-pages/new")} className={linkButton.primary}>
+            <ButtonLink to={u.href("/status-pages/new")} variant="primary">
               <Plus aria-hidden size={16} /> New status page
-            </Link>
+            </ButtonLink>
           )
         }
       />
@@ -163,13 +164,13 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
         actions={
           page && (
             <div className="flex flex-wrap gap-2">
-              <Link to={u.href(`/status-pages/${page.id}/preview`)} className={linkButton.secondary}>
+              <ButtonLink to={u.href(`/status-pages/${page.id}/preview`)}>
                 <Eye aria-hidden size={16} /> Preview
-              </Link>
+              </ButtonLink>
               {page.published && (
-                <a href={`/status/${page.slug}`} target="_blank" rel="noreferrer" className={linkButton.secondary}>
+                <RaxButtonLink href={`/status/${page.slug}`} target="_blank" rel="noreferrer">
                   <Globe aria-hidden size={16} /> Open public page
-                </a>
+                </RaxButtonLink>
               )}
             </div>
           )

@@ -17,7 +17,7 @@ import (
 	"github.com/golang/snappy"
 	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Ingestion formats besides OTLP, for log shippers and Prometheus (what OpenObserve accepts too).

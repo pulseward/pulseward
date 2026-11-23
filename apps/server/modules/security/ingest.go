@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/a31labs/pulseward/apps/server/internal/clientinfo"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Ingestion (security ingest keys, Authorization: Bearer <key>):

@@ -1,8 +1,8 @@
 # Integrate the Pulseward security SDK into this Next.js app
 
-You are working inside a Next.js application. Integrate `@a31labs/pulseward-security` deeply: every security-relevant event of this app is reported to Pulseward, and requests are guarded by the SDK's local detection. Work in the steps below, in order. Do not skip the analysis. Make small, reviewable changes that match the code style of this repository. Never weaken an existing security check.
+You are working inside a Next.js application. Integrate `@pulseward/security` deeply: every security-relevant event of this app is reported to Pulseward, and requests are guarded by the SDK's local detection. Work in the steps below, in order. Do not skip the analysis. Make small, reviewable changes that match the code style of this repository. Never weaken an existing security check.
 
-The SDK in one paragraph: `createSecurity()` returns a client with typed event methods (`security.loginFailed({ email, ip })`, ...) that queue events and send them in batches to `{{ENDPOINT}}` (never throwing, never blocking the request). It also runs local detection in the process (brute force per IP and per account, authorization probing, record harvesting, request hammering) and answers `security.check()` / `guard()` with allow or deny. In `monitor` mode (the default) it only reports; the Pulseward admin switches to `enforce` centrally once the data looks right. Manual blocks from the dashboard always apply. Its README is in `node_modules/@a31labs/pulseward-security/README.md`: read it before you start.
+The SDK in one paragraph: `createSecurity()` returns a client with typed event methods (`security.loginFailed({ email, ip })`, ...) that queue events and send them in batches to `{{ENDPOINT}}` (never throwing, never blocking the request). It also runs local detection in the process (brute force per IP and per account, authorization probing, record harvesting, request hammering) and answers `security.check()` / `guard()` with allow or deny. In `monitor` mode (the default) it only reports; the Pulseward admin switches to `enforce` centrally once the data looks right. Manual blocks from the dashboard always apply. Its README is in `node_modules/@pulseward/security/README.md`: read it before you start.
 
 ## 1. Analyse the project (read only)
 
@@ -25,7 +25,7 @@ Find and write down (you will need it for the report):
 
 ## 2. Install and configure
 
-1. Install the package: `pnpm add @a31labs/pulseward-security` (or the repo's package manager). If it is not on the registry, stop and ask the user for the tarball or workspace path; do not vendor the source.
+1. Install the package: `pnpm add @pulseward/security` (or the repo's package manager). If it is not on the registry, stop and ask the user for the tarball or workspace path; do not vendor the source.
 2. Environment variables, added to `.env.example` (with a comment) and to the env validation schema if the app has one (both optional: without them the SDK runs local-only):
    ```sh
    # Pulseward security SDK. Ingest endpoint and the project's Security ingest key (Pulseward → Security → Connect).
@@ -35,7 +35,7 @@ Find and write down (you will need it for the report):
 3. Create one singleton, `src/lib/security.ts` (keep it on `globalThis`: the proxy and route bundles can be separate module instances in one process, and detection windows must be shared):
    ```ts
    import "server-only"; // if the app uses the server-only package
-   import { createSecurity, type Security } from "@a31labs/pulseward-security";
+   import { createSecurity, type Security } from "@pulseward/security";
 
    const g = globalThis as { __pulsewardSecurity?: Security };
    export const security = (g.__pulsewardSecurity ??= createSecurity({
@@ -50,7 +50,7 @@ Find and write down (you will need it for the report):
      clientIp: { trustedProxies: 1 },
    }));
    ```
-   Every `ip` you pass in events must come from the same resolver: `clientIp(request, security.clientIp)` or `clientIp(await headers(), security.clientIp)` from `@a31labs/pulseward-security/next`, or the app's existing helper if it implements exactly the deployment's rule (if that helper takes the leftmost `X-Forwarded-For` entry or trusts `X-Real-IP` without a proxy that sets it, do not reuse it: report it as a finding). Never read the leftmost `X-Forwarded-For` entry yourself.
+   Every `ip` you pass in events must come from the same resolver: `clientIp(request, security.clientIp)` or `clientIp(await headers(), security.clientIp)` from `@pulseward/security/next`, or the app's existing helper if it implements exactly the deployment's rule (if that helper takes the leftmost `X-Forwarded-For` entry or trusts `X-Real-IP` without a proxy that sets it, do not reuse it: report it as a finding). Never read the leftmost `X-Forwarded-For` entry yourself.
 
 ## 3. Wire the events
 
@@ -105,7 +105,7 @@ Auth stack hints:
 
 1. In `proxy.ts` / `middleware.ts`, guard API routes before the existing logic, keeping everything it already does:
    ```ts
-   import { securityProxy } from "@a31labs/pulseward-security/next";
+   import { securityProxy } from "@pulseward/security/next";
    const guardApi = securityProxy(security, { match: (p) => p.startsWith("/api/") && !p.startsWith("/api/health") });
    // first lines of proxy():
    const denied = await guardApi(request);

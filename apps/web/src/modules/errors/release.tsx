@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams } from "react-router";
 import { Activity, CircleAlert, Clock, FileCode, FolderKanban, History, Layers, Sparkles, Tag } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -17,7 +18,7 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { releaseMarkdown } from "./ai";
 import { issueColumns } from "./issues";
-import { EventsChart, fmt, linkButton, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
 import type { ArtifactBundle, Issue, Release, ReleaseDetail, SourceMaps } from "./types";
 
 const bytes = (n: number) => (n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
@@ -40,7 +41,7 @@ export function ReleasePage() {
           <EmptyState
             title="Release not found"
             description="No event of the projects in view carries this release."
-            action={<Link to={e.href("/releases")} className={linkButton.primary}>Back to releases</Link>}
+            action={<ButtonLink to={e.href("/releases")} variant="primary">Back to releases</ButtonLink>}
           />
         </Panel>
       </div>
@@ -102,7 +103,7 @@ export function ReleasePage() {
             iconTone="danger"
             title="Issues new in this release"
             description="First seen in this release, newest first."
-            actions={<Link to={e.href("/issues", newIssuesQ)} className={linkButton.ghostSm}>All new issues</Link>}
+            actions={<ButtonLink to={e.href("/issues", newIssuesQ)} variant="ghost" size="sm">All new issues</ButtonLink>}
             rows={issues.data?.issues ?? []}
             columns={issueColumns}
             getRowId={(i) => i.id}

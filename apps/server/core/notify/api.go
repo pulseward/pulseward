@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // registerAPI mounts the channel API under /api/v1/orgs/{org}/notify (web: core/settings/

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/a31labs/pulseward/apps/server/internal/clientinfo"
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 )
 
 // Enrichment adds what Sentry derives server-side: the client IP, geolocation and parsed user

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // limiter is an in-memory sliding-window rate limiter for one key class (IPs or accounts), so

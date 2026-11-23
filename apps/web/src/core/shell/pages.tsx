@@ -1,4 +1,5 @@
 import { lazy, Suspense, useContext, useEffect, useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -21,9 +22,6 @@ import { setupPrompt } from "./setup-prompt";
 import { projectsWith, ScopeCtx } from "./tenant";
 
 const ProductChart = lazy(() => import("./product-chart"));
-
-// rax Button renders a <button>; navigation stays a real link, styled with rax's button classes.
-const linkButton = "rax-btn rax-btn--primary";
 
 /** "/": the last used org, or onboarding when the user has no org yet. */
 export function RootRedirect() {
@@ -69,10 +67,10 @@ function ProductPanel({ module, org, project }: { module: ModuleDef; org: string
       icon={<module.icon aria-hidden />}
       iconTone={alert ? "danger" : "accent"}
       actions={
-        <Link to={withFilters(`/${org}/${module.id}`, { project })} className="rax-btn rax-btn--ghost rax-btn--sm" aria-label={`Open ${module.label}`}>
+        <ButtonLink to={withFilters(`/${org}/${module.id}`, { project })} variant="ghost" size="sm" aria-label={`Open ${module.label}`}>
           Open
           <ArrowRight aria-hidden />
-        </Link>
+        </ButtonLink>
       }
     >
       {items === null ? (
@@ -192,10 +190,10 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
   return (
     <div className="flex flex-wrap gap-1">
       {products.map((m) => (
-        <Link key={m.id} to={withFilters(`/${org}/${m.id}`, { project })} className="rax-btn rax-btn--ghost rax-btn--sm">
+        <ButtonLink key={m.id} to={withFilters(`/${org}/${m.id}`, { project })} variant="ghost" size="sm">
           <m.icon aria-hidden />
           {m.label}
-        </Link>
+        </ButtonLink>
       ))}
     </div>
   );
@@ -215,10 +213,10 @@ export function ProjectOverview() {
           <>
             <SetupWithAI project={project} />
             {settings && (
-              <Link to={`/${org.slug}/${project.slug}/settings`} className="rax-btn rax-btn--secondary">
+              <ButtonLink to={`/${org.slug}/${project.slug}/settings`}>
                 <Settings aria-hidden />
                 Project settings
-              </Link>
+              </ButtonLink>
             )}
           </>
         }
@@ -274,7 +272,7 @@ export function NotFound() {
     <EmptyState
       title="Not found"
       description="This organization or project does not exist, or you have no access to it."
-      action={<Link to="/" className={linkButton}>Go to your dashboard</Link>}
+      action={<ButtonLink to="/" variant="primary">Go to your dashboard</ButtonLink>}
     />
   );
 }
@@ -284,7 +282,7 @@ export function TwoFactorRequired() {
     <EmptyState
       title="Two-factor authentication required"
       description="This organization requires two-factor authentication. Turn it on for your account to continue."
-      action={<Link to="/account/security" className={linkButton}>Set up two-factor authentication</Link>}
+      action={<ButtonLink to="/account/security" variant="primary">Set up two-factor authentication</ButtonLink>}
     />
   );
 }

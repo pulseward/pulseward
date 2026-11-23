@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // testChecker may reach loopback test servers (the private opt-in), like PULSEWARD_UPTIME_ALLOW_PRIVATE.

@@ -17,10 +17,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/a31labs/pulseward/apps/server/core/auth"
-	"github.com/a31labs/pulseward/apps/server/core/tenancy"
-	"github.com/a31labs/pulseward/apps/server/internal/db"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/core/auth"
+	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 type fakeAuth struct{}

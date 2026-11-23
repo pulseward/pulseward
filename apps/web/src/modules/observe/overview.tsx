@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate } from "react-router";
 import { Activity, Boxes, LayoutDashboard, ScrollText, TriangleAlert, Waypoints } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
@@ -88,9 +89,9 @@ export function OverviewPage() {
             title="Top services"
             description="By requests (server and consumer spans) in the range."
             actions={
-              <Link to={o.href("/services")} className="rax-btn rax-btn--ghost rax-btn--sm">
+              <ButtonLink to={o.href("/services")} variant="ghost" size="sm">
                 All services
-              </Link>
+              </ButtonLink>
             }
             rows={(services.data?.services ?? []).slice(0, 5)}
             columns={serviceColumns(o)}
@@ -109,9 +110,9 @@ export function OverviewPage() {
             iconTone="danger"
             title="Recent failing traces"
             actions={
-              <Link to={o.href("/traces", { status: "error" })} className="rax-btn rax-btn--ghost rax-btn--sm">
+              <ButtonLink to={o.href("/traces", { status: "error" })} variant="ghost" size="sm">
                 All failing traces
-              </Link>
+              </ButtonLink>
             }
             rows={errorTraces.data?.traces ?? []}
             columns={traceColumns(o)}
@@ -130,9 +131,9 @@ export function OverviewPage() {
             iconTone="danger"
             title="Recent error logs"
             actions={
-              <Link to={o.href("/logs", { severity: "error" })} className="rax-btn rax-btn--ghost rax-btn--sm">
+              <ButtonLink to={o.href("/logs", { severity: "error" })} variant="ghost" size="sm">
                 All error logs
-              </Link>
+              </ButtonLink>
             }
           >
             {errorLogs.error ? (

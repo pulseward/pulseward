@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link } from "react-router";
 import { Code, Plug, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -12,7 +13,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { api, ApiError, projectPath } from "@/kernel/api";
 import { errors } from "./index";
-import { linkButton, useProjectErrors } from "./lib";
+import { useProjectErrors } from "./lib";
 
 /** The DSN for a key, as the errors ModuleDef defines it. */
 const dsnFor = (key: string) => errors.ingest?.connection?.(key, window.location.origin).find((c) => c.label === "DSN")?.value ?? "";
@@ -161,9 +162,9 @@ export function SettingsPage() {
           {error && !nameError && <Alert tone="danger">{error.message}</Alert>}
           {canKeys && (
             <div>
-              <Link to={e.projectHref("/settings/keys")} className={linkButton.secondary}>
+              <ButtonLink to={e.projectHref("/settings/keys")}>
                 Manage API keys
-              </Link>
+              </ButtonLink>
             </div>
           )}
         </div>

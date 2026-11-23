@@ -18,8 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/a31labs/pulseward/apps/server/internal/db"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // fakeTenancy knows no tenants; invites maps invitation tokens to emails.

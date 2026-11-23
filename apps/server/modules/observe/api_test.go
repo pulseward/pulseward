@@ -27,9 +27,9 @@ import (
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
-	"github.com/a31labs/pulseward/apps/server/core/auth"
-	"github.com/a31labs/pulseward/apps/server/core/tenancy"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/core/auth"
+	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // These tests run ingestion and queries through the real platform (tenancy keys, router,

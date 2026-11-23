@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // fakeNotifier records notifications; valid maps channel ID -> org ID.

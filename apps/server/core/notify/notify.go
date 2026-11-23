@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/a31labs/pulseward/apps/server/internal/safehttp"
-	"github.com/a31labs/pulseward/apps/server/kernel"
+	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 //go:embed migrations/*.sql

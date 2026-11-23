@@ -1,5 +1,5 @@
 {
-  "name": "@a31labs/pulseward-security",
+  "name": "@pulseward/security",
   "version": "0.1.0",
   "description": "Pulseward security SDK: security events, local real-time detection and blocking, policy sync. Next.js adapter at /next.",
   "license": "UNLICENSED",

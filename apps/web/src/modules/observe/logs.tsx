@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useSearchParams } from "react-router";
 import { ChevronDown, ChevronRight, ScrollText, X } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
@@ -89,9 +90,9 @@ export function LogsPage() {
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
             {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <Link to={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} className="rax-btn rax-btn--outline rax-btn--sm">
+              <ButtonLink to={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline" size="sm">
                 Create alert
-              </Link>
+              </ButtonLink>
             )}
             <CopyForAI size="sm" getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
           </div>
@@ -218,9 +219,9 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
         <div className="flex flex-col gap-4 border-t border-line bg-surface-2 px-4 py-4 sm:pl-11">
           <div className="flex flex-wrap items-center gap-2">
             {l.traceId && (
-              <Link to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})} className="rax-btn rax-btn--secondary rax-btn--sm">
+              <ButtonLink to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})} size="sm">
                 View trace
-              </Link>
+              </ButtonLink>
             )}
             <CopyForAI size="sm" getText={() => logMarkdown(l, o.aiContext())} />
           </div>

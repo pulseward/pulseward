@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Copy, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -29,7 +30,6 @@ import {
   fmtMs,
   fmtPct,
   HeartbeatBar,
-  linkButton,
   shownStatus,
   StatusBadge,
   TagPill,
@@ -67,9 +67,9 @@ export function MonitorPage() {
             title="Monitor not found"
             description={res.error?.message ?? "It may have been deleted, or it belongs to a project you cannot see."}
             action={
-              <Link to={u.href("")} className={linkButton.primary}>
+              <ButtonLink to={u.href("")} variant="primary">
                 Back to monitors
-              </Link>
+              </ButtonLink>
             }
           />
         </Panel>
@@ -123,14 +123,14 @@ export function MonitorPage() {
                 </Button>
               )}
               {canManage && (
-                <Link to={u.href("/monitors/new", { clone: m.id })} className={linkButton.secondary}>
+                <ButtonLink to={u.href("/monitors/new", { clone: m.id })}>
                   <Copy aria-hidden size={16} /> Clone
-                </Link>
+                </ButtonLink>
               )}
               {canManage && (
-                <Link to={u.href(`/monitors/${m.id}/edit`)} className={linkButton.secondary}>
+                <ButtonLink to={u.href(`/monitors/${m.id}/edit`)}>
                   <Pencil aria-hidden size={16} /> Edit
-                </Link>
+                </ButtonLink>
               )}
               {canManage && (
                 <Button variant="danger" onClick={() => setConfirmDelete(true)}>

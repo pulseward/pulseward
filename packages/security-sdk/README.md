@@ -1,20 +1,20 @@
-# @a31labs/pulseward-security
+# @pulseward/security
 
 The Pulseward security SDK. It records security events in your app (sign-ins, failed codes, permission denials, admin actions, ...), detects attacks **locally in real time** (brute force, authorization probing, record harvesting, request hammering) and blocks them in your process, and reports everything to the Pulseward platform, which correlates across apps, raises findings, alerts and distributes policies (block lists, thresholds, mode) back to the SDK.
 
 - Zero runtime dependencies, ESM, tree-shakeable. Node.js 20+, Next.js Node and Edge runtimes.
 - Never throws into your app. A platform outage never blocks traffic and never disables local protection.
 - Works without the platform (local-only mode with a log or webhook sink).
-- Framework adapters are subpath exports: `@a31labs/pulseward-security/next` (Next.js App Router).
+- Framework adapters are subpath exports: `@pulseward/security/next` (Next.js App Router).
 
 ## Install
 
 Until the package is published to npm:
 
-- inside the Pulseward monorepo: `"@a31labs/pulseward-security": "workspace:*"` (run `pnpm --filter @a31labs/pulseward-security build` once),
-- in another repo: `pnpm pack` in `packages/security-sdk` of the Pulseward repo, copy the tarball into your repo (e.g. `vendor/`) and `pnpm add ./vendor/a31labs-pulseward-security-0.1.0.tgz`.
+- inside the Pulseward monorepo: `"@pulseward/security": "workspace:*"` (run `pnpm --filter @pulseward/security build` once),
+- in another repo: `pnpm pack` in `packages/security-sdk` of the Pulseward repo, copy the tarball into your repo (e.g. `vendor/`) and `pnpm add ./vendor/pulseward-security-0.1.0.tgz`.
 
-Once published: `pnpm add @a31labs/pulseward-security`.
+Once published: `pnpm add @pulseward/security`.
 
 ## Configure
 
@@ -34,7 +34,7 @@ One client per process, in `src/lib/security.ts`. Keep it on `globalThis`: Next.
 ```ts
 // src/lib/security.ts
 import "server-only";
-import { createSecurity, type Security } from "@a31labs/pulseward-security";
+import { createSecurity, type Security } from "@pulseward/security";
 
 const g = globalThis as { __pulsewardSecurity?: Security };
 export const security = (g.__pulsewardSecurity ??= createSecurity({
@@ -63,7 +63,7 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
 ### proxy.ts / middleware.ts
 
 ```ts
-import { securityProxy } from "@a31labs/pulseward-security/next";
+import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
 
 const guardApi = securityProxy(security, { match: (p) => p.startsWith("/api/") });
@@ -80,7 +80,7 @@ export async function proxy(request: NextRequest) {
 ### Route handlers
 
 ```ts
-import { guard, requestInfo, withSecurity } from "@a31labs/pulseward-security/next";
+import { guard, requestInfo, withSecurity } from "@pulseward/security/next";
 import { security } from "@/lib/security";
 
 export async function POST(request: Request) {
@@ -107,7 +107,7 @@ export const GET = withSecurity(security, async (request) => Response.json(await
 ```ts
 "use server";
 import { headers } from "next/headers";
-import { clientIp } from "@a31labs/pulseward-security/next";
+import { clientIp } from "@pulseward/security/next";
 import { security } from "@/lib/security";
 
 export async function deleteMember(id: string) {
@@ -126,7 +126,7 @@ export async function deleteMember(id: string) {
 
 ```ts
 import { createAuthMiddleware } from "better-auth/api";
-import { clientIp } from "@a31labs/pulseward-security/next";
+import { clientIp } from "@pulseward/security/next";
 
 betterAuth({
   hooks: {
@@ -230,7 +230,7 @@ security.flush(); security.shutdown()
 
 type Decision = { allowed: boolean; reason?: "blocklist" | "rule"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; stepUp?: boolean }
 
-// @a31labs/pulseward-security/next
+// @pulseward/security/next
 clientIp(requestOrHeaders, source?: { trustedProxies } | { header } | (headers) => string): string | undefined
 requestInfo(request, source?): { ip, userAgent, route, method }
 guard(security, request, { userId?, email?, account?, rules?, ip? }): Promise<Decision & { response?: Response }>

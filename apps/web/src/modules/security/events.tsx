@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Button } from "@a31labs/rax/button";
 import { ChevronDown, ChevronRight, List, X } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { FilterBar } from "@a31labs/rax/filter-bar";
@@ -123,9 +124,9 @@ export function EventsPage() {
       {chips.length > 0 && (
         <p className="m-0 flex flex-wrap gap-3 text-sm">
           {chips.map((k) => (
-            <button key={k} type="button" className="rax-btn rax-btn--secondary rax-btn--sm" onClick={() => set({ [k]: null })} aria-label={`Remove filter ${k}`}>
+            <Button key={k} size="sm" onClick={() => set({ [k]: null })} aria-label={`Remove filter ${k}`}>
               {k}: {filters[k].length > 24 ? `${filters[k].slice(0, 12)}…` : filters[k]} <X aria-hidden size={14} />
-            </button>
+            </Button>
           ))}
         </p>
       )}

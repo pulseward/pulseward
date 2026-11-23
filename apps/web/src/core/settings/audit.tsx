@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Download, X } from "lucide-react";
-import { Button } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
@@ -19,7 +19,6 @@ import { ErrorAlert, useApi, type AuditEvent, type Member } from "./lib";
 
 type Page = { events: AuditEvent[]; next: string | null };
 const ANY = "*";
-const linkBtn = "rax-btn rax-btn--secondary rax-btn--sm";
 
 /** Filter keys kept in the URL; the same names as the API's query parameters (dates as YYYY-MM-DD). */
 const FILTERS = ["action", "actor", "target", "from", "to"] as const;
@@ -217,12 +216,12 @@ export function AuditPage() {
           <Input type="date" aria-label="To" value={params.get("to") ?? ""} min={params.get("from") ?? undefined} onChange={(e) => setFilter("to", e.target.value || null)} />
         </div>
         <div className="flex items-center gap-2 sm:ml-auto">
-          <a className={linkBtn} href={exportHref("csv")} download>
+          <ButtonLink size="sm" href={exportHref("csv")} download>
             <Download aria-hidden size={14} /> Export CSV
-          </a>
-          <a className={linkBtn} href={exportHref("json")} download>
+          </ButtonLink>
+          <ButtonLink size="sm" href={exportHref("json")} download>
             <Download aria-hidden size={14} /> Export JSON
-          </a>
+          </ButtonLink>
         </div>
       </FilterBar>
       {hasFilters && (

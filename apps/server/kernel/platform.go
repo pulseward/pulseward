@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/a31labs/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 )
 
 // Platform holds the modules and wires their routes with the core's authentication,

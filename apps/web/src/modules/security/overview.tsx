@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "react-router";
+import { ButtonLink } from "@/kernel/button-link";
 import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, TriangleAlert, UserX } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar } from "@a31labs/rax/chart";
@@ -55,7 +56,7 @@ export function OverviewPage() {
             },
             {
               label: "Add the SDK",
-              description: "Install @a31labs/pulseward-security and report sign-ins. Connect has the snippets.",
+              description: "Install @pulseward/security and report sign-ins. Connect has the snippets.",
             },
             {
               label: "Sign in to your app",
@@ -88,9 +89,9 @@ export function OverviewPage() {
                 : undefined
             }
             actions={
-              <Link to={s.href("/findings", { status: "active" })} className="rax-btn rax-btn--ghost rax-btn--sm">
+              <ButtonLink to={s.href("/findings", { status: "active" })} variant="ghost" size="sm">
                 All open findings
-              </Link>
+              </ButtonLink>
             }
             rows={d?.recentFindings ?? []}
             columns={findingColumns(s)}

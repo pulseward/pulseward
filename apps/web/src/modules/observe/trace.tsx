@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ButtonLink } from "@/kernel/button-link";
 import { Link, useParams } from "react-router";
 import { Clock, Layers, ScrollText, TriangleAlert, Waypoints } from "lucide-react";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -43,9 +44,9 @@ export function TracePage() {
             title="Trace not found"
             description="It may be past the retention period, or it belongs to another project."
             action={
-              <Link to={o.href("/traces")} className="rax-btn rax-btn--primary">
+              <ButtonLink to={o.href("/traces")} variant="primary">
                 Back to traces
-              </Link>
+              </ButtonLink>
             }
           />
         </Panel>

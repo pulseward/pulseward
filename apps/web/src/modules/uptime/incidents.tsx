@@ -1,4 +1,5 @@
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { ButtonLink } from "@/kernel/button-link";
 import { Siren } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -12,7 +13,7 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { incidentMarkdown } from "./ai";
 import { incidentColumns } from "./monitor";
-import { fmtDuration, linkButton, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
+import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
 import type { Incident, TimelineEntry } from "./types";
 
 const STATUSES = [
@@ -98,9 +99,9 @@ export function IncidentPage() {
             title="Incident not found"
             description={res.error?.message ?? "It may belong to a deleted monitor or a project you cannot see."}
             action={
-              <Link to={u.href("/incidents")} className={linkButton.primary}>
+              <ButtonLink to={u.href("/incidents")} variant="primary">
                 Back to incidents
-              </Link>
+              </ButtonLink>
             }
           />
         </Panel>

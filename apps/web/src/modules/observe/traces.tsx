@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "react-router";
+import { ButtonLink } from "@/kernel/button-link";
 import { Waypoints } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -56,9 +57,9 @@ export function TracesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
             {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <Link to={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} className="rax-btn rax-btn--outline rax-btn--sm">
+              <ButtonLink to={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} variant="outline" size="sm">
                 Create alert
-              </Link>
+              </ButtonLink>
             )}
             <CopyForAI size="sm" getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
           </div>

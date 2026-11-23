@@ -1,11 +1,12 @@
 import { Link } from "react-router";
+import { ButtonLink } from "@/kernel/button-link";
 import { KeyRound, Plug } from "lucide-react";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
 import prompt from "./INTEGRATION_PROMPT.md?raw";
-import { linkButton, useErrors } from "./lib";
+import { useErrors } from "./lib";
 
 /** The integration prompt with this server's URL filled in. */
 export const integrationPrompt = (origin: string) => prompt.replaceAll("{{ORIGIN}}", origin);
@@ -26,9 +27,9 @@ export function ConnectPage() {
             <p className="m-0 text-sm text-ink-2">Select a project to create its DSN and see the setup snippets.</p>
           ) : e.can("errors.settings.manage") ? (
             <div>
-              <Link to={e.href("/settings")} className={linkButton.secondary}>
+              <ButtonLink to={e.href("/settings")}>
                 Create a DSN for {e.project.name}
-              </Link>
+              </ButtonLink>
             </div>
           ) : (
             <p className="m-0 text-sm text-ink-2">Ask an admin of this project for a DSN.</p>

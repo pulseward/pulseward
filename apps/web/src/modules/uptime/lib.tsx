@@ -141,7 +141,6 @@ export function UptimeBars({ days, label, height = 28 }: { days: Pick<Day, "day"
 }
 
 /** rax button look for router links (navigation must stay a link). */
-export const linkButton = { primary: "rax-btn rax-btn--primary", secondary: "rax-btn rax-btn--secondary", ghostSm: "rax-btn rax-btn--ghost rax-btn--sm" };
 export const textLink = "text-accent-text underline underline-offset-2";
 
 /** The message of a failed request, preferring the server's per-field message for `field`. */
