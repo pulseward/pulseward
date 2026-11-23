@@ -86,6 +86,19 @@ describe("audit log", () => {
     expect(screen.getByRole("button", { name: "Copy IP" })).toBeTruthy();
   });
 
+  it("sorts on the server by column header", async () => {
+    const calls = mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
+    const at = renderPage(<AuditPage />, "/acme/settings/audit", ["audit.log.view"]);
+    await screen.findByText("tenancy.member.role_changed");
+    expect(screen.queryByRole("button", { name: "Actor" })).toBeNull(); // names are resolved after the query
+    await userEvent.click(screen.getByRole("button", { name: "Time" }));
+    await waitFor(() => expect(at()).toBe("/acme/settings/audit?order=asc"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("order=asc"));
+    await userEvent.click(screen.getByRole("button", { name: "Action" }));
+    await waitFor(() => expect(at()).toBe("/acme/settings/audit?order=asc&sort=action"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("sort=action&order=asc"));
+  });
+
   it("finds a linked entry on the loaded page without loading it again", async () => {
     const calls = mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
     renderPage(<AuditPage />, "/acme/settings/audit?entry=e1", ["audit.log.view"]);
