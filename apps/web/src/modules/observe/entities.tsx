@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
-import { Link, useNavigate } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
+import { useNavigate } from "react-router";
 import { ScrollText, Waypoints } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { Panel } from "@a31labs/rax/panel";
@@ -61,7 +61,7 @@ function Section({ keys, value, what }: { keys: string[]; value: string; what: s
         icon={<ScrollText />}
         title="Logs, last 7 days"
         description={`Records with ${keyText} = this ${what}, newest 20.`}
-        actions={<ButtonLink to={listHref("/logs")} variant="ghost" size="sm">All logs</ButtonLink>}
+        actions={<ButtonLink href={listHref("/logs")} variant="ghost" size="sm">All logs</ButtonLink>}
       >
         {logs.error ? (
           <div className="p-4">
@@ -86,7 +86,7 @@ function Section({ keys, value, what }: { keys: string[]; value: string; what: s
         icon={<Waypoints />}
         title="Traces, last 7 days"
         description={`Traces with a span where ${keyText} = this ${what}.`}
-        actions={<ButtonLink to={listHref("/traces")} variant="ghost" size="sm">All traces</ButtonLink>}
+        actions={<ButtonLink href={listHref("/traces")} variant="ghost" size="sm">All traces</ButtonLink>}
         rows={traceRows ?? []}
         columns={traceColumns(o)}
         getRowId={(t) => t.traceId}

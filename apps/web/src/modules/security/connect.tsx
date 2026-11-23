@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ButtonLink } from "@/kernel/button-link";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Link } from "react-router";
 import { KeyRound, ListChecks, Plug, RefreshCw } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -85,7 +85,7 @@ export function ConnectPage() {
         <div className="flex flex-col gap-4">
           {s.project && s.can("tenancy.keys.manage") ? (
             <div>
-              <ButtonLink to={s.settingsHref(s.project.slug, "/settings/keys")}>
+              <ButtonLink href={s.settingsHref(s.project.slug, "/settings/keys")}>
                 Create a Security key for {s.project.name}
               </ButtonLink>
             </div>
