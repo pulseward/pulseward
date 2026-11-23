@@ -54,7 +54,23 @@ export function withFilters(path: string, f: { project?: string | null; env?: st
 /** Appends the selected environment to a dashboard link, so it survives navigation. */
 export const withEnv = (path: string, env: string | null) => withFilters(path, { env });
 
-export const visibleModules = (modules: ModuleDef[], can: (p: string) => boolean) => modules.filter((m) => can(m.viewPermission));
+/** The products the user may see and that are enabled for the current view (TenantContext.moduleEnabled). */
+export const visibleModules = (modules: ModuleDef[], can: (p: string) => boolean, enabled: (id: string) => boolean = () => true) =>
+  modules.filter((m) => can(m.viewPermission) && enabled(m.id));
+
+type Disabling = { disabledModules?: string[] };
+
+/**
+ * Whether product `id` is enabled for a view (the rule behind TenantContext.moduleEnabled): off when
+ * the org disables it; with a project selected, off when that project disables it; unfiltered (no
+ * project), off only when the org has projects and every one of them disables it.
+ */
+export function moduleEnabled(id: string, org: Disabling, projects: (Disabling & { slug: string })[], project: string | null) {
+  if (org.disabledModules?.includes(id)) return false;
+  const off = (p: Disabling | undefined) => !!p?.disabledModules?.includes(id);
+  if (project) return !off(projects.find((p) => p.slug === project));
+  return projects.length === 0 || !projects.every(off);
+}
 
 export const visibleNav = (m: ModuleDef, can: (p: string) => boolean) => m.nav.filter((n) => !n.permission || can(n.permission));
 

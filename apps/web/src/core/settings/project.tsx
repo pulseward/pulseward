@@ -16,12 +16,12 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api, orgPath, projectPath } from "@/kernel/api";
-import { useTenant, type Tenant } from "@/kernel/context";
+import { useTenant, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
-import { ErrorAlert, NameSlugDialog, NameSlugFields, SettingsNav, useAction, useApi, type ApiKey, type Environment } from "./lib";
+import { ErrorAlert, NameSlugDialog, NameSlugFields, ProductsPanel, SettingsNav, useAction, useApi, type ApiKey, type Environment } from "./lib";
 
 /** The current project; project settings routes only render inside /:org/:project. */
-function useProject(): Tenant {
+function useProject(): NonNullable<TenantContext["project"]> {
   const { project } = useTenant();
   if (!project) throw new Error("project settings outside a project route");
   return project;
@@ -100,6 +100,15 @@ export function ProjectGeneralPage() {
           </div>
         </Panel>
       </form>
+      <ProductsPanel
+        disabled={project.disabledModules ?? []}
+        canManage={canManage}
+        description="Disabled products are hidden while this project is selected and on its overview. Across all projects a product stays visible while any project has it enabled."
+        save={async (disabledModules) => {
+          await api(path, { method: "PATCH", body: { disabledModules } });
+          refresh();
+        }}
+      />
       {canManage && (
         <Panel title="Delete project" description="Deletes the project with its environments, API keys and all collected data. This cannot be undone.">
           <div>
@@ -300,7 +309,8 @@ export function ApiKeysPage() {
 }
 
 function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void }) {
-  const products = modules.filter((m) => m.ingest);
+  const { moduleEnabled } = useTenant();
+  const products = modules.filter((m) => m.ingest && (moduleEnabled?.(m.id) ?? true));
   const [name, setName] = useState("");
   const [module, setModule] = useState(products[0]?.id ?? "");
   const [kind, setKind] = useState<"ingest" | "upload">("ingest");

@@ -18,6 +18,7 @@ import { useSession, useTenant } from "@/kernel/context";
 import {
   ErrorAlert,
   NameSlugDialog,
+  ProductsPanel,
   ROLES,
   SettingsNav,
   roleHas,
@@ -102,6 +103,16 @@ export function OrgGeneralPage() {
         </Panel>
       </form>
       <SecurityPanel org={data} canManage={canManage} onSaved={() => res.reload()} />
+      <ProductsPanel
+        disabled={data.disabledModules}
+        canManage={canManage}
+        description="Disabled products are hidden for every member: in the navigation, the overviews, entity pages and setup prompts."
+        save={async (disabledModules) => {
+          await api(orgPath(org.slug), { method: "PATCH", body: { disabledModules } });
+          res.reload();
+          refresh();
+        }}
+      />
       {can("tenancy.org.delete") && (
         <Panel title="Delete organization" description="Deletes every project with all of its data, members and API keys. This cannot be undone.">
           <div>
