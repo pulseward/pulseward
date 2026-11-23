@@ -194,6 +194,14 @@ func TestAuditLog(t *testing.T) {
 	if _, pg := get("admin", "?action=system."); len(pg.Events) != 1 || pg.Events[0].Actor.Type != "system" {
 		t.Errorf("system actor = %+v", pg.Events)
 	}
+	// Another org's event as cursor reveals nothing about its position (no rows instead of a page relative to it).
+	var foreign string
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT id::text FROM audit.events WHERE org_id = $1`, orgB).Scan(&foreign); err != nil {
+		t.Fatal(err)
+	}
+	if _, pg := get("admin", "?sort=action&order=asc&before="+foreign); len(pg.Events) != 0 {
+		t.Errorf("foreign cursor returned %d events", len(pg.Events))
+	}
 	if code, _ := get("admin", "?before=nope"); code != 422 {
 		t.Errorf("bad cursor: %d", code)
 	}
