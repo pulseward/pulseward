@@ -134,7 +134,7 @@ export function EnvironmentsPage() {
   const [renaming, setRenaming] = useState<Environment | null>(null);
   const [deleting, setDeleting] = useState<Environment | null>(null);
 
-  const columns: Column<Environment>[] = [{ id: "name", header: "Name", cell: (e) => e.name, subtitle: (e) => e.slug }];
+  const columns: Column<Environment>[] = [{ id: "name", header: "Name", cell: (e) => e.name, sortValue: (e) => e.name, subtitle: (e) => e.slug }];
   if (canManage)
     columns.push({
       id: "actions",
@@ -224,21 +224,24 @@ export function ApiKeysPage() {
 
   const columns: Column<ApiKey>[] = [
     { id: "name", header: "Name", cell: (k) => k.name, sortValue: (k) => k.name },
-    { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => k.module },
-    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>) },
-    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} /> },
-    { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc" },
+    { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, hideable: true },
+    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>), sortValue: (k) => k.kind, hideable: true },
+    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} />, sortValue: (k) => k.prefix, hideable: true },
+    { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc", hideable: true },
     {
       id: "used",
       header: "Last used",
       cell: (k) => (k.lastUsedAt ? <RelativeTime date={k.lastUsedAt} /> : "Never"),
       sortValue: (k) => k.lastUsedAt,
       firstSort: "desc",
+      hideable: true,
     },
     {
       id: "status",
       header: "Status",
       cell: (k) => (k.revokedAt ? <Badge tone="idle">Revoked</Badge> : <Badge tone="ok">Active</Badge>),
+      sortValue: (k) => (k.revokedAt ? "Revoked" : "Active"),
+      hideable: true,
     },
     {
       id: "actions",

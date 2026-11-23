@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,25 +135,44 @@ func TestAuditLog(t *testing.T) {
 	if code, _ := get("someone", ""); code != 404 {
 		t.Fatalf("without audit.log.view: %d", code)
 	}
-	// Pagination over all 7 A events, newest first.
-	var actions []string
-	cursor := ""
-	for range 10 {
-		code, pg := get("admin", "?limit=3"+cursor)
-		if code != 200 {
-			t.Fatalf("list: %d", code)
+	// Pagination over all 7 A events in each order (default newest first).
+	paged := func(order string) string {
+		t.Helper()
+		var actions []string
+		cursor := ""
+		for range 10 {
+			code, pg := get("admin", "?limit=3"+order+cursor)
+			if code != 200 {
+				t.Fatalf("list %s: %d", order, code)
+			}
+			for _, e := range pg.Events {
+				actions = append(actions, e.Action)
+			}
+			if pg.Next == nil {
+				break
+			}
+			cursor = "&before=" + *pg.Next
 		}
-		for _, e := range pg.Events {
-			actions = append(actions, e.Action)
-		}
-		if pg.Next == nil {
-			break
-		}
-		cursor = "&before=" + *pg.Next
+		return strings.Join(actions, ",")
 	}
-	want := "system.job.ran,errors.event.received,tenancy.thing_4.done,tenancy.thing_3.done,tenancy.thing_2.done,tenancy.thing_1.done,tenancy.thing_0.done"
-	if strings.Join(actions, ",") != want {
-		t.Errorf("paged actions = %v", actions)
+	newest := "system.job.ran,errors.event.received,tenancy.thing_4.done,tenancy.thing_3.done,tenancy.thing_2.done,tenancy.thing_1.done,tenancy.thing_0.done"
+	byAction := "errors.event.received,system.job.ran,tenancy.thing_0.done,tenancy.thing_1.done,tenancy.thing_2.done,tenancy.thing_3.done,tenancy.thing_4.done"
+	reverse := func(s string) string { p := strings.Split(s, ","); slices.Reverse(p); return strings.Join(p, ",") }
+	for order, want := range map[string]string{
+		"":                       newest,
+		"&order=asc":             reverse(newest),
+		"&sort=action&order=asc": byAction,
+		"&sort=action":           reverse(byAction),
+		"&sort=time&order=desc":  newest,
+	} {
+		if got := paged(order); got != want {
+			t.Errorf("paged %q = %v", order, got)
+		}
+	}
+	for _, q := range []string{"?sort=actor", "?order=up"} {
+		if code, _ := get("admin", q); code != 422 {
+			t.Errorf("%s: %d", q, code)
+		}
 	}
 
 	_, pg := get("admin", "?action=tenancy.&actor=u1")
