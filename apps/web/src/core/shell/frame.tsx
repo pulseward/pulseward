@@ -5,6 +5,7 @@ import { Select } from "@a31labs/rax/select";
 import { SidebarShell } from "@a31labs/rax/sidebar-shell";
 import { TenantCtx, useSession } from "@/kernel/context";
 import { modules } from "@/modules";
+import { ProductDisabled } from "./disabled";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
 import { navGroups, TopBar } from "./sidebar";
@@ -31,7 +32,14 @@ export function Frame({ children }: { children?: ReactNode }) {
   const org = tenant?.org;
   const { module, entry } = org ? activeModule(modules, pathname, org.slug) : { module: undefined, entry: undefined };
   // Pages that need one project (modules not yet org-wide, per-project configuration) ask for it.
-  const page = children ?? (module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? <ChooseProject module={module} /> : undefined);
+  // A disabled product's URL opened directly says so instead of rendering the product.
+  const page =
+    children ??
+    (module && tenant && scope && tenant.moduleEnabled?.(module.id) === false ? (
+      <ProductDisabled module={module} />
+    ) : module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? (
+      <ChooseProject module={module} />
+    ) : undefined);
   let navStart: ReactNode;
   if (!org) {
     navStart = (

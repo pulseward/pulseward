@@ -17,7 +17,7 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useTenant } from "@/kernel/context";
 import type { ModuleDef, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
-import { legacyTarget, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
+import { legacyTarget, moduleEnabled, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
 import { projectsWith, ScopeCtx } from "./tenant";
 
@@ -119,15 +119,15 @@ function ShareBar({ items }: { items: SummaryItem[] }) {
 
 /** Copies the guide for a coding assistant that connects an app to every product the user may see. */
 function SetupWithAI({ project }: { project: { slug: string; name: string } | null }) {
-  const { org, can } = useTenant();
-  const products = visibleModules(modules, can);
+  const { org, can, moduleEnabled } = useTenant();
+  const products = visibleModules(modules, can, moduleEnabled);
   if (!products.some((m) => m.setupPrompt)) return null;
   return <CopyForAI label="Copy AI setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />;
 }
 
 function ProductPanels({ org, project }: { org: string; project: string | null }) {
-  const { can } = useTenant();
-  const products = visibleModules(modules, can);
+  const { can, moduleEnabled } = useTenant();
+  const products = visibleModules(modules, can, moduleEnabled);
   if (products.length === 0) {
     return <EmptyState title="No products available" description="Your role gives you access to none of the products here. Ask an admin for access." />;
   }
@@ -178,7 +178,9 @@ export function OrgOverview() {
 /** Shortcuts from a project card into the products the user may see in that project. */
 function ProjectProducts({ org, project }: { org: string; project: string }) {
   const scope = useContext(ScopeCtx)!;
-  const products = modules.filter((m) => projectsWith(scope, m.viewPermission).some((p) => p.slug === project));
+  const products = modules.filter(
+    (m) => projectsWith(scope, m.viewPermission).some((p) => p.slug === project) && moduleEnabled(m.id, scope.org, scope.projects, project),
+  );
   if (products.length === 0) return null;
   return (
     <div className="flex flex-wrap gap-1">
