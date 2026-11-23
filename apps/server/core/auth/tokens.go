@@ -123,6 +123,11 @@ func (m *Module) createToken(w http.ResponseWriter, r *http.Request) error {
 	if len(fields) > 0 {
 		return kernel.Invalid(fields)
 	}
+	// A token outlives the session (signing out does not revoke it): a stolen session alone must
+	// not be enough to mint one.
+	if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
+		return err
+	}
 	tok, _ := newToken()
 	raw := tokenPrefix + tok
 	var expires *time.Time

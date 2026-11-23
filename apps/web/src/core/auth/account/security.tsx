@@ -32,21 +32,26 @@ function PasswordPanel() {
   const [code, setCode] = useState("");
   const toast = useToast();
   const a = useAction();
+  const reauth = useReauth();
   function submit(e: FormEvent) {
     e.preventDefault();
-    a.run(async () => {
-      await api("/api/v1/account/password", {
-        method: "POST",
-        body: { currentPassword: current || undefined, newPassword: next, code: code || undefined },
-      });
-      setCurrent("");
-      setNext("");
-      setCode("");
-      toast.show({ title: "Password changed", description: "Other sessions were signed out.", tone: "ok" });
-    });
+    // A first password without 2FA asks a stale session to confirm first.
+    a.run(() =>
+      reauth.guard(async () => {
+        await api("/api/v1/account/password", {
+          method: "POST",
+          body: { currentPassword: current || undefined, newPassword: next, code: code || undefined },
+        });
+        setCurrent("");
+        setNext("");
+        setCode("");
+        toast.show({ title: "Password changed", description: "Other sessions were signed out.", tone: "ok" });
+      }),
+    );
   }
   return (
     <Panel title="Password" description="Changing the password signs out all your other sessions.">
+      {reauth.dialog}
       <form onSubmit={submit} className="flex flex-col gap-5" noValidate>
         {a.message && <Alert tone="danger">{a.message}</Alert>}
         <Field label="Current password" hint="Leave empty if you only signed in with a linked account so far." error={a.fields.currentPassword}>

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Sessions that are not recent must confirm (reauth) before handing out an authenticator,
@@ -97,4 +99,32 @@ func TestLoginLockoutPerSource(t *testing.T) {
 	for range 12 {
 		e.client().must(200, `"ok"`, "POST", "/api/v1/auth/login", map[string]string{"email": "admin@example.com", "password": pw})
 	}
+}
+
+// A first password (without 2FA) and an API token outlive the session: a stale session must
+// confirm first. A password-less account without 2FA confirms by signing in again (409).
+func TestReauthFirstPasswordAndToken(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	reg := kernel.NewRegistry()
+	_ = reg.Add("uptime", []kernel.Permission{{Key: "uptime.monitors.view", Label: "View", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer}})
+	e.mod.SetCatalog(reg, nil)
+	ctx := context.Background()
+	c := e.setupAdmin()
+	age := func() {
+		e.pool.Exec(ctx, `UPDATE auth.sessions SET created_at = now() - interval '1 hour', reauth_at = NULL`)
+	}
+	tok := map[string]any{"name": "ci", "scopes": []string{"*"}}
+
+	age()
+	c.must(403, "reauth_required", "POST", "/api/v1/account/tokens", tok)
+	c.must(200, `"ok"`, "POST", "/api/v1/account/reauth", map[string]string{"password": pw})
+	c.must(201, `"secret":"pwt_`, "POST", "/api/v1/account/tokens", tok)
+
+	e.pool.Exec(ctx, `UPDATE auth.users SET password_hash = NULL`) // as if signed up via OAuth
+	first := map[string]string{"newPassword": "a brand new password"}
+	age()
+	c.must(403, "reauth_required", "POST", "/api/v1/account/password", first)
+	c.must(409, "reauth_sign_in", "POST", "/api/v1/account/reauth", map[string]string{"password": pw})
+	e.pool.Exec(ctx, `UPDATE auth.sessions SET created_at = now()`) // a fresh sign-in
+	c.must(200, `"ok"`, "POST", "/api/v1/account/password", first)
 }

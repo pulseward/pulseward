@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
+import { SessionCtx } from "@/kernel/context";
 import { mcpSnippets, scopeLabel, scopesFor, TokensPage } from "./tokens";
 
 afterEach(() => {
@@ -48,9 +49,11 @@ describe("tokens page", () => {
       });
     });
     render(
-      <ToastProvider>
-        <TokensPage />
-      </ToastProvider>,
+      <SessionCtx.Provider value={{ user: null, needsSetup: false, refresh: async () => {} }}>
+        <ToastProvider>
+          <TokensPage />
+        </ToastProvider>
+      </SessionCtx.Provider>,
     );
     const row = (await screen.findByText("laptop")).closest("tr")!;
     expect(within(row).getByText("Read only")).toBeTruthy();
