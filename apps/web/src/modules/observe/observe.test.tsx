@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
@@ -29,13 +29,14 @@ function mockApi(replies: Record<string, unknown>) {
   return calls;
 }
 
-function open(path: string, project: TenantContext["project"] = { id: "p1", slug: "web", name: "Web" }) {
+function open(path: string, project: TenantContext["project"] = { id: "p1", slug: "web", name: "Web" }, extra: Partial<TenantContext> = {}) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "viewer" },
     project,
     environment: "prod",
     can: (p) => p === "observe.views.manage" || p === "observe.alerts.manage",
     refresh: () => {},
+    ...extra,
   };
   const router = createMemoryRouter(
     [
@@ -320,13 +321,32 @@ describe("alerts page", () => {
     const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] }, "/api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }, { id: "c2", name: "Pager", type: "alphorn" }] } });
     open("/acme/web/observe/alerts?signal=logs&filters=service%3Dapi");
     expect(await screen.findByText("Firing")).toBeTruthy();
-    expect(screen.getByRole("link", { name: /count of logs \(severity=error\) >= 5 in 5 min/ }).getAttribute("href")).toContain("/observe/logs?");
-    // The form opened prefilled from the link.
-    expect((screen.getByDisplayValue("service=api") as HTMLInputElement).value).toBe("service=api");
-    await userEvent.type(screen.getByLabelText("Name"), "Api logs");
+    expect(screen.getByRole("link", { name: /count of logs \(severity=error\) >= 5 in 5 min/, hidden: true }).getAttribute("href")).toContain("/observe/logs?");
     expect(screen.getAllByText("Ops Slack").length).toBeGreaterThan(0); // the rule's channel by name
-    await userEvent.click(screen.getByRole("checkbox", { name: "Pager (alphorn)" }));
-    await userEvent.click(screen.getByRole("button", { name: "Create rule" }));
+    // The form opened prefilled from the link, without the template step.
+    const dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByDisplayValue("service=api") as HTMLInputElement).value).toBe("service=api");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Api logs");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Pager (alphorn)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"') && c.includes('"channels":["c2"]'))).toBe(true));
+  });
+
+  it("creates a rule from a template in a picked project without a project filter", async () => {
+    const web = { id: "p1", slug: "web", name: "Web" };
+    const api = { id: "p2", slug: "api", name: "API" };
+    const calls = mockApi({ [`${API}/alerts`]: { rules: [] }, "/api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }] } });
+    open("/acme/observe/alerts", null, { projects: [web, api], projectsWith: (p) => (p === "observe.alerts.manage" ? [web, api] : []) });
+    await userEvent.click(await screen.findByRole("button", { name: /New alert rule/ }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Span error rate/ }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Span error rate");
+    await userEvent.click(within(dialog).getByLabelText("Project"));
+    await userEvent.click(await screen.findByRole("option", { name: "API" }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Ops Slack (slack)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/api/observe/alerts") && c.includes('"agg":"error_rate"') && c.includes('"threshold":0.05'))).toBe(true),
+    );
   });
 });

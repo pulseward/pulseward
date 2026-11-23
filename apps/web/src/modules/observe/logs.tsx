@@ -88,8 +88,8 @@ export function LogsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
             <SavedViews page="logs" />
-            {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params) })} variant="outline" size="sm">
+            {o.can("observe.alerts.manage") && (
+              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params), project: o.project?.slug })} variant="outline" size="sm">
                 Create alert
               </ButtonLink>
             )}
