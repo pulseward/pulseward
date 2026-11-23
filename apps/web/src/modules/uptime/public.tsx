@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
+import { Timeline } from "@a31labs/rax/timeline";
 import { Badge } from "@a31labs/rax/badge";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { Panel } from "@a31labs/rax/panel";
@@ -27,6 +28,9 @@ const IMPACT: Record<Post["impact"], { tone: "neutral" | "warn" | "danger" | "in
 const UPDATE_LABEL: Record<string, string> = { investigating: "Investigating", identified: "Identified", monitoring: "Monitoring", resolved: "Resolved", update: "Update" };
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
+// The update's stage as a timeline dot: open stages warn, the last one is ok.
+const UPDATE_TONE: Record<string, "danger" | "warn" | "info" | "ok" | "neutral"> = { investigating: "danger", identified: "warn", monitoring: "info", resolved: "ok", update: "neutral" };
+
 export function PostView({ post }: { post: Post }) {
   return (
     <article className="flex flex-col gap-3">
@@ -35,16 +39,15 @@ export function PostView({ post }: { post: Post }) {
         <Badge tone={IMPACT[post.impact].tone}>{IMPACT[post.impact].label}</Badge>
         {post.resolvedAt && <Badge tone="ok">Resolved</Badge>}
       </div>
-      <ol className="m-0 flex list-none flex-col gap-3 p-0">
-        {[...post.updates].reverse().map((u, i) => (
-          <li key={i} className="flex flex-col gap-1 border-l-2 border-line pl-3">
-            <span className="text-sm text-ink-2">
-              <span className="font-semibold text-ink">{UPDATE_LABEL[u.status]}</span> · {when(u.createdAt)}
-            </span>
-            <p className="m-0 whitespace-pre-wrap">{u.body}</p>
-          </li>
-        ))}
-      </ol>
+      <Timeline
+        items={[...post.updates].reverse().map((u, i) => ({
+          id: String(i),
+          title: UPDATE_LABEL[u.status],
+          time: when(u.createdAt),
+          description: <span className="whitespace-pre-wrap">{u.body}</span>,
+          tone: UPDATE_TONE[u.status],
+        }))}
+      />
     </article>
   );
 }

@@ -12,3 +12,7 @@ export type Person = { id: string; name: string; avatarUrl?: string; former?: bo
 
 /** A person's display name; "Former member" once they lost access to the project. */
 export const personName = (p: Person | null | undefined) => (!p ? "–" : p.former ? "Former member" : p.name || "Unnamed");
+
+/** A form's number kept as text (empty = unset) for rax NumberInput: `value={numOrNull(s)} onValueChange={(v) => setS(numText(v))}`. */
+export const numOrNull = (s: string) => (s.trim() === "" || Number.isNaN(Number(s)) ? null : Number(s));
+export const numText = (v: number | null) => (v === null ? "" : String(v));

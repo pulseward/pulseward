@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
+import { NumberInput } from "@a31labs/rax/number-input";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
@@ -19,6 +20,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError, orgPath } from "@/kernel/api";
+import { numOrNull, numText } from "@/kernel/format";
 import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { capitalize, LEVELS, useApi, useErrors } from "./lib";
@@ -295,8 +297,8 @@ export function AlertsPage() {
   );
 }
 
-const numberInput = (value: string, onChange: (v: string) => void, props: { min?: number; max?: number; step?: string } = {}) => (
-  <Input type="number" inputMode="decimal" value={value} onChange={(ev) => onChange(ev.target.value)} {...props} />
+const numberInput = (value: string, onChange: (v: string) => void, props: { min?: number; max?: number; step?: number } = {}) => (
+  <NumberInput value={numOrNull(value)} onValueChange={(v) => onChange(numText(v))} {...props} />
 );
 
 const PARAM_LABEL = { count: "More than", minutes: "Within (minutes)", factor: "Factor (x previous)", hours: "Unresolved for (hours)" } as const;
@@ -519,7 +521,7 @@ function RuleDrawer({
                   <div className="grid grid-cols-2 gap-3 pl-7">
                     {t.params.map((p) => (
                       <Field key={p} label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]} error={triggerError(t.type, p)}>
-                        {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: "0.1" } : { min: 1 })}
+                        {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: 0.1 } : { min: 1 })}
                       </Field>
                     ))}
                   </div>
