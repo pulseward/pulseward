@@ -185,6 +185,7 @@ export function AuditPage() {
       id: "details",
       header: "Details",
       hideable: true,
+      wrap: true,
       cell: (e) => {
         const meta = Object.entries(e.meta ?? {})
           .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
