@@ -110,9 +110,9 @@ export function OverviewPage() {
               description="By failed sign-ins in the range."
               rows={d?.topAccounts ?? []}
               columns={[
-                { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} /> },
-                { id: "failed", header: "Failed", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...range, account: a.account, outcome: "failed" })}>{fmt(a.failed)}</FilterLink> },
-                { id: "total", header: "Events", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...range, account: a.account })}>{fmt(a.total)}</FilterLink> },
+                { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} />, sortValue: (a) => a.account },
+                { id: "failed", header: "Failed", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...range, account: a.account, outcome: "failed" })}>{fmt(a.failed)}</FilterLink>, sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
+                { id: "total", header: "Events", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...range, account: a.account })}>{fmt(a.total)}</FilterLink>, sortValue: (a) => a.total, firstSort: "desc", hideable: true },
               ]}
               getRowId={(a) => a.account}
               state={res.state}
@@ -126,10 +126,10 @@ export function OverviewPage() {
               description="By failed, denied and blocked events."
               rows={d?.topIps ?? []}
               columns={[
-                { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} /> },
-                { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–") },
-                { id: "bad", header: "Suspicious", numeric: true, cell: (r) => fmt(r.failed) },
-                { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { ...range, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink> },
+                { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} />, sortValue: (r) => r.ip || r.ipHash },
+                { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–"), sortValue: (r) => (r.country ? countryName(r.country) : null), hideable: true },
+                { id: "bad", header: "Suspicious", numeric: true, cell: (r) => fmt(r.failed), sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
+                { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { ...range, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink>, sortValue: (r) => r.total, firstSort: "desc", hideable: true },
               ]}
               getRowId={(r) => r.ipHash}
               state={res.state}
@@ -144,9 +144,9 @@ export function OverviewPage() {
             description={d?.countries.length ? "Events by the country of their IP." : "Needs PULSEWARD_GEOIP_DB on the server."}
             rows={d?.countries ?? []}
             columns={[
-              { id: "country", header: "Country", cell: (c) => countryName(c.country) },
-              { id: "total", header: "Events", numeric: true, cell: (c) => fmt(c.total) },
-              { id: "failed", header: "Failed sign-ins", numeric: true, cell: (c) => fmt(c.failed) },
+              { id: "country", header: "Country", cell: (c) => countryName(c.country), sortValue: (c) => countryName(c.country) },
+              { id: "total", header: "Events", numeric: true, cell: (c) => fmt(c.total), sortValue: (c) => c.total, firstSort: "desc", hideable: true },
+              { id: "failed", header: "Failed sign-ins", numeric: true, cell: (c) => fmt(c.failed), sortValue: (c) => c.failed, firstSort: "desc", hideable: true },
             ]}
             getRowId={(c) => c.country}
             state={res.state}
