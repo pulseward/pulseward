@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Building2, ChevronDown, FolderKanban, KeyRound, Layers, LayoutGrid, MonitorSmartphone, Settings, ShieldCheck, UserRound } from "lucide-react";
+import { BookOpen, Building2, ChevronDown, FolderKanban, KeyRound, KeySquare, Layers, LayoutGrid, MonitorSmartphone, Settings, ShieldCheck, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
@@ -18,6 +18,8 @@ const accountNav = [
   { label: "Security", path: "security", icon: ShieldCheck },
   { label: "Linked accounts", path: "linked", icon: KeyRound },
   { label: "Sessions", path: "sessions", icon: MonitorSmartphone },
+  { label: "API tokens", path: "tokens", icon: KeySquare },
+  { label: "API reference", path: "api", icon: BookOpen },
 ];
 
 /** The sidebar of the current level: account, organization (and project settings), or a product. */

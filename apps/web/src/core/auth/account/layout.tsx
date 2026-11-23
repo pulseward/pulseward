@@ -10,6 +10,7 @@ const tabs = [
   { value: "linked", label: "Linked accounts" },
   { value: "sessions", label: "Sessions" },
   { value: "tokens", label: "API tokens" },
+  { value: "api", label: "API reference" },
 ];
 
 export function AccountLayout() {
@@ -22,7 +23,7 @@ export function AccountLayout() {
     <div className="flex flex-col gap-6">
       <PageHeader icon={<UserRound />} title="Account" />
       <Tabs value={current} onValueChange={(v) => navigate(`/account/${v}`)} items={items} />
-      <div className={`flex flex-col gap-6 ${pathname.startsWith("/account/admin") ? "" : "max-w-3xl"}`}>
+      <div className={`flex flex-col gap-6 ${/^\/account\/(admin|api)/.test(pathname) ? "" : "max-w-3xl"}`}>
         <Outlet />
       </div>
     </div>
