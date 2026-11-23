@@ -112,6 +112,19 @@ describe("issue list", () => {
     await waitFor(() => expect(calls.at(-1)!.url).toContain("q=checkout"));
   });
 
+  it("sorts on the server by column header, in both directions", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
+    const at = open("/acme/errors/issues");
+    await screen.findByText("WEB-42");
+    expect(screen.queryByRole("button", { name: "Level" })).toBeNull(); // not a server sort key
+    await userEvent.click(screen.getByRole("button", { name: "Events" }));
+    await waitFor(() => expect(at()).toBe("/acme/errors/issues?sort=events"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("sort=events"));
+    await userEvent.click(screen.getByRole("button", { name: "Events" }));
+    await waitFor(() => expect(at()).toBe("/acme/errors/issues?sort=events&order=asc"));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("sort=events&order=asc"));
+  });
+
   it("loads the next page with the cursor", async () => {
     const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: "c2" } });
     open("/acme/errors/issues");

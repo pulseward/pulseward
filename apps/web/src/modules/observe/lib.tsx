@@ -81,7 +81,7 @@ export function TimeRangePicker({ range }: { range: TimeRange }) {
   if (range.absolute) items.unshift({ value: "custom", label: `${rangeFmt.format(new Date(range.from))} – ${rangeFmt.format(new Date(range.to))}` });
   return (
     <div className="flex w-full items-center gap-2 sm:w-auto">
-      <Select aria-label="Time range" className="min-w-0 flex-1 sm:w-64 sm:flex-none" value={range.preset} onValueChange={(v) => v !== "custom" && range.setPreset(v)} items={items} />
+      <Select aria-label="Time range" className="min-w-0 flex-1 sm:w-52 sm:flex-none" value={range.preset} onValueChange={(v) => v !== "custom" && range.setPreset(v)} items={items} />
       <IconButton label="Refresh" icon={<RefreshCw aria-hidden />} onClick={range.refresh} disabled={range.absolute} />
     </div>
   );
@@ -142,7 +142,7 @@ export function useObserve() {
 /** Adds a Project column after the first one when rows of several projects are shown. */
 export function withProject<T extends { project: string }>(o: { allProjects: boolean }, cols: Column<T>[]): Column<T>[] {
   if (!o.allProjects) return cols;
-  const col: Column<T> = { id: "project", header: "Project", sortValue: (r) => r.project, cell: (r) => <Badge tone="neutral">{r.project}</Badge> };
+  const col: Column<T> = { id: "project", header: "Project", hideable: true, sortValue: (r) => r.project, cell: (r) => <Badge tone="neutral">{r.project}</Badge> };
   return [cols[0]!, col, ...cols.slice(1)];
 }
 
@@ -253,10 +253,11 @@ export function LoadMore({ list }: { list: { next: string | null; loadMore: () =
     <>
       {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
       {list.next && (
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button onClick={() => void list.loadMore()} loading={list.loadingMore}>
             Load more
           </Button>
+          <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>
         </div>
       )}
     </>

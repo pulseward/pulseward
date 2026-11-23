@@ -16,12 +16,12 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api, orgPath, projectPath } from "@/kernel/api";
-import { useTenant, type Tenant } from "@/kernel/context";
+import { useTenant, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
-import { ErrorAlert, NameSlugDialog, NameSlugFields, SettingsNav, useAction, useApi, type ApiKey, type Environment } from "./lib";
+import { ErrorAlert, NameSlugDialog, NameSlugFields, ProductsPanel, SettingsNav, useAction, useApi, type ApiKey, type Environment } from "./lib";
 
 /** The current project; project settings routes only render inside /:org/:project. */
-function useProject(): Tenant {
+function useProject(): NonNullable<TenantContext["project"]> {
   const { project } = useTenant();
   if (!project) throw new Error("project settings outside a project route");
   return project;
@@ -100,6 +100,15 @@ export function ProjectGeneralPage() {
           </div>
         </Panel>
       </form>
+      <ProductsPanel
+        disabled={project.disabledModules ?? []}
+        canManage={canManage}
+        description="Disabled products are hidden while this project is selected and on its overview. Across all projects a product stays visible while any project has it enabled."
+        save={async (disabledModules) => {
+          await api(path, { method: "PATCH", body: { disabledModules } });
+          refresh();
+        }}
+      />
       {canManage && (
         <Panel title="Delete project" description="Deletes the project with its environments, API keys and all collected data. This cannot be undone.">
           <div>
@@ -134,7 +143,7 @@ export function EnvironmentsPage() {
   const [renaming, setRenaming] = useState<Environment | null>(null);
   const [deleting, setDeleting] = useState<Environment | null>(null);
 
-  const columns: Column<Environment>[] = [{ id: "name", header: "Name", cell: (e) => e.name, subtitle: (e) => e.slug }];
+  const columns: Column<Environment>[] = [{ id: "name", header: "Name", cell: (e) => e.name, sortValue: (e) => e.name, subtitle: (e) => e.slug }];
   if (canManage)
     columns.push({
       id: "actions",
@@ -224,21 +233,24 @@ export function ApiKeysPage() {
 
   const columns: Column<ApiKey>[] = [
     { id: "name", header: "Name", cell: (k) => k.name, sortValue: (k) => k.name },
-    { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => k.module },
-    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>) },
-    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} /> },
-    { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc" },
+    { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, hideable: true },
+    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>), sortValue: (k) => k.kind, hideable: true },
+    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} />, sortValue: (k) => k.prefix, hideable: true },
+    { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc", hideable: true },
     {
       id: "used",
       header: "Last used",
       cell: (k) => (k.lastUsedAt ? <RelativeTime date={k.lastUsedAt} /> : "Never"),
       sortValue: (k) => k.lastUsedAt,
       firstSort: "desc",
+      hideable: true,
     },
     {
       id: "status",
       header: "Status",
       cell: (k) => (k.revokedAt ? <Badge tone="idle">Revoked</Badge> : <Badge tone="ok">Active</Badge>),
+      sortValue: (k) => (k.revokedAt ? "Revoked" : "Active"),
+      hideable: true,
     },
     {
       id: "actions",
@@ -300,7 +312,8 @@ export function ApiKeysPage() {
 }
 
 function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void }) {
-  const products = modules.filter((m) => m.ingest);
+  const { moduleEnabled } = useTenant();
+  const products = modules.filter((m) => m.ingest && (moduleEnabled?.(m.id) ?? true));
   const [name, setName] = useState("");
   const [module, setModule] = useState(products[0]?.id ?? "");
   const [kind, setKind] = useState<"ingest" | "upload">("ingest");

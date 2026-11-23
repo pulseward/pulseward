@@ -64,13 +64,13 @@ export function ServiceMapPage() {
     },
     {
       id: "target",
-      header: "Callee",
+      header: "Callee", hideable: true,
       sortValue: (e) => e.target,
       cell: (e) => <FilterLink to={o.href(`/services/${encodeURIComponent(e.target)}`)}>{e.target}</FilterLink>,
     },
     {
       id: "calls",
-      header: "Calls",
+      header: "Calls", hideable: true,
       numeric: true,
       sortValue: (e) => e.calls,
       firstSort: "desc",
@@ -78,7 +78,7 @@ export function ServiceMapPage() {
     },
     {
       id: "errors",
-      header: "Errors",
+      header: "Errors", hideable: true,
       numeric: true,
       sortValue: (e) => e.errors,
       firstSort: "desc",
@@ -91,7 +91,7 @@ export function ServiceMapPage() {
     },
     {
       id: "p95",
-      header: "p95",
+      header: "p95", hideable: true,
       numeric: true,
       sortValue: (e) => e.p95Ms,
       firstSort: "desc",
@@ -106,7 +106,7 @@ export function ServiceMapPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="servicemap" />
-            {m && <CopyForAI size="sm" getText={() => serviceMapMarkdown(m, o.range.from, o.range.to)} />}
+            {m && <CopyForAI getText={() => serviceMapMarkdown(m, o.range.from, o.range.to)} />}
           </div>
         }
       />

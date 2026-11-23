@@ -18,6 +18,7 @@ import { useSession, useTenant } from "@/kernel/context";
 import {
   ErrorAlert,
   NameSlugDialog,
+  ProductsPanel,
   ROLES,
   SettingsNav,
   roleHas,
@@ -102,6 +103,16 @@ export function OrgGeneralPage() {
         </Panel>
       </form>
       <SecurityPanel org={data} canManage={canManage} onSaved={() => res.reload()} />
+      <ProductsPanel
+        disabled={data.disabledModules}
+        canManage={canManage}
+        description="Disabled products are hidden for every member: in the navigation, the overviews, entity pages and setup prompts."
+        save={async (disabledModules) => {
+          await api(orgPath(org.slug), { method: "PATCH", body: { disabledModules } });
+          res.reload();
+          refresh();
+        }}
+      />
       {can("tenancy.org.delete") && (
         <Panel title="Delete organization" description="Deletes every project with all of its data, members and API keys. This cannot be undone.">
           <div>
@@ -360,11 +371,14 @@ export function OrgRolesPage() {
   const res = useApi<Catalog>(`${orgPath(org.slug)}/permissions`);
   if (res.state === "error") return <Alert tone="danger">{res.error?.message}</Alert>;
   const columns: Column<Permission>[] = [
-    { id: "label", header: "Permission", cell: (p) => p.label, subtitle: (p) => (p.sensitive ? <Badge tone="warn">Sensitive</Badge> : null) },
-    { id: "scope", header: "Scope", cell: (p) => (p.scope === "org" ? "Organization" : "Project") },
+    { id: "label", header: "Permission", cell: (p) => p.label, sortValue: (p) => p.label, subtitle: (p) => (p.sensitive ? <Badge tone="warn">Sensitive</Badge> : null) },
+    { id: "scope", header: "Scope", cell: (p) => (p.scope === "org" ? "Organization" : "Project"), sortValue: (p) => p.scope, hideable: true },
     ...ROLES.map((role) => ({
       id: role,
       header: roleLabel(role),
+      sortValue: (p: Permission) => (roleHas(role, p.minRole) ? 1 : 0),
+      firstSort: "desc" as const,
+      hideable: true,
       cell: (p: Permission) => (roleHas(role, p.minRole) ? <Check aria-label="Included" size={16} /> : <span className="text-ink-3">–</span>),
     })),
   ];

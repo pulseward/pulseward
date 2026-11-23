@@ -37,7 +37,7 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
       : [];
 
   const { module, entry } = activeModule(modules, pathname, org.slug);
-  if (module && can(module.viewPermission)) {
+  if (module && visibleModules([module], can, tenant.moduleEnabled).length) {
     return [
       {
         items: visibleNav(module, can).map((n) => ({
@@ -57,7 +57,7 @@ export function navGroups(tenant: TenantContext | null, scope: Scope | null, pat
     { items: [{ label: "Overview", href: `/${org.slug}`, icon: <LayoutGrid />, current: pathname === `/${org.slug}` }] },
     {
       label: "Products",
-      items: visibleModules(modules, can).map((m) => ({ label: m.label, href: withFilters(`/${org.slug}/${m.id}`, { project: project?.slug }), icon: <m.icon /> })),
+      items: visibleModules(modules, can, tenant.moduleEnabled).map((m) => ({ label: m.label, href: withFilters(`/${org.slug}/${m.id}`, { project: project?.slug }), icon: <m.icon /> })),
     },
     {
       label: "Projects",
@@ -145,7 +145,7 @@ export function TopBar() {
         name="Product"
         icon={<Icon aria-hidden />}
         value={active.module.label}
-        items={visibleModules(modules, can).map((m) => ({
+        items={visibleModules(modules, can, tenant?.moduleEnabled).map((m) => ({
           label: m.label,
           description: m.description,
           icon: <m.icon aria-hidden />,
@@ -224,7 +224,7 @@ type PickerItem = { label: string; to: string; icon?: ReactNode; description?: s
 function Picker({ name, icon, value, items, selected }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean }) {
   return (
     <Menu
-      className="min-w-64"
+      className="min-w-64 max-w-80"
       items={items.map(({ to, ...i }) => ({ ...i, href: to }))}
       trigger={
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>

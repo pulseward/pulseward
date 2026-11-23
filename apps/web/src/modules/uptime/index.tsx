@@ -6,7 +6,7 @@ import type { Counts } from "./types";
 export const uptime: ModuleDef = {
   id: "uptime",
   label: "Uptime",
-  description: "HTTP, ping, TCP, DNS, TLS, gRPC, WebSocket, SMTP and database monitors, push monitors, groups and public status pages.",
+  description: "Monitors, heartbeats and public status pages.",
   icon: Radio,
   viewPermission: "uptime.overview.view",
   orgWide: true,

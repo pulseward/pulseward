@@ -16,7 +16,7 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, countryName, FilterLink, fmt, fmtSeconds, fmtTime, IpLink, LoadError, LoadMore, personName, SeverityBadge, STATUS_LABEL, StatusBadge, useApi, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, countryName, FilterLink, fmt, fmtSeconds, fmtTime, IpLink, LoadError, LoadMore, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, useApi, useCursorList, useParam, useSecurity, type Sec } from "./lib";
 import type { Action, Finding, FindingStatus, SecurityEvent } from "./types";
 
 const ALL = "*";
@@ -38,12 +38,13 @@ export function findingColumns(s: Sec): Column<Finding>[] {
           </span>
         </span>
       ),
+      sortValue: (f) => f.title,
     },
-    { id: "severity", header: "Severity", cell: (f) => <SeverityBadge severity={f.severity} /> },
-    { id: "subject", header: "Subject", cell: (f) => subject(s, f) },
-    { id: "status", header: "Status", cell: (f) => <StatusBadge status={f.status} /> },
-    { id: "events", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount) },
-    { id: "last", header: "Last seen", cell: (f) => <time dateTime={f.lastSeen} className="whitespace-nowrap">{fmtTime(f.lastSeen)}</time> },
+    { id: "severity", header: "Severity", cell: (f) => <SeverityBadge severity={f.severity} />, sortValue: (f) => severityRank(f.severity), firstSort: "desc", hideable: true },
+    { id: "subject", header: "Subject", cell: (f) => subject(s, f), sortValue: (f) => (f.subjectKind === "ip" ? f.ip || f.subject : f.subject), hideable: true },
+    { id: "status", header: "Status", cell: (f) => <StatusBadge status={f.status} />, sortValue: (f) => STATUS_LABEL[f.status], hideable: true },
+    { id: "events", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount), sortValue: (f) => f.eventCount, firstSort: "desc", hideable: true },
+    { id: "last", header: "Last seen", cell: (f) => <time dateTime={f.lastSeen} className="whitespace-nowrap">{fmtTime(f.lastSeen)}</time>, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
   ];
 }
 
@@ -78,7 +79,7 @@ export function FindingsPage() {
       >
         <MultiSelect
           aria-label="Status"
-          className="w-full sm:w-56"
+          className="w-full sm:w-48"
           value={statuses}
           onValueChange={(v) => set({ status: v.length ? v.join(",") : "all" })}
           placeholder="Any status"
@@ -91,7 +92,7 @@ export function FindingsPage() {
           onValueChange={(v) => set({ severity: v === ALL ? null : v })}
           items={[{ value: ALL, label: "Any severity" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: v }))]}
         />
-        <Select aria-label="Rule" className="w-full sm:w-56" value={rule || ALL} onValueChange={(v) => set({ rule: v === ALL ? null : v })} items={[{ value: ALL, label: "Any rule" }, ...RULES.map((r) => ({ value: r, label: r }))]} />
+        <Select aria-label="Rule" className="w-full sm:w-48" value={rule || ALL} onValueChange={(v) => set({ rule: v === ALL ? null : v })} items={[{ value: ALL, label: "Any rule" }, ...RULES.map((r) => ({ value: r, label: r }))]} />
         <Select
           aria-label="Assignee"
           className="w-full sm:w-40"
@@ -164,7 +165,7 @@ export function FindingPage() {
       <PageHeader
         icon={<ShieldAlert />}
         title={f.title}
-        actions={<CopyForAI size="sm" getText={() => findingMarkdown(f, d.evidence, d.actions)} />}
+        actions={<CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions)} />}
       />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Panel title="Details" className="xl:col-span-2">

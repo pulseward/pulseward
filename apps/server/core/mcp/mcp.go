@@ -285,7 +285,7 @@ func connection(origin, product, kind, key string) map[string]string {
 	case "errors/upload":
 		return map[string]string{"SENTRY_URL": origin, "SENTRY_AUTH_TOKEN": key}
 	case "observe/ingest":
-		return map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": origin + "/ingest/observe", "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer " + key}
+		return map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": origin + "/ingest/observe", "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20" + key} // OTel spec: the value is percent-encoded
 	case "security/ingest":
 		return map[string]string{"PULSEWARD_SECURITY_ENDPOINT": origin + "/ingest/security", "PULSEWARD_SECURITY_KEY": key}
 	case "uptime/ingest":

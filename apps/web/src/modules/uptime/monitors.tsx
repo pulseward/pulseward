@@ -4,14 +4,13 @@ import { ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshC
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
-import { ChipGroup } from "@a31labs/rax/chip-group";
 import { Combobox } from "@a31labs/rax/combobox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { Select } from "@a31labs/rax/select";
+import { MultiSelect, Select } from "@a31labs/rax/select";
 import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
@@ -199,10 +198,18 @@ export function MonitorsPage() {
           </div>
         }
       />
-      <FilterBar query={f.q} onQueryChange={(v) => set("q", v)} placeholder="Search name, target, description or tag">
+      <FilterBar query={f.q} onQueryChange={(v) => set("q", v)} placeholder="Search monitors">
+        <MultiSelect
+          aria-label="Status"
+          className="w-full sm:w-40"
+          value={f.status as Chip[]}
+          onValueChange={(v) => set("status", v)}
+          placeholder="Any status"
+          items={STATUS_CHIPS.map((c) => ({ value: c, label: `${CHIP_LABEL[c]} (${statusCounts[c]})` }))}
+        />
         <Select
           aria-label="Type"
-          className="w-full sm:w-44"
+          className="w-full sm:w-36"
           value={f.type || ALL}
           onValueChange={(v) => set("type", v === ALL ? "" : (v ?? ""))}
           items={[{ value: ALL, label: "All types" }, ...TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
@@ -210,7 +217,7 @@ export function MonitorsPage() {
         {tagOptions.length > 0 && (
           <Combobox
             aria-label="Tags"
-            className="w-full sm:w-56"
+            className="w-full sm:w-40"
             multiple
             value={f.tags}
             onValueChange={(v) => set("tag", v as string[])}
@@ -220,19 +227,19 @@ export function MonitorsPage() {
         )}
         <Select
           aria-label="Group by"
-          className="w-full sm:w-44"
+          className="w-full sm:w-36"
           value={f.group}
           onValueChange={(v) => set("group", v ?? "group")}
           items={[
-            { value: "group", label: "Group by group" },
-            { value: "project", label: "Group by project" },
-            { value: "tag", label: "Group by tag" },
-            { value: "none", label: "No grouping" },
+            { value: "group", label: "Group: groups" },
+            { value: "project", label: "Group: project" },
+            { value: "tag", label: "Group: tag" },
+            { value: "none", label: "Group: none" },
           ]}
         />
         <Select
           aria-label="Sort"
-          className="w-full sm:w-48"
+          className="w-full sm:w-40"
           value={f.sort}
           onValueChange={(v) => set("sort", v ?? "status")}
           items={[
@@ -244,12 +251,6 @@ export function MonitorsPage() {
           ]}
         />
       </FilterBar>
-      <ChipGroup
-        label="Status"
-        value={f.status as Chip[]}
-        onValueChange={(v) => set("status", v)}
-        items={STATUS_CHIPS.map((c) => ({ value: c, label: CHIP_LABEL[c], count: statusCounts[c] }))}
-      />
       {error && <Alert tone="danger">{error}</Alert>}
       {canManage && (
         <SelectionBar count={selected.size} onClear={() => setSelected(new Set())} label="selected">

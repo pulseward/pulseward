@@ -68,6 +68,7 @@ export function MaintenancePage() {
     {
       id: "title",
       header: "Window",
+      sortValue: (w) => w.title,
       cell: (w) => (
         <span className="flex max-w-64 min-w-0 flex-col">
           <span className="truncate">{w.title}</span>
@@ -78,13 +79,17 @@ export function MaintenancePage() {
     {
       id: "status",
       header: "Status",
+      sortValue: (w) => (w.active ? "Active" : !w.nextStart ? (w.mode === "manual" ? "Off" : "Ended") : "Scheduled"),
+      hideable: true,
       cell: (w) =>
         w.active ? <Badge tone="info">Active</Badge> : !w.nextStart ? <Badge tone="idle">{w.mode === "manual" ? "Off" : "Ended"}</Badge> : <Badge tone="neutral">Scheduled</Badge>,
     },
-    { id: "time", header: "When", cell: (w) => describeWindow(w) },
+    { id: "time", header: "When", cell: (w) => describeWindow(w), sortValue: (w) => w.nextStart ?? undefined, hideable: true },
     {
       id: "monitors",
       header: "Monitors",
+      sortValue: (w) => (w.monitorIds.length === 0 ? "All monitors" : w.monitorIds.map((id) => names.get(id) ?? id).join(", ")),
+      hideable: true,
       cell: (w) => (w.monitorIds.length === 0 ? "All monitors" : <span className="block max-w-64 truncate">{w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}</span>),
     },
   ];

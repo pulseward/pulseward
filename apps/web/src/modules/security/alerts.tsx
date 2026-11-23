@@ -15,7 +15,7 @@ import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
 import { useToast } from "@a31labs/rax/toast";
 import { api, ApiError, orgPath } from "@/kernel/api";
-import { capitalize, useApi, useSecurity } from "./lib";
+import { capitalize, severityRank, useApi, useSecurity } from "./lib";
 import type { AlertRule, Severity } from "./types";
 
 /** An org notification channel (core/notify). */
@@ -69,10 +69,10 @@ export function AlertsPage() {
         pageSize={1000}
         empty={{ title: "No alert rules", description: "Get notified of new findings at or above a severity." }}
         columns={[
-          { id: "name", header: "Rule", cell: (r) => r.name },
-          { id: "severity", header: "From severity", cell: (r) => capitalize(r.minSeverity) },
-          { id: "channels", header: "Channels", cell: (r) => r.channels.map(name).join(", ") },
-          { id: "state", header: "State", cell: (r) => (r.enabled ? <Badge tone="ok">On</Badge> : <Badge tone="idle">Off</Badge>) },
+          { id: "name", header: "Rule", cell: (r) => r.name, sortValue: (r) => r.name },
+          { id: "severity", header: "From severity", cell: (r) => capitalize(r.minSeverity), sortValue: (r) => severityRank(r.minSeverity), firstSort: "desc", hideable: true },
+          { id: "channels", header: "Channels", cell: (r) => r.channels.map(name).join(", "), sortValue: (r) => r.channels.map(name).join(", "), hideable: true },
+          { id: "state", header: "State", cell: (r) => (r.enabled ? <Badge tone="ok">On</Badge> : <Badge tone="idle">Off</Badge>), sortValue: (r) => (r.enabled ? "On" : "Off"), hideable: true },
           {
             id: "actions",
             header: "",

@@ -11,6 +11,16 @@ const KEYS: Record<string, string> = {
 };
 
 /**
+ * A user-chosen name as a quoted one-liner, so it cannot add lines or instructions to the prompt:
+ * control characters (incl. newlines) become spaces, whitespace collapses, quotes are dropped, max 80 chars.
+ */
+export function quoteName(name: string): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029"\u201c\u201d]/g, " ").replace(/\s+/g, " ").trim();
+  return `"${clean.length > 80 ? `${clean.slice(0, 79)}…` : clean}"`;
+}
+
+/**
  * The overview's "Copy AI setup prompt": a guide for a coding assistant working in the user's app,
  * followed by the integration prompt of each product the user may see, in module order.
  */
@@ -18,8 +28,8 @@ export async function setupPrompt(products: ModuleDef[], { origin, org, project 
   const withPrompt = products.filter((m) => m.setupPrompt);
   const parts = await Promise.all(withPrompt.map((m) => m.setupPrompt!(origin)));
   const where = project
-    ? `the Pulseward project "${project.name}" (organization "${org.name}"). Its API keys: ${origin}/${org.slug}/${project.slug}/settings/keys, its environments: ${origin}/${org.slug}/${project.slug}/settings/environments`
-    : `the organization "${org.name}". One Pulseward project per app: pick or create it at ${origin}/${org.slug}/settings/projects; its API keys and environments are in the project's settings`;
+    ? `the Pulseward project ${quoteName(project.name)} (organization ${quoteName(org.name)}). Its API keys: ${origin}/${org.slug}/${project.slug}/settings/keys, its environments: ${origin}/${org.slug}/${project.slug}/settings/environments`
+    : `the organization ${quoteName(org.name)}. One Pulseward project per app: pick or create it at ${origin}/${org.slug}/settings/projects; its API keys and environments are in the project's settings`;
   const keys = withPrompt.map((m) => `   - ${KEYS[m.id] ?? `${m.label}: see its part`}`).join("\n");
   const names = withPrompt.map((m) => m.label).join(", ");
   const guide = `# Set up Pulseward for this app

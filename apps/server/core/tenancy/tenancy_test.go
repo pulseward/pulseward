@@ -1010,3 +1010,59 @@ func TestTokenScopes(t *testing.T) {
 		t.Errorf("access of a demo.* token: %s", r.raw)
 	}
 }
+
+func TestDisabledModules(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.user(""), e.user("")
+	a, aID := e.org(alice)
+	b, _ := e.org(bob)
+	oa, ob := "/api/v1/orgs/"+a, "/api/v1/orgs/"+b
+
+	// Org: product module IDs only, sorted and deduped, audited with the list.
+	for _, bad := range [][]string{{"nope"}, {"tenancy"}, {"auth"}, {""}} {
+		e.want(e.do("PATCH", oa, alice, map[string]any{"disabledModules": bad}), 422)
+	}
+	r := e.want(e.do("PATCH", oa, alice, map[string]any{"disabledModules": []string{"demo", "demo"}}), 200)
+	if fmt.Sprint(r.body["disabledModules"]) != "[demo]" {
+		t.Errorf("org disabledModules = %s", r.raw)
+	}
+	if ev := e.aud.find("tenancy.org.updated", aID); ev == nil || fmt.Sprint(ev.Meta["disabledModules"]) != "[demo]" {
+		t.Errorf("org update audit = %+v", ev)
+	}
+	// Other fields keep the list.
+	r = e.want(e.do("PATCH", oa, alice, map[string]any{"name": "Renamed"}), 200)
+	if fmt.Sprint(r.body["disabledModules"]) != "[demo]" {
+		t.Errorf("rename dropped disabledModules: %s", r.raw)
+	}
+	viewer := e.user("")
+	e.addMember(aID, viewer, kernel.RoleViewer)
+	e.want(e.do("PATCH", oa, viewer, map[string]any{"disabledModules": []string{}}), 404)
+
+	// Project: shown in the project list, audited, validated.
+	e.want(e.do("PATCH", oa+"/projects/web", alice, map[string]any{"disabledModules": []string{"x"}}), 422)
+	e.want(e.do("PATCH", oa+"/projects/web", viewer, map[string]any{"disabledModules": []string{"demo"}}), 404)
+	r = e.want(e.do("PATCH", oa+"/projects/web", alice, map[string]any{"disabledModules": []string{"demo"}}), 200)
+	pid := r.body["project"].(map[string]any)["id"].(string)
+	if ev := e.aud.find("tenancy.project.updated", pid); ev == nil || fmt.Sprint(ev.Meta["disabledModules"]) != "[demo]" {
+		t.Errorf("project update audit = %+v", ev)
+	}
+	if r := e.want(e.do("GET", oa+"/projects", viewer), 200); !strings.Contains(r.raw, `"slug":"web","name":"Web","disabledModules":["demo"]`) {
+		t.Errorf("projects = %s", r.raw)
+	}
+
+	// Another tenant can neither change nor see it.
+	e.want(e.do("PATCH", ob, alice, map[string]any{"disabledModules": []string{"demo"}}), 404)
+	e.want(e.do("PATCH", ob+"/projects/web", alice, map[string]any{"disabledModules": []string{"demo"}}), 404)
+	if r := e.want(e.do("GET", ob, bob), 200); fmt.Sprint(r.body["disabledModules"]) != "[]" {
+		t.Errorf("B org = %s", r.raw)
+	}
+	if r := e.want(e.do("GET", ob+"/projects", bob), 200); strings.Contains(r.raw, "disabledModules") {
+		t.Errorf("B projects = %s", r.raw)
+	}
+
+	// An empty list enables everything again.
+	r = e.want(e.do("PATCH", oa+"/projects/web", alice, map[string]any{"disabledModules": []string{}}), 200)
+	if _, ok := r.body["project"].(map[string]any)["disabledModules"]; ok {
+		t.Errorf("cleared project = %s", r.raw)
+	}
+}
