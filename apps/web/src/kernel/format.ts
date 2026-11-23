@@ -1,0 +1,14 @@
+/** A count with the viewer's digit grouping. */
+export const fmt = (n: number) => n.toLocaleString();
+
+/** Date and time to the second, for event and log timestamps. */
+export const timeFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+/** "brute_force_ip" -> "Brute force ip": a key or enum value as a label. */
+export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
+
+/** Another user in module data (assignee, comment author, action creator): never the email (AGENTS.md). */
+export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
+
+/** A person's display name; "Former member" once they lost access to the project. */
+export const personName = (p: Person | null | undefined) => (!p ? "–" : p.former ? "Former member" : p.name || "Unnamed");

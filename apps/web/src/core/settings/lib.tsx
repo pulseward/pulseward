@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Button } from "@a31labs/rax/button";
 import { Dialog } from "@a31labs/rax/dialog";
@@ -7,10 +7,12 @@ import { Input } from "@a31labs/rax/input";
 import { Alert } from "@a31labs/rax/alert";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { Panel } from "@a31labs/rax/panel";
+import { useToast } from "@a31labs/rax/toast";
 import { Tabs } from "@a31labs/rax/tabs";
-import { ApiError, api } from "@/kernel/api";
 import type { Role } from "@/kernel/context";
 import { modules } from "@/modules";
+import { useAction } from "@/kernel/data";
+export { useApi, useAction } from "@/kernel/data";
 
 // API shapes of core/tenancy and core/audit.
 export type Org = {
@@ -80,52 +82,6 @@ export const slugify = (s: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
-
-/** GET path (null = skip). Keeps the last data while reloading. */
-export function useApi<T>(path: string | null) {
-  const [state, setState] = useState<{ key: string; data?: T; error?: Error }>();
-  const [n, setN] = useState(0);
-  useEffect(() => {
-    if (!path) return;
-    const ac = new AbortController();
-    const key = path;
-    api<T>(path, { signal: ac.signal }).then(
-      (data) => setState({ key, data }),
-      (error: Error) => {
-        if (!ac.signal.aborted) setState({ key, error });
-      },
-    );
-    return () => ac.abort();
-  }, [path, n]);
-  const current = state?.key === path ? state : undefined;
-  return {
-    data: current?.data,
-    error: current?.error,
-    state: (current?.error ? "error" : current?.data ? "ready" : "loading") as "ready" | "loading" | "error",
-    reload: () => setN((x) => x + 1),
-  };
-}
-
-/** Submit handler with ApiError capture: `fields` go next to inputs, `message` into an Alert. */
-export function useAction() {
-  const [error, setError] = useState<ApiError | Error | null>(null);
-  const [busy, setBusy] = useState(false);
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-    } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const field = (name: string) => (error instanceof ApiError ? error.fields[name] : undefined);
-  const hasFieldErrors = error instanceof ApiError && Object.keys(error.fields).length > 0;
-  const message = error && !hasFieldErrors ? error.message : undefined;
-  return { run, busy, field, message, reset: () => setError(null) };
-}
 
 export function ErrorAlert({ message }: { message?: string }) {
   return message ? <Alert tone="danger">{message}</Alert> : null;
@@ -238,15 +194,14 @@ export function ProductsPanel({ disabled, canManage, description, save }: {
   save: (disabledModules: string[]) => Promise<void>;
 }) {
   const [edit, setEdit] = useState<string[] | null>(null);
-  const [saved, setSaved] = useState(false);
+  const toast = useToast();
   const act = useAction();
   const v = edit ?? disabled;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    setSaved(false);
     void act.run(async () => {
       await save(v); // ponytail: the edit stays as is; the reloaded tenant then shows the same list
-      setSaved(true);
+      toast.show({ title: "Saved", tone: "ok" });
     });
   };
   return (
@@ -264,7 +219,6 @@ export function ProductsPanel({ disabled, canManage, description, save }: {
       >
         <div className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />
-          {saved && <Alert tone="ok">Saved.</Alert>}
           <Field label="Enabled products" error={act.field("disabledModules")} hint="Data keeps arriving for disabled products; they are only hidden.">
             <div className="flex flex-col gap-2">
               {modules.map((m) => (

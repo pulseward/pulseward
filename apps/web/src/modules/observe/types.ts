@@ -25,6 +25,8 @@ export type ClientInfo = {
 export type VolumeBucket = { t: string; count: number; errors: number };
 
 export type Overview = {
+  /** Data ever arrived for the projects in scope (any time and environment): the setup shows only before that. */
+  setUp: boolean;
   /** Bucket size in seconds. */
   interval: number;
   logs: VolumeBucket[];

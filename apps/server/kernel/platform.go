@@ -450,7 +450,7 @@ func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
 		return
 	}
 	if errors.Is(err, ErrTwoFactorRequired) {
-		WriteError(w, Errorf(http.StatusForbidden, "two_factor_required", "This organization requires two-factor authentication."))
+		WriteError(w, Errorf(http.StatusForbidden, "two_factor_required", "This organization requires two-factor authentication. Enable it, or sign in again with your code if you already have."))
 		return
 	}
 	if errors.Is(err, ErrSignInMethod) {

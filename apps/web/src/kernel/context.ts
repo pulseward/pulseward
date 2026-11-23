@@ -8,6 +8,8 @@ export type SessionUser = {
   avatarUrl: string | null;
   instanceAdmin: boolean;
   twoFactorEnabled: boolean;
+  /** False for accounts that only sign in with linked accounts so far. */
+  hasPassword?: boolean;
 };
 
 export type Session = {
@@ -84,12 +86,14 @@ export function useSession(): Session {
 }
 
 /**
- * Only inside /:org routes. The shell provides every field; `canIn` and `projects` are optional
- * in TenantContext only so hand-built contexts (tests) stay valid, and default here to `can` and
- * the selected project.
+ * Only inside /:org routes. The shell provides every field; `canIn`, `projects` and `projectsWith`
+ * are optional in TenantContext only so hand-built contexts (tests) stay valid, and default here to
+ * `can`, the selected project and those of the projects where `canIn` holds.
  */
-export function useTenant(): TenantContext & Required<Pick<TenantContext, "canIn" | "projects">> {
+export function useTenant(): TenantContext & Required<Pick<TenantContext, "canIn" | "projects" | "projectsWith">> {
   const t = useContext(TenantCtx);
   if (!t) throw new Error("useTenant outside an /:org route");
-  return { ...t, canIn: t.canIn ?? ((_, p) => t.can(p)), projects: t.projects ?? (t.project ? [t.project] : []) };
+  const canIn = t.canIn ?? ((_: string, p: string) => t.can(p));
+  const projects = t.projects ?? (t.project ? [t.project] : []);
+  return { ...t, canIn, projects, projectsWith: t.projectsWith ?? ((p) => projects.filter((x) => canIn(x.slug, p))) };
 }

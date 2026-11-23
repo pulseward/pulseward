@@ -38,3 +38,17 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
 /** API paths for the current tenant. */
 export const orgPath = (org: string) => `/api/v1/orgs/${encodeURIComponent(org)}`;
 export const projectPath = (org: string, project: string) => `${orgPath(org)}/projects/${encodeURIComponent(project)}`;
+
+/** Query values for `withQuery`: null, undefined, false and "" are left out, arrays repeat the key. */
+export type Query = Record<string, string | number | false | null | undefined | readonly string[]>;
+
+/** `path` plus the query string of `params` (none when every value is left out). */
+export function withQuery(path: string, params: Query = {}) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (Array.isArray(v)) for (const x of v) q.append(k, x);
+    else if (v !== null && v !== undefined && v !== false && v !== "") q.set(k, String(v));
+  }
+  const s = q.toString();
+  return s ? `${path}?${s}` : path;
+}

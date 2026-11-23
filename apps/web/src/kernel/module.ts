@@ -2,6 +2,9 @@ import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { RouteObject } from "react-router";
 
+/** The product card's figures, and whether the product ever received data in the scope (else the card shows the setup). */
+export type Summary = { items: SummaryItem[]; setUp: boolean };
+
 /** One figure on the org overview's product card, e.g. "12 unresolved". */
 export type SummaryItem = {
   label: string;
@@ -82,7 +85,12 @@ export type ModuleDef = {
    * user may see, or only `project` (slug, pass it as `?project=`). Keep it to one cheap request;
    * errors (e.g. 404 without access) just leave the card without figures.
    */
-  summary?: (org: string, signal: AbortSignal, project?: string) => Promise<SummaryItem[]>;
+  summary?: (org: string, signal: AbortSignal, project?: string) => Promise<Summary>;
+  /**
+   * The product's own picture under the summary figures, instead of the trend chart or share bar
+   * (Uptime: each monitor with its recent checks). About 140px high like the chart; lazy-load it.
+   */
+  SummaryView?: ComponentType<{ org: string; project: string | null }>;
   /**
    * The module's integration prompt for a coding assistant working in the user's app (Markdown,
    * this server's URLs filled in from `origin`), also shown on the module's Connect page. The shell
@@ -91,6 +99,12 @@ export type ModuleDef = {
   setupPrompt?: (origin: string) => Promise<string>;
   /** Sections on the core entity pages (IP, user), each from the module's own data. */
   entities?: Partial<Record<EntityKind, EntitySection>>;
+  /**
+   * What a value typed into the quick menu (Ctrl/⌘+K) opens in this module, recognised by its shape
+   * alone: it runs on every keystroke, so no requests. `path` is relative to /:org/<id> (the shell
+   * keeps the filters); `projects` are the slugs the user may see.
+   */
+  lookup?: (q: string, projects: string[]) => { label: string; hint: string; path: string }[];
   /**
    * Set when the module accepts data under /ingest/<id>: project settings then offer API keys for
    * it (a key only opens its own module). `connection` lists what to show with a new key, e.g.

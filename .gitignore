@@ -1,4 +1,5 @@
 .local/
+reviews/
 node_modules/
 /dist/
 packages/*/dist/

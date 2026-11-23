@@ -318,7 +318,7 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 				token = it.pushToken
 			}
 		}
-		mo, _, err := m.create(ctx, it.in, nil, token)
+		mo, _, err := m.create(ctx, it.in, nil, token, true)
 		var apiErr *kernel.APIError
 		if errors.As(err, &apiErr) {
 			reason := apiErr.Message

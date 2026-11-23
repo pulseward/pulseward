@@ -36,6 +36,7 @@ import (
 //	GET    /monitors/{id}/chart?range=|from=&to=&max= -> {from, to, bucketSeconds, points}  (single checks or downsampled; see chart)
 //	POST   /monitors/{id}/badge {enabled}     -> {monitor}                           audit uptime.monitor.badge_enabled|badge_disabled
 //	GET    /monitors/{id}/pings?before=       -> {pings, nextCursor}  (heartbeats)
+//	GET    /monitors/{id}/changes             -> {changes}  (content change monitors, newest first, see change.go)
 //	more in api_org.go (bulk, import/export, tags)
 //
 // Writes need uptime.monitors.manage on the monitor's project; MonitorInput.project names it on create.
@@ -54,6 +55,7 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/monitors/{id}/chart", view, m.chart)
 	r.OrgWide("POST", "/monitors/{id}/badge", manage, m.setBadge)
 	r.OrgWide("GET", "/monitors/{id}/pings", view, m.listPings)
+	r.OrgWide("GET", "/monitors/{id}/changes", view, m.listChanges)
 }
 
 var (
@@ -459,7 +461,7 @@ type monitorInput struct {
 }
 
 var (
-	types       = []string{"http", "tcp", "dns", "tls", "heartbeat", "ping", "grpc", "websocket", "postgres", "mysql", "redis", "smtp", "group"}
+	types       = []string{"http", "tcp", "dns", "tls", "heartbeat", "ping", "grpc", "websocket", "postgres", "mysql", "redis", "smtp", "group", "change"}
 	methods     = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	recordTypes = []string{"A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"}
 	jsonOps     = []string{"", "==", "!=", "<", "<=", ">", ">=", "contains"}
@@ -610,7 +612,7 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 		cfg.IPFamily = c.IPFamily
 	}
 	// Certificate options of the types that speak TLS.
-	tlsTypes := []string{"http", "websocket", "tls", "grpc", "smtp", "redis"}
+	tlsTypes := []string{"http", "change", "websocket", "tls", "grpc", "smtp", "redis"}
 	if slices.Contains(tlsTypes, in.Type) {
 		cfg.IgnoreTLS, cfg.WarnDays = c.IgnoreTLS, c.WarnDays
 		if in.Type == "tls" {
@@ -620,7 +622,7 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 	}
 	var err error
 	switch in.Type {
-	case "http", "websocket":
+	case "http", "websocket", "change":
 		cfg.URL = strings.TrimSpace(c.URL)
 		check := cfg.URL
 		if in.Type == "websocket" {
@@ -682,6 +684,10 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 			if _, err := strconv.ParseFloat(c.JSONExpected, 64); err != nil {
 				bad["config.jsonExpected"] = "must be a number for " + c.JSONOp
 			}
+		}
+		if in.Type == "change" {
+			validIgnore(bad, c.Ignore)
+			cfg.Ignore = c.Ignore
 		}
 		cfg.FollowRedirects, cfg.MaxRedirects = c.FollowRedirects, c.MaxRedirects
 		if c.FollowRedirects {
@@ -933,7 +939,7 @@ func (m *Module) createMonitor(w http.ResponseWriter, r *http.Request) error {
 		}
 		src = &c
 	}
-	out, status, err := m.create(ctx, in, src, "")
+	out, status, err := m.create(ctx, in, src, "", false)
 	if err != nil {
 		return err
 	}
@@ -941,8 +947,9 @@ func (m *Module) createMonitor(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// create validates and stores a new monitor (API, import). pushToken "" = a new random token.
-func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, pushToken string) (monitorJSON, int, error) {
+// create validates and stores a new monitor (API, import). pushToken "" = a new random token;
+// spread delays the first check by up to 10 s (imports), else it runs at once.
+func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, pushToken string, spread bool) (monitorJSON, int, error) {
 	mon, bad, err := m.validate(ctx, in, src)
 	if err != nil {
 		return monitorJSON{}, 0, err
@@ -968,7 +975,10 @@ func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, push
 		return monitorJSON{}, 0, kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
 	}
 	now := time.Now()
-	next := now.Add(time.Duration(rand.Int64N(int64(min(time.Duration(mon.Interval)*time.Second, 10*time.Second)) + 1))) // spread a burst of new monitors
+	next := now // a monitor created in the dashboard is checked at once
+	if spread {
+		next = now.Add(time.Duration(rand.Int64N(int64(min(time.Duration(mon.Interval)*time.Second, 10*time.Second)) + 1))) // an import's burst
+	}
 	var token *string
 	if mon.Type == "heartbeat" {
 		t := cmp(pushToken, newToken())
@@ -1387,7 +1397,7 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 // originOf is where a monitor's secrets go: scheme, host and port of a URL, or host and port.
 func originOf(typ string, c config) string {
 	switch typ {
-	case "http", "websocket":
+	case "http", "websocket", "change":
 		u, err := url.Parse(strings.TrimSpace(c.URL))
 		if err != nil {
 			return ""

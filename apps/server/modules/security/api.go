@@ -271,6 +271,8 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		Countries   []country      `json:"countries"`
 		BySeverity  map[string]int `json:"openBySeverity"`
 		Findings    []findingJSON  `json:"recentFindings"`
+		// SetUp: the projects in scope ever reported an event or have a finding (any time; events within retention).
+		SetUp bool `json:"setUp"`
 	}
 	out.Interval = int64(interval.Seconds())
 	t := &out.Totals
@@ -281,6 +283,8 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		ids, from, to).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&t.Events, &t.FailedAuth, &t.Logins, &t.Blocked, &t.Denied, &t.IPs, &t.Accounts)
 	})
+	b.Queue(`SELECT EXISTS (SELECT 1 FROM security.events WHERE project_id = ANY($1)) OR EXISTS (SELECT 1 FROM security.findings WHERE project_id = ANY($1))`,
+		ids).QueryRow(func(row pgx.Row) error { return row.Scan(&out.SetUp) })
 	b.Queue(`SELECT date_bin($4, timestamp, $2) AS t, count(*), count(*) FILTER (WHERE `+failedAuthSQL+`),
 		count(*) FILTER (WHERE outcome IN ('blocked', 'denied')) `+base+` GROUP BY 1 ORDER BY 1`, ids, from, to, interval).Query(func(rows pgx.Rows) error {
 		pts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[point])

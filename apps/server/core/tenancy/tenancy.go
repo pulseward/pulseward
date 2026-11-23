@@ -101,7 +101,9 @@ func (m *Module) Permissions() []kernel.Permission {
 		{Key: "tenancy.org.view", Label: "View the organization and its projects", Scope: kernel.ScopeOrg, MinRole: kernel.RoleViewer},
 		{Key: "tenancy.project.view", Label: "View the project and its environments", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
 		{Key: "tenancy.org.manage", Label: "Edit organization settings", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
-			Sensitive: "Can require two-factor authentication for every member", Requires: []string{"tenancy.org.view"}},
+			Requires: []string{"tenancy.org.view"}},
+		{Key: "tenancy.org.security", Label: "Change the security policy (2FA, sign-in methods, email domains)", Scope: kernel.ScopeOrg,
+			Sensitive: "Can lock members out or weaken how they must sign in", Requires: []string{"tenancy.org.manage"}},
 		{Key: "tenancy.org.delete", Label: "Delete the organization", Scope: kernel.ScopeOrg,
 			Sensitive: "Deletes every project and all of its data", Requires: []string{"tenancy.org.view"}},
 		{Key: "tenancy.members.view", Label: "View members", Scope: kernel.ScopeOrg, MinRole: kernel.RoleMember},
@@ -127,7 +129,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Org("DELETE", "", "tenancy.org.delete", m.h(m.deleteOrg))
 	r.Org("GET", "/access", "tenancy.org.view", m.h(m.access))
 	r.Org("GET", "/permissions", "tenancy.org.view", m.h(m.catalog))
-	r.Org("DELETE", "/membership", "tenancy.org.view", m.h(m.leave))
+	// A session route, not Org: the org's session policy must not keep a member from leaving.
+	r.User("DELETE", "/orgs/{org}/membership", m.h(m.leave))
 
 	r.Org("GET", "/projects", "tenancy.org.view", m.h(m.listProjects))
 	r.Org("POST", "/projects", "tenancy.projects.manage", m.h(m.createProject))

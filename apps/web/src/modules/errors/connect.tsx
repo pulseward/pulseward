@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Code, FileCode, KeyRound, Plug } from "lucide-react";
+import { Code, FileCode, KeyRound, MessageSquareText, Plug } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -106,10 +106,35 @@ sentry_sdk.init()`,
   },
 ];
 
+/** Optional extras of the official SDK: the user feedback widget and CSP violation reports. */
+const EXTRAS = [
+  {
+    value: "feedback",
+    label: "User feedback",
+    title: "Feedback widget (browser)",
+    code: () => `import * as Sentry from "@sentry/browser"; // or your framework's Sentry package
+
+Sentry.init({
+  dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  integrations: [Sentry.feedbackIntegration({ colorScheme: "system" })],
+});
+
+// Or ask after an error: the crash report dialog.
+Sentry.showReportDialog({ eventId: Sentry.lastEventId() });`,
+  },
+  {
+    value: "csp",
+    label: "CSP reports",
+    title: "Content-Security-Policy header",
+    code: (key: string, origin: string) => `Content-Security-Policy: default-src 'self'; report-uri ${origin}/ingest/errors/api/1/security/?sentry_key=${key}`,
+  },
+];
+
 export function ConnectPage() {
   const k = useConnectKey("errors");
   const origin = window.location.origin;
   const [tab, setTab] = useState(SNIPPETS[0]!.value);
+  const [extra, setExtra] = useState(EXTRAS[0]!.value);
   const ingest = k.secret("ingest");
   const upload = k.secret("upload");
   return (
@@ -143,6 +168,15 @@ export function ConnectPage() {
           {k.project && <ConnectKey k={k} kind="upload" picker={false} label="upload key" defaultName="Source maps (CI)" value={(key) => key} />}
           <CodeBlock title="CI environment" language="shell" code={uploadEnv(origin, upload ?? "<upload key>", k.org.slug, k.project?.slug ?? "<project>")} />
         </div>
+      </Panel>
+      <Panel icon={<MessageSquareText />} title="5. More signals (optional)" description="Both arrive as Errors data: feedback on the Feedback page, CSP reports as issues.">
+        <Tabs value={extra} onValueChange={setExtra} items={EXTRAS.map(({ value, label }) => ({ value, label }))}>
+          {EXTRAS.map((s) => (
+            <TabPanel key={s.value} value={s.value} className="pt-4">
+              <CodeBlock title={s.title} language={s.value === "csp" ? "shell" : "ts"} code={s.code(ingest ?? "<key>", origin)} />
+            </TabPanel>
+          ))}
+        </Tabs>
       </Panel>
       <AiPromptPanel
         description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It finds every runtime and error handler, sets up the official Sentry SDK with the DSN from an env var, wires releases and source maps, and reports what it changed."

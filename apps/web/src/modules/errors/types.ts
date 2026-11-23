@@ -30,11 +30,14 @@ export type Issue = {
 /** GET /issues/{issue}/comments. `author` is null when the user was deleted. */
 export type Comment = { id: string; author: Person | null; body: string; createdAt: string; updatedAt: string; mine: boolean };
 
-export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
+import type { Person } from "@/kernel/format";
+export type { Person };
 
 export type Bucket = { t: string; count: number };
 
 export type Overview = {
+  /** Data ever arrived for the projects in scope (any time and environment): the setup shows only before that. */
+  setUp: boolean;
   unresolved: number;
   newIssues24h: number;
   events24h: number;

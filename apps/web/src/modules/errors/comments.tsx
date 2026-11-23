@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
 import { MessageSquare } from "lucide-react";
-import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { Field } from "@a31labs/rax/field";
@@ -8,28 +7,24 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Textarea } from "@a31labs/rax/textarea";
-import { api, ApiError } from "@/kernel/api";
-import { useApi, useErrors } from "./lib";
+import { api } from "@/kernel/api";
+import { useAction } from "@/kernel/data";
+import { LoadError, useApi, useErrors } from "./lib";
 import { personName } from "./triage";
 import type { Comment } from "./types";
 
 /** A comment form: new comment or an edit. Server field errors show next to the field. */
 function CommentForm({ initial = "", submitLabel, onSubmit, onCancel }: { initial?: string; submitLabel: string; onSubmit: (body: string) => Promise<void>; onCancel?: () => void }) {
   const [body, setBody] = useState(initial);
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const submit = async (ev: FormEvent) => {
+  const act = useAction();
+  const { busy } = act;
+  const error = act.field("body") ?? act.error?.message;
+  const submit = (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy(true);
-    setError(undefined);
-    try {
+    void act.run(async () => {
       await onSubmit(body);
       setBody("");
-    } catch (err) {
-      setError((err instanceof ApiError && err.fields.body) || (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
   return (
     <form onSubmit={(ev) => void submit(ev)} className="flex flex-col gap-2">
@@ -51,7 +46,7 @@ function CommentForm({ initial = "", submitLabel, onSubmit, onCancel }: { initia
 }
 
 /** Comments on an issue, oldest first. Members write; authors edit and delete their own; admins delete any. */
-export function CommentsPanel({ issueId }: { issueId: string }) {
+export function CommentsPanel({ issueId, project }: { issueId: string; project: string }) {
   const e = useErrors();
   const path = e.issueApi(issueId, "/comments");
   const res = useApi<{ comments: Comment[] }>(path);
@@ -64,12 +59,7 @@ export function CommentsPanel({ issueId }: { issueId: string }) {
     <Panel icon={<MessageSquare />} title="Comments">
       <div className="flex flex-col gap-4">
         {res.error && (
-          <Alert tone="danger" title="Could not load comments">
-            {res.error.message}{" "}
-            <Button size="sm" onClick={res.reload}>
-              Retry
-            </Button>
-          </Alert>
+          <LoadError title="Could not load comments" error={res.error} retry={res.reload} />
         )}
         {!comments && !res.error && <Skeleton width="80%" />}
         {comments?.length === 0 && <p className="m-0 text-ink-2">No comments yet.</p>}
@@ -96,7 +86,7 @@ export function CommentsPanel({ issueId }: { issueId: string }) {
                 ) : (
                   <p className="m-0 break-words whitespace-pre-wrap">{c.body}</p>
                 )}
-                {editing !== c.id && (c.mine || e.can("errors.settings.manage")) && e.can("errors.issues.manage") && (
+                {editing !== c.id && (c.mine || e.canIn(project, "errors.settings.manage")) && e.canIn(project, "errors.issues.manage") && (
                   <div className="flex gap-2">
                     {c.mine && (
                       <Button size="sm" variant="ghost" onClick={() => setEditing(c.id)}>
@@ -112,7 +102,7 @@ export function CommentsPanel({ issueId }: { issueId: string }) {
             ))}
           </ol>
         )}
-        {e.can("errors.issues.manage") && (
+        {e.canIn(project, "errors.issues.manage") && (
           <CommentForm
             submitLabel="Comment"
             onSubmit={async (body) => {

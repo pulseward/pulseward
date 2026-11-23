@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -66,6 +67,7 @@ type Module struct {
 	cfg       Config
 	secure    bool // cookies get Secure when BaseURL is https
 	totpKey   []byte
+	codeKey   []byte // recovery code HMAC
 	stateKey  []byte
 	byIP      *limiter // rate limits per client IP
 	byAccount *limiter // rate limits per email or user
@@ -81,12 +83,16 @@ func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
 		cfg:       cfg,
 		secure:    strings.HasPrefix(cfg.BaseURL, "https://"),
 		totpKey:   deriveKey(cfg.SecretKey, "totp"),
+		codeKey:   deriveKey(cfg.SecretKey, "recovery-codes"),
 		stateKey:  deriveKey(cfg.SecretKey, "oauth-state"),
 		byIP:      newLimiter(),
 		byAccount: newLimiter(),
 	}
 	for _, pc := range cfg.Providers {
 		m.providers = append(m.providers, newProvider(pc, cfg.BaseURL))
+	}
+	if u, err := url.Parse(cfg.BaseURL); !m.secure && err == nil && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		deps.Log.Warn("PULSEWARD_BASE_URL is not https: session cookies are sent without Secure", "base_url", cfg.BaseURL)
 	}
 	return m
 }
@@ -119,6 +125,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("GET", "/geoip", geoip)
 	r.User("PATCH", "/account", m.patchAccount)
 	r.User("POST", "/account/password", m.changePassword)
+	r.User("POST", "/account/reauth", m.reauth)
 	r.User("POST", "/account/2fa/setup", m.setup2FA)
 	r.User("POST", "/account/2fa/enable", m.enable2FA)
 	r.User("POST", "/account/2fa/disable", m.disable2FA)
@@ -176,8 +183,9 @@ func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) 
 	ctx := r.Context()
 	var p kernel.Principal
 	var lastSeen time.Time
+	// TwoFactor: this session passed 2FA, and 2FA is still on.
 	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at, s.method,
-			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+			s.two_factor AND EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
 		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND u.disabled_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
 		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.Method, &p.TwoFactor)
@@ -220,18 +228,20 @@ type user struct {
 	AvatarURL     *string `json:"avatarUrl"`
 	InstanceAdmin bool    `json:"instanceAdmin"`
 	TwoFactor     bool    `json:"twoFactorEnabled"`
+	HasPassword   bool    `json:"hasPassword"`
 }
 
 const userCols = `u.id::text, u.email, u.name, u.avatar_url, u.instance_admin,
-	EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)`
+	EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL), u.password_hash IS NOT NULL`
 
 func (m *Module) userByID(ctx context.Context, id string) (user, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+userCols+` FROM auth.users u WHERE u.id = $1`, id)
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[user])
 }
 
-// startSession creates a session for userID, sets the cookie and records the sign-in.
-func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, method string) error {
+// startSession creates a session for userID, sets the cookie and records the sign-in. twoFactor:
+// the sign-in passed the second factor. A session the browser still had is revoked, not left behind.
+func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, method string, twoFactor bool) error {
 	ctx := r.Context()
 	meta := kernel.MetaFrom(ctx)
 	// The one gate for every sign-in path (password, OAuth, after 2FA): disabled users get no session.
@@ -244,11 +254,17 @@ func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, me
 		m.auditFailed(ctx, userID, method, "disabled")
 		return errDisabled
 	}
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE auth.sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`,
+			hashToken(c.Value)); err != nil {
+			return fmt.Errorf("create session: %w", err)
+		}
+	}
 	tok, hash := newToken()
 	var sid string
-	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent, method)
-		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6) RETURNING id::text`,
-		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512), method).Scan(&sid)
+	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.sessions (user_id, token_hash, expires_at, ip, user_agent, method, two_factor)
+		VALUES ($1, $2, now() + make_interval(secs => $3), $4, $5, $6, $7) RETURNING id::text`,
+		userID, hash, sessionAbsolute.Seconds(), meta.IP, truncate(meta.UserAgent, 512), method, twoFactor).Scan(&sid)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}

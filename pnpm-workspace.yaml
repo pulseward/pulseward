@@ -3,5 +3,6 @@ packages:
   - packages/*
 allowBuilds:
   esbuild: true
+  vue-demi: false # Scalar (Vue 3): the postinstall only switches to Vue 2 builds
 minimumReleaseAgeExclude:
   - '@a31labs/rax' # own package, always allowed

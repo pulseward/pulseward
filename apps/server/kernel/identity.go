@@ -14,7 +14,8 @@ type Principal struct {
 	SessionID     string // set for PrincipalUser
 	KeyID         string // set for PrincipalKey
 	InstanceAdmin bool
-	// TwoFactor: the user has two-factor authentication enabled (and therefore passed it to get this session).
+	// TwoFactor: this session (or the token's creating session) passed two-factor authentication,
+	// and 2FA is still enabled. A session from before the user enabled 2FA does not count.
 	TwoFactor bool
 	// Method is how the session signed in: "password" or "oauth:<provider>" ("" for sessions from
 	// before methods were recorded). Orgs may restrict it (Tenancy.Can returns ErrSignInMethod).
@@ -82,7 +83,7 @@ type Project struct {
 var (
 	ErrUnauthenticated = errors.New("unauthenticated")
 	ErrNotFound        = errors.New("not found")
-	// ErrTwoFactorRequired: the org requires 2FA and the user has not enabled it. Tenancy.Can returns it;
+	// ErrTwoFactorRequired: the org requires 2FA and the session has not passed it. Tenancy.Can returns it;
 	// the router answers 403 "two_factor_required" so the dashboard can send the user to enable 2FA.
 	ErrTwoFactorRequired = errors.New("two-factor authentication required")
 	// ErrSignInMethod: the org only allows other sign-in methods than the session used. Tenancy.Can

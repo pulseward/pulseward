@@ -39,7 +39,8 @@ export type SecurityEvent = {
   attributes: Record<string, unknown>;
 };
 
-export type Person = { id: string; name: string; avatarUrl?: string; former?: boolean };
+import type { Person } from "@/kernel/format";
+export type { Person };
 
 export type Finding = {
   id: string;
@@ -83,6 +84,8 @@ export type IpRow = { ipHash: string; ip: string; country: string; failed: numbe
 export type AccountRow = { account: string; actorId: string; failed: number; total: number };
 
 export type Overview = {
+  /** Data ever arrived for the projects in scope (any time and environment): the setup shows only before that. */
+  setUp: boolean;
   interval: number;
   totals: { events: number; failedAuth: number; logins: number; blocked: number; denied: number; ips: number; accounts: number; openFindings: number };
   volume: { t: string; total: number; failed: number; blocked: number }[];

@@ -1,19 +1,12 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
-import { Field } from "@a31labs/rax/field";
-import { Select } from "@a31labs/rax/select";
-import { api, ApiError, orgPath, projectPath } from "@/kernel/api";
+import { ApiError, orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
+export { ProjectField, useDefaultProject } from "@/kernel/project-field";
 import type { Beat, Day, Monitor, MonitorType, PublicStatus, Tag } from "./types";
+export { LoadError, useApi } from "@/kernel/data";
 
 type Params = Record<string, string | number | null | undefined | false>;
-
-const withQuery = (path: string, params: Params = {}) => {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined && v !== false && v !== "") q.set(k, String(v));
-  const s = q.toString();
-  return s ? `${path}?${s}` : path;
-};
 
 /**
  * Paths of the Uptime module. Product views are org-wide: `api` calls /api/v1/orgs/{org}/uptime
@@ -21,43 +14,19 @@ const withQuery = (path: string, params: Params = {}) => {
  * = all projects). `projectApi` is the per-project settings API (alert rule, nav `project` pages).
  */
 export function useUptime() {
-  const { org, project, can } = useTenant();
+  const { org, project, can, canIn } = useTenant();
   const apiBase = `${orgPath(org.slug)}/uptime`;
   return {
     org,
     project,
     can,
+    /** For actions on one monitor, window or page of a known project (unfiltered views). */
+    canIn,
     api: (path: string, params: Params = {}) => withQuery(`${apiBase}${path}`, { ...params, project: project?.slug }),
     /** API path without the project filter, for writes on one entity (the server scopes it). */
     apiBase,
     projectApi: project ? `${projectPath(org.slug, project.slug)}/uptime` : null,
     href: (path: string, params: Params = {}) => withQuery(`/${org.slug}/uptime${path}`, { ...params, project: project?.slug }),
-  };
-}
-
-// ponytail: copy of errors/lib useApi (modules must not import each other); proposed as a kernel hook.
-/** GET path (null = skip). Keeps the last data while reloading. */
-export function useApi<T>(path: string | null) {
-  const [state, setState] = useState<{ key: string; data?: T; error?: Error }>();
-  const [n, setN] = useState(0);
-  useEffect(() => {
-    if (!path) return;
-    const ac = new AbortController();
-    const key = path;
-    api<T>(path, { signal: ac.signal }).then(
-      (data) => setState({ key, data }),
-      (error: Error) => {
-        if (!ac.signal.aborted) setState({ key, error });
-      },
-    );
-    return () => ac.abort();
-  }, [path, n]);
-  const current = state?.key === path ? state : undefined;
-  return {
-    data: current?.data,
-    error: current?.error,
-    state: (current?.error ? "error" : current?.data ? "ready" : "loading") as "ready" | "loading" | "error",
-    reload: () => setN((x) => x + 1),
   };
 }
 
@@ -73,6 +42,7 @@ export function usePoll(reload: () => void, ms = 15000) {
 
 export const TYPE_LABEL: Record<MonitorType, string> = {
   http: "HTTP(S)",
+  change: "Content change",
   tcp: "TCP port",
   ping: "Ping",
   dns: "DNS",
@@ -106,7 +76,7 @@ export function StatusBadge({ status }: { status: string | PublicStatus }) {
   return <Badge tone={s.tone}>{s.label}</Badge>;
 }
 
-export const fmtPct = (v: number | null | undefined) => (v === null || v === undefined ? "–" : `${v >= 99.995 ? "100" : v.toFixed(2)}%`);
+export const fmtPct = (v: number | null | undefined) => (v === null || v === undefined ? "–" : `${v.toFixed(2)}%`);
 export const fmtMs = (v: number | null | undefined) => (v === null || v === undefined ? "–" : `${v.toLocaleString()} ms`);
 
 export function fmtDuration(seconds: number) {
@@ -210,24 +180,3 @@ export function CertBadge({ expires }: { expires: string | null }) {
   );
 }
 
-/**
- * The project a new entity goes to: a select of the projects where the user holds `permission`
- * (the shell's list), or nothing when the project filter already decides it.
- */
-export function ProjectField({ value, onChange, permission, error }: { value: string; onChange: (slug: string) => void; permission: string; error?: string }) {
-  const { project, projectsWith } = useTenant();
-  if (project) return error ? <p className="m-0 text-sm text-danger-ink">Project: {error}</p> : null;
-  const items = (projectsWith?.(permission) ?? []).map((p) => ({ value: p.slug, label: p.name }));
-  return (
-    <Field label="Project" hint="Where it belongs; who can see and manage it follows the project's permissions." error={error}>
-      <Select value={value} onValueChange={(v) => onChange(v ?? "")} items={items} placeholder="Choose a project" />
-    </Field>
-  );
-}
-
-/** The single project the user can pick from, as the default for ProjectField. */
-export function useDefaultProject(permission: string) {
-  const { project, projectsWith } = useTenant();
-  const list = projectsWith?.(permission) ?? [];
-  return project?.slug ?? (list.length === 1 ? list[0]!.slug : "");
-}

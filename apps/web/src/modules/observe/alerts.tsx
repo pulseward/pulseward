@@ -16,7 +16,11 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
-import { api, ApiError, orgPath, projectPath } from "@/kernel/api";
+import { useToast } from "@a31labs/rax/toast";
+import { api, ApiError, projectPath } from "@/kernel/api";
+import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
+import { useAction } from "@/kernel/data";
+import { useDefaultProject } from "@/kernel/project-field";
 import { useTenant } from "@/kernel/context";
 import { useApi, useObserve, withProject } from "./lib";
 import type { AlertRule } from "./types";
@@ -53,7 +57,6 @@ type Draft = {
 };
 
 /** A notification channel of the organization (core/notify). */
-type Channel = { id: string; name: string; type: string; enabled?: boolean };
 
 const page = { logs: "logs", spans: "traces", metrics: "metrics" } as const;
 
@@ -80,16 +83,15 @@ export function AlertsPage() {
   const [params] = useSearchParams();
   const list = useApi<{ rules: AlertRule[] }>(o.api("/alerts", { from: null, to: null }));
   // Rules belong to a project: the picker offers those where the user may manage alerts.
-  const manageable = t.projectsWith?.(MANAGE) ?? t.projects.filter((p) => t.canIn(p.slug, MANAGE));
+  const manageable = t.projectsWith(MANAGE);
   const canCreate = manageable.length > 0;
-  // The channels live in core/notify; until it is deployed the endpoint may 404.
-  const channels = useApi<{ channels: Channel[] }>(`${orgPath(o.org.slug)}/notify/channels`);
-  const channelName = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name ?? id;
+  const channels = useChannels();
+  const channelName = channels.name;
   // "Create alert" links from the list pages bring signal, filters and the project along.
   const fromLink = params.get("signal") as AlertRule["signal"] | null;
-  const preferred = [params.get("project"), o.project?.slug].find((p) => p && manageable.some((m) => m.slug === p));
+  const defaultProject = useDefaultProject(MANAGE, params.get("project"));
   const blank = (): Draft => ({
-    project: preferred ?? manageable[0]?.slug ?? "",
+    project: defaultProject,
     name: "",
     enabled: true,
     signal: fromLink && SIGNALS.some((s) => s.value === fromLink) ? fromLink : "logs",
@@ -104,7 +106,7 @@ export function AlertsPage() {
   });
   // A new rule starts with a template, unless a list page's link already says what to watch.
   const [open, setOpen] = useState<{ draft: Draft; template: boolean } | null>(fromLink && canCreate ? { draft: blank(), template: false } : null);
-  const [failure, setFailure] = useState<string>();
+  const toast = useToast();
   const [deleting, setDeleting] = useState<AlertRule | null>(null);
 
   const edit = (r: AlertRule) =>
@@ -128,7 +130,12 @@ export function AlertsPage() {
     });
   const base = (project: string) => `${projectPath(o.org.slug, project)}/observe/alerts`;
   const test = async (r: AlertRule) => {
-    await api(`${base(r.project)}/${r.id}/test`, { method: "POST" }).catch((e: Error) => setFailure(e.message));
+    try {
+      await api(`${base(r.project)}/${r.id}/test`, { method: "POST" });
+      toast.show({ title: "Test alert sent", description: "It arrives in the rule's channels within a few seconds.", tone: "ok" });
+    } catch (e) {
+      toast.show({ title: "Could not send the test alert", description: (e as Error).message, tone: "danger" });
+    }
     list.reload();
   };
 
@@ -156,7 +163,7 @@ export function AlertsPage() {
       sortValue: (r) => r.state,
       cell: (r) =>
         !r.enabled ? (
-          <Badge tone="idle">Off</Badge>
+          <Badge tone="idle">Disabled</Badge>
         ) : r.state === "firing" ? (
           <Badge tone="danger">Firing</Badge>
         ) : r.state === "error" ? (
@@ -169,7 +176,7 @@ export function AlertsPage() {
     },
     { id: "channels", header: "Channels", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate">{r.channels.map(channelName).join(", ")}</span> },
     { id: "value", header: "Last value", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? "–" : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
-    { id: "fired", header: "Last fired", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : "never") },
+    { id: "fired", header: "Last fired", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
     {
       id: "actions",
       header: "",
@@ -195,13 +202,13 @@ export function AlertsPage() {
         title="Alerts"
         actions={
           canCreate ? (
-            <Button size="sm" onClick={() => setOpen({ draft: blank(), template: true })}>
-              <Plus aria-hidden className="size-4" /> New alert rule
+            <Button variant="primary" onClick={() => setOpen({ draft: blank(), template: true })}>
+              <Plus aria-hidden /> New alert rule
             </Button>
           ) : undefined
         }
       />
-      {failure && <Alert tone="danger">{failure}</Alert>}
+      {canCreate && <NoChannels channels={channels} />}
       <DataTable
         label="Alert rules"
         rows={list.data?.rules ?? []}
@@ -263,25 +270,21 @@ function RuleDrawer({
   initial: Draft;
   template: boolean;
   projects: { slug: string; name: string }[];
-  channels: { data?: { channels: Channel[] }; error?: Error | null };
+  channels: Channels;
   base: (project: string) => string;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const o = useObserve();
   const [draft, setDraft] = useState(initial);
   const [picking, setPicking] = useState(template);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [failure, setFailure] = useState<string>();
-  const [saving, setSaving] = useState(false);
+  const act = useAction();
+  const errors = act.fields;
   const [sections, setSections] = useState<string[]>([]);
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
 
-  const save = async () => {
-    setSaving(true);
-    setErrors({});
-    setFailure(undefined);
-    try {
+  const save = () =>
+    act.run(async () => {
+      if (!draft.project) throw new ApiError(422, "invalid", "Some fields are invalid.", { project: "Choose the project this rule belongs to." });
       const body = {
         name: draft.name,
         enabled: draft.enabled,
@@ -295,17 +298,15 @@ function RuleDrawer({
         cooldownMinutes: Number(draft.cooldownMinutes),
         channels: draft.channels,
       };
-      await api(draft.id ? `${base(draft.project)}/${draft.id}` : base(draft.project), { method: draft.id ? "PUT" : "POST", body });
+      try {
+        await api(draft.id ? `${base(draft.project)}/${draft.id}` : base(draft.project), { method: draft.id ? "PUT" : "POST", body });
+      } catch (e) {
+        // The cooldown sits in the collapsed Advanced section: open it on its error.
+        if (e instanceof ApiError && e.fields.cooldownMinutes) setSections((s) => (s.includes("advanced") ? s : [...s, "advanced"]));
+        throw e;
+      }
       onSaved();
-    } catch (e) {
-      if (e instanceof ApiError && Object.keys(e.fields).length) {
-        setErrors(e.fields);
-        if (e.fields.cooldownMinutes) setSections((s) => (s.includes("advanced") ? s : [...s, "advanced"]));
-      } else setFailure((e as Error).message);
-    } finally {
-      setSaving(false);
-    }
-  };
+    });
 
   return (
     <Drawer
@@ -330,7 +331,7 @@ function RuleDrawer({
                 Templates
               </Button>
             )}
-            <Button variant="primary" type="submit" form="observe-alert-form" loading={saving} className="ml-auto">
+            <Button variant="primary" type="submit" form="observe-alert-form" loading={act.busy} className="ml-auto">
               {draft.id ? "Save rule" : "Create rule"}
             </Button>
           </div>
@@ -363,8 +364,8 @@ function RuleDrawer({
           <Field label="Name" error={errors.name}>
             <Input value={draft.name} onChange={(e) => set({ name: e.target.value })} maxLength={100} />
           </Field>
-          <Field label="Project" hint={draft.id ? "A rule stays in its project." : undefined}>
-            <Select value={draft.project} onValueChange={(v) => set({ project: v })} items={projects.map((p) => ({ value: p.slug, label: p.name }))} disabled={!!draft.id} />
+          <Field label="Project" hint={draft.id ? "A rule stays in its project." : undefined} error={errors.project}>
+            <Select value={draft.project} placeholder="Choose a project" onValueChange={(v) => set({ project: v })} items={projects.map((p) => ({ value: p.slug, label: p.name }))} disabled={!!draft.id} />
           </Field>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <Field label="Signal" error={errors.signal}>
@@ -397,30 +398,7 @@ function RuleDrawer({
           </div>
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
             <legend className="mb-2 text-sm font-semibold">Notify</legend>
-            {errors.channels && <p className="m-0 text-sm text-danger">{errors.channels}</p>}
-            {channels.error ? (
-              <Alert tone="info" title="No notification channels yet">
-                Alerts go to the organization's notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn). They could not be loaded:{" "}
-                {channels.error.message}
-              </Alert>
-            ) : channels.data && channels.data.channels.length === 0 ? (
-              <Alert tone="info" title="No notification channels yet">
-                An organization admin adds channels in{" "}
-                <Link to={`/${o.org.slug}/settings/notifications?edit=new`} className="text-accent-text underline underline-offset-2">
-                  Organization settings &gt; Notifications
-                </Link>
-                ; then pick them here.
-              </Alert>
-            ) : (
-              (channels.data?.channels ?? []).map((c) => (
-                <Checkbox
-                  key={c.id}
-                  label={`${c.name} (${c.type})${c.enabled === false ? ", disabled" : ""}`}
-                  checked={draft.channels.includes(c.id)}
-                  onCheckedChange={(v) => set({ channels: v === true ? [...draft.channels, c.id] : draft.channels.filter((x) => x !== c.id) })}
-                />
-              ))
-            )}
+            <ChannelPicker channels={channels} value={draft.channels} onChange={(ids) => set({ channels: ids })} error={errors.channels} />
           </fieldset>
           <Checkbox label="Enabled" checked={draft.enabled} onCheckedChange={(v) => set({ enabled: v === true })} />
           <Accordion
@@ -439,7 +417,7 @@ function RuleDrawer({
               },
             ]}
           />
-          {failure && <Alert tone="danger">{failure}</Alert>}
+          {act.message && <Alert tone="danger">{act.message}</Alert>}
         </form>
       )}
     </Drawer>

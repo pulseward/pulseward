@@ -288,7 +288,7 @@ export function NotificationsPage() {
                   value={fStatus || ALL}
                   onValueChange={(v) => setParam("status", v === ALL ? null : v)}
                   items={[
-                    { value: ALL, label: "Any status" },
+                    { value: ALL, label: "All statuses" },
                     { value: "sent", label: "Sent" },
                     { value: "failed", label: "Failed" },
                     { value: "pending", label: "Pending" },

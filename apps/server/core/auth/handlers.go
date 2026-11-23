@@ -152,7 +152,7 @@ func (m *Module) setup(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.audit(ctx, id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: id,
 		Meta: map[string]any{"method": "setup", "instance_admin": true}})
-	if err := m.startSession(w, r, id, "password"); err != nil {
+	if err := m.startSession(w, r, id, "password", false); err != nil {
 		return err
 	}
 	return ok(w, "ok")
@@ -219,7 +219,7 @@ func (m *Module) register(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.audit(ctx, id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: id,
 		Meta: map[string]any{"method": "password", "invited": in.Invite != ""}})
-	if err := m.startSession(w, r, id, "password"); err != nil {
+	if err := m.startSession(w, r, id, "password", false); err != nil {
 		return err
 	}
 	return ok(w, "ok")
@@ -238,7 +238,10 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	email := normEmail(in.Email)
-	if !m.allowIP(r, "login", limitPerIP) || !m.allowAccount("login:email:"+email, limitPerEmail) {
+	// Only failures count per account, and mostly per (account, source): someone else's wrong
+	// passwords cannot lock the owner out, while the account-wide cap still bounds guessing.
+	pair, account := "login:email-ip:"+email+"|"+ipKey(kernel.MetaFrom(ctx).IP), "login:email:"+email
+	if !m.allowIP(r, "login", limitPerIP) || m.byAccount.blocked(pair) || m.byAccount.blocked(account) {
 		return errRateLimited
 	}
 	var id string
@@ -264,6 +267,8 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 		if known {
 			m.auditFailed(ctx, id, "password", reason)
 		}
+		m.allowAccount(pair, limitPerEmail)
+		m.allowAccount(account, limitLoginAccount)
 		return errBadLogin
 	}
 	return m.firstFactorPassed(w, r, id, "password", twoFactor)
@@ -272,7 +277,7 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 // firstFactorPassed starts the session, or a pending 2FA login when the user has 2FA enabled.
 func (m *Module) firstFactorPassed(w http.ResponseWriter, r *http.Request, userID, method string, twoFactor bool) error {
 	if !twoFactor {
-		if err := m.startSession(w, r, userID, method); err != nil {
+		if err := m.startSession(w, r, userID, method, false); err != nil {
 			return err
 		}
 		return ok(w, "ok")
@@ -346,7 +351,7 @@ func (m *Module) login2FA(w http.ResponseWriter, r *http.Request) error {
 	if tag.RowsAffected() == 0 { // used concurrently
 		return errPendingGone
 	}
-	if err := m.startSession(w, r, userID, method); err != nil {
+	if err := m.startSession(w, r, userID, method, true); err != nil {
 		return err
 	}
 	return ok(w, "ok")
@@ -389,6 +394,7 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	hash := hashPassword(in.Password)
 	var userID string
+	var unlinked int64
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `UPDATE auth.password_resets SET used_at = now()
 			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id::text`, hashToken(in.Token)).Scan(&userID)
@@ -401,12 +407,19 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.Exec(ctx, `UPDATE auth.users SET password_hash = $2, updated_at = now() WHERE id = $1`, userID, hash); err != nil {
 			return err
 		}
+		// A reset recovers the account: linked sign-ins go too, since whoever had access may have
+		// linked their own. The user links their accounts again after signing in.
+		tag, err := tx.Exec(ctx, `DELETE FROM auth.identities WHERE user_id = $1`, userID)
+		if err != nil {
+			return err
+		}
+		unlinked = tag.RowsAffected()
 		return m.revokeAll(ctx, tx, userID, "")
 	})
 	if err != nil {
 		return err
 	}
 	m.audit(ctx, userID, kernel.AuditEvent{Action: "auth.password.changed", TargetType: "user", TargetID: userID,
-		Meta: map[string]any{"method": "reset_link"}})
+		Meta: map[string]any{"method": "reset_link", "identitiesUnlinked": unlinked}})
 	return ok(w, "ok")
 }

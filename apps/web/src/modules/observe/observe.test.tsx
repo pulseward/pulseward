@@ -34,7 +34,7 @@ function open(path: string, project: TenantContext["project"] = { id: "p1", slug
     org: { id: "o1", slug: "acme", name: "Acme", role: "viewer" },
     project,
     environment: "prod",
-    can: (p) => p === "observe.views.manage" || p === "observe.alerts.manage",
+    can: (p) => p === "observe.views.manage" || p === "observe.alerts.manage" || p === "notify.channels.view",
     refresh: () => {},
     ...extra,
   };

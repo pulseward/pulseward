@@ -14,8 +14,9 @@ import { StatGrid } from "@a31labs/rax/stat";
 import { StatLink } from "@/kernel/stat-link";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { useTenant } from "@/kernel/context";
-import type { ModuleDef, SummaryItem } from "@/kernel/module";
+import { useSession, useTenant } from "@/kernel/context";
+import { SetupOverlay } from "@/kernel/setup-guide";
+import type { ModuleDef, Summary, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
 import { legacyTarget, moduleEnabled, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
@@ -44,21 +45,28 @@ export function RootRedirect() {
 
 /** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
 function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org: string; project: string | null; onData: OnData }) {
-  const [items, setItems] = useState<SummaryItem[] | null>(module.summary ? null : []);
+  const tenant = useTenant();
+  const [summary, setSummary] = useState<Summary | null>(module.summary ? null : { items: [], setUp: false });
   useEffect(() => {
     if (!module.summary) return;
     const ac = new AbortController();
-    module.summary(org, ac.signal, project ?? undefined).then(setItems, () => !ac.signal.aborted && setItems([])); // ponytail: no figures is fine; the product page reports errors
+    // ponytail: no figures is fine; the product page reports errors
+    module.summary(org, ac.signal, project ?? undefined).then(setSummary, () => !ac.signal.aborted && setSummary({ items: [], setUp: false }));
     return () => ac.abort();
   }, [module, org, project]);
+  const items = summary?.items ?? null;
+  const hasData = !!summary?.setUp; // data ever arrived, not just in the figures' period
   useEffect(() => {
-    if (items) onData(module.id, items.some((i) => i.value > 0 || i.trend?.some((v) => v > 0)));
-  }, [items, module.id, onData]);
+    if (items) onData(module.id, hasData);
+  }, [items, hasData, module.id, onData]);
+  const connect = module.nav.some((n) => n.path === "connect");
   const trends = items?.filter((i) => i.trend && i.trend.length > 1) ?? [];
   const shares = !!items?.length && items.every((i) => i.tone) && items.some((i) => i.value > 0);
   const alert = items?.some((i) => i.tone === "danger" && i.value > 0);
   return (
     <Panel
+      // the body (last child) fills the row's height, so "Start setup" sits in its middle in a shorter panel too
+      className="flex flex-col *:last:flex-1"
       title={module.label}
       description={module.description}
       icon={<module.icon aria-hidden />}
@@ -75,7 +83,13 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
       ) : items.length === 0 ? (
         <p className="m-0 text-sm text-ink-2">No figures yet.</p>
       ) : (
-        <div className="flex flex-col gap-3">
+        // Not set up yet (no data ever, same rule as useNothingSetUp): the empty frame behind, the first step in front.
+        <SetupOverlay
+          active={!hasData}
+          className="flex flex-col gap-3"
+          href={withFilters(`/${org}/${module.id}${connect ? "/connect" : ""}`, { project })}
+          prompt={module.setupPrompt && (() => setupPrompt([module], { origin: window.location.origin, org: tenant.org, project: tenant.project }))}
+        >
           <StatGrid separate>
             {items.map((i) => {
               const n = trends.indexOf(i);
@@ -87,22 +101,32 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
                   label={i.label}
                   value={i.value.toLocaleString()}
                   className={`overview-stat ${attention ? `overview-stat--${attention}` : ""}`}
-                  {...(attention && { icon: <CircleAlert />, iconTone: attention })}
-                  {...(n >= 0 && trends.length > 1 && {
-                    hint: <span aria-hidden className="inline-block size-2.5 rounded-full" style={{ background: `var(--rax-chart-${n + 1})` }} />,
-                  })}
+                  // The alert icon goes into the hint, next to the number: Stat's `icon` switches to another layout (bold label,
+                  // value lower), so stats with and without attention would look different side by side.
+                  hint={
+                    attention || (n >= 0 && trends.length > 1) ? (
+                      <span aria-hidden className="inline-flex items-center gap-2">
+                        {n >= 0 && trends.length > 1 && <span className="inline-block size-2.5 rounded-full" style={{ background: `var(--rax-chart-${n + 1})` }} />}
+                        {attention && <CircleAlert className={`size-4 ${attention === "danger" ? "text-danger" : "text-warn"}`} />}
+                      </span>
+                    ) : undefined
+                  }
                 />
               );
             })}
           </StatGrid>
-          {trends.length > 0 ? (
+          {module.SummaryView ? (
+            <Suspense fallback={<Skeleton width="100%" className="h-[140px]" />}>
+              <module.SummaryView org={org} project={project} />
+            </Suspense>
+          ) : trends.length > 0 ? (
             <Suspense fallback={<Skeleton width="100%" className="h-[140px]" />}>
               <ProductChart items={items} label={module.label} />
             </Suspense>
           ) : (
             shares && <ShareBar items={items} />
           )}
-        </div>
+        </SetupOverlay>
       )}
     </Panel>
   );
@@ -123,30 +147,31 @@ function ShareBar({ items }: { items: SummaryItem[] }) {
 type OnData = (module: string, hasData: boolean) => void;
 
 /**
- * Whether setup looks done: every visible product with figures shows some data. From the panels'
- * own summaries, so it costs no request. ponytail: a product with all figures at 0 counts as not set up.
+ * Whether nothing is set up yet: every visible product with figures has reported and shows no data. From the panels'
+ * own summaries, so it costs no request.
  */
-function useSetupDone(): [boolean, OnData] {
+function useNothingSetUp(): [boolean, OnData] {
   const { can, moduleEnabled } = useTenant();
   const [withData, setWithData] = useState<Record<string, boolean>>({});
   const onData = useCallback<OnData>((id, has) => setWithData((d) => (d[id] === has ? d : { ...d, [id]: has })), []);
   const products = visibleModules(modules, can, moduleEnabled).filter((m) => m.summary);
-  return [products.length > 0 && products.every((m) => withData[m.id]), onData];
+  return [products.length > 0 && products.every((m) => withData[m.id] === false), onData];
 }
 
-/** Copies the guide for a coding assistant that connects an app to every product the user may see; an icon once setup is done. */
-function SetupWithAI({ project, done }: { project: { slug: string; name: string } | null; done: boolean }) {
+/**
+ * Copies the guide for a coding assistant that connects an app to every product the user may see. Only while no product
+ * has data: afterwards each panel still waiting for setup offers its own prompt.
+ */
+function SetupWithAI({ project, fresh }: { project: { slug: string; name: string } | null; fresh: boolean }) {
   const { org, can, moduleEnabled } = useTenant();
   const products = visibleModules(modules, can, moduleEnabled);
-  if (!products.some((m) => m.setupPrompt)) return null;
+  if (!fresh || !products.some((m) => m.setupPrompt)) return null;
   return (
     <>
-      {!done && (
-        <ButtonLink href="/account/tokens" variant="ghost" title="Let an AI assistant set Pulseward up through MCP with an API token">
-          <Plug aria-hidden /> Connect via MCP
-        </ButtonLink>
-      )}
-      <CopyForAI label="Copy AI setup prompt" compact={done} max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
+      <ButtonLink href="/account/tokens" variant="ghost" title="Let an AI assistant set Pulseward up through MCP with an API token">
+        <Plug aria-hidden /> Connect via MCP
+      </ButtonLink>
+      <CopyForAI label="Copy AI setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
     </>
   );
 }
@@ -170,10 +195,10 @@ function ProductPanels({ org, project, onData }: { org: string; project: string 
 export function OrgOverview() {
   const { org } = useTenant();
   const scope = useContext(ScopeCtx)!;
-  const [done, onData] = useSetupDone();
+  const [fresh, onData] = useNothingSetUp();
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} done={done} />} />
+      <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} fresh={fresh} />} />
       <ProductPanels org={org.slug} project={null} onData={onData} />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Projects</h2>
@@ -187,10 +212,14 @@ export function OrgOverview() {
                 title={
                   <span className="flex items-center gap-3">
                     <Avatar name={p.name} aria-hidden />
-                    <span className="min-w-0">{p.name}</span>
+                    {/* slug in the title, not the description: .rax-card__desc clips (overflow: hidden) anything pulled up under the name */}
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate">{p.name}</span>
+                      {/* only when it tells something the name does not */}
+                      {p.slug !== p.name.toLowerCase() && <span aria-hidden className="truncate font-mono text-xs font-normal text-ink-3">{p.slug}</span>}
+                    </span>
                   </span>
                 }
-                description={<span className="font-mono">{p.slug}</span>}
                 href={`/${org.slug}/${p.slug}`}
                 actions={<ProjectProducts org={org.slug} project={p.slug} />}
               />
@@ -210,7 +239,7 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
   );
   if (products.length === 0) return null;
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="-mx-2 grid w-[calc(100%+1rem)] grid-cols-2 justify-items-start gap-1 border-t border-line pt-3">{/* -mx-2: the ghost buttons' text lines up with the card's */}
       {products.map((m) => (
         <ButtonLink key={m.id} href={withFilters(`/${org}/${m.id}`, { project })} variant="ghost" size="sm">
           <m.icon aria-hidden />
@@ -224,7 +253,7 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
 /** /:org/:project: the products' figures and trends filtered to the project. */
 export function ProjectOverview() {
   const { org, project, can } = useTenant();
-  const [done, onData] = useSetupDone();
+  const [fresh, onData] = useNothingSetUp();
   if (!project) return <NotFound />; // OrgScope already answers unknown projects; this only narrows the type
   const settings = can("tenancy.environments.manage") || can("tenancy.keys.manage");
   return (
@@ -234,7 +263,7 @@ export function ProjectOverview() {
         icon={<FolderKanban />}
         actions={
           <>
-            <SetupWithAI project={project} done={done} />
+            <SetupWithAI project={project} fresh={fresh} />
             {settings && (
               <ButtonLink href={`/${org.slug}/${project.slug}/settings`}>
                 <Settings aria-hidden />
@@ -301,6 +330,16 @@ export function NotFound() {
 }
 
 export function TwoFactorRequired() {
+  const { user } = useSession();
+  // 2FA on, but this session never passed it (it is older than the 2FA): a new sign-in does.
+  if (user?.twoFactorEnabled) {
+    return (
+      <EmptyState
+        title="Sign in again"
+        description="This organization requires two-factor authentication. Your session started before you enabled it: sign out and sign in again with your code."
+      />
+    );
+  }
   return (
     <EmptyState
       title="Two-factor authentication required"

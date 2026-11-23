@@ -4,10 +4,13 @@ package httpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -37,7 +40,44 @@ func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux) http.Handler 
 	mux.HandleFunc("/ingest/", notFound)
 	// No method in the pattern: "GET /" would conflict with the method-less "/api/" above.
 	mux.Handle("/", spa(webui.FS))
-	return mux
+	return securityHeaders(mux, contentSecurityPolicy(webui.FS))
+}
+
+var inlineScript = regexp.MustCompile(`(?s)<script>(.*?)</script>`)
+
+// contentSecurityPolicy allows scripts only from this origin plus the inline scripts of the built
+// index.html (the theme script), by hash, so editing them never needs a change here. Everything
+// the dashboard loads is local: fonts and chunks are bundled, the API explorer runs without
+// Scalar's hosted extras. Styles stay 'unsafe-inline' (React style props, Scalar's injected CSS);
+// images may come from https (avatars of OAuth providers).
+func contentSecurityPolicy(fsys fs.FS) string {
+	script := "'self'"
+	html, _ := fs.ReadFile(fsys, "index.html") // missing before the first web build: no inline scripts
+	for _, m := range inlineScript.FindAllSubmatch(html, -1) {
+		sum := sha256.Sum256(m[1])
+		script += " 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	}
+	return "default-src 'self'; script-src " + script + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; " +
+		"font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+}
+
+// securityHeaders: the CSP above, no MIME sniffing, no referrer to other sites (reset links carry
+// their token in the path), and no framing (clickjacking) except public status pages, which sites
+// may embed.
+func securityHeaders(next http.Handler, csp string) http.Handler {
+	framed := csp + "; frame-ancestors 'none'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		if strings.HasPrefix(r.URL.Path, "/status/") {
+			h.Set("Content-Security-Policy", csp)
+		} else {
+			h.Set("X-Frame-Options", "DENY")
+			h.Set("Content-Security-Policy", framed)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // spa serves the dashboard build; any path that is not a file gets index.html so client routes deep-link.

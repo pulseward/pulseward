@@ -75,6 +75,8 @@ type Overview struct {
 	Events24h    int64    `json:"events24h"`
 	Hourly       []Bucket `json:"hourly"`
 	TopIssues    []Issue  `json:"topIssues"`
+	// SetUp: the projects in scope ever received an event (any environment), so the dashboard shows the setup only before that.
+	SetUp bool `json:"setUp"`
 }
 
 type IssueEnvironment struct {
@@ -372,6 +374,10 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		" WHERE i.project_id = ANY($1) AND i.status = 'unresolved' ORDER BY t.n DESC, i.id DESC LIMIT 5"
 	if o.TopIssues, err = m.issues(ctx, sql, a); err != nil {
 		return err
+	}
+	a = args{}
+	if err := m.deps.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM errors.issues i WHERE "+inScope(ctx, &a, "i.project_id")+")", a...).Scan(&o.SetUp); err != nil {
+		return fmt.Errorf("any issue: %w", err)
 	}
 	kernel.WriteJSON(w, http.StatusOK, o)
 	return nil

@@ -9,11 +9,13 @@ What Pulseward needs to know:
 - **Heartbeat (push) monitors**: a job calls its push URL `{{ORIGIN}}/api/v1/uptime/heartbeat/<token>` (GET or POST) when it succeeds. `/start` at the beginning records the run time, `/fail` reports a failure, `/<exit code>` reports an exit status (0 = success), `?msg=` adds a message, a POST body (first 10 KB) is kept with the ping. The monitor goes down when no success arrives by the next expected run plus the grace period. Each monitor gets its token when it is created, so the URLs are only known after the import: the app reads them from env vars.
 - Monitor secrets (basic auth passwords, bearer tokens, header values, database connection strings) are write-only in Pulseward: never put them in the file; the user enters them in the monitor's settings.
 
+**Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the monitors right away: after writing the file, import it with `api_request` POST `/orgs/{org}/uptime/monitors/import` and body `{"project": "<slug>", "data": <the file's JSON>}`, then read each heartbeat monitor's `pushPath` from GET `/orgs/{org}/uptime/monitors?project=<slug>` (push URL = `{{ORIGIN}}` + `pushPath`) and put the URLs into the app's local, untracked env file. Offer the project's alert rule too (channels from GET `/orgs/{org}/notify/channels`; `get_api_reference` has the body), and do it only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
+
 ## 1. Analyse the project (read only)
 
 Write down (you need it for the report):
 
-1. The public URLs of each deployed environment (website, app, API, docs), from deployment configs, env files, docs or `README`. If you cannot find them, ask the user; do not guess hostnames.
+1. The public URLs of each deployed environment (website, app, API, docs) and their domains (apex domain and subdomains), from deployment configs, env files, DNS or hosting configs, docs or `README`. If you cannot find them, ask the user; do not guess hostnames.
 2. Existing health or status endpoints (`/health`, `/healthz`, `/api/health`, `/status`, framework health checks) and what they check.
 3. Every scheduled or background job: cron entries, platform crons (`vercel.json` crons, Railway/Render cron services, Kubernetes CronJobs, GitHub Actions schedules), in-process schedulers (node-cron, BullMQ repeatable jobs, Celery beat, APScheduler, `time.Ticker` loops), and their schedules and time zones.
 4. Other public endpoints whose failure matters: webhooks receivers, OAuth callbacks, public APIs, other ports (SMTP, gRPC, WebSocket).
@@ -51,17 +53,29 @@ Write `pulseward-monitors.json` at the repository root (it holds no secrets, so 
       "config": { "url": "https://example.com/", "followRedirects": true, "warnDays": 14 } },
     { "name": "API health", "type": "http", "group": "My App", "tags": ["my-app"], "interval": 60, "timeout": 10, "retries": 1,
       "config": { "url": "https://example.com/api/health", "jsonPath": "status", "jsonOp": "==", "jsonExpected": "ok", "maxResponseMs": 2000 } },
+    { "name": "DNS example.com", "type": "dns", "group": "My App", "tags": ["my-app"], "interval": 300, "timeout": 10, "retries": 1,
+      "config": { "host": "example.com", "recordType": "A" } },
     { "name": "Nightly backup", "type": "heartbeat", "group": "My App", "tags": ["my-app"],
       "config": { "cron": "0 3 * * *", "timezone": "Europe/Vienna", "graceSeconds": 900 } }
   ]
 }
 ```
 
+**Baseline: every app gets these**, per environment you found (production first; staging only if the user wants it):
+
+1. **Uptime**: an `http` monitor for each public entry point (website, app, API base URL), expecting `2xx`; add a `keyword` that only the real page contains (e.g. the product name in the title) when a hosting error page could also answer `200`.
+2. **Health**: an `http` monitor for the health endpoint from step 2 with `jsonPath: "status"`, `jsonOp: "=="`, `jsonExpected: "ok"` and `maxResponseMs` (e.g. 2000).
+3. **TLS**: `warnDays: 14` on every HTTPS monitor; it then watches the certificate's validity, host name and expiry and reports a changed certificate. Add a `tls` monitor only for a TLS host without an HTTPS monitor (e.g. a mail server or another port).
+4. **DNS**: a `dns` monitor per domain the app uses (apex and each subdomain of an entry point), `interval` 300: `recordType` `A` (or `CNAME` for a subdomain pointing to a hosting platform); set `expected` only to a value you found in the DNS or hosting config or the user confirmed, otherwise leave it out (the check then catches a missing record or an expired domain). Add `MX` when the app receives mail on the domain.
+5. **Heartbeats**: one `heartbeat` monitor per job from step 3.
+
+Then the extras from step 1.4. Skip a baseline monitor only with a reason in the report (e.g. no custom domain).
+
 Rules:
 
 - One `group` per app (or per environment if there are several), children name it in `group`.
 - `http`: `config.url`, optional `method`, `statusCodes` (e.g. `["200-299"]`, the default), `keyword` (+ `keywordIgnoreCase`, `keywordAbsent`), `jsonPath` + `jsonOp` (`== != < <= > >= contains`) + `jsonExpected`, `maxResponseMs` (slower = degraded), `followRedirects`, `warnDays` (certificate expiry warning). Every HTTPS check also watches the certificate, so no separate `tls` monitor is needed.
-- Other types where step 1.4 found something public: `tcp` (`host`, `port`), `dns` (`host`, `recordType`, `expected`), `tls` (`host`, `port`, `warnDays`), `grpc` (`host`, `port`, `service`, `tls`), `websocket` (`url`), `smtp` (`host`, `port`, `security`: `starttls`, `tls` or `none`). Databases are rarely public: leave them out and mention them in the report.
+- Other types where step 1.4 found something public: `tcp` (`host`, `port`), `dns` (`host`, `recordType`, `expected`), `tls` (`host`, `port`, `warnDays`), `grpc` (`host`, `port`, `service`, `tls`), `websocket` (`url`), `change` (`url`, `ignore` regexes, `jsonPath`: alerts when a page or file such as a terms page or a published config changes), `smtp` (`host`, `port`, `security`: `starttls`, `tls` or `none`). Databases are rarely public: leave them out and mention them in the report.
 - `heartbeat`: `config.cron` + `timezone` (IANA name) matching the job's schedule, or `interval` in seconds (at least 60) for jobs without a fixed schedule; `graceSeconds` = the job's usual run time plus a margin.
 - `interval` 20 to 86400 seconds (60 is a good default), `timeout` 1 to 30 and at most the interval, `retries` 0 to 10 (failed checks before the monitor counts as down).
 - Names are unique and say what is checked. Only monitors for URLs you found or the user confirmed.
@@ -77,6 +91,6 @@ Finish with:
 1. Files changed or added.
 2. The health endpoint: path, what it checks, how it answers.
 3. A table of the jobs: name, schedule, file, env var, where start/success/fail are sent.
-4. The monitors in the file and why each one is there.
-5. Next steps for the user: import `pulseward-monitors.json` in Pulseward → Uptime → Monitors → Import, copy each heartbeat monitor's push URL from its page into the matching env var of each environment, enter monitor secrets in Pulseward where needed, and optionally set up alert channels and a status page in Pulseward.
+4. The monitors in the file and why each one is there, with the baseline (uptime, health, TLS, DNS, heartbeats) ticked off per environment.
+5. Next steps for the user: import `pulseward-monitors.json` in Pulseward → Uptime → Monitors → Import (unless you imported it with the MCP tools), copy each heartbeat monitor's push URL from its page into the matching env var of each environment, enter monitor secrets in Pulseward where needed, and optionally set up alert channels and a status page in Pulseward.
 6. Open questions and risks (URLs you could not confirm, middleware that may block monitors, jobs you could not wire).

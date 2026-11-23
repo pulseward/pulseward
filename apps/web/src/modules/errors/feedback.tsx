@@ -1,13 +1,11 @@
 import { Link, useNavigate } from "react-router";
 import { MessageSquareText } from "lucide-react";
-import { Alert } from "@a31labs/rax/alert";
-import { Button } from "@a31labs/rax/button";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
-import { LoadMore, shortId, textLink, useApi, useCursorList, useErrors, UserLink } from "./lib";
+import { LoadError, LoadMore, shortId, textLink, useApi, useCursorList, useErrors, UserLink } from "./lib";
 import type { Feedback } from "./types";
 
 const who = (f: Feedback) => [f.name, f.email].filter(Boolean).join(" · ") || "Anonymous";
@@ -79,12 +77,7 @@ export function IssueFeedbackPanel({ issueId }: { issueId: string }) {
   return (
     <Panel icon={<MessageSquareText />} title="User feedback">
       {res.error ? (
-        <Alert tone="danger" title="Could not load feedback">
-          {res.error.message}{" "}
-          <Button size="sm" onClick={res.reload}>
-            Retry
-          </Button>
-        </Alert>
+        <LoadError title="Could not load feedback" error={res.error} retry={res.reload} />
       ) : !list ? (
         <Skeleton width="70%" />
       ) : list.length === 0 ? (

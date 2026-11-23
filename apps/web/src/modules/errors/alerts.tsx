@@ -19,7 +19,9 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError, orgPath } from "@/kernel/api";
-import { capitalize, LEVELS, textLink, useApi, useErrors } from "./lib";
+import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
+import { useAction } from "@/kernel/data";
+import { capitalize, LEVELS, useApi, useErrors } from "./lib";
 import type { Level } from "./types";
 
 // Mirrors apps/server/modules/errors/alert_api.go.
@@ -56,7 +58,6 @@ export type AlertRule = {
 };
 type DryRunResult = { type: TriggerType; fires: number; note?: string };
 /** The part of core/notify's channel this page needs. */
-type Channel = { id: string; name: string; type: string; enabled: boolean };
 
 export const MANAGE = "errors.settings.manage";
 const ANY = "*";
@@ -163,7 +164,7 @@ export function AlertsPage() {
   const [params, setParams] = useSearchParams();
   const can = e.can(MANAGE);
   const rules = useApi<{ rules: AlertRule[] }>(can ? e.api("/alerts/rules") : null);
-  const channels = useApi<{ channels: Channel[] }>(can && e.can("notify.channels.view") ? `${orgPath(e.org.slug)}/notify/channels` : null);
+  const channels = useChannels();
   const open = params.get("rule");
   const editing = open === "new" ? null : rules.data?.rules.find((r) => r.id === open);
   const setOpen = (id: string | null) =>
@@ -172,7 +173,6 @@ export function AlertsPage() {
       else p.delete("rule");
       return p;
     });
-  const channelName = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name;
   const settings = `/${e.org.slug}/settings/notifications`;
 
   if (!can)
@@ -215,13 +215,13 @@ export function AlertsPage() {
     {
       id: "channels",
       header: "Notifies",
-      sortValue: (r) => r.channels.map((id) => channelName(id) ?? "Deleted channel").join(", "),
+      sortValue: (r) => r.channels.map(channels.name).join(", "),
       hideable: true,
       cell: (r) => (
         <span className="flex max-w-48 flex-col text-sm" onClick={(ev) => ev.stopPropagation()}>
           {r.channels.map((id) => (
             <Link key={id} to={`${settings}?channel=${id}#deliveries`} className="truncate">
-              {channelName(id) ?? "Deleted channel"}
+              {channels.name(id)}
             </Link>
           ))}
           {r.legacyTargets > 0 && <span className="text-danger">{r.legacyTargets} old webhook(s) not migrated</span>}
@@ -238,19 +238,11 @@ export function AlertsPage() {
         title="Alerts"
         actions={
           <Button variant="primary" onClick={() => setOpen("new")}>
-            <Plus aria-hidden /> New rule
+            <Plus aria-hidden /> New alert rule
           </Button>
         }
       />
-      {channels.data && channels.data.channels.length === 0 && (
-        <Alert tone="info" title="No notification channels yet">
-          Alerts are sent to the organization's notification channels.{" "}
-          <Link to={`${settings}?edit=new`} className={textLink}>
-            Create a channel
-          </Link>{" "}
-          in Organization settings, then pick it in a rule.
-        </Alert>
-      )}
+      <NoChannels channels={channels} />
       <DataTable
         title="Rules"
         description={
@@ -287,8 +279,7 @@ export function AlertsPage() {
         <RuleDrawer
           key={open}
           rule={editing ?? null}
-          channels={channels.data?.channels ?? []}
-          settings={settings}
+          channels={channels}
           onClose={() => setOpen(null)}
           onSaved={(id) => {
             rules.reload();
@@ -337,14 +328,12 @@ const ADVANCED_FIELDS = ["assignTo", "issueCooldownMinutes", "cooldownMinutes"];
 function RuleDrawer({
   rule,
   channels,
-  settings,
   onClose,
   onSaved,
   onDeleted,
 }: {
   rule: AlertRule | null;
-  channels: Channel[];
-  settings: string;
+  channels: Channels;
   onClose: () => void;
   onSaved: (id: string) => void;
   onDeleted: () => void;
@@ -370,13 +359,13 @@ function RuleDrawer({
   const [assignTo, setAssignTo] = useState(rule?.assignTo ?? "");
   const [issueCooldown, setIssueCooldown] = useState(String(rule?.issueCooldownMinutes ?? 30));
   const [ruleCooldown, setRuleCooldown] = useState(String(rule?.cooldownMinutes ?? 0));
-  const [busy, setBusy] = useState<"save" | "dry" | "mute" | null>(null);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const busy = act.running;
   const [dry, setDry] = useState<DryRunResult[] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [mutedUntil, setMutedUntil] = useState(rule?.mutedUntil ?? null);
 
-  const fields = error instanceof ApiError ? error.fields : {};
+  const fields = act.fields;
   const setTrigger = (t: TriggerType, patch: Partial<TriggerDraft[TriggerType]>) => setTriggers((d) => ({ ...d, [t]: { ...d[t], ...patch } }));
   const setFilter = (patch: Partial<AlertFilters>) => setFilters((f) => ({ ...f, ...patch }));
   // Field errors are keyed by the index in the sent triggers array.
@@ -398,23 +387,20 @@ function RuleDrawer({
     cooldownMinutes: Number(ruleCooldown),
   });
 
-  const run = async (kind: "save" | "dry" | "mute", fn: () => Promise<void>) => {
-    setBusy(kind);
-    setError(null);
-    try {
-      await fn();
-    } catch (err) {
-      setError(err as Error);
-      // Open the collapsed sections that hold a field error.
-      const keys = err instanceof ApiError ? Object.keys(err.fields) : [];
-      const open = [keys.some((k) => k.startsWith("filters.")) && "filters", keys.some((k) => ADVANCED_FIELDS.includes(k)) && "advanced"].filter(
-        (x): x is string => !!x,
-      );
-      if (open.length) setSections((s) => [...new Set([...s, ...open])]);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const run = (kind: "save" | "dry" | "mute", fn: () => Promise<void>) =>
+    act.run(async () => {
+      try {
+        await fn();
+      } catch (err) {
+        // Open the collapsed sections that hold a field error.
+        const keys = err instanceof ApiError ? Object.keys(err.fields) : [];
+        const open = [keys.some((k) => k.startsWith("filters.")) && "filters", keys.some((k) => ADVANCED_FIELDS.includes(k)) && "advanced"].filter(
+          (x): x is string => !!x,
+        );
+        if (open.length) setSections((s) => [...new Set([...s, ...open])]);
+        throw err;
+      }
+    }, kind);
   const save = (ev?: FormEvent) => {
     ev?.preventDefault();
     void run("save", async () => {
@@ -433,7 +419,7 @@ function RuleDrawer({
       setMutedUntil(res.rule.mutedUntil);
     });
 
-  const generalError = error && (!(error instanceof ApiError) || Object.keys(error.fields).length === 0) ? error.message : null;
+  const generalError = act.message;
   const triggerError = (t: TriggerType, p: string): string | undefined =>
     sentTypes.includes(t) ? fields[`triggers.${sentTypes.indexOf(t)}.${p}`] : undefined;
   const isMuted = !!mutedUntil && new Date(mutedUntil) > new Date();
@@ -562,30 +548,7 @@ function RuleDrawer({
           </Section>
 
           <Section title="Notify">
-            {channels.length === 0 ? (
-              <Alert tone="info">
-                No notification channels yet.{" "}
-                <Link to={`${settings}?edit=new`} className={textLink}>
-                  Create one in Organization settings
-                </Link>
-                .
-              </Alert>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {channels.map((c) => (
-                  <Checkbox
-                    key={c.id}
-                    label={c.enabled ? c.name : `${c.name} (disabled)`}
-                    checked={picked.includes(c.id)}
-                    onCheckedChange={(on) => setPicked((p) => (on ? [...p, c.id] : p.filter((x) => x !== c.id)))}
-                  />
-                ))}
-                <Link to={`${settings}?edit=new`} className={`${textLink} text-sm`}>
-                  Add a channel
-                </Link>
-              </div>
-            )}
-            {fields.channels && <Alert tone="danger">{capitalize(fields.channels)}.</Alert>}
+            <ChannelPicker channels={channels} value={picked} onChange={setPicked} error={fields.channels && `${capitalize(fields.channels)}.`} />
           </Section>
 
           <Accordion

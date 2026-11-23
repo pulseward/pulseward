@@ -335,6 +335,7 @@ function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void 
       open
       onOpenChange={(o) => !o && onClose()}
       title="New API key"
+      className="w-[min(760px,calc(100vw-32px))]"
       footer={
         secret ? (
           <Button variant="primary" onClick={onClose}>

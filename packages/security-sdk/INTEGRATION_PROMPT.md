@@ -4,6 +4,8 @@ You are working inside a Next.js application. Integrate `@pulseward/security` de
 
 The SDK in one paragraph: `createSecurity()` returns a client with typed event methods (`security.loginFailed({ email, ip })`, ...) that queue events and send them in batches to `{{ENDPOINT}}` (never throwing, never blocking the request). It also runs local detection in the process (brute force per IP and per account, authorization probing, record harvesting, request hammering) and answers `security.check()` / `guard()` with allow or deny. In `monitor` mode (the default) it only reports; the Pulseward admin switches to `enforce` centrally once the data looks right. Manual blocks from the dashboard always apply. Its README is in `node_modules/@pulseward/security/README.md`: read it before you start.
 
+**Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the Security ingest key (`create_api_key`, product `security`), and do it only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
+
 ## 1. Analyse the project (read only)
 
 Find and write down (you will need it for the report):

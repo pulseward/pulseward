@@ -17,7 +17,9 @@ import { Field } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
-import { api, ApiError } from "@/kernel/api";
+import { api } from "@/kernel/api";
+import { withProjectColumn } from "@/kernel/project-column";
+import { useAction } from "@/kernel/data";
 import { ProjectField, useApi, useDefaultProject, useUptime } from "./lib";
 import type { MaintenanceWindow, Monitor } from "./types";
 
@@ -64,7 +66,7 @@ export function MaintenancePage() {
       else p.delete("window");
       return p;
     });
-  const columns: Column<MaintenanceWindow>[] = [
+  const columns: Column<MaintenanceWindow>[] = withProjectColumn(!u.project, [
     {
       id: "title",
       header: "Window",
@@ -72,7 +74,6 @@ export function MaintenancePage() {
       cell: (w) => (
         <span className="flex max-w-64 min-w-0 flex-col">
           <span className="truncate">{w.title}</span>
-          {!u.project && <span className="truncate text-sm font-normal text-ink-2">{w.project}</span>}
         </span>
       ),
     },
@@ -92,7 +93,7 @@ export function MaintenancePage() {
       hideable: true,
       cell: (w) => (w.monitorIds.length === 0 ? "All monitors" : <span className="block max-w-64 truncate">{w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}</span>),
     },
-  ];
+  ]);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -116,11 +117,11 @@ export function MaintenancePage() {
         error={res.error?.message}
         onRetry={res.reload}
         pageSize={50}
-        rowHref={can ? (w) => `?window=${w.id}` : undefined}
+        rowHref={(w) => (u.canIn(w.project, "uptime.maintenance.manage") ? `?window=${w.id}` : undefined)}
         onRowNavigate={(h) => setOpen(new URLSearchParams(h.slice(1)).get("window"))}
         empty={{ title: "No maintenance windows", description: "Schedule one before planned work to silence alerts." }}
       />
-      {can && (open === "new" || editing) && (
+      {((can && open === "new") || (editing && u.canIn(editing.project, "uptime.maintenance.manage"))) && (
         <WindowDrawer
           key={open}
           window={editing ?? null}
@@ -176,32 +177,26 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
   const [duration, setDuration] = useState(String(w?.durationMinutes || 60));
   const [active, setActive] = useState(w?.mode === "manual" ? w.active : true);
   const [ids, setIds] = useState<string[]>(w?.monitorIds ?? []);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const { busy } = act;
   const [confirm, setConfirm] = useState(false);
-  const f = error instanceof ApiError ? error.fields : {};
+  const f = act.fields;
   const projectSlug = w?.project ?? project;
   const save = async (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const body =
-        mode === "once"
-          ? { startsAt: fromLocal(start), endsAt: fromLocal(end) }
-          : mode === "recurring"
-            ? { cron: toCron(repeat, time, days, dom, cron), timezone, durationMinutes: Number(duration || 0), startsAt: fromLocal(start), endsAt: fromLocal(end) }
-            : { active };
-      await api(w ? `${u.apiBase}/maintenance/${w.id}` : `${u.apiBase}/maintenance`, {
-        method: w ? "PUT" : "POST",
-        body: { ...(!w && { project }), title, description, mode, monitorIds: ids, ...body },
-      });
-      onSaved();
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(false);
-    }
+    await act.run(async () => {
+        const body =
+          mode === "once"
+            ? { startsAt: fromLocal(start), endsAt: fromLocal(end) }
+            : mode === "recurring"
+              ? { cron: toCron(repeat, time, days, dom, cron), timezone, durationMinutes: Number(duration || 0), startsAt: fromLocal(start), endsAt: fromLocal(end) }
+              : { active };
+        await api(w ? `${u.apiBase}/maintenance/${w.id}` : `${u.apiBase}/maintenance`, {
+          method: w ? "PUT" : "POST",
+          body: { ...(!w && { project }), title, description, mode, monitorIds: ids, ...body },
+        });
+        onSaved();
+    });
   };
   return (
     <Drawer
@@ -301,7 +296,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
             placeholder="All monitors"
           />
         </Field>
-        {error && Object.keys(f).length === 0 && <Alert tone="danger">{error.message}</Alert>}
+        {act.message && <Alert tone="danger">{act.message}</Alert>}
       </form>
       {w && (
         <ConfirmDialog

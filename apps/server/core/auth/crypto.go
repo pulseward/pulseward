@@ -68,6 +68,14 @@ func hashToken(tok string) []byte {
 	return h[:]
 }
 
+// hashCode is the stored form of a recovery code: an HMAC under a key derived from
+// PULSEWARD_SECRET_KEY, so a database dump alone allows no offline search over the 50-bit codes.
+func hashCode(key []byte, code string) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(code))
+	return m.Sum(nil)
+}
+
 // deriveKey derives a purpose-bound subkey from the master key.
 func deriveKey(master []byte, purpose string) []byte {
 	m := hmac.New(sha256.New, master)

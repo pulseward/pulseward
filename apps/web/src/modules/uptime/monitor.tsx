@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Copy, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
+import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
@@ -18,7 +19,8 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Switch } from "@a31labs/rax/switch";
 import { Area, ComposedChart, CartesianGrid, Line, XAxis, YAxis } from "recharts";
-import { api, orgPath } from "@/kernel/api";
+import { api, ApiError } from "@/kernel/api";
+import { useChannels } from "@/kernel/channels";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { monitorMarkdown } from "./ai";
@@ -40,7 +42,11 @@ import {
   useUptime,
   validId,
 } from "./lib";
-import type { Beat, Chart, CheckResult, Incident, Monitor, Ping, Stats } from "./types";
+import type { Beat, Chart, CheckResult, ContentChange, Incident, Monitor, Ping, Stats } from "./types";
+
+const STATUS_WORD: Record<string, string> = { up: "Up", down: "Down", degraded: "Degraded", pending: "Pending", paused: "Paused" };
+const STATUS_TEXT: Record<string, string> = { up: "text-ok-ink", down: "text-danger-ink", degraded: "text-warn-ink" };
+const STATUS_DOT: Record<string, string> = { up: "bg-ok", down: "bg-danger", degraded: "bg-warn" };
 
 export function MonitorPage() {
   const u = useUptime();
@@ -49,22 +55,28 @@ export function MonitorPage() {
   const res = useApi<{ monitor: Monitor; stats: Stats }>(id && u.api(`/monitors/${id}`));
   const incidents = useApi<{ incidents: Incident[] }>(id && u.api("/incidents", { monitor: id }));
   const recent = useApi<{ results: CheckResult[] }>(id && u.api(`/monitors/${id}/results`));
-  usePoll(() => {
-    res.reload();
-    recent.reload();
-  });
+  const cur = res.data?.monitor;
+  // A new or just edited monitor is checked at once: show that check as soon as it lands.
+  const checkDue = !!cur && !cur.paused && !["heartbeat", "group"].includes(cur.type) && (!cur.lastCheckAt || Date.parse(cur.lastCheckAt) < Date.parse(cur.updatedAt));
+  usePoll(
+    () => {
+      res.reload();
+      recent.reload();
+    },
+    checkDue ? 2000 : undefined,
+  );
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string>();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  if (!id || res.error)
+  if (!id || (res.error instanceof ApiError && res.error.status === 404))
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<Radio />} title="Monitor" />
         <Panel>
           <EmptyState
             title="Monitor not found"
-            description={res.error?.message ?? "It may have been deleted, or it belongs to a project you cannot see."}
+            description="It may have been deleted, or it belongs to a project you cannot see."
             action={
               <ButtonLink href={u.href("")} variant="primary">
                 Back to monitors
@@ -74,9 +86,21 @@ export function MonitorPage() {
         </Panel>
       </div>
     );
+  if (res.error)
+    return (
+      <div className="flex flex-col gap-6">
+        <PageHeader icon={<Radio />} title="Monitor" />
+        <Alert tone="danger" title="Could not load the monitor">
+          {res.error.message}{" "}
+          <Button size="sm" onClick={res.reload}>
+            Retry
+          </Button>
+        </Alert>
+      </div>
+    );
   const m = res.data?.monitor;
   const stats = res.data?.stats;
-  const canManage = u.can("uptime.monitors.manage");
+  const canManage = !!m && u.canIn(m.project, "uptime.monitors.manage");
   const checks = m && m.type !== "heartbeat" && m.type !== "group";
 
   const act = async (action: "pause" | "resume" | "check") => {
@@ -143,53 +167,57 @@ export function MonitorPage() {
       {actionError && <Alert tone="danger">{actionError}</Alert>}
       {m && (
         <>
-          <div className="flex min-w-0 flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={shownStatus(m)} />
-              {m.inMaintenance && <StatusBadge status="maintenance" />}
-              {m.upsideDown && <Badge tone="neutral">Upside down</Badge>}
-              <CertBadge expires={m.tlsExpiresAt} />
-              <span className="text-sm text-ink-2">
-                since <RelativeTime date={m.statusSince} /> · {TYPE_LABEL[m.type]}
-                {m.type !== "group" && <> · {m.config.cron ? `cron ${m.config.cron} (${m.config.timezone})` : `every ${fmtInterval(m.interval)}`}</>}
-                {m.retries > 0 && ` · ${m.retries} ${m.retries === 1 ? "retry" : "retries"}`}
-              </span>
-            </div>
-            {m.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1">
+          <Panel>
+            <div className="flex min-w-0 flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className={`inline-flex items-center gap-2 text-2xl font-semibold ${STATUS_TEXT[shownStatus(m)] ?? "text-ink-2"}`}>
+                  <span aria-hidden className={`inline-block size-3 rounded-full ${STATUS_DOT[shownStatus(m)] ?? "bg-surface-3"}`} />
+                  {STATUS_WORD[shownStatus(m)] ?? shownStatus(m)}
+                </span>
+                <span className="text-sm text-ink-2">
+                  since <RelativeTime date={m.statusSince} />
+                  {m.lastCheckAt && (
+                    <>
+                      {" "}
+                      · last check <RelativeTime date={m.lastCheckAt} />
+                    </>
+                  )}
+                </span>
+                {m.inMaintenance && <StatusBadge status="maintenance" />}
+                {m.upsideDown && <Badge tone="neutral">Upside down</Badge>}
+                <CertBadge expires={m.tlsExpiresAt} />
+              </div>
+              {m.type !== "group" && <HeartbeatBar beats={beats} label={`${m.name}, recent checks`} height={32} />}
+              {m.lastMessage && shownStatus(m) !== "up" && (
+                <Alert tone={m.status === "down" ? "danger" : "warn"} title="Last check">
+                  {m.lastMessage}
+                </Alert>
+              )}
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
+                {m.type !== "group" && (
+                  <span className="flex min-w-0 items-center gap-1">
+                    <Copyable value={m.target} what="target" mono />
+                    {isURL && m.config.url?.startsWith("http") && (
+                      <a href={m.config.url} target="_blank" rel="noreferrer noopener" className={textLink} aria-label="Open the target in a new tab">
+                        <ExternalLink aria-hidden size={14} />
+                      </a>
+                    )}
+                  </span>
+                )}
+                <span>
+                  {TYPE_LABEL[m.type]}
+                  {m.type !== "group" && <> · {m.config.cron ? `cron ${m.config.cron} (${m.config.timezone})` : `every ${fmtInterval(m.interval)}`}</>}
+                  {m.retries > 0 && ` · ${m.retries} ${m.retries === 1 ? "retry" : "retries"}`}
+                </span>
                 {m.tags.map((t) => (
                   <Link key={t.name} to={u.href("", { tag: t.name })} title={`Monitors tagged ${t.name}`}>
                     <TagPill tag={t} />
                   </Link>
                 ))}
               </div>
-            )}
-            {m.description && <p className="m-0 whitespace-pre-wrap text-ink-2">{m.description}</p>}
-            {m.lastMessage && shownStatus(m) !== "up" && (
-              <Alert tone={m.status === "down" ? "danger" : "warn"} title="Last check">
-                {m.lastMessage}
-              </Alert>
-            )}
-            <div className="flex min-w-0 flex-col gap-1 text-sm">
-              <span className="flex min-w-0 flex-wrap items-center gap-1">
-                Target: <Copyable value={m.target} what="target" mono />
-                {isURL && m.config.url?.startsWith("http") && (
-                  <a href={m.config.url} target="_blank" rel="noreferrer noopener" className={textLink} aria-label="Open the target in a new tab">
-                    <ExternalLink aria-hidden size={14} />
-                  </a>
-                )}
-              </span>
-              <span>
-                Monitor ID: <Copyable value={m.id} what="monitor ID" mono />
-              </span>
-              <span className="text-ink-2">
-                Project{" "}
-                <Link to={`/${u.org.slug}/uptime?project=${m.project}`} className={textLink}>
-                  {m.project}
-                </Link>
-              </span>
+              {m.description && <p className="m-0 text-sm whitespace-pre-wrap text-ink-2">{m.description}</p>}
             </div>
-          </div>
+          </Panel>
           {m.type === "group" ? (
             <GroupChildren group={m} />
           ) : (
@@ -199,18 +227,12 @@ export function MonitorPage() {
                 <Stat label="Uptime 7d" value={fmtPct(stats?.uptime["7d"])} />
                 <Stat label="Uptime 30d" value={fmtPct(stats?.uptime["30d"])} />
                 <Stat label="Uptime 1y" value={fmtPct(stats?.uptime["1y"])} />
-              </StatGrid>
-              <StatGrid>
                 <Stat label={m.type === "heartbeat" ? "Run time avg" : "Response avg"} value={fmtMs(stats?.avgMs)} hint="24h" />
-                <Stat label="Min / max" value={stats?.minMs == null ? "–" : `${stats.minMs.toLocaleString()} / ${fmtMs(stats.maxMs)}`} hint="24h" />
                 <Stat label="p95" value={fmtMs(stats?.p95Ms)} hint="24h" />
-                <Stat label="Last" value={fmtMs(m.lastResponseMs)} hint={m.lastCheckAt ? undefined : "no check yet"} />
               </StatGrid>
-              <Panel title="Recent checks" description="The last 50 checks, oldest left. Hover a bar for its time, response time and message.">
-                <HeartbeatBar beats={beats} label={`${m.name}, recent checks`} height={32} />
-              </Panel>
-              <ResponseChart id={m.id} title={m.type === "heartbeat" ? "Run time" : "Response time"} />
+              <ResponseChart id={m.id} title={m.type === "heartbeat" ? "Run time" : "Response time"} lastCheckAt={m.lastCheckAt} />
               {m.type === "heartbeat" && m.pushPath && <PushPanel m={m} />}
+              {m.type === "change" && <ChangesPanel id={m.id} />}
               {m.tlsInfo && <CertPanel m={m} />}
               <Panel title="Last 90 days" description="Daily uptime (UTC days). Hover a day for its value.">
                 <UptimeBars days={m.days ?? []} label={`${m.name}, last 90 days`} />
@@ -316,11 +338,17 @@ const RANGES = [
 const bucketLabel = (s: number) => (s === 0 ? "single checks" : s % 86400 === 0 ? "per day" : s % 3600 === 0 ? `per ${s / 3600 === 1 ? "hour" : `${s / 3600} hours`}` : `per ${s / 60 === 1 ? "minute" : `${s / 60} minutes`}`);
 
 /** Response times of a range: single checks while they fit, else min/avg/max per bucket (server-side downsampling). */
-export function ResponseChart({ id, title }: { id: string; title: string }) {
+export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: string; lastCheckAt?: string | null }) {
   const u = useUptime();
   const [params, setParams] = useSearchParams();
   const range = params.get("range") ?? "24h";
   const res = useApi<Chart>(u.api(`/monitors/${id}/chart`, { range, max: 600 }));
+  // A new check (seen by the page's polling) redraws the chart, so chart and status never disagree.
+  const [shownCheck, setShownCheck] = useState(lastCheckAt);
+  if (lastCheckAt !== shownCheck) {
+    setShownCheck(lastCheckAt);
+    res.reload();
+  }
   const points = res.data?.points ?? [];
   const bucket = res.data?.bucketSeconds ?? 0;
   const data = points.map((p) => ({ ...p, band: p.minMs !== null && p.maxMs !== null ? [p.minMs, p.maxMs] : null }));
@@ -353,9 +381,9 @@ export function ResponseChart({ id, title }: { id: string; title: string }) {
           <ChartContainer config={{ avgMs: { label: bucket ? "Average ms" : "Response ms", color: 1 }, band: { label: "Min to max ms", color: 1 } }} height={220} label={`${title}, ${range}: average ${fmtMs(avg)}`}>
             <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
               <CartesianGrid vertical={false} />
-              <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} />
+              <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} tickMargin={8} />
               <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
-              <ChartTooltip content={<ChartTooltipContent formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} labelFormatter={(t) => new Date(String(t)).toLocaleString()} />
+              <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? new Date(String(p.label)).toLocaleString() : undefined} formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} />
               {bucket > 0 && <Area dataKey="band" stroke="none" fill={chartVar("band")} fillOpacity={0.15} isAnimationActive={false} />}
               <Line dataKey="avgMs" stroke={chartVar("avgMs")} strokeWidth={2} dot={!bucket && points.length < 120 ? { r: 2 } : false} isAnimationActive={false} connectNulls={false} />
             </ComposedChart>
@@ -392,14 +420,12 @@ function CertPanel({ m }: { m: Monitor }) {
   );
 }
 
-type Channel = { id: string; name: string; type: string };
-
 function NotifyPanel({ m }: { m: Monitor }) {
   const u = useUptime();
-  const channels = useApi<{ channels: Channel[] }>(`${orgPath(u.org.slug)}/notify/channels`);
+  const channels = useChannels();
   const eff = m.effectiveChannels;
   if (!eff) return null;
-  const name = (id: string) => channels.data?.channels.find((c) => c.id === id)?.name ?? `${id} (deleted or hidden)`;
+  const name = channels.name;
   const mode = { default: "Uses the default channels", add: "Default channels plus its own", only: "Only its own channels", none: "Muted: sends no alerts" }[m.notifyMode];
   const source = { project: "Default channels come from the project's alert rule.", org: "Default channels come from the organization's defaults.", none: "No default channels are set yet." }[eff.source];
   return (
@@ -534,6 +560,34 @@ function PushPanel({ m }: { m: Monitor }) {
         empty={{ title: "No pings yet", description: "Pings show up here as soon as the job calls the push URL." }}
       />
     </>
+  );
+}
+
+/** What a content change monitor saw change, newest first, the newest diff open. */
+function ChangesPanel({ id }: { id: string }) {
+  const u = useUptime();
+  const res = useApi<{ changes: ContentChange[] }>(u.api(`/monitors/${id}/changes`));
+  usePoll(res.reload);
+  const changes = res.data?.changes ?? [];
+  const lines = (n: number) => `${n} ${n === 1 ? "line" : "lines"}`;
+  return (
+    <Panel title="Changes" description="Each time the compared content changed, with the changed lines (- before, + after). The last 100 are kept.">
+      {res.error ? (
+        <Alert tone="danger">{res.error.message}</Alert>
+      ) : changes.length === 0 ? (
+        <p className="m-0 text-ink-2">{res.data ? "No changes yet. The first check stored the current content; changes show up here." : "Loading…"}</p>
+      ) : (
+        <Accordion
+          defaultValue={[changes[0]!.id]}
+          multiple
+          items={changes.map((c) => ({
+            value: c.id,
+            title: `${new Date(c.detectedAt).toLocaleString()}: ${c.diff ? `${lines(c.added)} added, ${lines(c.removed)} removed` : `binary content, ${c.sizeBytes.toLocaleString()} bytes`}`,
+            content: c.diff ? <CodeBlock code={c.diff} language="diff" /> : <p className="m-0 text-ink-2">The content is not text, so there is no line diff.</p>,
+          }))}
+        />
+      )}
+    </Panel>
   );
 }
 

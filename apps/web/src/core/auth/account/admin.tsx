@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -9,6 +9,7 @@ import { Dialog } from "@a31labs/rax/dialog";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
+import { useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { useSession } from "@/kernel/context";
 
@@ -28,21 +29,11 @@ export type AdminUser = {
 /** /account/admin: the instance's users for instance admins (disable, enable, password reset link). */
 export function InstanceAdminPage() {
   const { user } = useSession();
-  const [data, setData] = useState<{ users: AdminUser[]; truncated: boolean }>();
-  const [error, setError] = useState<string>();
-  const [n, setN] = useState(0);
+  const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
+  const data = res.data;
   const [query, setQuery] = useState("");
   const [toggling, setToggling] = useState<AdminUser | null>(null);
   const [reset, setReset] = useState<{ user: AdminUser; url?: string; error?: string } | null>(null);
-
-  useEffect(() => {
-    if (!user?.instanceAdmin) return;
-    const ac = new AbortController();
-    api<{ users: AdminUser[]; truncated: boolean }>("/api/v1/auth/admin/users", { signal: ac.signal }).then(setData, (e: Error) => {
-      if (!ac.signal.aborted) setError(e.message);
-    });
-    return () => ac.abort();
-  }, [user?.instanceAdmin, n]);
 
   if (!user?.instanceAdmin) return <Alert tone="danger">Only instance administrators can see this page.</Alert>;
 
@@ -66,9 +57,9 @@ export function InstanceAdminPage() {
           {u.instanceAdmin && <Badge tone="accent">Admin</Badge>}
         </span>
       ),
-      subtitle: (u) => <Copyable value={u.email} what="email" />,
-      sortValue: (u) => `${u.name} ${u.email}`,
+      sortValue: (u) => u.name,
     },
+    { id: "email", header: "Email", cell: (u) => <Copyable value={u.email} what="email" />, sortValue: (u) => u.email, hideable: true },
     {
       id: "status",
       header: "Status",
@@ -123,12 +114,9 @@ export function InstanceAdminPage() {
         rows={data?.users ?? []}
         columns={columns}
         getRowId={(u) => u.id}
-        state={error ? "error" : data ? "ready" : "loading"}
-        error={error}
-        onRetry={() => {
-          setError(undefined);
-          setN((x) => x + 1);
-        }}
+        state={res.state}
+        error={res.error?.message}
+        onRetry={res.reload}
         globalFilter={query}
         toolbar={<FilterBar query={query} onQueryChange={setQuery} placeholder="Search name or email" />}
       />
@@ -146,7 +134,7 @@ export function InstanceAdminPage() {
           if (!toggling) return;
           await api(`/api/v1/auth/admin/users/${toggling.id}/${toggling.disabledAt ? "enable" : "disable"}`, { method: "POST" });
           setToggling(null);
-          setN((x) => x + 1);
+          res.reload();
         }}
       />
       <Dialog

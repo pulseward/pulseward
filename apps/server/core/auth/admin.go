@@ -40,7 +40,7 @@ func (m *Module) adminListUsers(w http.ResponseWriter, r *http.Request) error {
 		LastSeenAt    *time.Time `json:"lastSeenAt"`
 		DisabledAt    *time.Time `json:"disabledAt"`
 	}
-	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT `+userCols+`, u.password_hash IS NOT NULL, u.created_at,
+	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT `+userCols+`, u.created_at,
 			(SELECT max(s.last_seen_at) FROM auth.sessions s WHERE s.user_id = u.id), u.disabled_at
 		FROM auth.users u ORDER BY u.created_at DESC LIMIT $1`, maxAdminUsers)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[adminUser])

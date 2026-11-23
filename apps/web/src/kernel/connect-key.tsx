@@ -6,7 +6,8 @@ import { CopyField } from "@a31labs/rax/copy-field";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Select } from "@a31labs/rax/select";
-import { api, ApiError, projectPath } from "./api";
+import { api, projectPath } from "./api";
+import { useAction } from "./data";
 import { useTenant, type Tenant } from "./context";
 
 export type KeyKind = "ingest" | "upload";
@@ -63,23 +64,15 @@ export function ConnectKey({
   picker?: boolean;
 }) {
   const [name, setName] = useState(defaultName);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
+  const act = useAction();
+  const { busy, error } = act;
   const secret = k.secret(kind);
 
-  const submit = async (ev: FormEvent) => {
+  const submit = (ev: FormEvent) => {
     ev.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await k.create(kind, name);
-    } catch (err) {
-      setError(err as Error);
-    } finally {
-      setBusy(false);
-    }
+    void act.run(() => k.create(kind, name));
   };
-  const nameError = error instanceof ApiError ? error.fields.name : undefined;
+  const nameError = act.field("name");
   const keysHref = k.project && `/${k.org.slug}/${k.project.slug}/settings/keys`;
 
   return (

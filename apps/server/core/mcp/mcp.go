@@ -76,6 +76,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	// The API reference page of the dashboard (Account > API reference): the route catalog as the
 	// caller's token scopes see it (everything for a session), the request reference, the MCP URL.
 	r.UserOrToken("GET", "/reference", m.getReference)
+	// The same catalog as OpenAPI for the API explorer (Scalar) on that page.
+	r.UserOrToken("GET", "/openapi.json", m.getOpenAPI)
 	return nil
 }
 

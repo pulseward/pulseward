@@ -22,7 +22,7 @@ import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
 import { IssueFeedbackPanel } from "./feedback";
 import { AssigneeSelect } from "./triage";
-import { EventsChart, fmt, LevelBadge, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LevelBadge, LoadError, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -49,7 +49,7 @@ export function IssuePage() {
   if (!valid || (res.error instanceof ApiError && res.error.status === 404))
     return (
       <div className="flex flex-col gap-6">
-        <PageHeader icon={<CircleAlert />} title={shortId} />
+        <PageHeader icon={<CircleAlert />} title={shortId} breadcrumbs={[{ label: "Issues", href: e.href("/issues") }, { label: shortId }]} />
         <Panel>
           <EmptyState
             title="Issue not found"
@@ -65,12 +65,7 @@ export function IssuePage() {
     );
   if (res.error)
     return (
-      <Alert tone="danger" title="Could not load the issue">
-        {res.error.message}{" "}
-        <Button size="sm" onClick={res.reload}>
-          Retry
-        </Button>
-      </Alert>
+      <LoadError title="Could not load the issue" error={res.error} retry={res.reload} />
     );
   if (!res.data)
     return (
@@ -111,6 +106,7 @@ export function IssuePage() {
       <PageHeader
         icon={<CircleAlert />}
         title={shortId}
+        breadcrumbs={[{ label: "Issues", href: e.href("/issues") }, { label: shortId }]}
         actions={
           <div className="flex flex-wrap gap-2">
             <CopyForAI getText={copyIssue} />
@@ -169,7 +165,7 @@ export function IssuePage() {
           <Panel icon={<UserRound />} title="Assignee">
             <AssigneeSelect issue={issue} issueId={number} onChanged={res.reload} />
           </Panel>
-          <CommentsPanel issueId={number} />
+          <CommentsPanel issueId={number} project={issue.project} />
           <IssueFeedbackPanel issueId={number} />
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList

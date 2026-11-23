@@ -9,6 +9,8 @@ What Pulseward needs to know:
 - **Resource attributes**: `service.name` (one per deployable: `web`, `api`, `worker`), `service.version` (release or git SHA) and `deployment.environment.name` = the Pulseward environment slug (`production`, `staging`): the dashboard's environment filter matches it.
 - All metric types, span events, links and exemplars are kept. Log bodies can be any value; attributes become searchable fields.
 
+**Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the Observe ingest key (`create_api_key`, product `observe`), and do it only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
+
 ## 1. Analyse the project (read only)
 
 Write down (you need it for the report):

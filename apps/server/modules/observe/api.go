@@ -92,6 +92,8 @@ type Overview struct {
 	ErrorLogs  int64          `json:"errorLogs"`
 	SpanCount  int64          `json:"spanCount"`
 	ErrorSpans int64          `json:"errorSpans"`
+	// SetUp: the projects in scope hold any log, span or metric point (any time, any environment).
+	SetUp bool `json:"setUp"`
 }
 
 type LogRecord struct {
@@ -424,6 +426,12 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	a = nil
 	if o.Spans, o.SpanCount, o.ErrorSpans, err = m.volume(r.Context(), q, "spans", "start_time", "t.status_code = 2", q.base(&a, "start_time"), a); err != nil {
 		return err
+	}
+	// ponytail: within retention only; a project silent for longer than the retention counts as not set up again.
+	if err := m.deps.Pool.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM observe.logs WHERE project_id = ANY($1::uuid[]))
+		OR EXISTS (SELECT 1 FROM observe.spans WHERE project_id = ANY($1::uuid[])) OR EXISTS (SELECT 1 FROM observe.metric_points WHERE project_id = ANY($1::uuid[]))`,
+		q.projects).Scan(&o.SetUp); err != nil {
+		return fmt.Errorf("any telemetry: %w", err)
 	}
 	kernel.WriteJSON(w, http.StatusOK, o)
 	return nil

@@ -75,7 +75,7 @@ export function TracesPage() {
           value={status || ALL}
           onValueChange={(v) => set({ status: v === ALL ? null : v })}
           items={[
-            { value: ALL, label: "Any status" },
+            { value: ALL, label: "All statuses" },
             { value: "error", label: "With errors" },
             { value: "ok", label: "Without errors" },
           ]}

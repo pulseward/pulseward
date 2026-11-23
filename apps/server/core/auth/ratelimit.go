@@ -71,6 +71,14 @@ func (l *limiter) allow(key string, n int, size time.Duration) bool {
 	return true
 }
 
+// blocked reports whether key is over its limit, without recording a hit (allow records one).
+func (l *limiter) blocked(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w, ok := l.keys[key]
+	return ok && w.prune(l.now())
+}
+
 func (l *limiter) sweep(now time.Time) {
 	l.lastSweep = now
 	for k, w := range l.keys {
@@ -132,6 +140,8 @@ var (
 	limitPerIP    = limit{20, time.Minute}
 	limitPerEmail = limit{10, 15 * time.Minute}
 	limitSignup   = limit{10, time.Hour} // setup and register, per IP
+	// Failed password sign-ins of one account from all sources (per source: limitPerEmail).
+	limitLoginAccount = limit{100, 15 * time.Minute}
 )
 
 // allowIP applies lim to the request's client IP bucket for action. Call it before allowAccount,

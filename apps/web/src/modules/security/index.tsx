@@ -26,11 +26,14 @@ export const security: ModuleDef = {
   ],
   summary: async (org, signal, project) => {
     const o = await api<Overview>(`${orgPath(org)}/security/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
-    return [
-      { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
-      { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total), trendStart: o.volume[0]?.t, trendStep: o.interval },
-      { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed), trendStart: o.volume[0]?.t, trendStep: o.interval },
-    ];
+    return {
+      setUp: o.setUp,
+      items: [
+        { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
+        { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total), trendStart: o.volume[0]?.t, trendStep: o.interval },
+        { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed), trendStart: o.volume[0]?.t, trendStep: o.interval },
+      ],
+    };
   },
   entities: {
     ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },

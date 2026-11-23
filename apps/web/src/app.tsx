@@ -6,6 +6,7 @@ import { accountRoutes, authRoutes } from "@/core/auth/routes";
 import { onboardingRoutes, orgSettingsRoutes, projectSettingsRoutes } from "@/core/settings/routes";
 import { Frame } from "@/core/shell/frame";
 import { IpPage, UserPage } from "@/core/shell/entities";
+import { ConnectPage } from "@/core/shell/connect";
 import { LegacyRedirect, OrgOverview, ProjectOverview, RootRedirect } from "@/core/shell/pages";
 import { RouteError } from "@/core/shell/route-error";
 import { RequireUser, SessionRoot } from "@/core/shell/session";
@@ -52,6 +53,7 @@ export const routes: RouteObject[] = [
                 children: [
                   { index: true, element: <OrgOverview /> },
                   { path: "settings", children: orgSettingsRoutes },
+                  { path: "connect", element: <ConnectPage /> },
                   // Product views are org-wide; the project filter is the ?project= query parameter.
                   ...modules.map((m) => ({ path: m.id, children: m.routes })),
                   // Entities spanning modules (ModuleDef.entities); "ip" and "user" are reserved project slugs.

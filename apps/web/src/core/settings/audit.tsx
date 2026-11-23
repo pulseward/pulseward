@@ -10,11 +10,12 @@ import { Input } from "@a31labs/rax/input";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
-import { api, orgPath } from "@/kernel/api";
+import { orgPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
-import { entityHref } from "@/kernel/module";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { useTenant } from "@/kernel/context";
+import { EntityLink } from "@/kernel/entity-link";
+import { LoadMore, useCursorList } from "@/kernel/data";
 import { ErrorAlert, useApi, type AuditEvent, type Member } from "./lib";
 
 type Page = { events: AuditEvent[]; next: string | null };
@@ -84,9 +85,6 @@ export function AuditPage() {
   const base = orgPath(org.slug);
   const [params, setParams] = useSearchParams();
   const [action, setAction] = useState(params.get("action") ?? "");
-  const [more, setMore] = useState<Page | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [moreError, setMoreError] = useState<string>();
   const members = useApi<{ members: Member[] }>(can("tenancy.members.view") ? `${base}/members` : null);
 
   const update = (fn: (n: URLSearchParams) => void) =>
@@ -125,31 +123,8 @@ export function AuditPage() {
     for (const [k, v] of Object.entries(extra)) q.set(k, v);
     return `${base}/audit?${q}`;
   };
-  const firstPath = path({ limit: "50" });
-  const first = useApi<Page>(firstPath);
-  const [moreFor, setMoreFor] = useState(firstPath);
-  if (moreFor !== firstPath) {
-    // Filters changed: drop pages loaded for the old filters.
-    setMoreFor(firstPath);
-    setMore(null);
-  }
-
-  const events = [...(first.data?.events ?? []), ...(more?.events ?? [])];
-  const next = more ? more.next : (first.data?.next ?? null);
-
-  const loadMore = async () => {
-    if (!next) return;
-    setLoadingMore(true);
-    setMoreError(undefined);
-    try {
-      const page = await api<Page>(path({ limit: "50", before: next }));
-      setMore({ events: [...(more?.events ?? []), ...page.events], next: page.next });
-    } catch (e) {
-      setMoreError((e as Error).message);
-    } finally {
-      setLoadingMore(false);
-    }
-  };
+  const first = useCursorList<AuditEvent>(path({ limit: "50" }), "events", { next: "next", param: "before" });
+  const events = first.rows;
 
   /** Link to the list filtered by k=v (closes the drawer). */
   const href = (k: string, v: string) => {
@@ -193,7 +168,7 @@ export function AuditPage() {
         return <span className="text-ink-2">{[e.targetType && `${e.targetType} ${e.targetId}`, meta].filter(Boolean).join(" · ")}</span>;
       },
     },
-    { id: "ip", header: "IP", cell: (e) => e.ip && <Copyable value={e.ip} what="IP" mono display={<Link className="text-accent-text hover:underline" to={entityHref(org.slug, "ip", e.ip)}>{e.ip}</Link>} />, sortValue: (e) => e.ip, hideable: true },
+    { id: "ip", header: "IP", cell: (e) => e.ip && <EntityLink org={org.slug} kind="ip" value={e.ip} />, sortValue: (e) => e.ip, hideable: true },
   ];
 
   const actors = [
@@ -267,14 +242,7 @@ export function AuditPage() {
         onRowNavigate={(h) => navigate(h)}
         empty={{ title: "No entries", description: hasFilters ? "No entries match these filters." : "Changes to the organization show up here." }}
       />
-      <ErrorAlert message={moreError} />
-      {next && (
-        <div>
-          <Button onClick={() => void loadMore()} loading={loadingMore}>
-            Load more
-          </Button>
-        </div>
-      )}
+      <LoadMore list={first} serverSort />
       <EntryDrawer
         id={params.get("entry")}
         loaded={first.state === "ready" ? events : null}
@@ -356,7 +324,7 @@ function EntryDrawer({
                   ]
                 : []),
               ...(e.projectId ? [{ key: "Project ID", value: <Copyable value={e.projectId} what="project ID" mono /> }] : []),
-              ...(e.ip ? [{ key: "IP", value: <Copyable value={e.ip} what="IP" mono display={<Link className="text-accent-text hover:underline" to={entityHref(orgSlug, "ip", e.ip)}>{e.ip}</Link>} /> }] : []),
+              ...(e.ip ? [{ key: "IP", value: <EntityLink org={orgSlug} kind="ip" value={e.ip} /> }] : []),
               ...(e.userAgent ? [{ key: "User agent", value: e.userAgent }] : []),
               { key: "Entry ID", value: <Copyable value={e.id} what="entry ID" mono /> },
             ]}

@@ -317,6 +317,14 @@ func (m *Module) oauthStart(w http.ResponseWriter, r *http.Request) error {
 			http.Redirect(w, r, "/login?redirect="+url.QueryEscape(st.Redirect), http.StatusFound)
 			return nil
 		}
+		// A linked account is a lasting way in (it survives password changes): not from a stale session.
+		if err := m.requireRecentAuth(ctx, pr.SessionID); err != nil {
+			if errors.Is(err, errReauth) {
+				http.Redirect(w, r, withError(st.Redirect, "reauth_required"), http.StatusFound)
+				return nil
+			}
+			return err
+		}
 		st.LinkUser = pr.UserID
 	}
 	cfg, _, err := p.config(ctx)
@@ -489,7 +497,7 @@ func (m *Module) finishOAuth(w http.ResponseWriter, r *http.Request) error {
 		}
 		return redirect("/login/2fa?redirect=" + url.QueryEscape(st.Redirect))
 	}
-	if err := m.startSession(w, r, userID, method); err != nil {
+	if err := m.startSession(w, r, userID, method, false); err != nil {
 		if errors.Is(err, errDisabled) {
 			return redirect("/login?error=account_disabled")
 		}

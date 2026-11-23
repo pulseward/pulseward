@@ -9,6 +9,8 @@ What Pulseward needs to know:
 - **Environment**: the SDK's `environment` is the Pulseward environment slug (`production`, `staging`, ...). **Release**: the SDK's `release` links issues to releases and to uploaded source maps; both must use the same value.
 - **Source maps**: sentry-cli and the Sentry bundler plugins upload to Pulseward with a secret **upload** key (project settings → API keys, product Errors, kind upload): `SENTRY_URL={{ORIGIN}}`, `SENTRY_AUTH_TOKEN=<upload key>`, `SENTRY_ORG=<Pulseward org slug>`, `SENTRY_PROJECT=<Pulseward project slug>`. The upload key is a secret: CI only, never in the app or the repo.
 
+**Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the Errors ingest key for the DSN (`create_api_key`, product `errors`) and, if the build uploads source maps, an upload key (kind `upload`) for CI, and do it only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
+
 ## 1. Analyse the project (read only)
 
 Write down (you need it for the report):

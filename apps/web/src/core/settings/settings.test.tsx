@@ -84,7 +84,7 @@ describe("audit log", () => {
     await userEvent.click(screen.getByText("tenancy.member.role_changed"));
     await waitFor(() => expect(at()).toContain("entry=e1"));
     expect(await screen.findByRole("button", { name: /Copy for AI/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy IP" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy IP address" })).toBeTruthy();
   });
 
   it("sorts on the server by column header", async () => {
@@ -134,7 +134,7 @@ describe("org security settings", () => {
       "/api/v1/orgs/acme/members": [200, { members: people }],
       "/api/v1/auth/providers": [200, { providers: [{ id: "google", label: "Google" }] }],
     });
-    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.manage", "tenancy.members.view"], "owner");
+    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.manage", "tenancy.org.security", "tenancy.members.view"], "owner");
     const warning = await screen.findByRole("link", { name: /2 members have no two-factor/ });
     expect(warning.getAttribute("href")).toBe("/acme/settings/members?twofactor=off");
 
@@ -151,7 +151,7 @@ describe("org security settings", () => {
 describe("products", () => {
   it("disables a product for the org", async () => {
     const calls = mockApi({ "/api/v1/orgs/acme": [200, acme] });
-    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.manage"], "owner");
+    renderPage(<OrgGeneralPage />, "/acme/settings", ["tenancy.org.manage", "tenancy.org.security"], "owner");
     const security = await screen.findByRole("checkbox", { name: "Security" });
     expect(security.getAttribute("aria-checked")).toBe("true");
     await userEvent.click(security);

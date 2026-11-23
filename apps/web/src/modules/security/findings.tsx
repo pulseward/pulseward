@@ -8,15 +8,16 @@ import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { MultiSelect, Select } from "@a31labs/rax/select";
-import { Skeleton } from "@a31labs/rax/skeleton";
 import { useToast } from "@a31labs/rax/toast";
+import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
+import { DetailFallback } from "@/kernel/data";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, countryName, FilterLink, fmt, fmtSeconds, fmtTime, IpLink, LoadError, LoadMore, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, useApi, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
 import type { Action, Finding, FindingStatus, SecurityEvent } from "./types";
 
 const ALL = "*";
@@ -44,7 +45,7 @@ export function findingColumns(s: Sec): Column<Finding>[] {
     { id: "subject", header: "Subject", cell: (f) => subject(s, f), sortValue: (f) => (f.subjectKind === "ip" ? f.ip || f.subject : f.subject), hideable: true },
     { id: "status", header: "Status", cell: (f) => <StatusBadge status={f.status} />, sortValue: (f) => STATUS_LABEL[f.status], hideable: true },
     { id: "events", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount), sortValue: (f) => f.eventCount, firstSort: "desc", hideable: true },
-    { id: "last", header: "Last seen", cell: (f) => <time dateTime={f.lastSeen} className="whitespace-nowrap">{fmtTime(f.lastSeen)}</time>, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
+    { id: "last", header: "Last seen", cell: (f) => <RelativeTime date={f.lastSeen} />, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
   ];
 }
 
@@ -82,7 +83,7 @@ export function FindingsPage() {
           className="w-full sm:w-48"
           value={statuses}
           onValueChange={(v) => set({ status: v.length ? v.join(",") : "all" })}
-          placeholder="Any status"
+          placeholder="All statuses"
           items={(Object.keys(STATUS_LABEL) as FindingStatus[]).map((k) => ({ value: k, label: STATUS_LABEL[k] }))}
         />
         <Select
@@ -90,9 +91,9 @@ export function FindingsPage() {
           className="w-full sm:w-40"
           value={severity || ALL}
           onValueChange={(v) => set({ severity: v === ALL ? null : v })}
-          items={[{ value: ALL, label: "Any severity" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: v }))]}
+          items={[{ value: ALL, label: "All severities" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: capitalize(v) }))]}
         />
-        <Select aria-label="Rule" className="w-full sm:w-48" value={rule || ALL} onValueChange={(v) => set({ rule: v === ALL ? null : v })} items={[{ value: ALL, label: "Any rule" }, ...RULES.map((r) => ({ value: r, label: r }))]} />
+        <Select aria-label="Rule" className="w-full sm:w-48" value={rule || ALL} onValueChange={(v) => set({ rule: v === ALL ? null : v })} items={[{ value: ALL, label: "All rules" }, ...RULES.map((r) => ({ value: r, label: capitalize(r) }))]} />
         <Select
           aria-label="Assignee"
           className="w-full sm:w-40"
@@ -104,13 +105,14 @@ export function FindingsPage() {
           ]}
         />
       </FilterBar>
-      {list.error && <LoadError title="Could not load findings" error={list.error} retry={list.reload} />}
       <DataTable
         label="Findings"
         rows={list.rows}
         columns={findingColumns(s)}
         getRowId={(f) => f.id}
         state={list.state}
+        error={list.error?.message}
+        onRetry={list.reload}
         pageSize={1000}
         rowHref={(f) => s.href(`/findings/${f.id}`)}
         onRowNavigate={(h) => navigate(h)}
@@ -130,9 +132,18 @@ export function FindingPage() {
   const res = useApi<Detail>(s.entityApi(`/findings/${encodeURIComponent(id)}`));
   const [busy, setBusy] = useState("");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  if (res.error) return <LoadError title="Could not load the finding" error={res.error} retry={res.reload} />;
+  const crumbs = [{ label: "Findings", href: s.href("/findings") }, { label: res.data?.finding.title ?? "Finding" }];
   const d = res.data;
-  if (!d) return <Skeleton width="100%" className="h-64" />;
+  if (!d)
+    return (
+      <DetailFallback
+        res={res}
+        header={<PageHeader icon={<ShieldAlert />} title="Finding" breadcrumbs={crumbs} />}
+        what="finding"
+        description="It may belong to a project you cannot see."
+        back={{ label: "Back to findings", href: s.href("/findings") }}
+      />
+    );
   const f = d.finding;
   const patch = async (key: string, body: { status?: FindingStatus; assignee?: string }) => {
     setBusy(key);
@@ -165,6 +176,7 @@ export function FindingPage() {
       <PageHeader
         icon={<ShieldAlert />}
         title={f.title}
+        breadcrumbs={crumbs}
         actions={<CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions)} />}
       />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
@@ -193,8 +205,8 @@ export function FindingPage() {
                 ),
               },
               ...(f.country ? [{ key: "Country", value: countryName(f.country) }] : []),
-              { key: "First seen", value: fmtTime(f.firstSeen) },
-              { key: "Last seen", value: fmtTime(f.lastSeen) },
+              { key: "First seen", value: <RelativeTime date={f.firstSeen} /> },
+              { key: "Last seen", value: <RelativeTime date={f.lastSeen} /> },
               { key: "Assignee", value: personName(f.assignee) },
               { key: "Finding ID", value: <Copyable value={f.id} what="finding ID" mono /> },
             ]}

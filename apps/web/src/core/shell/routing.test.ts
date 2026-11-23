@@ -39,8 +39,8 @@ describe("permissions", () => {
   });
   it("hides nav entries that need a missing permission", () => {
     const errors = modules.find((m) => m.id === "errors")!;
-    expect(visibleNav(errors, can([])).map((n) => n.label)).not.toContain("Settings");
-    expect(visibleNav(errors, can(["errors.settings.manage"])).map((n) => n.label)).toContain("Settings");
+    expect(visibleNav(errors, can([])).map((n) => n.label)).not.toContain("Source maps");
+    expect(visibleNav(errors, can(["errors.settings.manage"])).map((n) => n.label)).toContain("Source maps");
   });
 });
 

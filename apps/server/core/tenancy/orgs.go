@@ -193,6 +193,16 @@ func (m *Module) updateOrg(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	org := kernel.OrgFrom(ctx)
+	// The security policy is owners' by default: an admin must not weaken it, or lock owners out.
+	if in.RequireTwoFactor != nil || in.AllowedSignIn != nil || in.AllowedEmailDomains != nil {
+		ok, err := m.Can(ctx, principal(r), "tenancy.org.security", org, nil)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return forbidden("Only owners can change the security policy.")
+		}
+	}
 	if _, err := m.deps.Pool.Exec(ctx, `UPDATE tenancy.organizations
 		SET name = coalesce($2, name), require_two_factor = coalesce($3, require_two_factor),
 			allowed_sign_in = coalesce($4, allowed_sign_in), allowed_email_domains = coalesce($5, allowed_email_domains),

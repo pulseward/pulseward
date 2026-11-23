@@ -1,5 +1,6 @@
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ButtonLink } from "@a31labs/rax/button";
+import { Alert } from "@a31labs/rax/alert";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Siren } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -9,11 +10,15 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Timeline } from "@a31labs/rax/timeline";
+import { FilterBar } from "@a31labs/rax/filter-bar";
+import { useDebouncedParam } from "@/kernel/url-state";
 import { Copyable } from "@/kernel/copy";
+import { withProjectColumn } from "@/kernel/project-column";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { incidentMarkdown } from "./ai";
 import { incidentColumns } from "./monitor";
 import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
+import { ApiError } from "@/kernel/api";
 import type { Incident, TimelineEntry } from "./types";
 
 const STATUSES = [
@@ -27,9 +32,10 @@ export function IncidentsPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const status = params.get("status") ?? "all";
+  const [query, setQuery, applied] = useDebouncedParam("q");
   const res = useApi<{ incidents: Incident[]; open: number }>(u.api("/incidents", { status: status === "all" ? null : status }));
   usePoll(res.reload);
-  const columns: Column<Incident>[] = [
+  const columns: Column<Incident>[] = withProjectColumn(!u.project, [
     {
       id: "monitor",
       header: "Monitor",
@@ -37,16 +43,15 @@ export function IncidentsPage() {
       cell: (i) => (
         <span className="flex max-w-56 min-w-0 flex-col">
           <span className="truncate">{i.monitorName}</span>
-          {!u.project && <span className="truncate text-sm font-normal text-ink-2">{i.project}</span>}
         </span>
       ),
     },
     ...incidentColumns,
-  ];
+  ]);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Siren />} title="Incidents" />
-      <div className="flex flex-wrap items-center gap-4">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search monitors">
         <SegmentedControl
           label="Status"
           value={status}
@@ -64,12 +69,13 @@ export function IncidentsPage() {
             {res.data.open} open
           </Link>
         )}
-      </div>
+      </FilterBar>
       <DataTable
         label="Incidents"
         rows={res.data?.incidents ?? []}
         columns={columns}
         getRowId={(i) => i.id}
+        globalFilter={applied}
         state={res.state}
         error={res.error?.message}
         onRetry={res.reload}
@@ -91,14 +97,14 @@ export function IncidentPage() {
   const u = useUptime();
   const id = validId(useParams().id);
   const res = useApi<{ incident: Incident; timeline: TimelineEntry[] }>(id && u.api(`/incidents/${id}`));
-  if (!id || res.error)
+  if (!id || (res.error instanceof ApiError && res.error.status === 404))
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<Siren />} title="Incident" />
         <Panel>
           <EmptyState
             title="Incident not found"
-            description={res.error?.message ?? "It may belong to a deleted monitor or a project you cannot see."}
+            description="It may belong to a deleted monitor or a project you cannot see."
             action={
               <ButtonLink href={u.href("/incidents")} variant="primary">
                 Back to incidents
@@ -106,6 +112,18 @@ export function IncidentPage() {
             }
           />
         </Panel>
+      </div>
+    );
+  if (res.error)
+    return (
+      <div className="flex flex-col gap-6">
+        <PageHeader icon={<Siren />} title="Incident" />
+        <Alert tone="danger" title="Could not load the incident">
+          {res.error.message}{" "}
+          <Button size="sm" onClick={res.reload}>
+            Retry
+          </Button>
+        </Alert>
       </div>
     );
   const i = res.data?.incident;

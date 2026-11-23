@@ -175,12 +175,13 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 				_, err := tx.Exec(ctx, `UPDATE uptime.monitors SET lease_until = NULL WHERE id = $1`, mon.ID)
 				return err
 			}
-			scheduled      = src == srcCheck || src == srcMissed
-			openID, openKn string
+			scheduled        = src == srcCheck || src == srcMissed
+			openID, openKn   string
+			oldHash, oldText *string
 		)
 		err := tx.QueryRow(ctx, `SELECT m.status, m.fail_streak, m.paused, m.next_check_at, m.last_start_at, coalesce(m.tls_info->>'fingerprint', ''),
-				`+inMaintenance+`
-			FROM uptime.monitors m WHERE m.id = $1 FOR UPDATE OF m`, mon.ID).Scan(&status, &streak, &paused, &due, &lastStart, &oldPrint, &maint)
+				`+inMaintenance+`, m.content_hash, m.content
+			FROM uptime.monitors m WHERE m.id = $1 FOR UPDATE OF m`, mon.ID).Scan(&status, &streak, &paused, &due, &lastStart, &oldPrint, &maint, &oldHash, &oldText)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted meanwhile
 		}
@@ -261,6 +262,16 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 				cmp(r.TLS.Subject, tlsHost(mon)), r.TLS.Issuer, r.TLS.NotAfter.UTC().Format(time.DateOnly)), StartedAt: now}})
 		}
 
+		if r.Content != nil && r.Status != resDown && scheduled {
+			a, err := noteChange(ctx, tx, mon, oldHash, oldText, r.Content, now)
+			if err != nil {
+				return err
+			}
+			if a != nil && !maint {
+				alerts = append(alerts, *a)
+			}
+		}
+
 		next := now.Add(nextDelay(mon, newStatus, newStreak))
 		if mon.Type == "heartbeat" {
 			next = heartbeatDeadline(mon, now)
@@ -310,7 +321,7 @@ type incidentInfo struct {
 func target(mon monitor) string {
 	c := mon.Config
 	switch mon.Type {
-	case "http", "websocket":
+	case "http", "websocket", "change":
 		return c.URL
 	case "tcp", "grpc", "smtp", "postgres", "mysql", "redis":
 		return fmt.Sprintf("%s:%d", c.Host, c.Port)

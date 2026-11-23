@@ -9,6 +9,7 @@ import { uptime } from "./index";
 import { monitorMarkdown } from "./ai";
 import { HeartbeatBar } from "./lib";
 import { filterMonitors, sections } from "./monitors";
+import { MonitorsSummary } from "./summary-view";
 import type { Monitor, PublicPage } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -29,12 +30,13 @@ function mockApi(replies: Record<string, Reply>) {
   return calls;
 }
 
-function open(path: string, permissions: string[] = ["uptime.monitors.manage", "uptime.statuspages.manage"], project: TenantContext["project"] = null) {
+function open(path: string, permissions: string[] = ["uptime.monitors.manage", "uptime.statuspages.manage"], project: TenantContext["project"] = null, canIn?: TenantContext["canIn"]) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "admin" },
     project,
     environment: null,
     can: (p) => permissions.includes(p),
+    canIn,
     refresh: () => {},
   };
   const router = createMemoryRouter([{ path: "/:org/uptime", children: uptime.routes }, ...(uptime.publicRoutes ?? [])], { initialEntries: [path] });
@@ -100,6 +102,20 @@ const upMonitor: Monitor = { ...monitor, id: "0195f000-0000-7000-8000-0000000000
 const counts = { up: 4, down: 1, degraded: 0, pending: 0, paused: 2, maintenance: 0 };
 
 describe("uptime", () => {
+  it("moves between monitors with the arrow keys from anywhere on the page, x selects", async () => {
+    mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [monitor, upMonitor], counts } } });
+    open("/acme/uptime");
+    const first = await screen.findByRole("link", { name: "API health" });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(first);
+    await userEvent.keyboard("{ArrowDown}x");
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Docs" }));
+    expect(screen.getByRole("checkbox", { name: "Select Docs" }).getAttribute("aria-checked")).toBe("true");
+    // Typing in the search field stays typing.
+    await userEvent.type(screen.getByRole("searchbox"), "x{ArrowDown}");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+  });
+
   it("filters the list by status, search and grouping, all in the URL", async () => {
     const calls = mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [monitor, upMonitor], counts } } });
     const location = open("/acme/uptime");
@@ -116,13 +132,13 @@ describe("uptime", () => {
     expect(screen.getByText("1 of 2 monitors shown.")).toBeTruthy();
   });
 
-  it("shows numbered setup steps while there are no monitors", async () => {
+  it("shows example rows behind the setup while there are no monitors", async () => {
     mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [], counts: { ...counts, up: 0, down: 0, paused: 0 } } } });
     open("/acme/uptime");
-    expect(await screen.findByText("Add a monitor")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Create a monitor" }).getAttribute("href")).toBe("/acme/uptime/monitors/new");
-    expect(screen.getByText("Choose who gets alerted")).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Alerts" })).toBeNull(); // no uptime.settings.manage
+    expect(await screen.findByText("No monitors yet")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Start setup/ }).getAttribute("href")).toBe("/acme/uptime/connect");
+    expect(screen.queryByRole("link", { name: "Website" })).toBeNull(); // the example rows are inert and hidden from assistive tech
+    expect(screen.getByText("Website")).toBeTruthy();
   });
 
   it("sends the project filter and keeps it in links", async () => {
@@ -186,6 +202,54 @@ describe("uptime", () => {
     expect(await screen.findByText("must be a public address")).toBeTruthy();
     const body = calls.find((c) => c.method === "POST")?.body as { project: string; type: string; config: { url: string } };
     expect(body).toMatchObject({ project: "web", type: "http", config: { url: "http://10.0.0.1/" } });
+  });
+
+  it("keeps optional settings collapsed and opens the section of a server field error", async () => {
+    mockApi({ [`POST ${API}/monitors`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { interval: "must be between 20 and 86400 seconds" } } } } });
+    open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
+    await userEvent.click(await screen.findByRole("radio", { name: /^Content change/ }));
+    expect(screen.getByLabelText(/^Ignore/)).toBeTruthy();
+    expect(screen.queryByLabelText(/^Keyword/)).toBeNull();
+    expect(screen.queryByLabelText(/^Interval/)).toBeNull();
+    await userEvent.type(screen.getByLabelText("Name"), "Pricing");
+    await userEvent.type(screen.getByLabelText(/^URL/), "https://example.com/pricing");
+    await userEvent.click(screen.getByRole("button", { name: "Create monitor" }));
+    expect(await screen.findByText("must be between 20 and 86400 seconds")).toBeTruthy();
+    expect(screen.getByLabelText(/^Interval/)).toBeTruthy();
+  });
+
+  it("shows each monitor on the overview, and squares with the problems named when there are many", async () => {
+    const many = Array.from({ length: 8 }, (_, i): Monitor => ({ ...monitor, id: `m${i}`, name: `Site ${i}`, status: i === 5 ? "down" : "up", beats: [] }));
+    const show = (list: Monitor[]) => {
+      mockApi({ [`GET ${API}/monitors`]: { body: { monitors: list } } });
+      const router = createMemoryRouter([{ path: "*", element: <MonitorsSummary org="acme" project={null} /> }]);
+      render(<RouterProvider router={router} />);
+    };
+    show(many.slice(0, 2));
+    expect(await screen.findByRole("link", { name: "Site 0" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: /Site 1: last 0 checks/ })).toBeTruthy();
+    cleanup();
+    show(many);
+    expect(await screen.findByRole("list", { name: "Monitors by status" })).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: /^Site \d: / })[0]!.getAttribute("aria-label")).toBe("Site 5: down"); // problems first
+    expect(screen.getByRole("link", { name: "Site 5" }).getAttribute("href")).toBe("/acme/uptime/monitors/m5?project=web");
+  });
+
+  it("offers monitor actions only where the monitor's project allows them", async () => {
+    mockApi({ [`GET ${API}/monitors/${monitor.id}`]: { body: { monitor, stats: null } } });
+    // Held in project "api" only: the unfiltered view's can() says yes, the monitor of "web" says no.
+    open(`/acme/uptime/monitors/${monitor.id}`, ["uptime.monitors.manage"], null, (project, p) => project === "api" && p === "uptime.monitors.manage");
+    expect(await screen.findByRole("heading", { name: "API health" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Edit/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
+  });
+
+  it("tells a failed load from a missing monitor", async () => {
+    mockApi({ [`GET ${API}/monitors/${monitor.id}`]: { status: 500, body: { error: { code: "internal", message: "Internal error" } } } });
+    open(`/acme/uptime/monitors/${monitor.id}`);
+    expect(await screen.findByText("Could not load the monitor")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("Monitor not found")).toBeNull();
   });
 
   it("renders a public status page without the dashboard", async () => {
