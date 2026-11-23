@@ -15,11 +15,13 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/audit"
 	"github.com/pulseward/pulseward/apps/server/core/auth"
+	"github.com/pulseward/pulseward/apps/server/core/mcp"
 	"github.com/pulseward/pulseward/apps/server/core/notify"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/httpserver"
+	"github.com/pulseward/pulseward/apps/server/internal/webui"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 	errorsmodule "github.com/pulseward/pulseward/apps/server/modules/errors"
 	"github.com/pulseward/pulseward/apps/server/modules/observe"
@@ -88,11 +90,13 @@ func run(log *slog.Logger) error {
 	sec := security.New(deps)
 	sec.SetCore(au, ten)
 	errs.SetProjects(ten)
+	// MCP calls the API routes on this mux with the caller's API token.
+	mc := mcp.New(deps, mcp.Config{BaseURL: authCfg.BaseURL, Handler: mux, Auth: au, Routes: p.Routes, Modules: p.Modules, Prompts: webui.FS})
 
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
-		au, ten, aud, ntf,
+		au, ten, aud, ntf, mc,
 		errs,
 		observe.New(deps),
 		sec,
@@ -101,6 +105,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	ten.SetModules(p.Modules())
+	au.SetCatalog(p.Perms, p.Modules())
 	if err := p.Migrate(ctx); err != nil {
 		return err
 	}

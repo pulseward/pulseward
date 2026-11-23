@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,6 +84,11 @@ func (m *Module) Record(ctx context.Context, e kernel.AuditEvent) {
 	meta := e.Meta
 	if meta == nil {
 		meta = map[string]any{}
+	}
+	if p, _ := kernel.PrincipalFrom(ctx); p.TokenID != "" {
+		// Done with a personal API token (e.g. by an AI assistant over MCP): name it. Copy, the caller owns e.Meta.
+		meta = maps.Clone(meta)
+		meta["token"] = p.TokenID
 	}
 	rm := kernel.MetaFrom(ctx)
 	// The change already happened: write even if the request is cancelled now.

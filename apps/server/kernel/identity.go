@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 )
 
 // Principal is who is making a request.
@@ -18,12 +19,55 @@ type Principal struct {
 	// Method is how the session signed in: "password" or "oauth:<provider>" ("" for sessions from
 	// before methods were recorded). Orgs may restrict it (Tenancy.Can returns ErrSignInMethod).
 	Method string
+	// TokenID is set when a personal API token authenticated the request (Kind stays PrincipalUser:
+	// the token acts as its user). Scopes and TokenOrg then narrow what the user may do; see TokenAllows.
+	TokenID string
+	// Scopes are the token's permission patterns (see ScopeMatch). Unused without TokenID.
+	Scopes []string
+	// TokenOrg restricts the token to one organization (ID); "" = every org of the user.
+	TokenOrg string
+}
+
+// TokenAllows reports whether the principal's API token (if any) covers perm in the org orgID.
+// Sessions are not narrowed. Tenancy.Can applies it on top of roles and grants: a token never adds.
+func (p Principal) TokenAllows(perm, orgID string) bool {
+	if p.TokenID == "" {
+		return true
+	}
+	if p.TokenOrg != "" && p.TokenOrg != orgID {
+		return false
+	}
+	for _, s := range p.Scopes {
+		if ScopeMatch(s, perm) {
+			return true
+		}
+	}
+	return false
+}
+
+// ScopeMatch reports whether the scope pattern covers the permission key. Patterns are dot-separated
+// like keys; "*" matches one segment, a trailing "*" every remaining segment: "*" (everything),
+// "uptime.*" (one module), "*.*.view" (read-only), or an exact key.
+func ScopeMatch(pattern, perm string) bool {
+	ps, ks := strings.Split(pattern, "."), strings.Split(perm, ".")
+	for i, seg := range ps {
+		if i >= len(ks) {
+			return false
+		}
+		if seg == "*" && i == len(ps)-1 {
+			return true
+		}
+		if seg != "*" && seg != ks[i] {
+			return false
+		}
+	}
+	return len(ps) == len(ks)
 }
 
 type PrincipalKind string
 
 const (
-	PrincipalUser PrincipalKind = "user" // dashboard session (cookie)
+	PrincipalUser PrincipalKind = "user" // dashboard session (cookie) or personal API token
 	PrincipalKey  PrincipalKind = "key"  // project API / ingestion key
 )
 
@@ -63,7 +107,9 @@ type Directory interface {
 
 // Authenticator is implemented by the auth module.
 type Authenticator interface {
-	// Authenticate returns the signed-in user of a dashboard request, or ErrUnauthenticated.
+	// Authenticate returns the signed-in user of a request, or ErrUnauthenticated: from
+	// "Authorization: Bearer <personal API token>" when that header is present (cookies are then
+	// ignored), else from the dashboard session cookie.
 	Authenticate(r *http.Request) (Principal, error)
 }
 

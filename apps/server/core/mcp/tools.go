@@ -1,0 +1,182 @@
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/pulseward/pulseward/apps/server/kernel"
+)
+
+const instructions = `Pulseward is a self-hosted platform for error tracking (Sentry protocol), observability (OpenTelemetry), application security and uptime monitoring. These tools act as the user whose API token you hold, limited to the token's scopes.
+
+To set up Pulseward for the app you are working in, call get_setup_guide first and follow it. For anything without a dedicated tool, use list_api_routes and get_api_reference, then api_request. Never write API keys or tokens into committed files.`
+
+type tool struct {
+	def map[string]any
+	run func(m *Module, r *http.Request, p kernel.Principal, args map[string]any) (string, bool)
+}
+
+func obj(props map[string]any, required ...string) map[string]any {
+	s := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func prop(typ, desc string) map[string]any { return map[string]any{"type": typ, "description": desc} }
+
+var (
+	orgProp     = prop("string", "Organization slug (from list_organizations)")
+	projectProp = prop("string", "Project slug")
+	readOnly    = map[string]any{"readOnlyHint": true}
+)
+
+var tools = map[string]tool{
+	"list_organizations": {
+		def: map[string]any{"description": "List the organizations the token can access, with your role in each.",
+			"inputSchema": obj(map[string]any{}), "annotations": readOnly},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, _ map[string]any) (string, bool) {
+			return apiText(must(m.call(r, "GET", "/orgs", nil, nil)))
+		},
+	},
+	"list_projects": {
+		def: map[string]any{"description": "List the projects of an organization. One Pulseward project per app.",
+			"inputSchema": obj(map[string]any{"org": orgProp}, "org"), "annotations": readOnly},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+			org, err := slugArg(args, "org")
+			if err != nil {
+				return err.Error(), true
+			}
+			return apiText(must(m.call(r, "GET", "/orgs/"+org+"/projects", nil, nil)))
+		},
+	},
+	"create_project": {
+		def: map[string]any{"description": "Create a project (one per app) in an organization. It starts with default environments; list or add them with api_request on /orgs/{org}/projects/{project}/environments so they match the environment names the app reports.",
+			"inputSchema": obj(map[string]any{"org": orgProp, "name": prop("string", "Display name, e.g. the app's name"),
+				"slug": prop("string", "URL slug: lowercase letters, digits, hyphens (e.g. member-portal)")}, "org", "name", "slug")},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+			org, err := slugArg(args, "org")
+			if err != nil {
+				return err.Error(), true
+			}
+			return apiText(must(m.call(r, "POST", "/orgs/"+org+"/projects", nil, map[string]string{"name": str(args, "name"), "slug": str(args, "slug")})))
+		},
+	},
+	"create_api_key": {
+		def: map[string]any{"description": "Create a project API key for one product and return the secret (shown only now) with the env vars the app needs (e.g. SENTRY_DSN). Ingest keys send data (an Errors DSN may be public); upload keys are secret (source maps from CI). Put the values into env vars or the deployment's secret store, never into committed files.",
+			"inputSchema": obj(map[string]any{"org": orgProp, "project": projectProp,
+				"product": map[string]any{"type": "string", "enum": []string{"errors", "observe", "security", "uptime"}, "description": "The product the key is for; a key only opens its own product"},
+				"kind":    map[string]any{"type": "string", "enum": []string{"ingest", "upload"}, "description": "ingest (default) or upload (errors only: source maps)"},
+				"name":    prop("string", "What the key is for, e.g. 'web app production'")}, "org", "project", "product", "name")},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+			org, err := slugArg(args, "org")
+			if err != nil {
+				return err.Error(), true
+			}
+			project, err := slugArg(args, "project")
+			if err != nil {
+				return err.Error(), true
+			}
+			product, kind := str(args, "product"), str(args, "kind")
+			if kind == "" {
+				kind = "ingest"
+			}
+			status, body, err := m.call(r, "POST", "/orgs/"+org+"/projects/"+project+"/keys", nil,
+				map[string]string{"name": str(args, "name"), "module": product, "kind": kind})
+			if err != nil || status != http.StatusCreated {
+				return apiText(must(status, body, err))
+			}
+			var out map[string]any
+			_ = json.Unmarshal(body, &out)
+			secret, _ := out["secret"].(string)
+			out["connection"] = connection(m.cfg.BaseURL, product, kind, secret)
+			b, _ := json.MarshalIndent(out, "", "  ")
+			return apiText(status, b)
+		},
+	},
+	"get_setup_guide": {
+		def: map[string]any{"description": "The guide for setting up Pulseward in the app you are working in: the workflow with these tools, then each product's complete integration prompt (what to change in the app). Call this first.",
+			"inputSchema": obj(map[string]any{"products": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"errors", "observe", "security", "uptime"}},
+				"description": "Only these products (default: all)"}}), "annotations": readOnly},
+		run: func(m *Module, _ *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+			want, _ := args["products"].([]any)
+			parts := []string{strings.ReplaceAll(guide, "{{ORIGIN}}", m.cfg.BaseURL)}
+			for _, id := range m.products() {
+				if len(want) > 0 && !slices.Contains(want, any(id)) {
+					continue
+				}
+				text, ok := m.prompt(id)
+				if !ok {
+					text = "(This server build has no integration prompt for " + id + "; see its Connect page in the dashboard.)"
+				}
+				parts = append(parts, fmt.Sprintf("---\n\n**Product: %s**\n\n%s", id, strings.TrimSpace(text)))
+			}
+			return strings.Join(parts, "\n\n") + "\n", false
+		},
+	},
+	"list_api_routes": {
+		def: map[string]any{"description": "List the dashboard API routes your token's scopes cover: method, path, module, permission and scope. Paths are relative to the server; pass them to api_request without the /api/v1 prefix. scope orgwide: ?project=<slug> filters (and is required for creating things in one project); project: {project} in the path.",
+			"inputSchema": obj(map[string]any{"module": prop("string", "Only this module (e.g. uptime, errors, tenancy, notify)")}), "annotations": readOnly},
+		run: func(m *Module, _ *http.Request, p kernel.Principal, args map[string]any) (string, bool) {
+			b, _ := json.Marshal(routesFor(m.cfg.Routes(), p, str(args, "module")))
+			return string(b), false
+		},
+	},
+	"get_api_reference": {
+		def: map[string]any{"description": "Request bodies of the API routes used to set up a project (environments, keys, uptime monitors and alerts, notification channels, alert rules, security policy), with conventions and error format.",
+			"inputSchema": obj(map[string]any{}), "annotations": readOnly},
+		run: func(m *Module, _ *http.Request, _ kernel.Principal, _ map[string]any) (string, bool) {
+			return strings.ReplaceAll(reference, "{{ORIGIN}}", m.cfg.BaseURL), false
+		},
+	},
+	"api_request": {
+		def: map[string]any{"description": "Call any Pulseward dashboard API route as the token's user (same permissions, validation and audit log as the dashboard). Returns the HTTP status and the JSON body; a 422 lists the invalid fields, a 404 means missing or not permitted.",
+			"inputSchema": obj(map[string]any{
+				"method": map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE"}},
+				"path":   prop("string", "Path below /api/v1, e.g. /orgs/acme/uptime/monitors"),
+				"query":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Query parameters, e.g. {\"project\": \"web\"}"},
+				"body":   map[string]any{"description": "JSON request body (POST, PUT, PATCH)"},
+			}, "method", "path"),
+			"annotations": map[string]any{"destructiveHint": true}},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+			method := strings.ToUpper(str(args, "method"))
+			if !slices.Contains([]string{"GET", "POST", "PUT", "PATCH", "DELETE"}, method) {
+				return "method must be GET, POST, PUT, PATCH or DELETE", true
+			}
+			q := url.Values{}
+			if raw, ok := args["query"].(map[string]any); ok {
+				for k, v := range raw {
+					q.Set(k, fmt.Sprint(v))
+				}
+			}
+			return apiText(must(m.call(r, method, str(args, "path"), q, args["body"])))
+		},
+	},
+}
+
+// toolList is tools in a stable order for tools/list.
+var toolList = func() []map[string]any {
+	names := []string{"get_setup_guide", "list_organizations", "list_projects", "create_project", "create_api_key", "list_api_routes", "get_api_reference", "api_request"}
+	out := make([]map[string]any, len(names))
+	for i, n := range names {
+		d := map[string]any{"name": n}
+		for k, v := range tools[n].def {
+			d[k] = v
+		}
+		out[i] = d
+	}
+	return out
+}()
+
+// must turns a call error (bad path) into a 400-like answer for the assistant.
+func must(status int, body []byte, err error) (int, []byte) {
+	if err != nil {
+		return http.StatusBadRequest, []byte(err.Error())
+	}
+	return status, body
+}
