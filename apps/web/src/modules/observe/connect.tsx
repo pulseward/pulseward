@@ -18,7 +18,7 @@ export function snippets(endpoint: string, key = KEY) {
   return {
     env: `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer ${key}
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${key}
 OTEL_SERVICE_NAME=my-service
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production`,
     node: `// npm i @opentelemetry/sdk-node @opentelemetry/exporter-trace-otlp-proto \\

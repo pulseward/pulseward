@@ -28,7 +28,7 @@ Use the standard environment variables, so nothing is hard-coded. Add them to `.
 # Pulseward Observe (OTLP). Key: Pulseward → project settings → API keys (Observe).
 OTEL_EXPORTER_OTLP_ENDPOINT={{ORIGIN}}/ingest/observe
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <observe ingest key>
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<observe ingest key>
 OTEL_SERVICE_NAME=<service name>
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production,service.version=<release>
 ```
