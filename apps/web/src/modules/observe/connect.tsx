@@ -1,14 +1,12 @@
 import { useState } from "react";
-import { ButtonLink } from "@a31labs/rax/button";
-import { KeyRound, Plug } from "lucide-react";
+import { Code, KeyRound, Plug } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
-import { CopyField } from "@a31labs/rax/copy-field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
+import { ConnectKey, useConnectKey } from "@/kernel/connect-key";
 import prompt from "./INTEGRATION_PROMPT.md?raw";
-import { useObserve } from "./lib";
 
 const KEY = "<your observe key>";
 
@@ -16,11 +14,11 @@ const KEY = "<your observe key>";
 export const integrationPrompt = (origin: string) => prompt.replaceAll("{{ORIGIN}}", origin);
 
 /** Setup snippets for the official SDKs and the Collector, all OTLP/HTTP. */
-export function snippets(endpoint: string) {
+export function snippets(endpoint: string, key = KEY) {
   return {
     env: `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer ${KEY}
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer ${key}
 OTEL_SERVICE_NAME=my-service
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production`,
     node: `// npm i @opentelemetry/sdk-node @opentelemetry/exporter-trace-otlp-proto \\
@@ -107,7 +105,7 @@ service:
     tls     On
     URI     /ingest/observe/v1/json
     Format  json
-    Header  Authorization Bearer ${KEY}
+    Header  Authorization Bearer ${key}
 
 # Vector
 [sinks.pulseward]
@@ -116,29 +114,28 @@ inputs = ["app_logs"]
 uri = "${endpoint}/v1/json"
 encoding.codec = "json"
 auth.strategy = "bearer"
-auth.token = "${KEY}"
+auth.token = "${key}"
 
 # Filebeat / Logstash / Fluent Bit "es": Elasticsearch bulk API
 output.elasticsearch:
   hosts: ["${endpoint}/es"]
   username: "pulseward"
-  password: "${KEY}"
+  password: "${key}"
 
 # Promtail / Grafana Alloy: Loki push
 clients:
   - url: ${endpoint}/loki/api/v1/push
-    bearer_token: ${KEY}
+    bearer_token: ${key}
 
 # Prometheus: remote write
 remote_write:
   - url: ${endpoint}/prometheus/api/v1/write
     authorization:
-      credentials: ${KEY}`,
+      credentials: ${key}`,
   };
 }
 
 const TABS = [
-  { value: "env", label: "Environment" },
   { value: "node", label: "Node.js" },
   { value: "python", label: "Python" },
   { value: "go", label: "Go" },
@@ -147,51 +144,42 @@ const TABS = [
 ] as const;
 
 export function ConnectPage() {
-  const o = useObserve();
-  const endpoint = `${window.location.origin}/ingest/observe`;
-  const s = snippets(endpoint);
-  const [tab, setTab] = useState<string>("env");
+  const k = useConnectKey("observe");
+  const origin = window.location.origin;
+  const endpoint = `${origin}/ingest/observe`;
+  const s = snippets(endpoint, k.secret() ?? KEY);
+  const [tab, setTab] = useState<string>("node");
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
       <Panel
         icon={<KeyRound />}
-        title="OTLP endpoint"
-        description={`Apps keep the official OpenTelemetry SDKs or Collector; only the exporter points here. OTLP/HTTP (protobuf or JSON, gzip optional) at the endpoint below, or OTLP/gRPC at the server address itself (e.g. OTEL_EXPORTER_OTLP_PROTOCOL=grpc with OTEL_EXPORTER_OTLP_ENDPOINT=${window.location.origin}); a TLS proxy in front must pass HTTP/2 through to Pulseward.`}
+        title="1. Get an Observe key"
+        description="Apps keep the official OpenTelemetry SDKs or Collector; only the exporter points here. A key belongs to one project and can only send data."
       >
         <div className="flex flex-col gap-4">
-          {!o.project ? (
-            <p className="m-0 text-sm text-ink-2">Keys belong to a project: select one to create an Observe key in its settings.</p>
-          ) : o.can("tenancy.keys.manage") ? (
-            <div>
-              <ButtonLink href={o.projectHref("/settings/keys")!}>
-                Create an Observe key
-              </ButtonLink>
-            </div>
-          ) : (
-            <p className="m-0 text-sm text-ink-2">Ask a project admin for an API key for the Observe product.</p>
-          )}
-          <CopyField label="Endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)" value={endpoint} />
-          <CopyField label="Header (OTEL_EXPORTER_OTLP_HEADERS)" value={`Authorization=Bearer ${KEY}`} />
+          <ConnectKey k={k} label="Observe key" defaultName="OpenTelemetry" value={(key) => key} />
+          <CodeBlock title="2. Set these in your app (.env)" language="shell" code={s.env} />
           <p className="m-0 text-sm text-ink-2">
-            The SDKs append /v1/traces, /v1/metrics and /v1/logs. Set the resource attribute deployment.environment.name to the environment's slug so the
-            environment switcher filters your data.
+            OTLP/HTTP, protobuf or JSON, gzip optional; the SDKs append /v1/traces, /v1/metrics and /v1/logs. OTLP/gRPC goes to the server address itself
+            (OTEL_EXPORTER_OTLP_PROTOCOL=grpc, OTEL_EXPORTER_OTLP_ENDPOINT={origin}); a TLS proxy in front must pass HTTP/2 through. Set
+            deployment.environment.name to the environment&apos;s slug so the environment switcher filters your data.
           </p>
         </div>
       </Panel>
-      <AiPromptPanel
-        description="Paste this prompt into the coding assistant working in your app. It finds every process, logger and library, sets up the official OpenTelemetry SDKs with the exporter configured by env vars, bridges the logs, and reports what it changed."
-        text={integrationPrompt(window.location.origin)}
-      />
-      <Panel title="Setup">
+      <Panel icon={<Code />} title="3. Set up the SDK" description="The SDKs read endpoint and key from the variables above.">
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
           {TABS.map((t) => (
             <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" || t.value === "shippers" ? "yaml" : t.value === "env" ? "shell" : t.value} />
+              <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" || t.value === "shippers" ? "yaml" : t.value} />
             </TabPanel>
           ))}
         </Tabs>
       </Panel>
+      <AiPromptPanel
+        description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It finds every process, logger and library, sets up the official OpenTelemetry SDKs with the exporter configured by env vars, bridges the logs, and reports what it changed."
+        text={integrationPrompt(origin)}
+      />
     </div>
   );
 }
