@@ -10,7 +10,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@a31labs/rax": "^0.5.0",
+    "@a31labs/rax": "^0.6.0",
     "@pulseward/security": "workspace:*",
     "lucide-react": "^1.77.0",
     "qrcode": "^1.5.4",
