@@ -146,16 +146,17 @@ export function useCursorList<T>(path: string, key: string) {
   return { ...first, rows, next, loadMore, loadingMore: loading, moreError: error };
 }
 
-/** "Load more" below a cursor list, with its error. */
-export function LoadMore({ list }: { list: { next: string | null; loadMore: () => Promise<void>; loadingMore: boolean; moreError?: string } }) {
+/** "Load more" below a cursor list, with its error. `serverSort`: the table sorts on the server, so no hint that sorting covers only the loaded rows. */
+export function LoadMore({ list, serverSort }: { list: { next: string | null; loadMore: () => Promise<void>; loadingMore: boolean; moreError?: string }; serverSort?: boolean }) {
   return (
     <>
       {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
       {list.next && (
-        <div>
+        <div className="flex flex-wrap items-center gap-3">
           <Button onClick={() => void list.loadMore()} loading={list.loadingMore}>
             Load more
           </Button>
+          {!serverSort && <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>}
         </div>
       )}
     </>

@@ -7,7 +7,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { eventsMarkdown, releasesMarkdown } from "./ai";
-import { fmt, IpLink, isIp, LevelBadge, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, UserLink, useUrlSearch } from "./lib";
+import { fmt, IpLink, isIp, LevelBadge, LEVELS, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, UserLink, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
 
 /** Columns of event lists (the Events page, entity pages): release and user link to their pages. */
@@ -16,6 +16,7 @@ export function eventColumns(e: ReturnType<typeof useErrors>): Column<ProjectEve
     {
       id: "event",
       header: "Event",
+      sortValue: (ev) => ev.message || ev.issueTitle,
       cell: (ev) => (
         <span className="flex max-w-64 min-w-0 flex-col sm:max-w-sm 2xl:max-w-xl">
           <span className="truncate" title={ev.message || ev.issueTitle}>
@@ -28,12 +29,12 @@ export function eventColumns(e: ReturnType<typeof useErrors>): Column<ProjectEve
         </span>
       ),
     },
-    { id: "level", header: "Level", cell: (ev) => <LevelBadge level={ev.level} /> },
-    { id: "environment", header: "Environment", cell: (ev) => ev.environment || null },
-    { id: "release", header: "Release", cell: (ev) => (ev.release ? <ReleaseLink e={e} version={ev.release} project={ev.project} /> : null) },
+    { id: "level", header: "Level", cell: (ev) => <LevelBadge level={ev.level} />, sortValue: (ev) => LEVELS.length - LEVELS.indexOf(ev.level), firstSort: "desc", hideable: true },
+    { id: "environment", header: "Environment", cell: (ev) => ev.environment || null, sortValue: (ev) => ev.environment || null, hideable: true },
+    { id: "release", header: "Release", sortValue: (ev) => ev.release || null, hideable: true, cell: (ev) => (ev.release ? <ReleaseLink e={e} version={ev.release} project={ev.project} /> : null) },
     // The user label falls back to the IP when the SDK sent no id, email or username.
-    { id: "user", header: "User", cell: (ev) => ev.user && (isIp(ev.user) ? <IpLink org={e.org.slug} ip={ev.user} /> : <UserLink org={e.org.slug} user={ev.user} className="max-w-48" />) },
-    { id: "time", header: "Time", cell: (ev) => <RelativeTime date={ev.timestamp} /> },
+    { id: "user", header: "User", sortValue: (ev) => ev.user || null, hideable: true, cell: (ev) => ev.user && (isIp(ev.user) ? <IpLink org={e.org.slug} ip={ev.user} /> : <UserLink org={e.org.slug} user={ev.user} className="max-w-48" />) },
+    { id: "time", header: "Time", cell: (ev) => <RelativeTime date={ev.timestamp} />, sortValue: (ev) => ev.timestamp, firstSort: "desc", hideable: true },
   ];
 }
 
@@ -56,9 +57,9 @@ export function EventsPage() {
         title="Events"
         actions={<CopyForAI getText={() => eventsMarkdown(e.scopeName, [q && `search "${q}"`, ...filters.map((f) => `${f.key} ${f.value}`), e.environment ? `environment ${e.environment}` : "all environments"].filter(Boolean).join(", "), list.rows)} />}
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events" />
-      {filters.length > 0 && (
-        <ChipGroup
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events">
+        {filters.length > 0 && (
+          <ChipGroup
           label="Active filters, press to remove"
           items={filters.map((f) => ({ value: f.key, label: `${f.key === "tag" ? "" : `${f.key}: `}${f.key === "tag" ? f.value.replace(":", ": ") : f.value}` }))}
           value={filters.map((f) => f.key)}
@@ -68,8 +69,9 @@ export function EventsPage() {
               return p;
             })
           }
-        />
-      )}
+          />
+        )}
+      </FilterBar>
       <DataTable
         label="Events"
         rows={list.rows}
@@ -99,7 +101,7 @@ export function ReleasesPage() {
       sortValue: (r) => r.version,
     },
     // Unfiltered, releases of several projects share the list.
-    ...(e.project ? [] : [{ id: "project", header: "Project", cell: (r: Release) => r.project, sortValue: (r: Release) => r.project }]),
+    ...(e.project ? [] : [{ id: "project", header: "Project", cell: (r: Release) => r.project, sortValue: (r: Release) => r.project, hideable: true }]),
     {
       id: "events",
       header: "Events",
@@ -107,6 +109,7 @@ export function ReleasesPage() {
       cell: (r) => <Link to={e.href("/events", { release: r.version, project: r.project })} className={textLink} title="Events of this release">{fmt(r.eventCount)}</Link>,
       sortValue: (r) => r.eventCount,
       firstSort: "desc",
+      hideable: true,
     },
     {
       id: "newIssues",
@@ -115,9 +118,10 @@ export function ReleasesPage() {
       cell: (r) => <Link to={e.href("/issues", { status: "all", q: searchTerm("firstRelease", r.version), project: r.project })} className={textLink} title="Issues first seen in this release">{fmt(r.newIssues)}</Link>,
       sortValue: (r) => r.newIssues,
       firstSort: "desc",
+      hideable: true,
     },
-    { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc" },
-    { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} />, sortValue: (r) => r.lastSeen, firstSort: "desc" },
+    { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc", hideable: true },
+    { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} />, sortValue: (r) => r.lastSeen, firstSort: "desc", hideable: true },
   ];
   return (
     <div className="flex flex-col gap-4">

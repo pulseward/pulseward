@@ -199,10 +199,12 @@ export function AlertsPage() {
         </span>
       ),
     },
-    { id: "status", header: "Status", cell: (r) => <RuleStatus r={r} /> },
+    { id: "status", header: "Status", cell: (r) => <RuleStatus r={r} />, sortValue: (r) => (!r.enabled ? "Disabled" : muted(r) ? "Muted" : "Active"), hideable: true },
     {
       id: "scope",
       header: "Projects and filters",
+      sortValue: (r) => (r.projects.length ? r.projects.join(", ") : "All projects"),
+      hideable: true,
       cell: (r) => (
         <span className="flex max-w-56 flex-col text-sm">
           <span className="truncate">{r.projects.length ? r.projects.join(", ") : "All projects"}</span>
@@ -213,6 +215,8 @@ export function AlertsPage() {
     {
       id: "channels",
       header: "Notifies",
+      sortValue: (r) => r.channels.map((id) => channelName(id) ?? "Deleted channel").join(", "),
+      hideable: true,
       cell: (r) => (
         <span className="flex max-w-48 flex-col text-sm" onClick={(ev) => ev.stopPropagation()}>
           {r.channels.map((id) => (
@@ -224,7 +228,7 @@ export function AlertsPage() {
         </span>
       ),
     },
-    { id: "fired", header: "Last fired", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
+    { id: "fired", header: "Last fired", sortValue: (r) => r.lastFiredAt, firstSort: "desc", hideable: true, cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
   ];
 
   return (

@@ -110,9 +110,9 @@ export function EventsPage() {
         title="Events"
         actions={<CopyForAI getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />}
       />
-      <RangePicker s={s} />
       <FilterBar query={filters.route} onQueryChange={(v) => set({ route: v.trim() || null })} placeholder="Exact route, e.g. /api/auth/login">
-        <Select aria-label="Type" className="w-full sm:w-64" value={filters.type || ALL} onValueChange={(v) => set({ type: v === ALL ? null : v })} items={typeItems} />
+        <RangePicker s={s} />
+        <Select aria-label="Type" className="w-full sm:w-56" value={filters.type || ALL} onValueChange={(v) => set({ type: v === ALL ? null : v })} items={typeItems} />
         <Select
           aria-label="Outcome"
           className="w-full sm:w-40"
@@ -120,16 +120,12 @@ export function EventsPage() {
           onValueChange={(v) => set({ outcome: v === ALL ? null : v })}
           items={[{ value: ALL, label: "Any outcome" }, ...OUTCOMES.map((o) => ({ value: o, label: o }))]}
         />
+        {chips.map((k) => (
+          <Button key={k} size="sm" onClick={() => set({ [k]: null })} aria-label={`Remove filter ${k}`}>
+            {k}: {filters[k].length > 24 ? `${filters[k].slice(0, 12)}…` : filters[k]} <X aria-hidden size={14} />
+          </Button>
+        ))}
       </FilterBar>
-      {chips.length > 0 && (
-        <p className="m-0 flex flex-wrap gap-3 text-sm">
-          {chips.map((k) => (
-            <Button key={k} size="sm" onClick={() => set({ [k]: null })} aria-label={`Remove filter ${k}`}>
-              {k}: {filters[k].length > 24 ? `${filters[k].slice(0, 12)}…` : filters[k]} <X aria-hidden size={14} />
-            </Button>
-          ))}
-        </p>
-      )}
       {list.error && <LoadError title="Could not load events" error={list.error} retry={list.reload} />}
       <Panel flush title={`${list.rows.length}${list.next ? "+" : ""} events`}>
         {list.state === "loading" && list.rows.length === 0 ? (
