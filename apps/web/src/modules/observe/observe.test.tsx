@@ -134,7 +134,7 @@ describe("helpers", () => {
   it("shows the OTLP endpoint and header for a new key", () => {
     expect(otlpConnection("pwk_x", "https://pw.example")).toEqual([
       { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: "https://pw.example/ingest/observe" },
-      { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: "Authorization=Bearer pwk_x" },
+      { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: "Authorization=Bearer%20pwk_x" },
     ]);
   });
 });
