@@ -112,10 +112,12 @@ describe("alerts", () => {
     });
     open("/acme/errors/alerts?rule=new");
     const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Custom/ }));
     await userEvent.type(within(dialog).getByLabelText("Name"), "Prod");
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "A resolved issue comes back (regression)" })); // off
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "An issue affects many users" }));
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Filters: all events" }));
     await userEvent.type(within(dialog).getByLabelText("Environment"), "production");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
     expect(await within(dialog).findByText("must be between 1 and 100000")).toBeTruthy();
@@ -135,6 +137,30 @@ describe("alerts", () => {
     });
   });
 
+  it("starts a new rule from a template and opens a collapsed section with a field error", async () => {
+    const calls = mockApi({
+      [`GET ${API}/rules`]: { body: { rules: [] } },
+      [`GET ${CHANNELS}`]: { body: { channels: [channel] } },
+      [`POST ${API}/rules`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { cooldownMinutes: "must be at least the window" } } } },
+    });
+    open("/acme/errors/alerts?rule=new");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Error spike/ }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Error spike");
+    expect(within(dialog).getByRole("button", { name: "Filters: error or worse" })).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
+    expect(await within(dialog).findByText("must be at least the window")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: /^Advanced/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(calls.find((c) => c.method === "POST")!.body).toMatchObject({
+      name: "Error spike",
+      triggers: [{ type: "spike", factor: 3, minutes: 60, count: 50 }],
+      filters: { minLevel: "error" },
+      channels: ["c1"],
+      cooldownMinutes: 0,
+    });
+  });
+
   it("runs a dry run and mutes a saved rule", async () => {
     const calls = mockApi({
       [`GET ${API}/rules`]: { body: { rules: [rule] } },
@@ -147,6 +173,7 @@ describe("alerts", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Dry run" }));
     expect(await within(dialog).findByText("In the last 24 hours this rule would have notified")).toBeTruthy();
     expect(within(dialog).getByText("4×")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Advanced/ }));
     await userEvent.click(within(dialog).getByRole("button", { name: "1 day" }));
     expect(await within(dialog).findByRole("button", { name: "Unmute" })).toBeTruthy();
     expect(calls.find((c) => c.url.endsWith("/mute"))!.body).toEqual({ minutes: 1440 });
