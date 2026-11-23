@@ -38,7 +38,7 @@ export function OverviewPage() {
         actions={
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <TimeRangePicker range={o.range} />
-            {d && <CopyForAI size="sm" getText={() => overviewMarkdown(d, o.aiContext())} />}
+            {d && <CopyForAI getText={() => overviewMarkdown(d, o.aiContext())} />}
           </div>
         }
       />

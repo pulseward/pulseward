@@ -52,7 +52,7 @@ export function ServicesPage() {
   const rows = res.stale?.services ?? [];
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI size="sm" getText={() => servicesMarkdown(rows, o.aiContext())} />} />
+      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI getText={() => servicesMarkdown(rows, o.aiContext())} />} />
       <TimeRangePicker range={o.range} />
       <DataTable
         label="Services"
@@ -100,11 +100,11 @@ export function ServicePage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Copyable value={name} what="service name" display={<span className="sr-only">{name}</span>} />
-            {d && <CopyForAI size="sm" getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
-            <ButtonLink href={o.href("/traces", { service: name })} size="sm">
+            {d && <CopyForAI getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
+            <ButtonLink href={o.href("/traces", { service: name })}>
               <Waypoints aria-hidden className="size-4" /> Traces
             </ButtonLink>
-            <ButtonLink href={o.href("/logs", { service: name })} size="sm">
+            <ButtonLink href={o.href("/logs", { service: name })}>
               <ScrollText aria-hidden className="size-4" /> Logs
             </ButtonLink>
           </div>
