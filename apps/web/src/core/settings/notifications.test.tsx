@@ -79,9 +79,9 @@ const delivery = (status: Delivery["status"], extra: Partial<Delivery> = {}): De
 });
 
 describe("notification channels", () => {
-  it("always names the generic type Generic webhook and offers Alphorn", () => {
+  it("always names the generic type Generic webhook, offers it first and the rest by label", () => {
     expect(channelTypeLabel("webhook")).toBe("Generic webhook");
-    expect(CHANNEL_TYPES.map((t) => t.label)).toEqual(["Slack", "Discord", "Microsoft Teams", "Google Chat", "Generic webhook", "Alphorn"]);
+    expect(CHANNEL_TYPES.map((t) => t.label)).toEqual(["Generic webhook", "Alphorn", "Discord", "Google Chat", "Microsoft Teams", "Slack"]);
   });
 
   it("lists channels with counts linking to the filtered delivery log", async () => {
@@ -126,7 +126,7 @@ describe("notification channels", () => {
     await userEvent.type(within(dialog).getByLabelText("Webhook URL"), "https://127.0.0.1/x");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
     expect(await within(dialog).findByText("must be a public address")).toBeTruthy();
-    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ name: "Pager", type: "slack", enabled: true, url: "https://127.0.0.1/x" });
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ name: "Pager", type: "webhook", enabled: true, url: "https://127.0.0.1/x" });
   });
 
   it("tests a saved channel and keeps its secret unless changed", async () => {
