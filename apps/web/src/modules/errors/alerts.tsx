@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
+import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
@@ -16,6 +17,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
+import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError, orgPath } from "@/kernel/api";
 import { capitalize, LEVELS, textLink, useApi, useErrors } from "./lib";
 import type { Level } from "./types";
@@ -70,6 +72,42 @@ export const TRIGGERS: { type: TriggerType; label: string; params: ("count" | "m
   { type: "volume", label: "Total events of matching issues are high", params: ["count", "minutes"], defaults: { count: 1000, minutes: 60 } },
   { type: "spike", label: "Events spike compared to the previous window", params: ["factor", "minutes", "count"], defaults: { factor: 3, minutes: 60, count: 50 } },
   { type: "reminder", label: "An issue stays unresolved with ongoing events (reminder)", params: ["hours"], defaults: { hours: 24 } },
+];
+
+/** Starting points for a new rule: triggers plus the few settings that belong to them. */
+export const TEMPLATES: { value: string; label: string; description: string; name: string; triggers: Trigger[]; minLevel?: Level; cooldownMinutes?: number }[] = [
+  { value: "new_issues", label: "New issues", description: "When an issue is seen for the first time.", name: "New issues", triggers: [{ type: "new_issue" }] },
+  { value: "regressions", label: "Regressions", description: "When a resolved issue comes back.", name: "Regressions", triggers: [{ type: "regression" }] },
+  {
+    value: "spike",
+    label: "Error spike",
+    description: "Errors triple compared to the previous hour (at least 50 events).",
+    name: "Error spike",
+    triggers: [{ type: "spike", factor: 3, minutes: 60, count: 50 }],
+    minLevel: "error",
+  },
+  {
+    value: "volume",
+    label: "High volume",
+    description: "More than 1000 events in an hour, at most hourly.",
+    name: "High volume",
+    triggers: [{ type: "volume", count: 1000, minutes: 60 }],
+    cooldownMinutes: 60,
+  },
+  {
+    value: "escalating",
+    label: "Escalating",
+    description: "An ignored or regressed issue gets more than 100 events in an hour.",
+    name: "Escalating issues",
+    triggers: [{ type: "escalating", count: 100, minutes: 60 }],
+  },
+  {
+    value: "custom",
+    label: "Custom",
+    description: "New issues and regressions to start with; pick any triggers and filters.",
+    name: "",
+    triggers: [{ type: "new_issue" }, { type: "regression" }],
+  },
 ];
 
 /** One short phrase per trigger. */
@@ -279,6 +317,19 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 
 type TriggerDraft = Record<TriggerType, { on: boolean; count: string; minutes: string; factor: string; hours: string }>;
 
+/** The form's trigger state for the given triggers (the rest off, with their defaults). */
+function triggerDraft(on: Trigger[]): TriggerDraft {
+  const d = {} as TriggerDraft;
+  for (const t of TRIGGERS) {
+    const cur = on.find((x) => x.type === t.type);
+    const v = { ...t.defaults, ...cur };
+    d[t.type] = { on: !!cur, count: String(v.count ?? ""), minutes: String(v.minutes ?? ""), factor: String(v.factor ?? ""), hours: String(v.hours ?? "") };
+  }
+  return d;
+}
+
+const ADVANCED_FIELDS = ["assignTo", "issueCooldownMinutes", "cooldownMinutes"];
+
 function RuleDrawer({
   rule,
   channels,
@@ -304,15 +355,10 @@ function RuleDrawer({
   const [name, setName] = useState(rule?.name ?? "");
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [scope, setScope] = useState<string[]>(rule?.projects ?? (e.project ? [e.project.slug] : []));
-  const [triggers, setTriggers] = useState<TriggerDraft>(() => {
-    const d = {} as TriggerDraft;
-    for (const t of TRIGGERS) {
-      const cur = rule ? rule.triggers.find((x) => x.type === t.type) : t.type === "new_issue" || t.type === "regression" ? t.defaults : undefined;
-      const v = { ...t.defaults, ...cur };
-      d[t.type] = { on: !!cur, count: String(v.count ?? ""), minutes: String(v.minutes ?? ""), factor: String(v.factor ?? ""), hours: String(v.hours ?? "") };
-    }
-    return d;
-  });
+  const [triggers, setTriggers] = useState<TriggerDraft>(() => triggerDraft(rule?.triggers ?? TEMPLATES.find((t) => t.value === "custom")!.triggers));
+  // A new rule starts with a template; filters and advanced options stay collapsed until needed.
+  const [picking, setPicking] = useState(!rule);
+  const [sections, setSections] = useState<string[]>([]);
   const [filters, setFilters] = useState<AlertFilters>(
     rule?.filters ?? { environment: e.environment ?? "", minLevel: "", release: "", tags: [], contains: "", issueType: "", assigned: "" },
   );
@@ -355,6 +401,12 @@ function RuleDrawer({
       await fn();
     } catch (err) {
       setError(err as Error);
+      // Open the collapsed sections that hold a field error.
+      const keys = err instanceof ApiError ? Object.keys(err.fields) : [];
+      const open = [keys.some((k) => k.startsWith("filters.")) && "filters", keys.some((k) => ADVANCED_FIELDS.includes(k)) && "advanced"].filter(
+        (x): x is string => !!x,
+      );
+      if (open.length) setSections((s) => [...new Set([...s, ...open])]);
     } finally {
       setBusy(null);
     }
@@ -381,6 +433,47 @@ function RuleDrawer({
   const triggerError = (t: TriggerType, p: string): string | undefined =>
     sentTypes.includes(t) ? fields[`triggers.${sentTypes.indexOf(t)}.${p}`] : undefined;
   const isMuted = !!mutedUntil && new Date(mutedUntil) > new Date();
+  const applyTemplate = (value: string) => {
+    const t = TEMPLATES.find((x) => x.value === value)!;
+    setName(t.name);
+    setTriggers(triggerDraft(t.triggers));
+    setFilter({ minLevel: t.minLevel ?? "" });
+    setRuleCooldown(String(t.cooldownMinutes ?? 0));
+    setPicking(false);
+  };
+  const activeFilters = filterText(body().filters);
+
+  const mutePanel = rule && (
+    <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+      {isMuted ? (
+        <>
+          <Badge tone="warn">
+            <BellOff aria-hidden className="size-4" /> Muted
+          </Badge>
+          <span className="text-sm text-ink-2">
+            until <RelativeTime date={mutedUntil!} />
+          </span>
+          <Button size="sm" onClick={() => mute(0)} loading={busy === "mute"}>
+            Unmute
+          </Button>
+        </>
+      ) : (
+        <>
+          <span className="text-sm text-ink-2">Mute for</span>
+          {[
+            [60, "1 h"],
+            [480, "8 h"],
+            [1440, "1 day"],
+            [10080, "1 week"],
+          ].map(([m, l]) => (
+            <Button key={m} size="sm" onClick={() => mute(m as number)} disabled={busy === "mute"}>
+              {l}
+            </Button>
+          ))}
+        </>
+      )}
+    </div>
+  );
 
   return (
     <Drawer
@@ -388,218 +481,228 @@ function RuleDrawer({
       open
       onOpenChange={(o) => !o && onClose()}
       title={rule ? "Edit alert rule" : "New alert rule"}
-      description="Triggers are alternatives; filters must all match."
+      description={picking ? "Start from a template; every setting can be changed next." : "Triggers are alternatives; filters must all match."}
       footer={
-        <div className="flex w-full flex-wrap items-center gap-2">
-          {rule && <IconButton label="Delete rule" icon={<Trash2 />} variant="ghost" onClick={() => setConfirmDelete(true)} />}
-          <Button onClick={dryRun} loading={busy === "dry"} disabled={busy !== null && busy !== "dry"} className="mr-auto">
-            <FlaskConical aria-hidden /> Dry run
+        picking ? (
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
           </Button>
-          <Button variant="primary" type="submit" form="alert-rule-form" loading={busy === "save"} disabled={busy !== null && busy !== "save"}>
-            Save rule
-          </Button>
-        </div>
+        ) : (
+          <div className="flex w-full flex-wrap items-center gap-2">
+            {rule && <IconButton label="Delete rule" icon={<Trash2 />} variant="ghost" onClick={() => setConfirmDelete(true)} />}
+            {!rule && (
+              <Button variant="ghost" onClick={() => setPicking(true)}>
+                Templates
+              </Button>
+            )}
+            <Button onClick={dryRun} loading={busy === "dry"} disabled={busy !== null && busy !== "dry"} className="mr-auto">
+              <FlaskConical aria-hidden /> Dry run
+            </Button>
+            <Button variant="primary" type="submit" form="alert-rule-form" loading={busy === "save"} disabled={busy !== null && busy !== "save"}>
+              Save rule
+            </Button>
+          </div>
+        )
       }
     >
-      <form id="alert-rule-form" onSubmit={save} className="flex flex-col gap-6" noValidate>
-        <Field label="Name" error={fields.name}>
-          <Input value={name} onChange={(ev) => setName(ev.target.value)} maxLength={100} placeholder="Production errors" autoFocus />
-        </Field>
-        <Checkbox label="Enabled" checked={enabled} onCheckedChange={(c) => setEnabled(c)} />
-        {rule && (
-          <div className="flex flex-wrap items-center gap-2" aria-live="polite">
-            {isMuted ? (
-              <>
-                <Badge tone="warn">
-                  <BellOff aria-hidden className="size-4" /> Muted
-                </Badge>
-                <span className="text-sm text-ink-2">
-                  until <RelativeTime date={mutedUntil!} />
-                </span>
-                <Button size="sm" onClick={() => mute(0)} loading={busy === "mute"}>
-                  Unmute
-                </Button>
-              </>
-            ) : (
-              <>
-                <span className="text-sm text-ink-2">Mute for</span>
-                {[
-                  [60, "1 h"],
-                  [480, "8 h"],
-                  [1440, "1 day"],
-                  [10080, "1 week"],
-                ].map(([m, l]) => (
-                  <Button key={m} size="sm" onClick={() => mute(m as number)} disabled={busy === "mute"}>
-                    {l}
-                  </Button>
-                ))}
-              </>
-            )}
-          </div>
-        )}
+      {picking ? (
+        <TileGroup
+          label="Template"
+          value={null}
+          columns={2}
+          items={TEMPLATES.map(({ value, label, description }) => ({ value, label, description }))}
+          onValueChange={applyTemplate}
+        />
+      ) : (
+        <form id="alert-rule-form" onSubmit={save} className="flex flex-col gap-6" noValidate>
+          <Field label="Name" error={fields.name}>
+            <Input value={name} onChange={(ev) => setName(ev.target.value)} maxLength={100} placeholder="Production errors" autoFocus />
+          </Field>
+          <Checkbox label="Enabled" checked={enabled} onCheckedChange={(c) => setEnabled(c)} />
+          {isMuted && mutePanel}
 
-        <Section title="Projects">
-          <Checkbox label="All projects (also ones added later)" checked={scope.length === 0} onCheckedChange={(c) => setScope(c ? [] : e.project ? [e.project.slug] : [])} />
-          {scope.length > 0 && (
-            <div className="flex flex-col gap-2 pl-7">
-              {(projects.data?.projects ?? []).map((p) => (
-                <Checkbox
-                  key={p.slug}
-                  label={p.name}
-                  checked={scope.includes(p.slug)}
-                  onCheckedChange={(c) => setScope((s) => (c ? [...s, p.slug] : s.filter((x) => x !== p.slug)))}
-                />
-              ))}
-            </div>
-          )}
-          {fields.projects && <Alert tone="danger">{capitalize(fields.projects)}.</Alert>}
-        </Section>
-
-        <Section title="Send a notification when">
-          {TRIGGERS.map((t) => (
-            <div key={t.type} className="flex flex-col gap-3">
-              <Checkbox label={t.label} checked={triggers[t.type].on} onCheckedChange={(c) => setTrigger(t.type, { on: c })} />
-              {triggers[t.type].on && t.params.length > 0 && (
-                <div className="grid grid-cols-2 gap-3 pl-7">
-                  {t.params.map((p) => (
-                    <Field key={p} label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]} error={triggerError(t.type, p)}>
-                      {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: "0.1" } : { min: 1 })}
-                    </Field>
-                  ))}
-                </div>
-              )}
-              {triggerError(t.type, "type") && <Alert tone="danger">{capitalize(triggerError(t.type, "type") ?? "")}.</Alert>}
-            </div>
-          ))}
-          {fields.triggers && <Alert tone="danger">{capitalize(fields.triggers)}.</Alert>}
-        </Section>
-
-        <Section title="Only for events matching">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Environment" hint="Empty: any." error={fields["filters.environment"]}>
-              <Input value={filters.environment} onChange={(ev) => setFilter({ environment: ev.target.value })} placeholder="production" />
-            </Field>
-            <Field label="Level" error={fields["filters.minLevel"]}>
-              <Select
-                value={filters.minLevel || ANY}
-                onValueChange={(v) => setFilter({ minLevel: v === ANY ? "" : (v as Level) })}
-                items={[{ value: ANY, label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
-              />
-            </Field>
-            <Field label="Release" hint={'A version, or "latest" for each project\'s newest.'} error={fields["filters.release"]}>
-              <Input mono value={filters.release} onChange={(ev) => setFilter({ release: ev.target.value })} placeholder="latest" />
-            </Field>
-            <Field label="Issue type" hint="Exception type." error={fields["filters.issueType"]}>
-              <Input mono value={filters.issueType} onChange={(ev) => setFilter({ issueType: ev.target.value })} placeholder="TypeError" />
-            </Field>
-            <Field label="Title or message contains" error={fields["filters.contains"]}>
-              <Input value={filters.contains} onChange={(ev) => setFilter({ contains: ev.target.value })} placeholder="payment" />
-            </Field>
-            <Field label="Assignment" error={fields["filters.assigned"]}>
-              <Select
-                value={filters.assigned || ANY}
-                onValueChange={(v) => setFilter({ assigned: v === ANY ? "" : (v as AlertFilters["assigned"]) })}
-                items={[
-                  { value: ANY, label: "Assigned or not" },
-                  { value: "unassigned", label: "Unassigned" },
-                  { value: "assigned", label: "Assigned" },
-                ]}
-              />
-            </Field>
-          </div>
-          <div className="flex flex-col gap-3">
-            <span className="text-sm text-ink-2">Tags (incl. browser, os, country, url, user). An empty value matches any value.</span>
-            {filters.tags.map((t, i) => (
-              <div key={i} className="flex items-start gap-2">
-                <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0 flex-1">
-                  <Input mono value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
-                </Field>
-                <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0 flex-1">
-                  <Input mono value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
-                </Field>
-                <IconButton
-                  label={`Remove tag ${i + 1}`}
-                  icon={<Trash2 />}
-                  variant="ghost"
-                  className="mt-7"
-                  onClick={() => setFilter({ tags: filters.tags.filter((_, j) => j !== i) })}
-                />
+          <Section title="Send a notification when">
+            {TRIGGERS.map((t) => (
+              <div key={t.type} className="flex flex-col gap-3">
+                <Checkbox label={t.label} checked={triggers[t.type].on} onCheckedChange={(c) => setTrigger(t.type, { on: c })} />
+                {triggers[t.type].on && t.params.length > 0 && (
+                  <div className="grid grid-cols-2 gap-3 pl-7">
+                    {t.params.map((p) => (
+                      <Field key={p} label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]} error={triggerError(t.type, p)}>
+                        {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: "0.1" } : { min: 1 })}
+                      </Field>
+                    ))}
+                  </div>
+                )}
+                {triggerError(t.type, "type") && <Alert tone="danger">{capitalize(triggerError(t.type, "type") ?? "")}.</Alert>}
               </div>
             ))}
-            {filters.tags.length < 10 && (
-              <div>
-                <Button size="sm" onClick={() => setFilter({ tags: [...filters.tags, { key: "", value: "" }] })}>
-                  <Plus aria-hidden /> Add tag
-                </Button>
+            {fields.triggers && <Alert tone="danger">{capitalize(fields.triggers)}.</Alert>}
+          </Section>
+
+          <Section title="Projects">
+            <Checkbox label="All projects (also ones added later)" checked={scope.length === 0} onCheckedChange={(c) => setScope(c ? [] : e.project ? [e.project.slug] : [])} />
+            {scope.length > 0 && (
+              <div className="flex flex-col gap-2 pl-7">
+                {(projects.data?.projects ?? []).map((p) => (
+                  <Checkbox
+                    key={p.slug}
+                    label={p.name}
+                    checked={scope.includes(p.slug)}
+                    onCheckedChange={(c) => setScope((s) => (c ? [...s, p.slug] : s.filter((x) => x !== p.slug)))}
+                  />
+                ))}
               </div>
             )}
-          </div>
-        </Section>
+            {fields.projects && <Alert tone="danger">{capitalize(fields.projects)}.</Alert>}
+          </Section>
 
-        <Section title="Notify">
-          {channels.length === 0 ? (
-            <Alert tone="info">
-              No notification channels yet.{" "}
-              <Link to={`${settings}?edit=new`} className={textLink}>
-                Create one in Organization settings
-              </Link>
-              .
+          <Section title="Notify">
+            {channels.length === 0 ? (
+              <Alert tone="info">
+                No notification channels yet.{" "}
+                <Link to={`${settings}?edit=new`} className={textLink}>
+                  Create one in Organization settings
+                </Link>
+                .
+              </Alert>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {channels.map((c) => (
+                  <Checkbox
+                    key={c.id}
+                    label={c.enabled ? c.name : `${c.name} (disabled)`}
+                    checked={picked.includes(c.id)}
+                    onCheckedChange={(on) => setPicked((p) => (on ? [...p, c.id] : p.filter((x) => x !== c.id)))}
+                  />
+                ))}
+                <Link to={`${settings}?edit=new`} className={`${textLink} text-sm`}>
+                  Add a channel
+                </Link>
+              </div>
+            )}
+            {fields.channels && <Alert tone="danger">{capitalize(fields.channels)}.</Alert>}
+          </Section>
+
+          <Accordion
+            multiple
+            value={sections}
+            onValueChange={setSections}
+            items={[
+              {
+                value: "filters",
+                title: activeFilters ? `Filters: ${activeFilters}` : "Filters: all events",
+                content: (
+                  <div className="flex flex-col gap-4">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <Field label="Environment" hint="Empty: any." error={fields["filters.environment"]}>
+                        <Input value={filters.environment} onChange={(ev) => setFilter({ environment: ev.target.value })} placeholder="production" />
+                      </Field>
+                      <Field label="Level" error={fields["filters.minLevel"]}>
+                        <Select
+                          value={filters.minLevel || ANY}
+                          onValueChange={(v) => setFilter({ minLevel: v === ANY ? "" : (v as Level) })}
+                          items={[{ value: ANY, label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
+                        />
+                      </Field>
+                      <Field label="Release" hint={'A version, or "latest" for each project\'s newest.'} error={fields["filters.release"]}>
+                        <Input mono value={filters.release} onChange={(ev) => setFilter({ release: ev.target.value })} placeholder="latest" />
+                      </Field>
+                      <Field label="Issue type" hint="Exception type." error={fields["filters.issueType"]}>
+                        <Input mono value={filters.issueType} onChange={(ev) => setFilter({ issueType: ev.target.value })} placeholder="TypeError" />
+                      </Field>
+                      <Field label="Title or message contains" error={fields["filters.contains"]}>
+                        <Input value={filters.contains} onChange={(ev) => setFilter({ contains: ev.target.value })} placeholder="payment" />
+                      </Field>
+                      <Field label="Assignment" error={fields["filters.assigned"]}>
+                        <Select
+                          value={filters.assigned || ANY}
+                          onValueChange={(v) => setFilter({ assigned: v === ANY ? "" : (v as AlertFilters["assigned"]) })}
+                          items={[
+                            { value: ANY, label: "Assigned or not" },
+                            { value: "unassigned", label: "Unassigned" },
+                            { value: "assigned", label: "Assigned" },
+                          ]}
+                        />
+                      </Field>
+                    </div>
+                    <div className="flex flex-col gap-3">
+                      <span className="text-sm text-ink-2">Tags (incl. browser, os, country, url, user). An empty value matches any value.</span>
+                      {filters.tags.map((t, i) => (
+                        <div key={i} className="flex items-start gap-2">
+                          <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0 flex-1">
+                            <Input mono value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
+                          </Field>
+                          <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0 flex-1">
+                            <Input mono value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
+                          </Field>
+                          <IconButton
+                            label={`Remove tag ${i + 1}`}
+                            icon={<Trash2 />}
+                            variant="ghost"
+                            className="mt-7"
+                            onClick={() => setFilter({ tags: filters.tags.filter((_, j) => j !== i) })}
+                          />
+                        </div>
+                      ))}
+                      {filters.tags.length < 10 && (
+                        <div>
+                          <Button size="sm" onClick={() => setFilter({ tags: [...filters.tags, { key: "", value: "" }] })}>
+                            <Plus aria-hidden /> Add tag
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                value: "advanced",
+                title: rule ? "Advanced: assignment, limits, mute" : "Advanced: assignment, limits",
+                content: (
+                  <div className="flex flex-col gap-4">
+                    <Field label="Also assign the issue to" hint="Only unassigned issues; issue triggers only." error={fields.assignTo}>
+                      <Select
+                        value={assignTo || ANY}
+                        onValueChange={(v) => setAssignTo(v === ANY ? "" : v)}
+                        items={[
+                          { value: ANY, label: "Nobody" },
+                          ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
+                          ...(assignTo && !members.data?.members.some((m) => m.userId === assignTo) ? [{ value: assignTo, label: "Current assignee" }] : []),
+                        ]}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <Field label="Per issue at most every" hint="minutes" error={fields.issueCooldownMinutes}>
+                        {numberInput(issueCooldown, setIssueCooldown, { min: 1, max: 10080 })}
+                      </Field>
+                      <Field label="Whole rule at most every" hint="minutes, 0 = no limit" error={fields.cooldownMinutes}>
+                        {numberInput(ruleCooldown, setRuleCooldown, { min: 0, max: 10080 })}
+                      </Field>
+                    </div>
+                    {rule && !isMuted && mutePanel}
+                  </div>
+                ),
+              },
+            ]}
+          />
+
+          {dry && (
+            <Alert tone="info" title="In the last 24 hours this rule would have notified">
+              <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                {dry.map((d) => (
+                  <li key={d.type}>
+                    {triggerText(body().triggers.find((t) => t.type === d.type) ?? { type: d.type })}:{" "}
+                    <strong>{d.fires}×</strong>
+                    {d.note && <span className="text-ink-2"> ({d.note})</span>}
+                  </li>
+                ))}
+              </ul>
             </Alert>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {channels.map((c) => (
-                <Checkbox
-                  key={c.id}
-                  label={c.enabled ? c.name : `${c.name} (disabled)`}
-                  checked={picked.includes(c.id)}
-                  onCheckedChange={(on) => setPicked((p) => (on ? [...p, c.id] : p.filter((x) => x !== c.id)))}
-                />
-              ))}
-              <Link to={`${settings}?edit=new`} className={`${textLink} text-sm`}>
-                Add a channel
-              </Link>
-            </div>
           )}
-          {fields.channels && <Alert tone="danger">{capitalize(fields.channels)}.</Alert>}
-          <Field label="Also assign the issue to" hint="Only unassigned issues; issue triggers only." error={fields.assignTo}>
-            <Select
-              value={assignTo || ANY}
-              onValueChange={(v) => setAssignTo(v === ANY ? "" : v)}
-              items={[
-                { value: ANY, label: "Nobody" },
-                ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
-                ...(assignTo && !members.data?.members.some((m) => m.userId === assignTo) ? [{ value: assignTo, label: "Current assignee" }] : []),
-              ]}
-            />
-          </Field>
-        </Section>
-
-        <Section title="Limit notifications">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Per issue at most every" hint="minutes" error={fields.issueCooldownMinutes}>
-              {numberInput(issueCooldown, setIssueCooldown, { min: 1, max: 10080 })}
-            </Field>
-            <Field label="Whole rule at most every" hint="minutes, 0 = no limit" error={fields.cooldownMinutes}>
-              {numberInput(ruleCooldown, setRuleCooldown, { min: 0, max: 10080 })}
-            </Field>
-          </div>
-        </Section>
-
-        {dry && (
-          <Alert tone="info" title="In the last 24 hours this rule would have notified">
-            <ul className="m-0 flex list-none flex-col gap-1 p-0">
-              {dry.map((d) => (
-                <li key={d.type}>
-                  {triggerText(body().triggers.find((t) => t.type === d.type) ?? { type: d.type })}:{" "}
-                  <strong>{d.fires}×</strong>
-                  {d.note && <span className="text-ink-2"> ({d.note})</span>}
-                </li>
-              ))}
-            </ul>
-          </Alert>
-        )}
-        {generalError && <Alert tone="danger">{generalError}</Alert>}
-      </form>
+          {generalError && <Alert tone="danger">{generalError}</Alert>}
+        </form>
+      )}
       {rule && (
         <ConfirmDialog
           open={confirmDelete}
