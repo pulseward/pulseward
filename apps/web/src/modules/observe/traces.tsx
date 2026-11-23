@@ -1,5 +1,5 @@
-import { Link, useNavigate } from "react-router";
-import { ButtonLink } from "@/kernel/button-link";
+import { useNavigate } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Waypoints } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -57,7 +57,7 @@ export function TracesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
             {o.project && o.canIn(o.project.slug, "observe.alerts.manage") && (
-              <ButtonLink to={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} variant="outline" size="sm">
+              <ButtonLink href={o.href("/alerts", { signal: "spans", filters: alertFilters(params) })} variant="outline" size="sm">
                 Create alert
               </ButtonLink>
             )}

@@ -2,7 +2,7 @@ import { useContext, type ReactNode } from "react";
 import { Link, Outlet, useLocation, useSearchParams } from "react-router";
 import { ChevronLeft } from "lucide-react";
 import { Select } from "@a31labs/rax/select";
-import { SidebarShell, type SidebarLinkProps } from "@a31labs/rax/sidebar-shell";
+import { SidebarShell } from "@a31labs/rax/sidebar-shell";
 import { TenantCtx, useSession } from "@/kernel/context";
 import { modules } from "@/modules";
 import { ChooseProject } from "./pages";
@@ -12,12 +12,6 @@ import { ScopeCtx } from "./tenant";
 
 const ALL = "*"; // Select value for "all environments"; never a valid slug
 
-// The shell's links go through the router (no page reloads).
-const routerLink = ({ href, children, ...p }: SidebarLinkProps) => (
-  <Link to={href} {...p}>
-    {children}
-  </Link>
-);
 
 const backLink = "inline-flex items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
 
@@ -52,7 +46,7 @@ export function Frame({ children }: { children?: ReactNode }) {
   }
 
   return (
-    <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} renderLink={routerLink} collapsible>
+    <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} collapsible>
       {page ?? <Outlet />}
     </SidebarShell>
   );

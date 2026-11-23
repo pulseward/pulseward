@@ -1,10 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { ButtonLink } from "@/kernel/button-link";
 import { Link, useSearchParams } from "react-router";
 import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -218,7 +217,7 @@ export function AlertsPage() {
             : "Rules cover every project or the projects they list. Deliveries are in the notification log."
         }
         actions={
-          <ButtonLink to={`${settings}#deliveries`} size="sm">
+          <ButtonLink href={`${settings}#deliveries`} size="sm">
             Delivery log
           </ButtonLink>
         }

@@ -1,5 +1,6 @@
 // Owned by the shell area: assembles the router from src/core/*/routes.tsx and src/modules.
-import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router";
+import { createBrowserRouter, Link, Outlet, RouterProvider, type RouteObject } from "react-router";
+import { LinkProvider, type LinkRender } from "@a31labs/rax/link";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { accountRoutes, authRoutes } from "@/core/auth/routes";
 import { onboardingRoutes, orgSettingsRoutes, projectSettingsRoutes } from "@/core/settings/routes";
@@ -11,8 +12,20 @@ import { RequireUser, SessionRoot } from "@/core/shell/session";
 import { OrgScope } from "@/core/shell/tenant";
 import { modules } from "@/modules";
 
+// Every rax link (ButtonLink, Menu items, Card, the shell) navigates through the router.
+const routerLink: LinkRender = ({ href, ...p }) => <Link to={href} {...p} />;
+
+function RouterLinks() {
+  return (
+    <LinkProvider render={routerLink}>
+      <Outlet />
+    </LinkProvider>
+  );
+}
+
 export const routes: RouteObject[] = [
   {
+    element: <RouterLinks />,
     // Catches every route error, including lazy chunks of an older build (reloads once).
     errorElement: <RouteError />,
     children: [

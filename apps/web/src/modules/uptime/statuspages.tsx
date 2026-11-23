@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Button, ButtonLink as RaxButtonLink } from "@a31labs/rax/button";
-import { ButtonLink } from "@/kernel/button-link";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Link, useNavigate, useParams } from "react-router";
 import { ArrowDown, ArrowUp, Eye, Globe, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -70,7 +69,7 @@ export function StatusPagesPage() {
         title="Status pages"
         actions={
           can && (
-            <ButtonLink to={u.href("/status-pages/new")} variant="primary">
+            <ButtonLink href={u.href("/status-pages/new")} variant="primary">
               <Plus aria-hidden size={16} /> New status page
             </ButtonLink>
           )
@@ -164,13 +163,13 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
         actions={
           page && (
             <div className="flex flex-wrap gap-2">
-              <ButtonLink to={u.href(`/status-pages/${page.id}/preview`)}>
+              <ButtonLink href={u.href(`/status-pages/${page.id}/preview`)}>
                 <Eye aria-hidden size={16} /> Preview
               </ButtonLink>
               {page.published && (
-                <RaxButtonLink href={`/status/${page.slug}`} target="_blank" rel="noreferrer">
+                <ButtonLink href={`/status/${page.slug}`} target="_blank" rel="noreferrer">
                   <Globe aria-hidden size={16} /> Open public page
-                </RaxButtonLink>
+                </ButtonLink>
               )}
             </div>
           )
