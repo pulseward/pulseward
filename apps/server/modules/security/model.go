@@ -23,6 +23,7 @@ type eventIn struct {
 	Actor       *actorIn        `json:"actor"`
 	IP          string          `json:"ip"`
 	UserAgent   string          `json:"userAgent"`
+	Country     string          `json:"country"` // optional, e.g. Cloudflare's cf-ipcountry; wins over GeoIP
 	Route       string          `json:"route"`
 	Method      string          `json:"method"`
 	Status      *int            `json:"status"`
@@ -41,6 +42,7 @@ var (
 	uuidRe      = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	hexHashRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	ipHashRe    = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	countryRe   = regexp.MustCompile(`^([A-Z]{2}|T1)$`)
 	outcomes    = []string{"succeeded", "failed", "denied", "blocked", "detected"}
 	severities  = []string{"info", "low", "medium", "high", "critical"}
 	maxAttrSize = 8 << 10
@@ -134,6 +136,12 @@ func (in *eventIn) validate(now, cutoff time.Time) (*event, error) {
 		e.IP = ip.Unmap().WithZone("")
 	}
 	e.UserAgent = cut(in.UserAgent, 512)
+	if c := strings.ToUpper(strings.TrimSpace(in.Country)); c != "" && c != "XX" { // XX: Cloudflare's "unknown"
+		if !countryRe.MatchString(c) {
+			return nil, fmt.Errorf("country must be an ISO 3166-1 alpha-2 code or T1 (Tor)")
+		}
+		e.Country = c
+	}
 	e.Route = cut(strings.SplitN(in.Route, "?", 2)[0], 300) // never a query string: it may carry tokens
 	e.Method = strings.ToUpper(cut(in.Method, 16))
 	if in.Status != nil && (*in.Status < 100 || *in.Status > 599) {

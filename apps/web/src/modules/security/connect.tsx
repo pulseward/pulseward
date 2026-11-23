@@ -1,14 +1,18 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { Bot, KeyRound, Plug } from "lucide-react";
+import { KeyRound, ListChecks, Plug, RefreshCw } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { CopyField } from "@a31labs/rax/copy-field";
+import { IconButton } from "@a31labs/rax/icon-button";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Steps } from "@a31labs/rax/steps";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
-import { CopyForAI } from "@/kernel/copy-for-ai";
+import { AiPromptPanel } from "@/kernel/ai-prompt";
 import prompt from "@a31labs/pulseward-security/INTEGRATION_PROMPT.md?raw";
-import { useSecurity } from "./lib";
+import { fmt, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import type { Coverage, CoverageCheck } from "./types";
 
 const KEY = "<your security ingest key>";
 
@@ -95,16 +99,11 @@ export function ConnectPage() {
           </p>
         </div>
       </Panel>
-      <Panel
-        icon={<Bot />}
-        title="Integrate with an AI assistant"
+      <CoveragePanel s={s} />
+      <AiPromptPanel
         description="Paste this prompt into the coding assistant working in your Next.js app. It finds the sign-in flows, permission checks, admin actions and API routes, wires the SDK in monitor mode, adds tests and reports what it changed."
-        actions={<CopyForAI size="sm" label="Copy prompt" getText={() => text} />}
-      >
-        <div className="max-h-[32rem] overflow-y-auto">
-          <CodeBlock title="INTEGRATION_PROMPT.md" language="markdown" code={text} wrap />
-        </div>
-      </Panel>
+        text={text}
+      />
       <Panel title="Manual setup">
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
           {TABS.map((t) => (
@@ -115,5 +114,72 @@ export function ConnectPage() {
         </Tabs>
       </Panel>
     </div>
+  );
+}
+
+/** A check of the coverage list: done once its events arrived, linked to exactly those events. */
+function checkItem(s: Sec, slug: string, c: CoverageCheck) {
+  const seen = c.lastSeen !== null;
+  return {
+    status: seen ? ("done" as const) : ("todo" as const),
+    label: (
+      <span>
+        {c.label}
+        {c.optional && <span className="font-normal text-ink-2"> (if your app has it)</span>}
+      </span>
+    ),
+    description: (
+      <span>
+        {c.hint}{" "}
+        {seen ? (
+          <Link to={s.href("/events", { project: slug, type: c.type || null, range: "7d" })} className="text-accent-text underline underline-offset-2">
+            {fmt(c.count)} in 7 days, last <RelativeTime date={c.lastSeen!} />
+          </Link>
+        ) : (
+          "Not seen in 7 days."
+        )}
+      </span>
+    ),
+  };
+}
+
+/**
+ * Which event classes of the integration prompt's catalog arrived per project: the check that the
+ * integration (often done by a coding assistant) is complete. Trigger each flow once, then refresh.
+ */
+export function CoveragePanel({ s }: { s: Sec }) {
+  const res = useApi<Coverage>(s.api("/coverage"));
+  const all = res.data?.projects ?? [];
+  // Unfiltered: only projects that send anything; a selected project always shows.
+  const shown = s.project ? all : all.filter((p) => p.checks.some((c) => c.lastSeen));
+  return (
+    <Panel
+      icon={<ListChecks />}
+      title="Integration coverage"
+      description="What your app reported in the last 7 days. Trigger each flow once (a wrong password, a sign-up, a password reset, a forbidden page), then refresh."
+      actions={<IconButton label="Refresh" icon={<RefreshCw aria-hidden />} onClick={res.reload} />}
+    >
+      {res.error ? (
+        <LoadError title="Could not load coverage" error={res.error} retry={res.reload} />
+      ) : !res.data ? null : shown.length === 0 ? (
+        <p className="m-0 text-sm text-ink-2">No security events from any project in the last 7 days yet.</p>
+      ) : (
+        <div className="flex flex-col gap-6">
+          {shown.map((p) => {
+            const required = p.checks.filter((c) => !c.optional);
+            const done = required.filter((c) => c.lastSeen).length;
+            return (
+              <section key={p.project} className="flex flex-col gap-3">
+                {!s.project && <h3 className="m-0 text-base font-semibold">{p.project}</h3>}
+                <p className="m-0 text-sm text-ink-2">
+                  {done} of {required.length} required event classes seen.
+                </p>
+                <Steps orientation="vertical" items={p.checks.map((c) => checkItem(s, p.project, c))} />
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </Panel>
   );
 }

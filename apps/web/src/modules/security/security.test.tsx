@@ -127,6 +127,19 @@ describe("security UI", () => {
     expect(body).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", findingId: finding.id, minutes: 60 });
   });
 
+  it("finding detail: lifting local blocks sends a clear action without a duration", async () => {
+    const calls = mockApi({
+      [`GET ${ORG}/findings/${finding.id}`]: { finding, evidence: [], actions: [] },
+      ["POST /api/v1/orgs/acme/projects/web/security/actions"]: { action: { id: "a2", project: "web", type: "clear", kind: "ip", value: "203.0.113.9", active: true } },
+    });
+    open(`/acme/security/findings/${finding.id}`);
+    await userEvent.click(await screen.findByRole("button", { name: "Lift local blocks" }));
+    expect(screen.queryByRole("combobox", { name: "Duration" })).toBeNull();
+    await userEvent.click(await screen.findByRole("button", { name: "Save action" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "POST")!.body!)).toMatchObject({ type: "clear", kind: "ip", value: "203.0.113.9", minutes: null });
+  });
+
   it("finding detail hides triage and actions in projects where the user lacks them", async () => {
     mockApi({ [`GET ${ORG}/findings/${finding.id}`]: { finding, evidence: [], actions: [] } });
     // Held somewhere (can), but not in the finding's project web; actions only in hub.
@@ -162,5 +175,28 @@ describe("security UI", () => {
       { label: "PULSEWARD_SECURITY_ENDPOINT", value: "https://pw.example.com/ingest/security" },
       { label: "PULSEWARD_SECURITY_KEY", value: "k1" },
     ]);
+  });
+});
+
+describe("integration coverage", () => {
+  it("marks seen event classes done and links them to exactly those events", async () => {
+    const check = (key: string, type: string, lastSeen: string | null, count = 0, optional = false) => ({ key, label: key, hint: `${key} hint`, optional, type, lastSeen, count });
+    mockApi({
+      [`GET ${ORG}/coverage`]: {
+        since: "2026-11-16T10:00:00Z",
+        projects: [
+          {
+            project: "web",
+            checks: [check("events", "", "2026-11-22T10:00:00Z", 3), check("password_reset", "auth.password_reset.*", "2026-11-22T10:00:00Z", 2), check("signup", "auth.signup", null), check("two_factor", "auth.2fa.*", null, 0, true)],
+          },
+        ],
+      },
+    });
+    open("/acme/security/connect");
+    expect(await screen.findByText("2 of 3 required event classes seen.")).toBeTruthy();
+    const link = screen.getByRole("link", { name: /2 in 7 days/ });
+    expect(new URL(link.getAttribute("href")!, "http://x").searchParams.get("type")).toBe("auth.password_reset.*");
+    expect(screen.getAllByText("Not seen in 7 days.", { exact: false })).toHaveLength(2);
+    expect(screen.getByText("(if your app has it)")).toBeTruthy();
   });
 });

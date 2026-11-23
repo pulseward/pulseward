@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,11 +26,13 @@ import (
 //	POST /actions {type, kind, value, minutes?, reason?, findingId?} -> 201 {action}  audit security.action.created
 //	POST /actions/{id}/revoke                                       -> {action}      audit security.action.revoked
 //	GET  /policy -> {settings, rules, catalog, document}
-//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes} -> same   audit security.policy.updated
+//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes, userLink} -> same   audit security.policy.updated
 //
 // Actions: block / allow (ip, cidr, account) and step_up (account) become the policy's lists while
 // active (not revoked, not expired); lock_suggested (account) only records the recommendation for
-// the app's team. Blocks are temporary by default and always revocable.
+// the app's team. Blocks are temporary by default and always revocable. clear (ip, account) lifts
+// the SDKs' local rule blocks of the subject: it stays in the policy's clear list for a day (fixed,
+// not revocable), like every revoked ip/account block, and each SDK instance applies it once.
 func (m *Module) registerActions(r *kernel.Router) {
 	r.Project("POST", "/actions", "security.actions.manage", m.createAction)
 	r.Project("POST", "/actions/{id}/revoke", "security.actions.manage", m.revokeAction)
@@ -160,7 +163,10 @@ var actionKinds = map[string][]string{
 	"allow":          {"ip", "cidr", "account"},
 	"step_up":        {"account"},
 	"lock_suggested": {"account"},
+	"clear":          {"ip", "account"},
 }
+
+const clearMinutes = 1440 // how long a clear stays in the policy: long enough for every SDK instance to poll
 
 // normalizeValue validates an action value of kind and returns its canonical form. An email for
 // an account is hashed like the SDK does, so the raw email is never stored.
@@ -212,7 +218,7 @@ func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 	bad := map[string]string{}
 	kinds, ok := actionKinds[in.Type]
 	if !ok {
-		bad["type"] = "must be block, allow, step_up or lock_suggested"
+		bad["type"] = "must be block, allow, step_up, lock_suggested or clear"
 	} else if !slices.Contains(kinds, in.Kind) {
 		bad["kind"] = "must be one of " + strings.Join(kinds, ", ") + " for this action"
 	}
@@ -223,8 +229,11 @@ func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 	if in.Minutes != nil && (*in.Minutes < 1 || *in.Minutes > 525600) {
 		bad["minutes"] = "must be between 1 and 525600 (one year)"
 	}
-	if in.Type == "lock_suggested" {
+	switch in.Type {
+	case "lock_suggested":
 		in.Minutes = nil
+	case "clear":
+		in.Minutes = new(clearMinutes)
 	}
 	in.Reason = cut(strings.TrimSpace(in.Reason), 500)
 	if in.FindingID != nil {
@@ -288,7 +297,7 @@ func (m *Module) revokeAction(w http.ResponseWriter, r *http.Request) error {
 	var a actionJSON
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE security.actions SET revoked_at = now(), revoked_by = $3 WHERE id = $1 AND project_id = $2
-			AND revoked_at IS NULL`, id, p.ID, pr.UserID)
+			AND revoked_at IS NULL AND type <> 'clear'`, id, p.ID, pr.UserID)
 		if err != nil {
 			return fmt.Errorf("revoke action: %w", err)
 		}
@@ -335,11 +344,16 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		Rules            map[string]ruleConfig `json:"rules"`
 		AutoBlock        bool                  `json:"autoBlock"`
 		AutoBlockMinutes int                   `json:"autoBlockMinutes"`
+		UserLink         string                `json:"userLink"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
 	bad := map[string]string{}
+	in.UserLink = strings.TrimSpace(in.UserLink)
+	if msg := checkUserLink(in.UserLink); msg != "" {
+		bad["userLink"] = msg
+	}
 	if in.Mode != "monitor" && in.Mode != "enforce" {
 		bad["mode"] = "must be monitor or enforce"
 	}
@@ -374,14 +388,34 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 			delete(in.Rules, name)
 		}
 	}
-	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
-		auto_block_minutes = $5, version = security.policies.version + 1, updated_at = now()`,
-		p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes); err != nil {
+	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link)
+		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
+		auto_block_minutes = $5, user_link = $6, version = security.policies.version + 1, updated_at = now()`,
+		p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink); err != nil {
 		return fmt.Errorf("save policy: %w", err)
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.policy.updated", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "policy",
-		TargetID: p.ID, Meta: map[string]any{"mode": in.Mode, "autoBlock": in.AutoBlock, "autoBlockMinutes": in.AutoBlockMinutes,
+		TargetID: p.ID, Meta: map[string]any{"mode": in.Mode, "autoBlock": in.AutoBlock, "autoBlockMinutes": in.AutoBlockMinutes, "userLink": in.UserLink,
 			"overrides": slices.Sorted(maps.Keys(in.Rules))}})
 	return m.writePolicy(w, ctx)
+}
+
+// checkUserLink validates a user link template: empty, or an http(s) URL containing {userId}.
+func checkUserLink(l string) string {
+	if l == "" {
+		return ""
+	}
+	if len(l) > 500 || !strings.Contains(l, "{userId}") {
+		return "must contain {userId} (at most 500 characters)"
+	}
+	u, err := url.Parse(strings.ReplaceAll(l, "{userId}", "x"))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "must be an http or https URL"
+	}
+	return ""
+}
+
+// userURL fills a user link template.
+func userURL(tmpl, userID string) string {
+	return strings.ReplaceAll(tmpl, "{userId}", url.PathEscape(userID))
 }

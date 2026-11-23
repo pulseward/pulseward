@@ -11,6 +11,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { api, ApiError, projectPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -85,8 +86,8 @@ export function ReleasePage() {
         Version <Copyable value={version} what="release" mono />
       </p>
       <StatGrid separate>
-        <Stat label="Events" value={<Link to={e.href("/events", { release: version })} className={textLink}>{fmt(events)}</Link>} hint="all environments" icon={<Activity />} />
-        <Stat label="New issues" value={<Link to={e.href("/issues", newIssuesQ)} className={textLink}>{fmt(newIssues)}</Link>} hint="first seen here" icon={<Sparkles />} iconTone="warn" />
+        <StatLink label="Events" value={fmt(events)} to={e.href("/events", { release: version })} hint="all environments" icon={<Activity />} />
+        <StatLink label="New issues" value={fmt(newIssues)} to={e.href("/issues", newIssuesQ)} hint="first seen here" icon={<Sparkles />} iconTone="warn" />
         <Stat label="First seen" value={<RelativeTime date={first} />} icon={<History />} iconTone="neutral" />
         <Stat label="Last seen" value={<RelativeTime date={last} />} icon={<Clock />} iconTone="neutral" />
       </StatGrid>

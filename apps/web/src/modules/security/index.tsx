@@ -28,8 +28,8 @@ export const security: ModuleDef = {
     const o = await api<Overview>(`${orgPath(org)}/security/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
     return [
       { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
-      { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total) },
-      { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed) },
+      { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total), trendStart: o.volume[0]?.t, trendStep: o.interval },
+      { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed), trendStart: o.volume[0]?.t, trendStep: o.interval },
     ];
   },
   entities: {
@@ -43,6 +43,7 @@ export const security: ModuleDef = {
       { label: "PULSEWARD_SECURITY_KEY", value: key },
     ],
   },
+  setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(`${origin}/ingest/security`),
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [
     { index: true, lazy: async () => ({ Component: (await import("./overview")).OverviewPage }) },

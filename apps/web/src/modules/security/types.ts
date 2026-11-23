@@ -66,7 +66,7 @@ export type Action = {
   id: string;
   project: string;
   findingId: string | null;
-  type: "block" | "allow" | "step_up" | "lock_suggested";
+  type: "block" | "allow" | "step_up" | "lock_suggested" | "clear";
   kind: "ip" | "cidr" | "account";
   value: string;
   reason: string;
@@ -110,13 +110,14 @@ export type ProfileStats = {
 };
 
 export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[] };
-export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[] };
+export type UserLink = { project: string; userId: string; url: string };
+export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[] };
 
 export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
 export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
 
 export type PolicyResponse = {
-  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; version: number; updatedAt: string | null };
+  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string; version: number; updatedAt: string | null };
   rules: Record<string, RuleConfig>;
   catalog: RuleInfo[];
   document: unknown;
@@ -129,3 +130,7 @@ export type AlertRule = {
   minSeverity: Severity;
   channels: string[];
 };
+
+/** GET /coverage: which SDK event classes each project sent in the last 7 days. */
+export type CoverageCheck = { key: string; label: string; hint: string; optional: boolean; type: string; lastSeen: string | null; count: number };
+export type Coverage = { since: string; projects: { project: string; checks: CoverageCheck[] }[] };

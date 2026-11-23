@@ -16,7 +16,7 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, FilterLink, fmt, fmtSeconds, fmtTime, IpLink, LoadError, LoadMore, personName, SeverityBadge, STATUS_LABEL, StatusBadge, useApi, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, countryName, FilterLink, fmt, fmtSeconds, fmtTime, IpLink, LoadError, LoadMore, personName, SeverityBadge, STATUS_LABEL, StatusBadge, useApi, useCursorList, useParam, useSecurity, type Sec } from "./lib";
 import type { Action, Finding, FindingStatus, SecurityEvent } from "./types";
 
 const ALL = "*";
@@ -191,7 +191,7 @@ export function FindingPage() {
                   </span>
                 ),
               },
-              ...(f.country ? [{ key: "Country", value: f.country }] : []),
+              ...(f.country ? [{ key: "Country", value: countryName(f.country) }] : []),
               { key: "First seen", value: fmtTime(f.firstSeen) },
               { key: "Last seen", value: fmtTime(f.lastSeen) },
               { key: "Assignee", value: personName(f.assignee) },
@@ -235,6 +235,11 @@ export function FindingPage() {
                       Suggest lock
                     </Button>
                   </>
+                )}
+                {(f.subjectKind === "account" || ipKnown) && (
+                  <Button size="sm" onClick={() => setDraft({ type: "clear", kind, value, findingId: f.id, reason: f.title })}>
+                    Lift local blocks
+                  </Button>
                 )}
                 <Button size="sm" variant="ghost" onClick={() => setDraft({ type: "allow", kind, value, findingId: f.id, reason: "False positive: " + f.title })}>
                   Allow

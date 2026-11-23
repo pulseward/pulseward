@@ -81,6 +81,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [mode, setMode] = useState(data.settings.mode);
   const [autoBlock, setAutoBlock] = useState(data.settings.autoBlock);
   const [minutes, setMinutes] = useState(String(data.settings.autoBlockMinutes));
+  const [userLink, setUserLink] = useState(data.settings.userLink);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
@@ -89,7 +90,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
     setBusy(true);
     setErr(null);
     try {
-      await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules } });
+      await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink } });
       toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
       onSaved();
     } catch (e) {
@@ -112,7 +113,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
     <>
       <Panel
         icon={<SlidersHorizontal />}
-        title="Mode"
+        title="Settings"
         description="Monitor: the SDKs detect and report but never block on their own rules. Enforce: they block in real time. Manual blocks apply in both modes."
         footer={
           edit && (
@@ -139,6 +140,13 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
               <Input className="w-32" inputMode="numeric" value={minutes} disabled={!edit} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
             </Field>
           )}
+          <Field
+            label="Link to your app's user page"
+            error={err?.fields.userLink}
+            hint="Optional. User IDs in Security link there, e.g. https://app.example.com/users/{userId}, so names stay in your app and only signed-in staff see them."
+          >
+            <Input mono value={userLink} disabled={!edit} onChange={(e) => setUserLink(e.target.value)} placeholder="https://app.example.com/users/{userId}" />
+          </Field>
         </div>
       </Panel>
       <DataTable

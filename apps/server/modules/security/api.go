@@ -32,6 +32,7 @@ import (
 //	GET   /actions?active&finding&cursor         -> {actions, nextCursor}
 //	GET   /ips/{ip}                              -> IPProfile (ip: address or 32-hex ip hash)
 //	GET   /accounts/{account}                    -> AccountProfile (user ID, email or email hash; account= filters take an email too)
+//	GET   /coverage                              -> integration coverage per project (coverage.go)
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view = "security.overview.view"
 	r.OrgWide("GET", "/overview", view, m.overview)
@@ -42,6 +43,7 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/actions", view, m.listActions)
 	r.OrgWide("GET", "/ips/{ip}", view, m.ipProfile)
 	r.OrgWide("GET", "/accounts/{account}", view, m.accountProfile)
+	r.OrgWide("GET", "/coverage", view, m.coverage)
 }
 
 type args []any
@@ -723,6 +725,12 @@ func accountKey(v string) string {
 	return v
 }
 
+type userLink struct {
+	Project string `json:"project"`
+	UserID  string `json:"userId"`
+	URL     string `json:"url"`
+}
+
 func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	acc := strings.TrimSpace(r.PathValue("account"))
@@ -737,6 +745,7 @@ func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 		IPs         []ipRow       `json:"ips"`
 		Findings    []findingJSON `json:"findings"`
 		Actions     []actionJSON  `json:"actions"`
+		UserLinks   []userLink    `json:"userLinks"` // the user's page in each app that set a user link
 	}
 	acc = accountKey(acc)
 	out.Account = acc
@@ -754,6 +763,21 @@ func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 		GROUP BY ip_hash ORDER BY 5 DESC LIMIT 20`, ids, orgID, acc).Query(func(rows pgx.Rows) error {
 		var err error
 		out.IPs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[ipRow])
+		return err
+	})
+	out.UserLinks = []userLink{}
+	slug := slugs(ctx)
+	b.Queue(`SELECT DISTINCT e.project_id::text, e.actor_id, p.user_link FROM security.events e
+		JOIN security.policies p ON p.project_id = e.project_id AND p.user_link <> ''
+		WHERE e.org_id = $2 AND e.project_id = ANY($1) AND e.actor_id <> '' AND (e.actor_id = $3 OR e.email_hash = $3) LIMIT 20`,
+		ids, orgID, acc).Query(func(rows pgx.Rows) error {
+		var l userLink
+		var projectID, tmpl string
+		_, err := pgx.ForEachRow(rows, []any{&projectID, &l.UserID, &tmpl}, func() error {
+			l.Project, l.URL = slug[projectID], userURL(tmpl, l.UserID)
+			out.UserLinks = append(out.UserLinks, l)
+			return nil
+		})
 		return err
 	})
 	if err := m.deps.Pool.SendBatch(ctx, b).Close(); err != nil {

@@ -6,9 +6,14 @@ import { CopyField } from "@a31labs/rax/copy-field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
+import { AiPromptPanel } from "@/kernel/ai-prompt";
+import prompt from "./INTEGRATION_PROMPT.md?raw";
 import { useObserve } from "./lib";
 
 const KEY = "<your observe key>";
+
+/** The integration prompt with this server's URL filled in. */
+export const integrationPrompt = (origin: string) => prompt.replaceAll("{{ORIGIN}}", origin);
 
 /** Setup snippets for the official SDKs and the Collector, all OTLP/HTTP. */
 export function snippets(endpoint: string) {
@@ -174,6 +179,10 @@ export function ConnectPage() {
           </p>
         </div>
       </Panel>
+      <AiPromptPanel
+        description="Paste this prompt into the coding assistant working in your app. It finds every process, logger and library, sets up the official OpenTelemetry SDKs with the exporter configured by env vars, bridges the logs, and reports what it changed."
+        text={integrationPrompt(window.location.origin)}
+      />
       <Panel title="Setup">
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
           {TABS.map((t) => (

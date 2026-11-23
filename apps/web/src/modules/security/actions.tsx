@@ -27,6 +27,7 @@ const TYPES: { value: ActionType; label: string; kinds: Kind[] }[] = [
   { value: "allow", label: "Allow (exempt from rules)", kinds: ["ip", "cidr", "account"] },
   { value: "step_up", label: "Require step-up (re-authentication)", kinds: ["account"] },
   { value: "lock_suggested", label: "Suggest locking the account (recorded only)", kinds: ["account"] },
+  { value: "clear", label: "Lift local blocks (the SDKs drop their rule blocks and counters)", kinds: ["ip", "account"] },
 ];
 const DURATIONS = [
   { value: "15", label: "15 minutes" },
@@ -60,7 +61,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
     try {
       const res = await api<{ action: Action }>(s.projectApi(project, "/actions"), {
         method: "POST",
-        body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || minutes === "never" ? null : Number(minutes) },
+        body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || type === "clear" || minutes === "never" ? null : Number(minutes) },
       });
       toast.show({ title: `${describeAction(res.action)}: ${res.action.value}`, description: "The SDKs pick it up within a minute.", tone: "ok" });
       onDone(res.action);
@@ -111,7 +112,8 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
         <Field label="Value" error={err?.fields.value} hint={kind === "account" ? "An email is hashed before it is stored." : undefined}>
           <Input mono value={value} onChange={(e) => setValue(e.target.value)} placeholder={kind === "ip" ? "203.0.113.7" : kind === "cidr" ? "203.0.113.0/24" : "user ID or email"} />
         </Field>
-        {type !== "lock_suggested" && (
+        {type === "clear" && <p className="m-0 text-sm text-ink-2">Every SDK instance lifts its local blocks of this subject once, on its next policy poll. A block on the platform's list stays: revoke it separately.</p>}
+        {type !== "lock_suggested" && type !== "clear" && (
           <Field label="Duration" error={err?.fields.minutes}>
             <Select value={minutes} onValueChange={setMinutes} items={DURATIONS} />
           </Field>
@@ -126,6 +128,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
 
 export function actionStatus(a: Action) {
   if (a.type === "lock_suggested") return <Badge tone="info">Recorded</Badge>;
+  if (a.type === "clear") return <Badge tone={a.active ? "info" : "idle"}>{a.active ? "Sent to SDKs" : "Done"}</Badge>;
   if (a.revokedAt) return <Badge tone="idle">Revoked</Badge>;
   return a.active ? <Badge tone={a.type === "block" ? "danger" : "ok"}>Active</Badge> : <Badge tone="idle">Expired</Badge>;
 }
@@ -134,7 +137,7 @@ export function actionStatus(a: Action) {
 export function RevokeButton({ s, a, onDone }: { s: Sec; a: Action; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const toast = useToast();
-  if (!a.active || a.type === "lock_suggested" || !s.canIn(a.project, "security.actions.manage")) return null;
+  if (!a.active || a.type === "lock_suggested" || a.type === "clear" || !s.canIn(a.project, "security.actions.manage")) return null;
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)}>
@@ -187,7 +190,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
         ),
     },
     { id: "status", header: "Status", cell: actionStatus },
-    { id: "expires", header: "Expires", cell: (a) => (a.type === "lock_suggested" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never") },
+    { id: "expires", header: "Expires", cell: (a) => (a.type === "lock_suggested" || a.type === "clear" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never") },
     {
       id: "by",
       header: "By",

@@ -22,7 +22,7 @@ const routerLink = ({ href, children, ...p }: SidebarLinkProps) => (
 const backLink = "inline-flex items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
 
 /**
- * The signed-in frame: a top bar with the context pickers (organization / product / project filter / page)
+ * The signed-in frame: a top bar with the context pickers (organization / scope (all projects or one) / product / page)
  * and the user menu, a sidebar with the current level's navigation (a drawer below 1024px), and the
  * page. `children` replaces the routed page (loading and error states).
  */
@@ -46,16 +46,9 @@ export function Frame({ children }: { children?: ReactNode }) {
         Back to Pulseward
       </Link>
     );
-  } else if (module || tenant.project || pathname.startsWith(`/${org.slug}/settings`)) {
-    navStart = (
-      <div className="flex flex-col gap-3">
-        <Link to={`/${org.slug}`} className={backLink}>
-          <ChevronLeft aria-hidden className="size-4" />
-          <span className="truncate">{org.name}</span>
-        </Link>
-        {module && scope && <EnvironmentSelect environments={scope.environments} current={tenant.environment} />}
-      </div>
-    );
+  } else if (module && scope) {
+    // No link back to the org: the top bar's org and scope pickers are the way up.
+    navStart = <EnvironmentSelect environments={scope.environments} current={tenant.environment} />;
   }
 
   return (

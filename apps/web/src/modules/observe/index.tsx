@@ -23,7 +23,7 @@ export const observe: ModuleDef = {
   description: "Logs, traces and metrics over OpenTelemetry (OTLP).",
   icon: Activity,
   viewPermission: "observe.overview.view",
-  // Every page works across projects; Connect (keys) is per project. Alert rules are listed
+  // Every page works across projects; Connect asks for a project only to link to its keys. Alert rules are listed
   // org-wide; creating one needs a project (the page asks for it).
   orgWide: true,
   nav: [
@@ -34,18 +34,19 @@ export const observe: ModuleDef = {
     { label: "Services", path: "services", icon: Boxes },
     { label: "Service map", path: "servicemap", icon: Network },
     { label: "Alerts", path: "alerts", icon: BellRing },
-    { label: "Connect", path: "connect", icon: Plug, project: true },
+    { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {
     const from = new Date(Date.now() - 24 * 3600e3).toISOString();
     const o = await api<OverviewData>(`${orgPath(org)}/observe/overview?${new URLSearchParams({ from, ...(project ? { project } : {}) })}`, { signal });
     return [
-      { label: "logs (24 h)", value: o.logCount, path: "logs?range=24h", trend: o.logs.map((b) => b.count) },
-      { label: "spans (24 h)", value: o.spanCount, path: "traces?range=24h", trend: o.spans.map((b) => b.count) },
+      { label: "logs (24 h)", value: o.logCount, path: "logs?range=24h", trend: o.logs.map((b) => b.count), trendStart: o.logs[0]?.t, trendStep: o.interval },
+      { label: "spans (24 h)", value: o.spanCount, path: "traces?range=24h", trend: o.spans.map((b) => b.count), trendStart: o.spans[0]?.t, trendStep: o.interval },
       { label: "failed spans (24 h)", value: o.errorSpans, path: "traces?range=24h&status=error", tone: "danger" },
     ];
   },
   ingest: { connection: otlpConnection },
+  setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   entities: {
     ip: { Section: lazy(() => entities().then((m) => ({ default: m.IpSection }))), markdown: async (ctx) => (await entities()).ipMarkdown(ctx) },
     user: { Section: lazy(() => entities().then((m) => ({ default: m.UserSection }))), markdown: async (ctx) => (await entities()).userMarkdown(ctx) },

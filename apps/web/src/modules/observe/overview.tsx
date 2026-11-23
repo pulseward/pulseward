@@ -2,13 +2,14 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Activity, Boxes, LayoutDashboard, ScrollText, TriangleAlert, Waypoints } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
-import { EmptyState } from "@a31labs/rax/empty-state";
+import { SetupGuide, StepLink } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { StatGrid } from "@a31labs/rax/stat";
+import { StatLink } from "@/kernel/stat-link";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
-import { FilterLink, fmt, LoadError, TimeRangePicker, useApi, useObserve } from "./lib";
+import { fmt, LoadError, TimeRangePicker, useApi, useObserve } from "./lib";
 import { LogRow } from "./logs";
 import { serviceColumns } from "./services";
 import { traceColumns } from "./traces";
@@ -26,7 +27,7 @@ export function OverviewPage() {
   const d = res.stale;
   const noData = res.data && d && d.logCount === 0 && d.spanCount === 0 && (services.data?.services.length ?? 0) === 0;
   const filterHref = (key: string, value: string) => o.href("/logs", { attr: `${key}=${value}` });
-  const stat = (n: number | undefined, to: string) => (n === undefined ? "–" : <FilterLink to={to}>{fmt(n)}</FilterLink>);
+  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), to });
 
   return (
     <div className="flex flex-col gap-6">
@@ -42,24 +43,36 @@ export function OverviewPage() {
       />
       {res.error && <LoadError title="Could not load the overview" error={res.error} retry={res.reload} />}
       {noData ? (
-        <Panel>
-          <EmptyState
-            title="No telemetry in this range"
-            description="Point your app's OpenTelemetry exporter at Pulseward, or widen the time range."
-            action={
-              <Link to={o.href("/connect")} className="rax-btn rax-btn--primary">
-                Connect your app
-              </Link>
-            }
-          />
-        </Panel>
+        <SetupGuide
+          title="No telemetry in this range"
+          description="Your app keeps the official OpenTelemetry SDK or Collector, only the exporter points here. Already sending? Widen the time range."
+          prompt={async () => (await import("./connect")).integrationPrompt(window.location.origin)}
+          steps={[
+            {
+              label: "Create an Observe key",
+              description: (
+                <>
+                  On <StepLink to={o.href("/connect")}>Connect</StepLink>, create an API key for the Observe product (or ask a project admin for one).
+                </>
+              ),
+            },
+            {
+              label: "Point the exporter at Pulseward",
+              description: `Set OTEL_EXPORTER_OTLP_ENDPOINT=${window.location.origin}/ingest/observe and the key as Authorization header. Connect has snippets for Node.js, Python, Go, the Collector and log shippers.`,
+            },
+            {
+              label: "Use your app",
+              description: "Traces, logs and metrics show up here a few seconds after the exporter flushes.",
+            },
+          ]}
+        />
       ) : (
         <>
           <StatGrid separate>
-            <Stat label="Logs" value={stat(d?.logCount, o.href("/logs"))} icon={<ScrollText />} />
-            <Stat label="Error logs" value={stat(d?.errorLogs, o.href("/logs", { severity: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
-            <Stat label="Spans" value={stat(d?.spanCount, o.href("/traces"))} icon={<Waypoints />} />
-            <Stat label="Failed spans" value={stat(d?.errorSpans, o.href("/traces", { status: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
+            <StatLink label="Logs" {...stat(d?.logCount, o.href("/logs"))} icon={<ScrollText />} />
+            <StatLink label="Error logs" {...stat(d?.errorLogs, o.href("/logs", { severity: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
+            <StatLink label="Spans" {...stat(d?.spanCount, o.href("/traces"))} icon={<Waypoints />} />
+            <StatLink label="Failed spans" {...stat(d?.errorSpans, o.href("/traces", { status: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
           </StatGrid>
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <Panel icon={<ScrollText />} title="Log volume">

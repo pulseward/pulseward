@@ -30,8 +30,8 @@ describe("events", () => {
   it("batches, sends the wire format and hashes emails", async () => {
     const f = mockFetch(ok);
     const s = make({ fetch: f.fn, service: "portal", environment: "production" });
-    await s.loginFailed({ email: " Alice@Example.com ", ip: "1.2.3.4", userAgent: "UA", route: "/api/login?token=secret", method: "post", reason: "bad_password" });
-    await s.accessDenied({ userId: "u1", ip: "1.2.3.4", route: "/admin", permission: "members.edit" });
+    await s.loginFailed({ email: " Alice@Example.com ", ip: "1.2.3.4", userAgent: "UA", country: "t1", route: "/api/login?token=secret", method: "post", reason: "bad_password" });
+    await s.accessDenied({ userId: "u1", ip: "1.2.3.4", country: "Austria", route: "/admin", permission: "members.edit" });
     expect(f.calls).toHaveLength(0); // waits for the interval
     await vi.advanceTimersByTimeAsync(2000);
     const [batch] = f.events();
@@ -42,6 +42,7 @@ describe("events", () => {
       outcome: "failed",
       actor: { emailHash: await hashEmail("alice@example.com") },
       ip: "1.2.3.4",
+      country: "T1",
       route: "/api/login",
       method: "POST",
       service: "portal",
@@ -51,6 +52,7 @@ describe("events", () => {
     expect(JSON.stringify(a)).not.toContain("lice@");
     expect(a!.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(b).toMatchObject({ type: "access.denied", outcome: "denied", status: 403, actor: { id: "u1" }, attributes: { permission: "members.edit" } });
+    expect(b).not.toHaveProperty("country");
     expect(f.calls[0]!.init.headers).toMatchObject({ Authorization: "Bearer k" });
   });
 
@@ -261,6 +263,9 @@ describe("policy sync", () => {
     const p = normalizePolicy({ version: 1, mode: "weird", refreshSeconds: 1, rules: { hammering: { limit: -1, enabled: false } }, blocklist: [{ kind: "nope", value: "x" }, { kind: "ip", value: "1.1.1.1" }] })!;
     expect(p).toMatchObject({ mode: "monitor", refreshSeconds: 60, rules: { hammering: { enabled: false } }, blocklist: [{ kind: "ip", value: "1.1.1.1" }] });
     expect(p.rules.hammering).not.toHaveProperty("limit");
+    expect(p.clear).toEqual([]);
+    const c = normalizePolicy({ version: 1, clear: [{ id: "a", kind: "ip", value: "1.1.1.1" }, { kind: "ip", value: "2.2.2.2" }, { id: "b", kind: "cidr", value: "1.0.0.0/8" }] })!;
+    expect(c.clear).toEqual([{ id: "a", kind: "ip", value: "1.1.1.1" }]);
   });
 });
 

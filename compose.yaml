@@ -1,0 +1,57 @@
+name: pulseward-host
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pulseward
+      POSTGRES_DB: pulseward
+      POSTGRES_PASSWORD_FILE: /run/db-auth/password
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -e "$$POSTGRES_PASSWORD_FILE" ]; then
+          (umask 077; openssl rand -hex 32 > /run/db-auth/password.tmp)
+          chmod 444 /run/db-auth/password.tmp
+          mv /run/db-auth/password.tmp "$$POSTGRES_PASSWORD_FILE"
+        fi
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - db-auth:/run/db-auth
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pulseward", "-d", "pulseward"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+      start_interval: 1s
+
+  pulseward:
+    build: ${PULSEWARD_BUILD_CONTEXT:-.}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PULSEWARD_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://pulseward@postgres:5432/pulseward
+      PGPASSWORD_FILE: /run/db-auth/password
+      PULSEWARD_BASE_URL: ${PULSEWARD_BASE_URL:-http://localhost:${PULSEWARD_PORT:-8080}}
+    volumes:
+      - app-data:/var/lib/pulseward
+      - db-auth:/run/db-auth:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 60s
+      start_interval: 1s
+
+volumes:
+  pgdata:
+  db-auth:
+  app-data:

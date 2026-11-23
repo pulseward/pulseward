@@ -31,7 +31,7 @@ const TYPE_HELP: Record<MonitorType, string> = {
   postgres: "Connect and run SELECT 1 (read-only).",
   mysql: "Connect, authenticate and ping.",
   redis: "Connect, authenticate and PING.",
-  heartbeat: "A cron job or worker pushes to a URL; a missed push is an incident.",
+  heartbeat: "A cron job, worker or health check pushes to a URL (like Healthchecks.io); a missed push is an incident.",
   group: "Shows the worst status of the monitors in it.",
 };
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((m) => ({ value: m, label: m }));

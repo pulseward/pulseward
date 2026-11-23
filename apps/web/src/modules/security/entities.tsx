@@ -4,7 +4,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { api, orgPath } from "@/kernel/api";
 import { entityMarkdown } from "./ai";
 import { fmtTime, LoadError, useApi, useSecurity, type Sec } from "./lib";
-import { Related, Stats, Summary } from "./profiles";
+import { Related, Stats, Summary, userLinkItems } from "./profiles";
 import type { AccountProfile, Action, IpProfile } from "./types";
 
 // Sections of the core entity pages (ModuleDef.entities): the Security profile of an IP or account.
@@ -30,7 +30,7 @@ function Profile({ s, p, filter, profileHref, reload }: { s: Sec; p: IpProfile |
         </Link>
       </div>
       <Stats s={s} st={p.stats} filter={filter} />
-      <Summary s={s} st={p.stats} filter={filter} extra={[]} />
+      <Summary s={s} st={p.stats} filter={filter} extra={"userLinks" in p ? userLinkItems(p) : []} />
       <Related s={s} p={p} navigate={navigate} reload={reload} />
     </>
   );

@@ -9,15 +9,16 @@ export const TRUNCATED = "[truncated]";
 
 /**
  * "Copy for AI": copies a self-contained Markdown description of what the user is looking at.
- * The module builds the text (`getText`, may load more data); the kernel caps it at MAX_AI_TEXT.
+ * The module builds the text (`getText`, may load more data); the kernel caps it at MAX_AI_TEXT
+ * (`max`: a higher cap for our own fixed texts such as integration prompts).
  */
-export function CopyForAI({ getText, label = "Copy for AI", size }: { getText: () => string | Promise<string>; label?: string; size?: "sm" }) {
+export function CopyForAI({ getText, label = "Copy for AI", size, max = MAX_AI_TEXT }: { getText: () => string | Promise<string>; label?: string; size?: "sm"; max?: number }) {
   const copy = useCopy();
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
     try {
-      const text = Promise.resolve().then(getText).then((t) => truncate(t, MAX_AI_TEXT));
+      const text = Promise.resolve().then(getText).then((t) => truncate(t, max));
       await copy(text, "Copied for AI");
     } finally {
       setBusy(false);

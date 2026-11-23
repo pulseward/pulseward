@@ -8,10 +8,17 @@ export type SummaryItem = {
   value: number;
   /** Where the figure leads, relative to /:org/<id> ("issues?status=unresolved"): the rows it counts. */
   path: string;
-  /** "danger" for figures that need attention when above 0 (e.g. monitors down). */
-  tone?: "danger";
-  /** The figure over the counted period, oldest first (e.g. hourly events): drawn as a small chart. */
+  /**
+   * "danger" (or "warn") for figures that need attention when above 0 (e.g. monitors down), "ok"
+   * for the healthy rest. A panel without trends whose figures all have a tone draws their shares
+   * as one bar (e.g. monitors down / degraded / up).
+   */
+  tone?: "danger" | "warn" | "ok";
+  /** The figure over the counted period, oldest first (e.g. hourly events): drawn in the panel's chart. */
   trend?: number[];
+  /** Time of the first trend bucket (ISO) and the bucket size in seconds: give the chart its time axis. */
+  trendStart?: string;
+  trendStep?: number;
 };
 
 /** Subjects that span modules; each has a core page the shell renders (see ModuleDef.entities). */
@@ -76,6 +83,12 @@ export type ModuleDef = {
    * errors (e.g. 404 without access) just leave the card without figures.
    */
   summary?: (org: string, signal: AbortSignal, project?: string) => Promise<SummaryItem[]>;
+  /**
+   * The module's integration prompt for a coding assistant working in the user's app (Markdown,
+   * this server's URLs filled in from `origin`), also shown on the module's Connect page. The shell
+   * joins the prompts of the visible modules into the overview's setup prompt. Lazy-load the text.
+   */
+  setupPrompt?: (origin: string) => Promise<string>;
   /** Sections on the core entity pages (IP, user), each from the module's own data. */
   entities?: Partial<Record<EntityKind, EntitySection>>;
   /**

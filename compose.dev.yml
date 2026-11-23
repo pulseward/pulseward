@@ -1,4 +1,4 @@
-# Local development database. The app itself runs on the host (pnpm run dev).
+# Local development database only (the app runs on the host: pnpm run dev). Self-hosting: compose.yaml.
 services:
   postgres:
     image: postgres:18

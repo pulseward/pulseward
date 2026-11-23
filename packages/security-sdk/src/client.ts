@@ -1,5 +1,5 @@
 import { DEFAULT_POLICY, Engine, type Subject } from "./engine.js";
-import type { Decision, Detection, EventFields, EventType, LocalRule, Logger, Mode, Outcome, Policy, PolicyEntry, RuleConfig, Severity, Sink, WireEvent } from "./types.js";
+import type { ClearEntry, Decision, Detection, EventFields, EventType, LocalRule, Logger, Mode, Outcome, Policy, PolicyEntry, RuleConfig, Severity, Sink, WireEvent } from "./types.js";
 
 export type SecurityOptions = {
   /** Ingest base URL, e.g. https://pulseward.example.com/ingest/security (PULSEWARD_SECURITY_ENDPOINT). Without it (or the key) the SDK runs local-only. */
@@ -295,6 +295,8 @@ export function createSecurity(options: SecurityOptions = {}) {
     if (actor && (actor.id || actor.emailHash)) e.actor = actor;
     if (f.ip) e.ip = f.ip;
     if (f.userAgent) e.userAgent = f.userAgent.slice(0, 512);
+    const country = f.country?.trim().toUpperCase();
+    if (country && /^([A-Z]{2}|T1)$/.test(country) && country !== "XX") e.country = country;
     if (f.route) e.route = f.route.split("?")[0]!.slice(0, 300);
     if (f.method) e.method = f.method.toUpperCase();
     if (typeof f.status === "number") e.status = f.status;
@@ -493,6 +495,9 @@ export function normalizePolicy(raw: unknown): Policy | null {
     blocklist: entries(r.blocklist),
     allowlist: entries(r.allowlist),
     stepUp: entries(r.stepUp),
+    clear: Array.isArray(r.clear)
+      ? r.clear.filter((e): e is ClearEntry => !!e && typeof e === "object" && ["ip", "account"].includes((e as ClearEntry).kind) && typeof (e as ClearEntry).value === "string" && typeof (e as ClearEntry).id === "string")
+      : [],
   };
 }
 

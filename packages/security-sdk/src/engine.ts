@@ -17,7 +17,7 @@ const LOCAL_RULES = Object.keys(DEFAULT_RULES) as LocalRule[];
 /** Harvest raises one alert-only detection at this share of its limit. */
 export const HARVEST_ALERT_AT = 0.6;
 
-export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [] };
+export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [] };
 
 const SWEEP_EVERY_MS = 60_000;
 
@@ -70,7 +70,10 @@ export class Engine {
     return { ...DEFAULT_RULES[name], ...this.overrides[name], ...this.policy.rules[name] };
   }
 
+  /** Applies a new policy; each clear entry lifts its subject's local blocks once (by ID). */
   setPolicy(p: Policy) {
+    const seen = new Set(this.policy.clear.map((c) => c.id));
+    for (const c of p.clear) if (!seen.has(c.id)) this.clear({ kind: c.kind, id: c.value });
     this.policy = p;
   }
 
