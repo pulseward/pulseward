@@ -17,6 +17,7 @@ import { TileGroup } from "@a31labs/rax/tile-group";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
+import { useReauth } from "./reauth";
 
 type Token = {
   id: string;
@@ -181,16 +182,19 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
   const act = useAction();
   const { busy, field } = act;
   const message = act.message ?? scopes.error?.message;
+  const reauth = useReauth();
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void act.run(async () => {
-      const res = await api<{ secret: string }>("/api/v1/account/tokens", {
-        method: "POST",
-        body: { name, org, expiresInDays: Number(expiry), scopes: scopesFor(access, perModule) },
-      });
-      setSecret(res.secret);
-    });
+    void act.run(() =>
+      reauth.guard(async () => {
+        const res = await api<{ secret: string }>("/api/v1/account/tokens", {
+          method: "POST",
+          body: { name, org, expiresInDays: Number(expiry), scopes: scopesFor(access, perModule) },
+        });
+        setSecret(res.secret);
+      }),
+    );
   };
 
   const snippets = secret ? mcpSnippets(window.location.origin, secret) : null;
@@ -215,6 +219,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
         )
       }
     >
+      {reauth.dialog}
       {snippets && secret ? (
         <div className="flex flex-col gap-5">
           <Alert tone="warn">Copy the token now. It is shown only once and cannot be recovered.</Alert>

@@ -96,7 +96,7 @@ func (m *Module) has2FA(ctx context.Context, userID string) (bool, error) {
 }
 
 // requireRecentAuth guards changes that hand out a lasting way in (an authenticator, recovery codes,
-// a linked account): a stolen session alone must not be enough. The session must have signed in or
+// a linked account, a first password, an API token): a stolen session alone must not be enough. The session must have signed in or
 // confirmed with a password or 2FA code (reauth) within reauthTTL.
 func (m *Module) requireRecentAuth(ctx context.Context, sessionID string) error {
 	var recent bool
@@ -180,15 +180,17 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	f := map[string]string{}
+	var twoFactor bool
+	var err error
 	if current != nil {
 		if in.CurrentPassword == "" {
 			f["currentPassword"] = "is required"
 		} else if !verifyPassword(*current, truncate(in.CurrentPassword, 1024)) {
 			f["currentPassword"] = "is wrong"
 		}
-	} else if on, err := m.has2FA(ctx, p.UserID); err != nil {
+	} else if twoFactor, err = m.has2FA(ctx, p.UserID); err != nil {
 		return err
-	} else if on {
+	} else if twoFactor {
 		if in.Code == "" {
 			f["code"] = "is required"
 		} else if valid, err := m.verifySecondFactor(ctx, p.UserID, in.Code); err != nil {
@@ -201,8 +203,15 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 	if len(f) > 0 {
 		return kernel.Invalid(f)
 	}
+	// A first password without 2FA has no proof of identity in the request: only after a recent
+	// sign-in or confirmation, so a stolen session cannot turn itself into a lasting credential.
+	if current == nil && !twoFactor {
+		if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
+			return err
+		}
+	}
 	hash := hashPassword(in.NewPassword)
-	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE auth.users SET password_hash = $2, updated_at = now() WHERE id = $1`, p.UserID, hash); err != nil {
 			return err
 		}
