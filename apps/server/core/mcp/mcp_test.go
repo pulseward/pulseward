@@ -240,6 +240,29 @@ func TestMCP(t *testing.T) {
 	if text, _ := callTool(full, "get_setup_guide", nil); !strings.Contains(text, "Send data to "+srv.URL+"/ingest/demo") || !strings.Contains(text, "create_api_key") {
 		t.Errorf("get_setup_guide: %.300s", text)
 	}
+	// Products the org disabled are left out of the guide when the org is named.
+	mustDo(session, "PATCH", "/api/v1/orgs/acme", xrw, map[string]any{"disabledModules": []string{"demo"}}, 200)
+	if text, _ := callTool(full, "get_setup_guide", map[string]any{"org": "acme"}); strings.Contains(text, "/ingest/demo") {
+		t.Errorf("guide includes a disabled product: %.300s", text)
+	}
+	if text, _ := callTool(full, "get_setup_guide", nil); !strings.Contains(text, "/ingest/demo") {
+		t.Errorf("guide without org lost the product: %.300s", text)
+	}
+	if text, isErr := callTool(full, "get_setup_guide", map[string]any{"org": "acme", "project": "nope"}); !isErr {
+		t.Errorf("guide for an unknown project: %.200s", text)
+	}
+	mustDo(session, "PATCH", "/api/v1/orgs/acme", xrw, map[string]any{"disabledModules": []string{}}, 200)
+
+	// The dashboard's API reference: every route for a session, the covered ones for a token.
+	ref := mustDo(session, "GET", "/api/v1/reference", nil, nil, 200)
+	if b, _ := json.Marshal(ref); !strings.Contains(string(b), "demo.items.manage") || ref["mcpUrl"] != srv.URL+"/mcp" || !strings.Contains(ref["reference"].(string), "/uptime/monitors/import") {
+		t.Errorf("reference for a session: %.300s", b)
+	}
+	ref = mustDo(plain, "GET", "/api/v1/reference", map[string]string{"Authorization": "Bearer " + view}, nil, 200)
+	if b, _ := json.Marshal(ref); strings.Contains(string(b), "demo.items.manage") || !strings.Contains(string(b), "demo.items.view") {
+		t.Errorf("reference for a read-only token: %.300s", b)
+	}
+
 	if text, _ := callTool(full, "get_api_reference", nil); !strings.Contains(text, "/uptime/monitors/import") {
 		t.Errorf("get_api_reference: %.200s", text)
 	}

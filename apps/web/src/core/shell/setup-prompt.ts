@@ -38,6 +38,8 @@ You are a coding assistant working inside the user's application. Connect it to 
 
 Below is one part per product, each a complete integration guide. Guide the user through the setup one product at a time.
 
+If the Pulseward MCP server is connected in your client (tools such as \`get_setup_guide\` and \`create_api_key\`), call \`get_setup_guide\` with the organization "${org.slug}"${project ? ` and the project "${project.slug}"` : ""} and follow it instead: it lets you create the keys, monitors and alert rules yourself.
+
 ## How to work
 
 1. **Analyse once** (read only): stack, every runtime and process, deployment and public URLs, auth, logger, scheduled jobs, and any existing Sentry, OpenTelemetry, security or monitoring code. Each part's step 1 lists what it needs; do them together.

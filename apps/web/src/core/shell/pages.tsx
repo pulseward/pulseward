@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, useLocation, useParams } from "react-router";
-import { ArrowRight, Building2, CircleAlert, FolderKanban, Settings } from "lucide-react";
+import { ArrowRight, Building2, CircleAlert, FolderKanban, Plug, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Card, CardGrid } from "@a31labs/rax/card";
@@ -139,7 +139,16 @@ function SetupWithAI({ project, done }: { project: { slug: string; name: string 
   const { org, can, moduleEnabled } = useTenant();
   const products = visibleModules(modules, can, moduleEnabled);
   if (!products.some((m) => m.setupPrompt)) return null;
-  return <CopyForAI label="Copy AI setup prompt" compact={done} max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />;
+  return (
+    <>
+      {!done && (
+        <ButtonLink href="/account/tokens" variant="ghost" title="Let an AI assistant set Pulseward up through MCP with an API token">
+          <Plug aria-hidden /> Connect via MCP
+        </ButtonLink>
+      )}
+      <CopyForAI label="Copy AI setup prompt" compact={done} max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
+    </>
+  );
 }
 
 function ProductPanels({ org, project, onData }: { org: string; project: string | null; onData: OnData }) {

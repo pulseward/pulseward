@@ -102,12 +102,18 @@ var tools = map[string]tool{
 	"get_setup_guide": {
 		def: map[string]any{"description": "The guide for setting up Pulseward in the app you are working in: the workflow with these tools, then each product's complete integration prompt (what to change in the app). Call this first.",
 			"inputSchema": obj(map[string]any{"products": map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"errors", "observe", "security", "uptime"}},
-				"description": "Only these products (default: all)"}}), "annotations": readOnly},
-		run: func(m *Module, _ *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+				"description": "Only these products (default: all)"},
+				"org":     prop("string", "Organization slug: leaves out the products it has disabled"),
+				"project": prop("string", "Project slug (with org): also leaves out the products disabled for the project")}), "annotations": readOnly},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
 			want, _ := args["products"].([]any)
+			disabled, err := m.disabledProducts(r, str(args, "org"), str(args, "project"))
+			if err != "" {
+				return err, true
+			}
 			parts := []string{strings.ReplaceAll(guide, "{{ORIGIN}}", m.cfg.BaseURL)}
 			for _, id := range m.products() {
-				if len(want) > 0 && !slices.Contains(want, any(id)) {
+				if (len(want) > 0 && !slices.Contains(want, any(id))) || slices.Contains(disabled, id) {
 					continue
 				}
 				text, ok := m.prompt(id)
@@ -157,6 +163,46 @@ var tools = map[string]tool{
 			return apiText(must(m.call(r, method, str(args, "path"), q, args["body"])))
 		},
 	},
+}
+
+// disabledProducts reads the products an org (and project) has disabled, through the API like
+// every tool. Empty org = none. The error is a message for the assistant.
+func (m *Module) disabledProducts(r *http.Request, org, project string) ([]string, string) {
+	if org == "" {
+		return nil, ""
+	}
+	if !slugRe.MatchString(org) || (project != "" && !slugRe.MatchString(project)) {
+		return nil, "org and project must be slugs"
+	}
+	status, body, _ := m.call(r, "GET", "/orgs/"+org, nil, nil)
+	var o struct {
+		DisabledModules []string `json:"disabledModules"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &o) != nil {
+		t, _ := apiText(status, body)
+		return nil, t
+	}
+	out := o.DisabledModules
+	if project != "" {
+		status, body, _ = m.call(r, "GET", "/orgs/"+org+"/projects", nil, nil)
+		type proj struct {
+			Slug            string   `json:"slug"`
+			DisabledModules []string `json:"disabledModules"`
+		}
+		var ps struct {
+			Projects []proj `json:"projects"`
+		}
+		if status != http.StatusOK || json.Unmarshal(body, &ps) != nil {
+			t, _ := apiText(status, body)
+			return nil, t
+		}
+		i := slices.IndexFunc(ps.Projects, func(p proj) bool { return p.Slug == project })
+		if i < 0 {
+			return nil, "project " + project + " not found in " + org
+		}
+		out = append(out, ps.Projects[i].DisabledModules...)
+	}
+	return out, ""
 }
 
 // toolList is tools in a stable order for tools/list.

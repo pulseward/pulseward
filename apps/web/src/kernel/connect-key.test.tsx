@@ -52,7 +52,9 @@ describe("AiPromptPanel", () => {
     const prompt = "SECRET-PROMPT ".repeat(5000); // above the Copy for AI cap: never cut
     render(
       <ToastProvider>
-        <AiPromptPanel description="Does the integration." text={prompt} />
+        <MemoryRouter>
+          <AiPromptPanel description="Does the integration." text={prompt} />
+        </MemoryRouter>
       </ToastProvider>,
     );
     expect(screen.getByText("Does the integration.")).toBeTruthy();

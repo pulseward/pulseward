@@ -73,6 +73,19 @@ func (m *Module) Register(r *kernel.Router) error {
 	}
 	r.PublicAt("GET", "/mcp", notAllowed)
 	r.PublicAt("DELETE", "/mcp", notAllowed)
+	// The API reference page of the dashboard (Account > API reference): the route catalog as the
+	// caller's token scopes see it (everything for a session), the request reference, the MCP URL.
+	r.UserOrToken("GET", "/reference", m.getReference)
+	return nil
+}
+
+func (m *Module) getReference(w http.ResponseWriter, r *http.Request) error {
+	p, _ := kernel.PrincipalFrom(r.Context())
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{
+		"routes":    routesFor(m.cfg.Routes(), p, ""),
+		"reference": strings.ReplaceAll(reference, "{{ORIGIN}}", m.cfg.BaseURL),
+		"mcpUrl":    m.cfg.BaseURL + "/mcp",
+	})
 	return nil
 }
 
