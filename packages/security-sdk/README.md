@@ -1,11 +1,12 @@
 # @pulseward/security
 
-The Pulseward security SDK. It records security events in your app (sign-ins, failed codes, permission denials, admin actions, ...), detects attacks **locally in real time** (brute force, authorization probing, record harvesting, request hammering) and blocks them in your process, and reports everything to the Pulseward platform, which correlates across apps, raises findings, alerts and distributes policies (block lists, thresholds, mode) back to the SDK.
+The Pulseward security SDK. It records security events in your app (sign-ins, failed codes, permission denials, admin actions, ...), detects attacks **locally in real time** (brute force, credential stuffing, account enumeration, probing, vulnerability scanners, sign-up and reset floods, authorization probing, record harvesting, request hammering) and blocks them in your process, and reports everything to the Pulseward platform, which correlates across apps, raises findings, alerts and distributes policies (block lists, thresholds, mode) back to the SDK.
 
 - Zero runtime dependencies, ESM, tree-shakeable. Node.js 20+, Next.js Node and Edge runtimes.
 - Never throws into your app. A platform outage never blocks traffic and never disables local protection.
 - Works without the platform (local-only mode with a log or webhook sink).
-- Framework adapters are subpath exports: `@pulseward/security/next` (Next.js App Router).
+- Framework adapters are subpath exports: `@pulseward/security/next` (Next.js App Router). Other Node.js frameworks use `check()` and `track()` directly.
+- Not on Node.js (PHP, Python, Go, ...)? Send the same events over HTTP and apply the policy yourself: see "Without the SDK" below. Browser apps (Angular, React, Vue) never hold the key; report from their backend.
 
 ## Install
 
@@ -44,6 +45,7 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   environment: process.env.NODE_ENV,
   mode: "monitor", // until the platform policy says otherwise; "enforce" blocks on local detections
   clientIp: { trustedProxies: 1 }, // see "Client IP": match your deployment
+  country: { header: "cf-ipcountry" }, // optional, only behind an edge that sets it (Vercel: x-vercel-ip-country)
 }));
 ```
 
@@ -85,11 +87,12 @@ import { security } from "@/lib/security";
 
 export async function POST(request: Request) {
   const { email, password } = await request.json();
-  const d = await guard(security, request, { email, rules: ["brute_force_ip", "brute_force_account"] });
+  const d = await guard(security, request, { email, rules: ["brute_force_ip", "brute_force_account", "credential_stuffing", "enumeration"] });
   if (d.response) return d.response;
   const user = await verify(email, password);
   if (!user) {
-    void security.loginFailed({ email, reason: "bad_password", ...requestInfo(request) });
+    // "unknown_user" when no account has this email: counts toward enumeration (answer the user the same way)
+    void security.loginFailed({ email, reason: exists ? "bad_password" : "unknown_user", ...requestInfo(request) });
     return Response.json({ error: "Invalid credentials" }, { status: 401 });
   }
   void security.loginSucceeded({ userId: user.id, email, authMethod: "password", ...requestInfo(request) });
@@ -99,7 +102,13 @@ export async function POST(request: Request) {
 // Or wrap a whole handler: guard first, 401/403/429 answers reported as events.
 export const GET = withSecurity(security, async (request) => Response.json(await list()), {
   user: async () => { const s = await getSession(); return s && { userId: s.user.id }; },
+  stepUp: (request) => Response.redirect(new URL("/reauth", request.url), 303), // optional: the policy asks this user to re-authenticate
 });
+
+// Sign-up and reset/magic-link endpoints check their flood rules explicitly (they block nothing else):
+const r = await security.check({ ip, email, rules: ["reset_flood"] }); // sign-up: { ip, rules: ["signup_flood"] }
+if (!r.allowed) return sameAnswerAsUsual(); // skip the mail, answer as if it was sent
+void security.passwordResetRequested({ email, ip, ...(!exists && { reason: "unknown_user" }) });
 ```
 
 ### Server actions
@@ -184,12 +193,20 @@ Events are sent in batches every 2 s (or at 100 events). On a long-running serve
 | `authz_probe` | `access.denied` / `api.scope.denied` per user id | 30 in 10 min, block 1 h |
 | `harvest` | distinct records a user was shown (`recordAccess`) | notice at 600, block at 1000 per 24 h |
 | `hammering` | guarded requests per IP (`guard`, `check({ request: true })`) | 300 per min, block 5 min |
+| `credential_stuffing` | distinct accounts with failed auth per IP | 5 in 10 min, block 1 h |
+| `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP | 30 in 10 min, block 15 min |
+| `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` reports them as `access.scanner`) | 3 in 10 min, block 1 h |
+| `enumeration` | auth events with `reason: "unknown_user"` per IP | 10 in 10 min, block 1 h |
+| `signup_flood` | `auth.signup` per IP; blocks only where `rules` names it | 10 per h, block 1 h |
+| `reset_flood` | reset and magic link requests per account and per IP; blocks only where `rules` names it | 5 per h, block 1 h |
 
-"Failed auth" is any `auth.*` event with outcome `failed` (types ending in `.failed`) plus `api.key.invalid`. Each tripped rule is reported as a `detection.<rule>` event; the platform turns those into findings.
+"Failed auth" is any `auth.*` event or `api.key.invalid` with outcome `failed` (types ending in `.failed` or `.invalid`, or an explicit outcome). Each tripped rule is reported as a `detection.<rule>` event; the platform turns those into findings. The platform adds rules over all apps of the organization: distributed attacks, impossible travel, new countries, account takeover (a password, email, 2FA or passkey change after a sign-in from a new IP and country), reused session tokens (`tokenReused`), bulk exports, forged webhooks, attacks across apps.
+
+**Lockout protection**: `loginSucceeded` with an `ip` makes that IP known to the account (user id and email hash, 30 days, 5 IPs per account, in process memory). Blocks of `brute_force_account`, and automatic account blocks from the platform marked `exceptKnownIps`, do not apply to known IPs: a stranger who fails sign-ins on purpose cannot lock the owner out. On serverless the memory is per instance, so a cold instance does not know the IP yet.
 
 - **monitor** (default): rules never block; `check` answers `{ allowed: true, wouldBlock: true }`.
 - **enforce**: tripped rules block for `blockSeconds`.
-- Block list entries from the platform (manual blocks by an admin) block in both modes; the allow list wins over everything.
+- Block list entries from the platform (manual blocks by an admin) and blocked countries (with a `country` source) block in both modes; the allow list wins over everything.
 - The policy (`GET {endpoint}/v1/policy`, ETag) is polled every `refreshSeconds` (default 60). Fallback: last known policy, then the built-in defaults.
 
 ## API
@@ -202,6 +219,8 @@ type SecurityOptions = {
   mode?: "monitor" | "enforce";
   rules?: Partial<Record<LocalRule, Partial<RuleConfig>>>;   // { limit, windowSeconds, blockSeconds, enabled }
   sink?: (events: WireEvent[]) => void | Promise<void>;       // consoleSink, webhookSink(url, headers?)
+  clientIp?: { trustedProxies } | { header } | (headers) => string;   // see Client IP
+  country?: { header: "cf-ipcountry" | "x-vercel-ip-country" | ... } | (headers) => string;
   onDetection?: (d: Detection) => void;
   policySync?: boolean; logger?: { warn(msg, meta?) }; fetch?: typeof fetch;
   batchSize?: number; flushIntervalMs?: number; maxQueue?: number;   // 100, 2000, 1000
@@ -214,33 +233,54 @@ security.track(type: EventType, fields?: Fields)
 security.loginSucceeded(f & { authMethod? })    // auth.login.succeeded  (e.g. "password", "magic_link", "google")
 security.loginFailed(f & { reason? })           // auth.login.failed
 security.logout(f) / signup(f)                  // auth.logout / auth.signup
-security.passwordResetRequested(f) / passwordResetSucceeded(f) / passwordResetFailed(f & { reason? }) / passwordChanged(f)
+security.passwordResetRequested(f & { reason? }) / passwordResetSucceeded(f) / passwordResetFailed(f & { reason? }) / passwordChanged(f)
+security.magicLinkRequested(f & { reason? }) / otpFailed(f & { reason? }) / captchaFailed(f & { reason? })
+security.tokenInvalid(f & { reason? })          // auth.token.invalid (outcome failed)
+security.tokenReused(f & { reason? })           // auth.token.reused (high): a rotated token presented again
+security.emailChanged(f) / passkeyAdded(f) / passkeyRemoved(f) / sessionRefreshFailed(f & { reason? })
 security.twoFactorSucceeded(f) / twoFactorFailed(f & { reason? }) / twoFactorEnabled(f) / twoFactorDisabled(f) / twoFactorLocked(f)
 security.sessionRevoked(f & { reason? })
 security.accessDenied(f & { permission? })      // access.denied, status 403
+security.unauthenticated(f)                     // access.unauthenticated, status 401
+security.notFound(f)                            // access.not_found, status 404: unknown routes only
 security.rateLimited(f & { limiter? })          // rate.limited, status 429
 security.inputRejected(f & { reason? })         // input.rejected
 security.adminAction(f & { action, target? })   // admin.action
 security.apiAbuse(f & { reason? })              // api.abuse
+security.apiKeyInvalid(f & { prefix? }) / apiKeyRevoked(f & { prefix? }) / scopeDenied(f & { scope? })
+security.webhookSignatureInvalid(f & { source?, reason? }) / redirectRejected(f & { host? })
+security.dataExport(f & { kind?, rows? })       // data.export
 security.recordAccess(userId, keys: string[], { alertOnly?, ip?, route? })
-security.check({ ip?, ipTrusted?, userId?, email?, account?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
+security.check({ ip?, ipTrusted?, country?, userId?, email?, account?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
 security.clear({ ip?, account? })               // lift local blocks of a subject (in this process; "Lift local blocks" in the dashboard reaches every instance via the policy)
 security.refreshPolicy(); security.policy; security.mode; security.stats()
 security.flush(); security.shutdown()
 
-type Decision = { allowed: boolean; reason?: "blocklist" | "rule"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; stepUp?: boolean }
+type Decision = { allowed: boolean; reason?: "blocklist" | "rule" | "country"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; stepUp?: boolean }
 
 // @pulseward/security/next
 clientIp(requestOrHeaders, source?: { trustedProxies } | { header } | (headers) => string): string | undefined
-requestInfo(request, source?): { ip, userAgent, route, method }
+clientCountry(requestOrHeaders, source?): string | undefined
+requestInfo(request, ipSource?, countrySource?): { ip, userAgent, route, method, country? }
 guard(security, request, { userId?, email?, account?, rules?, ip? }): Promise<Decision & { response?: Response }>
-withSecurity(security, handler, { rules?, reportDenied?, user? })
-securityProxy(security, { match?, rules? }): (request) => Promise<Response | undefined>
+withSecurity(security, handler, { rules?, reportDenied?, user?, stepUp? })
+securityProxy(security, { match?, rules?, scanners? }): (request) => Promise<Response | undefined>   // scanner paths reported on every path
+isScannerPath(pathname): boolean               // from the main entry, for other frameworks
 denied(decision): Response
 ```
 
-Event types the platform understands: `auth.login.succeeded|failed`, `auth.logout`, `auth.signup`, `auth.magic_link.requested`, `auth.otp.failed`, `auth.captcha.failed`, `auth.token.invalid`, `auth.password_reset.requested|succeeded|failed`, `auth.password.changed`, `auth.2fa.succeeded|failed|enabled|disabled|locked`, `auth.passkey.added|removed`, `auth.session.created|revoked|refresh_failed`, `access.denied`, `access.unauthenticated`, `rate.limited`, `input.rejected`, `admin.action`, `api.abuse`, `api.key.invalid|revoked`, `api.scope.denied`, `webhook.signature_invalid`, `redirect.rejected`, `data.export`, and `custom.<name>` for your own.
+Event types the platform understands: `auth.login.succeeded|failed`, `auth.logout`, `auth.signup`, `auth.magic_link.requested`, `auth.otp.failed`, `auth.captcha.failed`, `auth.token.invalid`, `auth.password_reset.requested|succeeded|failed`, `auth.password.changed`, `auth.2fa.succeeded|failed|enabled|disabled|locked`, `auth.passkey.added|removed`, `auth.session.created|revoked|refresh_failed`, `auth.token.reused`, `auth.email.changed`, `access.denied`, `access.unauthenticated`, `access.not_found`, `access.scanner`, `rate.limited`, `input.rejected`, `admin.action`, `api.abuse`, `api.key.invalid|revoked`, `api.scope.denied`, `webhook.signature_invalid`, `redirect.rejected`, `data.export`, and `custom.<name>` for your own.
+
+## Without the SDK (PHP, Python, Go, ...)
+
+The SDK is a convenience, not a requirement: the wire format is two endpoints with a Security ingest key (`Authorization: Bearer <key>`).
+
+- `POST {endpoint}/v1/events` with `{"events": [...]}` (at most 500 events, 1 MB): each event `{id (UUID), type, timestamp (RFC 3339), outcome?, severity?, actor?: {id?, emailHash?}, ip?, userAgent?, country?, route?, method?, status?, service?, environment?, attributes?}`. `emailHash` is the hex SHA-256 of the trimmed, lowercased email. Answer `{accepted, duplicates, rejected: [{index, error}]}`; resending an id is harmless; retry on network errors, 429 and 5xx. Send after the response, never in the request path.
+- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockCountries` and `stepUp` in a middleware. Detection runs in Pulseward on the events; in enforce mode with automatic blocking its blocks arrive through the blocklist.
+- Report unknown routes from the not-found handler as `access.not_found` with their `route`: Pulseward recognises scanner paths and probing from them.
+
+Step 8 of `INTEGRATION_PROMPT.md` has the details, and the Security → Connect page has PHP and curl snippets.
 
 ## AI integration
 
-`INTEGRATION_PROMPT.md` (also on the Security → Connect page of the dashboard) is a prompt for an AI coding assistant working in your Next.js app: it finds the auth flows, API routes, admin actions and existing abuse code, wires the SDK in and reports what it changed.
+`INTEGRATION_PROMPT.md` (also on the Security → Connect page of the dashboard) is a prompt for an AI coding assistant working in your app: it finds the auth flows, API routes, admin actions and existing abuse code, wires the SDK in (or, outside Node.js, the HTTP integration) and reports what it changed.

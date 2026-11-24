@@ -189,6 +189,7 @@ type policyDoc struct {
 	Allowlist      []policyEntry         `json:"allowlist"`
 	StepUp         []policyEntry         `json:"stepUp"`
 	Clear          []clearEntry          `json:"clear"`
+	BlockCountries []string              `json:"blockCountries"` // refused on guarded routes, in every mode
 }
 
 // clearEntry asks the SDKs to lift their local rule blocks and counters of a subject, once per
@@ -204,6 +205,9 @@ type policyEntry struct {
 	Value     string     `json:"value"`
 	ExpiresAt *time.Time `json:"expiresAt"`
 	Reason    string     `json:"reason,omitempty"`
+	// ExceptKnownIps: an automatic account block others can trigger; it does not apply to IPs the
+	// account signed in from before (the SDK remembers them; other apps check their sessions).
+	ExceptKnownIps bool `json:"exceptKnownIps,omitempty"`
 }
 
 type policySettings struct {
@@ -212,6 +216,7 @@ type policySettings struct {
 	AutoBlock        bool                  `json:"autoBlock"`
 	AutoBlockMinutes int                   `json:"autoBlockMinutes"`
 	UserLink         string                `json:"userLink"` // "" or a URL with {userId}
+	BlockCountries   []string              `json:"blockCountries"`
 	Version          int64                 `json:"version"`
 	UpdatedAt        *time.Time            `json:"updatedAt"`
 }
@@ -220,9 +225,9 @@ type policySettings struct {
 func (m *Module) settings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, projectID string) (policySettings, error) {
-	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60}
-	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, version, updated_at FROM security.policies
-		WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.Version, &s.UpdatedAt)
+	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60, BlockCountries: []string{}}
+	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, version, updated_at FROM security.policies
+		WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.BlockCountries, &s.Version, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
@@ -239,13 +244,13 @@ func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error
 		return policyDoc{}, err
 	}
 	doc := policyDoc{Version: s.Version, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
-		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason FROM security.actions
+		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips FROM security.actions
 		WHERE project_id = $1 AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at, id`, projectID)
 	var typ string
 	var e policyEntry
-	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason, &e.ExceptKnownIps}, func() error {
 		switch typ {
 		case "block":
 			doc.Blocklist = append(doc.Blocklist, e)

@@ -163,6 +163,8 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 	if t := q.Get("type"); t != "" {
 		if p, ok := strings.CutSuffix(t, "*"); ok {
 			where += ` AND starts_with(type, ` + a.add(p) + `)`
+		} else if strings.Contains(t, ",") { // several exact types (coverage checks)
+			where += ` AND type = ANY(` + a.add(strings.Split(t, ",")) + `)`
 		} else {
 			where += ` AND type = ` + a.add(t)
 		}

@@ -345,6 +345,7 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		AutoBlock        bool                  `json:"autoBlock"`
 		AutoBlockMinutes int                   `json:"autoBlockMinutes"`
 		UserLink         string                `json:"userLink"`
+		BlockCountries   []string              `json:"blockCountries"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -354,6 +355,11 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	if msg := checkUserLink(in.UserLink); msg != "" {
 		bad["userLink"] = msg
 	}
+	countries, cerr := countryList(in.BlockCountries)
+	if cerr != nil {
+		bad["blockCountries"] = cerr.Error()
+	}
+	in.BlockCountries = countries
 	if in.Mode != "monitor" && in.Mode != "enforce" {
 		bad["mode"] = "must be monitor or enforce"
 	}
@@ -388,16 +394,38 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 			delete(in.Rules, name)
 		}
 	}
-	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link)
-		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
-		auto_block_minutes = $5, user_link = $6, version = security.policies.version + 1, updated_at = now()`,
-		p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink); err != nil {
+	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link, block_countries)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
+		auto_block_minutes = $5, user_link = $6, block_countries = $7, version = security.policies.version + 1, updated_at = now()`,
+		p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink, in.BlockCountries); err != nil {
 		return fmt.Errorf("save policy: %w", err)
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.policy.updated", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "policy",
 		TargetID: p.ID, Meta: map[string]any{"mode": in.Mode, "autoBlock": in.AutoBlock, "autoBlockMinutes": in.AutoBlockMinutes, "userLink": in.UserLink,
-			"overrides": slices.Sorted(maps.Keys(in.Rules))}})
+			"blockCountries": in.BlockCountries, "overrides": slices.Sorted(maps.Keys(in.Rules))}})
 	return m.writePolicy(w, ctx)
+}
+
+// countryList normalizes blocked countries: upper case, unique, sorted ISO 3166-1 alpha-2 codes or T1 (Tor).
+func countryList(in []string) ([]string, error) {
+	out := []string{}
+	for _, c := range in {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if c == "" {
+			continue
+		}
+		if c == "XX" || !countryRe.MatchString(c) {
+			return nil, fmt.Errorf("%q is not an ISO 3166-1 alpha-2 code or T1 (Tor)", c)
+		}
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	if len(out) > 250 {
+		return nil, fmt.Errorf("at most 250 countries")
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // checkUserLink validates a user link template: empty, or an http(s) URL containing {userId}.

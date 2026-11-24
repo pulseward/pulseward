@@ -441,6 +441,71 @@ func TestRules(t *testing.T) {
 			}
 			return out
 		}},
+		{"probing", func() []map[string]any { // unknown routes count too (access.not_found, e.g. from a PHP app's 404 handler)
+			var out []map[string]any
+			for i := range 30 {
+				out = append(out, ev("access.not_found", map[string]any{"ip": "203.0.113.61", "route": fmt.Sprintf("/x%d", i), "status": 404}))
+			}
+			return out
+		}},
+		{"scanner", func() []map[string]any {
+			return []map[string]any{
+				ev("access.not_found", map[string]any{"ip": "203.0.113.62", "route": "/.env"}),
+				ev("access.not_found", map[string]any{"ip": "203.0.113.62", "route": "/app/.git/config"}),
+				ev("access.scanner", map[string]any{"ip": "203.0.113.62", "route": "/wp-login.php"}),
+			}
+		}},
+		{"enumeration", func() []map[string]any {
+			var out []map[string]any
+			for i := range 10 {
+				out = append(out, ev("auth.password_reset.requested", map[string]any{"ip": "203.0.113.63", "actor": map[string]any{"emailHash": hashOf(fmt.Sprintf("n%d@x", i))},
+					"attributes": map[string]any{"reason": "unknown_user"}}))
+			}
+			return out
+		}},
+		{"signup_flood", func() []map[string]any {
+			var out []map[string]any
+			for i := range 10 {
+				out = append(out, ev("auth.signup", map[string]any{"ip": "203.0.113.64", "actor": map[string]any{"id": fmt.Sprintf("new%d", i)}}))
+			}
+			return out
+		}},
+		{"reset_flood", func() []map[string]any {
+			var out []map[string]any
+			for i := range 5 {
+				typ := "auth.password_reset.requested"
+				if i%2 == 1 {
+					typ = "auth.magic_link.requested"
+				}
+				out = append(out, ev(typ, map[string]any{"ip": fmt.Sprintf("203.0.113.%d", 65+i), "actor": map[string]any{"emailHash": hashOf("bombed@x")}}))
+			}
+			return out
+		}},
+		{"account_takeover", func() []map[string]any {
+			old := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339Nano)
+			return []map[string]any{
+				ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.7", "actor": map[string]any{"id": "victim"}, "timestamp": old}),
+				ev("auth.login.succeeded", map[string]any{"ip": "198.51.100.7", "actor": map[string]any{"id": "victim"}}),
+				ev("auth.2fa.disabled", map[string]any{"ip": "198.51.100.7", "actor": map[string]any{"id": "victim"}}),
+			}
+		}},
+		{"token_reuse", func() []map[string]any {
+			return []map[string]any{ev("auth.token.reused", map[string]any{"ip": "198.51.100.8", "actor": map[string]any{"id": "copied"}})}
+		}},
+		{"bulk_export", func() []map[string]any {
+			var out []map[string]any
+			for range 10 {
+				out = append(out, ev("data.export", map[string]any{"actor": map[string]any{"id": "exporter"}, "attributes": map[string]any{"kind": "members"}}))
+			}
+			return out
+		}},
+		{"webhook_forgery", func() []map[string]any {
+			var out []map[string]any
+			for range 5 {
+				out = append(out, ev("webhook.signature_invalid", map[string]any{"ip": "203.0.113.75", "attributes": map[string]any{"source": "stripe"}}))
+			}
+			return out
+		}},
 		{"admin_burst", func() []map[string]any {
 			var out []map[string]any
 			for range 20 {
@@ -511,6 +576,62 @@ func TestNewCountryAndMultiApp(t *testing.T) {
 	f := e.findings(p, "rule=multi_app")
 	if len(f) != 1 || len(f[0].Projects) != 2 {
 		t.Fatalf("multi_app: %+v", f)
+	}
+}
+
+// Takeover needs history: a change after a sign-in from a known IP raises nothing, nor does a first sign-in.
+func TestTakeoverQuiet(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	old := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339Nano)
+	e.send(p, ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.8", "actor": map[string]any{"id": "regular"}, "timestamp": old}),
+		ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.8", "actor": map[string]any{"id": "regular"}}),
+		ev("auth.password.changed", map[string]any{"actor": map[string]any{"id": "regular"}}))
+	e.send(p, ev("auth.login.succeeded", map[string]any{"ip": "198.51.100.9", "actor": map[string]any{"id": "newbie"}}),
+		ev("auth.passkey.added", map[string]any{"actor": map[string]any{"id": "newbie"}}))
+	if f := e.findings(p, "rule=account_takeover"); len(f) != 0 {
+		t.Fatalf("takeover without a new sign-in: %+v", f)
+	}
+}
+
+// Automatic account blocks others can trigger carry exceptKnownIps; blocked countries reach the policy.
+func TestExceptKnownIPsAndCountries(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	owner := map[string]string{"X-Test-User": p.owner}
+	put := func(countries []string) (int, []byte) {
+		code, _, body := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15, "blockCountries": countries})
+		return code, body
+	}
+	for _, bad := range [][]string{{"XX"}, {"Tor"}, {"de1"}} {
+		if code, body := put(bad); code != 422 || !strings.Contains(string(body), "blockCountries") {
+			t.Errorf("countries %v: %d %s", bad, code, body)
+		}
+	}
+	if code, body := put([]string{" t1", "RU", "ru", ""}); code != 200 {
+		t.Fatalf("put policy: %d %s", code, body)
+	}
+	for i := range 10 {
+		e.send(p, failedLogin(fmt.Sprintf("203.0.113.%d", 200+i%3), "locked@x"))
+	}
+	e.send(p, ev("admin.action", map[string]any{"actor": map[string]any{"id": "rogue"}, "severity": "critical"}))
+	_, _, body := e.do("GET", "/ingest/security/v1/policy", map[string]string{"Authorization": "Bearer " + p.key}, nil)
+	var d policyDoc
+	_ = json.Unmarshal(body, &d)
+	if !slices.Equal(d.BlockCountries, []string{"RU", "T1"}) {
+		t.Errorf("countries: %v", d.BlockCountries)
+	}
+	got := map[string]bool{}
+	for _, b := range d.Blocklist {
+		if b.Kind == "account" {
+			got[b.Value] = b.ExceptKnownIps
+		}
+	}
+	if except, ok := got[hashOf("locked@x")]; !ok || !except {
+		t.Errorf("brute force victim block: %s", body)
+	}
+	if except, ok := got["rogue"]; !ok || except {
+		t.Errorf("admin's own block: %s", body)
 	}
 }
 

@@ -120,7 +120,7 @@ export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: numbe
 export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
 
 export type PolicyResponse = {
-  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string; version: number; updatedAt: string | null };
+  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string; blockCountries: string[]; version: number; updatedAt: string | null };
   rules: Record<string, RuleConfig>;
   catalog: RuleInfo[];
   document: unknown;

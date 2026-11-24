@@ -73,3 +73,52 @@ describe("next adapter", () => {
     await s.shutdown();
   });
 });
+
+/** A client whose platform answers every policy poll with `p` (events are accepted and dropped). */
+const withPolicy = (p: Record<string, unknown>, o: Parameters<typeof createSecurity>[0] = {}) =>
+  createSecurity({
+    endpoint: "https://pw.test/ingest/security",
+    key: "k",
+    logger: quiet,
+    clientIp: { trustedProxies: 1 },
+    fetch: async (url) => new Response(JSON.stringify(String(url).endsWith("/v1/policy") ? { version: 1, mode: "monitor", ...p } : {})),
+    ...o,
+  });
+
+describe("next adapter: scanners, countries, step-up", () => {
+  it("securityProxy reports scanner paths outside its match and blocks the IP", async () => {
+    const got: WireEvent[] = [];
+    const s = createSecurity({ mode: "enforce", rules: { scanner: { limit: 2 } }, sink: (e) => void got.push(...e), logger: quiet, clientIp: { trustedProxies: 1 } });
+    const proxy = securityProxy(s, { match: (p) => p.startsWith("/api/") });
+    expect(await proxy(req("/.env"))).toBeUndefined();
+    expect((await proxy(req("/.git/config")))!.status).toBe(429);
+    expect((await proxy(req("/api/x")))!.status).toBe(429); // the IP is blocked everywhere now
+    await s.flush();
+    expect(got.filter((e) => e.type === "access.scanner").map((e) => e.route)).toEqual(["/.env", "/.git/config"]);
+    await s.shutdown();
+  });
+
+  it("reads the country only from the configured header and refuses blocked countries", async () => {
+    expect(requestInfo(req("/a", { "cf-ipcountry": "t1" }), undefined, { header: "cf-ipcountry" })).toMatchObject({ country: "T1" });
+    expect(requestInfo(req("/a", { "cf-ipcountry": "T1" }))).not.toHaveProperty("country");
+    expect(requestInfo(req("/a", { "cf-ipcountry": "XX" }), undefined, { header: "cf-ipcountry" })).not.toHaveProperty("country");
+    const s = withPolicy({ blockCountries: ["T1"] }, { country: { header: "cf-ipcountry" } });
+    await s.refreshPolicy();
+    expect(await guard(s, req("/api/a", { "cf-ipcountry": "AT" }))).toMatchObject({ allowed: true });
+    const g = await guard(s, req("/api/a", { "cf-ipcountry": "T1" }));
+    expect(g).toMatchObject({ allowed: false, reason: "country" });
+    expect(g.response!.status).toBe(403);
+    await s.shutdown();
+  });
+
+  it("withSecurity answers a step-up request with the app's response", async () => {
+    const s = withPolicy({ stepUp: [{ kind: "account", value: "u9" }] });
+    await s.refreshPolicy();
+    const handler = withSecurity(s, async () => new Response("ok"), { user: () => ({ userId: "u9" }), stepUp: () => Response.redirect("https://app.test/reauth", 303) });
+    const res = await handler(req("/api/a"), {});
+    expect(res.status).toBe(303);
+    const other = withSecurity(s, async () => new Response("ok"), { user: () => ({ userId: "u1" }), stepUp: () => new Response("", { status: 401 }) });
+    expect((await other(req("/api/a"), {})).status).toBe(200);
+    await s.shutdown();
+  });
+});

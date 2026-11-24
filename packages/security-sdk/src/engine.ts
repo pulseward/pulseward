@@ -12,12 +12,26 @@ export const DEFAULT_RULES: Record<LocalRule, RuleConfig> = {
   authz_probe: { enabled: true, limit: 30, windowSeconds: 600, blockSeconds: 3600 },
   harvest: { enabled: true, limit: 1000, windowSeconds: 86_400, blockSeconds: 86_400 },
   hammering: { enabled: true, limit: 300, windowSeconds: 60, blockSeconds: 300 },
+  credential_stuffing: { enabled: true, limit: 5, windowSeconds: 600, blockSeconds: 3600 },
+  probing: { enabled: true, limit: 30, windowSeconds: 600, blockSeconds: 900 },
+  scanner: { enabled: true, limit: 3, windowSeconds: 600, blockSeconds: 3600 },
+  enumeration: { enabled: true, limit: 10, windowSeconds: 600, blockSeconds: 3600 },
+  signup_flood: { enabled: true, limit: 10, windowSeconds: 3600, blockSeconds: 3600 },
+  reset_flood: { enabled: true, limit: 5, windowSeconds: 3600, blockSeconds: 3600 },
 };
+/**
+ * Rules that block only where the app names them in `check`/`guard` `rules` (the sign-up or reset
+ * endpoint): a flood of sign-ups or reset mails must never lock anyone out of signing in.
+ */
+export const OPT_IN_RULES: ReadonlySet<LocalRule> = new Set<LocalRule>(["signup_flood", "reset_flood"]);
+/** A successful sign-in makes its IP known to the account for this long (lockout protection). */
+const KNOWN_IP_MS = 30 * 86_400_000;
+const KNOWN_IPS_PER_ACCOUNT = 5;
 const LOCAL_RULES = Object.keys(DEFAULT_RULES) as LocalRule[];
 /** Harvest raises one alert-only detection at this share of its limit. */
 export const HARVEST_ALERT_AT = 0.6;
 
-export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [] };
+export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [], blockCountries: [] };
 
 const SWEEP_EVERY_MS = 60_000;
 
@@ -32,8 +46,10 @@ export type CheckInput = {
   accounts?: string[];
   /** Only these local rules may block (blocklist and allowlist always apply). Default: all. */
   rules?: LocalRule[];
-  /** false: the IP comes from a header the client controls, so an allowlisted IP is not honoured. */
+  /** false: the IP comes from a header the client controls, so an allowlisted or known IP is not honoured. */
   ipTrusted?: boolean;
+  /** ISO 3166-1 alpha-2 country of the request from a header your edge sets ("T1" = Tor), for blockCountries. */
+  country?: string;
 };
 
 /**
@@ -49,6 +65,10 @@ export class Engine {
   private hits = new Map<string, Hits>();
   private requests = new Map<string, Hits>();
   private records = new Map<string, Records>();
+  // "<rule>|<kind>|<key>" -> distinct value -> last seen (ms), e.g. accounts failing from one IP.
+  private distinct = new Map<string, Map<string, number>>();
+  // account -> IP key -> last successful sign-in (ms): brute force blocks of the account spare these IPs.
+  private known = new Map<string, Map<string, number>>();
   // "<rule>|<kind>|<key>" -> blocked until (ms), per class: see blockClass.
   private blocks = { account: new Map<string, number>(), ip: new Map<string, number>(), hammering: new Map<string, number>() };
   private nextSweepAt = 0;
@@ -122,9 +142,48 @@ export class Engine {
     e.ts.push(now);
     if (e.ts.length > cfg.limit) e.ts.shift();
     touch(map, key, e, this.maxKeys);
-    if (e.ts.length < cfg.limit || this.blockedUntil(key, now)) return null;
+    return this.trip(rule, subject, key, e.ts.length, cfg, now);
+  }
+
+  /** One distinct value (e.g. an account failing from the subject IP) against a counting rule. */
+  hitDistinct(rule: CountRule, subject: Subject, value: string, now: number): Detection | null {
+    const cfg = this.rule(rule);
+    if (!cfg.enabled || !subject.id || !value || this.allowed(subject.kind === "ip" ? subject.id : undefined, subject.kind === "account" ? [subject.id] : [], now)) return null;
+    this.sweep(now);
+    const key = `${rule}|${subject.kind}|${subjectKey(subject)}`;
+    const seen = this.distinct.get(key) ?? new Map<string, number>();
+    for (const [v, t] of seen) {
+      if (t > now - cfg.windowSeconds * 1000) break; // insertion order = time order
+      seen.delete(v);
+    }
+    seen.delete(value);
+    seen.set(value, now);
+    if (seen.size > cfg.limit) seen.delete(seen.keys().next().value!);
+    touch(this.distinct, key, seen, this.maxKeys);
+    return this.trip(rule, subject, key, seen.size, cfg, now);
+  }
+
+  private trip(rule: CountRule, subject: Subject, key: string, count: number, cfg: RuleConfig, now: number): Detection | null {
+    if (count < cfg.limit || this.blockedUntil(key, now)) return null;
     this.block(key, now + cfg.blockSeconds * 1000, now);
-    return { rule, subject, count: e.ts.length, limit: cfg.limit, windowSeconds: cfg.windowSeconds, blockSeconds: cfg.blockSeconds, blocks: true };
+    return { rule, subject, count, limit: cfg.limit, windowSeconds: cfg.windowSeconds, blockSeconds: cfg.blockSeconds, blocks: true };
+  }
+
+  /** A successful sign-in: the IP becomes known to the accounts (see decide). */
+  remember(accounts: string[], ip: string, now: number) {
+    const k = subjectKey({ kind: "ip", id: ip });
+    for (const a of accounts) {
+      const m = this.known.get(a) ?? new Map<string, number>();
+      m.delete(k);
+      m.set(k, now);
+      while (m.size > KNOWN_IPS_PER_ACCOUNT) m.delete(m.keys().next().value!);
+      touch(this.known, a, m, this.maxKeys);
+    }
+  }
+
+  private knownIp(account: string, ipKey: string, now: number): boolean {
+    const t = this.known.get(account)?.get(ipKey);
+    return t !== undefined && t > now - KNOWN_IP_MS;
   }
 
   /**
@@ -168,25 +227,31 @@ export class Engine {
     const accounts = (input.accounts ?? []).filter(Boolean);
     if (this.allowed(input.ipTrusted === false ? undefined : ip, accounts, now)) return { allowed: true };
     const stepUp = matches(this.policy.stepUp, undefined, accounts, now) !== undefined || undefined;
-    const listed = matches(this.policy.blocklist, ip, accounts, now);
+    const ipKey = ip ? subjectKey({ kind: "ip", id: ip }) : undefined;
+    // Lockout protection: blocks others can trigger on an account spare IPs it signed in from.
+    const known = (account: string) => input.ipTrusted !== false && !!ipKey && this.knownIp(account, ipKey, now);
+    const blocklist = this.policy.blocklist.filter((e) => !(e.exceptKnownIps && e.kind === "account" && known(e.value)));
+    const listed = matches(blocklist, ip, accounts, now);
     if (listed) {
       // Manual blocks by an admin apply in every mode.
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
       return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(stepUp && { stepUp }) };
     }
+    const country = input.country?.trim().toUpperCase();
+    if (country && this.policy.blockCountries.includes(country)) return { allowed: false, reason: "country", ...(stepUp && { stepUp }) };
     let blockedUntil = 0;
     let rule: LocalRule | undefined;
     const consider = (r: LocalRule, key: string) => {
       const until = this.blockedUntil(key, now);
-      if (until && until > blockedUntil && (!input.rules || input.rules.includes(r))) {
+      const applies = input.rules ? input.rules.includes(r) : !OPT_IN_RULES.has(r);
+      if (until && until > blockedUntil && applies) {
         blockedUntil = until;
         rule = r;
       }
     };
-    const ipKey = ip ? subjectKey({ kind: "ip", id: ip }) : undefined;
     for (const r of LOCAL_RULES) {
       if (ipKey) consider(r, `${r}|ip|${ipKey}`);
-      for (const a of accounts) consider(r, `${r}|account|${a}`);
+      for (const a of accounts) if (r !== "brute_force_account" || !known(a)) consider(r, `${r}|account|${a}`);
     }
     if (!rule) return { allowed: true, ...(stepUp && { stepUp }) };
     const retryAfterSeconds = Math.ceil((blockedUntil - now) / 1000);
@@ -200,6 +265,7 @@ export class Engine {
       const key = `${r}|${subject.kind}|${subjectKey(subject)}`;
       this.hits.delete(key);
       this.requests.delete(key);
+      this.distinct.delete(key);
       this.blockTable(key).delete(key);
     }
     if (subject.kind === "account") this.records.delete(subject.id);
@@ -207,7 +273,7 @@ export class Engine {
 
   /** Number of tracked keys (for tests and diagnostics). */
   get size() {
-    return this.hits.size + this.requests.size + this.records.size + this.blocks.account.size + this.blocks.ip.size + this.blocks.hammering.size;
+    return this.hits.size + this.requests.size + this.distinct.size + this.known.size + this.records.size + this.blocks.account.size + this.blocks.ip.size + this.blocks.hammering.size;
   }
 
   /** Number of active blocks (for tests and diagnostics). */
@@ -225,6 +291,14 @@ export class Engine {
         const cfg = this.rule(k.split("|")[0] as CountRule);
         if ((e.ts[e.ts.length - 1] ?? 0) <= now - cfg.windowSeconds * 1000) map.delete(k);
       }
+    }
+    for (const [k, seen] of this.distinct) {
+      const cfg = this.rule(k.split("|")[0] as CountRule);
+      if ([...seen.values()].every((t) => t <= now - cfg.windowSeconds * 1000)) this.distinct.delete(k);
+    }
+    for (const [a, m] of this.known) {
+      for (const [k, t] of m) if (t <= now - KNOWN_IP_MS) m.delete(k);
+      if (!m.size) this.known.delete(a);
     }
     for (const [k, r] of this.records) if (r.resetAt <= now) this.records.delete(k);
     for (const t of Object.values(this.blocks)) for (const [k, u] of t) if (u <= now) t.delete(k);

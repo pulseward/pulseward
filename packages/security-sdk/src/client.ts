@@ -1,4 +1,4 @@
-import { DEFAULT_POLICY, Engine, type Subject } from "./engine.js";
+import { DEFAULT_POLICY, Engine, OPT_IN_RULES, type Subject } from "./engine.js";
 import type { ClearEntry, Decision, Detection, EventFields, EventType, LocalRule, Logger, Mode, Outcome, Policy, PolicyEntry, RuleConfig, Severity, Sink, WireEvent } from "./types.js";
 
 export type SecurityOptions = {
@@ -26,6 +26,12 @@ export type SecurityOptions = {
    * Unset: `request.ip` when the runtime provides it, else no IP (warned once).
    */
   clientIp?: IpSource;
+  /**
+   * Where the country of a request comes from (used by the /next adapter for events and the
+   * policy's blockCountries): a header your edge sets and overwrites, e.g. `{ header: "cf-ipcountry" }`
+   * behind Cloudflare ("T1" = Tor) or `{ header: "x-vercel-ip-country" }` on Vercel. Unset: none.
+   */
+  country?: CountrySource;
   /** false disables policy polling. */
   policySync?: boolean;
   logger?: Logger;
@@ -41,8 +47,14 @@ export type IpSource =
   | { header: "cf-connecting-ip" | "x-real-ip" | "true-client-ip" | "fly-client-ip" | "x-vercel-forwarded-for" }
   | ((headers: Headers) => string | null | undefined);
 
+export type CountrySource =
+  | { header: "cf-ipcountry" | "x-vercel-ip-country" | "cloudfront-viewer-country" | "x-country-code" }
+  | ((headers: Headers) => string | null | undefined);
+
 export type CheckOptions = {
   ip?: string | null;
+  /** Country of the request (see SecurityOptions.country), for the policy's blockCountries. */
+  country?: string | null;
   /** false: the IP comes from a header the client controls; the allowlist is then not applied to it. Default true. */
   ipTrusted?: boolean;
   userId?: string;
@@ -67,20 +79,36 @@ const MAX_BODY = 900_000; // under the server's 1 MB
 const MAX_ATTRS = 8192;
 const MAX_BACKOFF_MS = 60_000;
 
-/** Outcome derived from the type when the app gives none. */
+/** Outcome derived from the type when the app gives none (the platform's deriveOutcome in model.go: change both together). */
 export function deriveOutcome(type: string): Outcome | undefined {
-  if (type.startsWith("detection.")) return "detected";
-  if (type.endsWith(".failed")) return "failed";
+  if (type.endsWith(".failed") || type.endsWith(".invalid")) return "failed";
   if (type.endsWith(".succeeded")) return "succeeded";
-  if (type === "access.denied" || type === "api.scope.denied") return "denied";
-  if (type === "rate.limited") return "blocked";
+  if (type.endsWith(".denied")) return "denied";
+  if (type === "rate.limited" || type.endsWith(".blocked") || type.endsWith(".locked")) return "blocked";
+  if (type.startsWith("detection.")) return "detected";
   return undefined;
 }
 
-/** Failed authentication: counts toward the brute force rules. */
-export function isFailedAuth(type: string, outcome?: Outcome): boolean {
-  return type === "api.key.invalid" || (type.startsWith("auth.") && (outcome === "failed" || type.endsWith(".failed")));
+/** Failed authentication: counts toward the brute force rules (the platform's failedAuth). */
+export function isFailedAuth(type: string, outcome: Outcome | undefined = deriveOutcome(type)): boolean {
+  return outcome === "failed" && (type.startsWith("auth.") || type === "api.key.invalid");
 }
+
+/** Counts toward the probing rule (the platform's probingEvent). */
+export function isProbing(type: string, outcome: Outcome | undefined = deriveOutcome(type)): boolean {
+  return outcome === "denied" || type === "access.unauthenticated" || type === "input.rejected" || type === "access.not_found";
+}
+
+// Files no app serves (the platform's scannerRoutePattern) plus what a Node.js app never serves.
+const SCANNER_RE =
+  /(^|\/)(\.(env|git|svn|hg|aws|ssh|htpasswd|htaccess|DS_Store|npmrc|dockerenv)|eval-stdin\.php)|\.(php\d?|aspx?|jsp|cgi)$|(^|\/)(wp-(admin|login|content|includes)|phpmyadmin|cgi-bin|xmlrpc)/i;
+
+/** A request path only vulnerability scanners ask for (/.env, /.git/config, /wp-login.php, ...). */
+export function isScannerPath(pathname: string): boolean {
+  return !pathname.startsWith("/.well-known/") && SCANNER_RE.test(pathname);
+}
+
+const RESET_TYPES = new Set(["auth.password_reset.requested", "auth.magic_link.requested"]);
 
 /** SHA-256 hex of the trimmed, lowercased email: the only form an email leaves the process in. */
 export async function hashEmail(email: string): Promise<string> {
@@ -279,7 +307,8 @@ export function createSecurity(options: SecurityOptions = {}) {
     enqueue(
       build(`detection.${d.rule}`, {
         outcome: d.blocks && enforce ? "blocked" : "detected",
-        severity: d.blocks ? "high" : "medium",
+        // Opt-in rules stay medium: the platform auto-blocks only high findings, everywhere.
+        severity: d.blocks && !OPT_IN_RULES.has(d.rule) ? "high" : "medium",
         ...ctx,
         ...(d.subject.kind === "ip" && { ip: d.subject.id }),
         attributes: { rule: d.rule, count: d.count, limit: d.limit, windowSeconds: d.windowSeconds, blockSeconds: d.blockSeconds, subjectKind: d.subject.kind, mode: engine.mode },
@@ -321,21 +350,34 @@ export function createSecurity(options: SecurityOptions = {}) {
       const now = Date.now();
       const ctx = { ip, route: fields.route, method: fields.method, userAgent: fields.userAgent ?? undefined };
       enqueue(build(type, { ...fields, outcome }, actor));
+      const account = emailHash ?? fields.userId;
+      const ipHit = (rule: Parameters<typeof engine.hit>[0]) => {
+        const d = ip ? engine.hit(rule, { kind: "ip", id: ip }, now) : null;
+        if (d) report(d, ctx);
+      };
+      const accountHit = (rule: Parameters<typeof engine.hit>[0]) => {
+        const d = account ? engine.hit(rule, { kind: "account", id: account }, now) : null;
+        if (d) report(d, ctx, actor);
+      };
       if (isFailedAuth(type, outcome)) {
-        if (ip) {
-          const d = engine.hit("brute_force_ip", { kind: "ip", id: ip }, now);
-          if (d) report(d, ctx);
-        }
-        const account = emailHash ?? fields.userId;
-        if (account) {
-          const d = engine.hit("brute_force_account", { kind: "account", id: account }, now);
-          if (d) report(d, ctx, actor);
-        }
+        ipHit("brute_force_ip");
+        accountHit("brute_force_account");
+        const d = ip && account ? engine.hitDistinct("credential_stuffing", { kind: "ip", id: ip }, account, now) : null;
+        if (d) report(d, ctx);
       }
       if ((type === "access.denied" || type === "api.scope.denied") && fields.userId) {
         const d = engine.hit("authz_probe", { kind: "account", id: fields.userId }, now);
         if (d) report(d, ctx, actor);
       }
+      if (isProbing(type, outcome)) ipHit("probing");
+      if (type === "access.scanner") ipHit("scanner");
+      if (type.startsWith("auth.") && fields.attributes?.reason === "unknown_user") ipHit("enumeration");
+      if (type === "auth.signup") ipHit("signup_flood");
+      if (RESET_TYPES.has(type)) {
+        ipHit("reset_flood");
+        accountHit("reset_flood");
+      }
+      if (type === "auth.login.succeeded" && ip) engine.remember([fields.userId, emailHash].filter((a): a is string => !!a), ip, now);
     }, undefined);
   }
 
@@ -360,7 +402,9 @@ export function createSecurity(options: SecurityOptions = {}) {
     loginFailed: ({ reason, ...f }: With<{ reason?: string }>) => withAttrs("auth.login.failed", f, { reason }),
     logout: (f: Fields) => track("auth.logout", f),
     signup: (f: Fields) => track("auth.signup", f),
-    passwordResetRequested: (f: Fields) => track("auth.password_reset.requested", f),
+    /** `reason: "unknown_user"` when no account has this email (counts toward enumeration; answer the user the same way). */
+    passwordResetRequested: (f: With<{ reason?: string }>) => withAttrs("auth.password_reset.requested", f, { reason: f.reason }),
+    magicLinkRequested: (f: With<{ reason?: string }>) => withAttrs("auth.magic_link.requested", f, { reason: f.reason }),
     passwordResetSucceeded: (f: Fields) => track("auth.password_reset.succeeded", f),
     passwordResetFailed: (f: With<{ reason?: string }>) => withAttrs("auth.password_reset.failed", f, { reason: f.reason }),
     passwordChanged: (f: Fields) => track("auth.password.changed", f),
@@ -369,12 +413,33 @@ export function createSecurity(options: SecurityOptions = {}) {
     twoFactorEnabled: (f: Fields) => track("auth.2fa.enabled", f),
     twoFactorDisabled: (f: Fields) => track("auth.2fa.disabled", { severity: "medium", ...f }),
     twoFactorLocked: (f: Fields) => track("auth.2fa.locked", { severity: "high", ...f }),
+    otpFailed: (f: With<{ reason?: string }>) => withAttrs("auth.otp.failed", f, { reason: f.reason }),
+    captchaFailed: (f: With<{ reason?: string }>) => withAttrs("auth.captcha.failed", f, { reason: f.reason }),
+    /** An invalid or expired session, link, invite, reset or access token or code; `reason` says which. */
+    tokenInvalid: (f: With<{ reason?: string }>) => withAttrs("auth.token.invalid", f, { reason: f.reason }),
+    /** A rotated refresh or session token was presented again: it was copied. Revoke the session family too. */
+    tokenReused: (f: With<{ reason?: string }>) => withAttrs("auth.token.reused", { severity: "high", ...f }, { reason: f.reason }),
+    emailChanged: (f: Fields) => track("auth.email.changed", { severity: "medium", ...f }),
+    passkeyAdded: (f: Fields) => track("auth.passkey.added", f),
+    passkeyRemoved: (f: Fields) => track("auth.passkey.removed", f),
+    sessionRefreshFailed: (f: With<{ reason?: string }>) => withAttrs("auth.session.refresh_failed", f, { reason: f.reason }),
     sessionRevoked: (f: With<{ reason?: string }>) => withAttrs("auth.session.revoked", f, { reason: f.reason }),
     accessDenied: (f: With<{ permission?: string }>) => withAttrs("access.denied", { status: 403, ...f }, { permission: f.permission }),
+    unauthenticated: (f: Fields) => track("access.unauthenticated", { status: 401, ...f }),
+    /** An unknown route answered 404 (the app's not-found handler, not a missing record). */
+    notFound: (f: Fields) => track("access.not_found", { status: 404, ...f }),
     rateLimited: (f: With<{ limiter?: string }>) => withAttrs("rate.limited", { status: 429, ...f }, { limiter: f.limiter }),
     inputRejected: (f: With<{ reason?: string }>) => withAttrs("input.rejected", f, { reason: f.reason }),
     adminAction: (f: With<{ action: string; target?: string }>) => withAttrs("admin.action", f, { action: f.action, target: f.target }),
     apiAbuse: (f: With<{ reason?: string }>) => withAttrs("api.abuse", { severity: "medium", ...f }, { reason: f.reason }),
+    /** `prefix`: the key's public prefix, never the key. */
+    apiKeyInvalid: (f: With<{ prefix?: string }>) => withAttrs("api.key.invalid", f, { prefix: f.prefix }),
+    apiKeyRevoked: (f: With<{ prefix?: string }>) => withAttrs("api.key.revoked", f, { prefix: f.prefix }),
+    scopeDenied: (f: With<{ scope?: string }>) => withAttrs("api.scope.denied", { status: 403, ...f }, { scope: f.scope }),
+    webhookSignatureInvalid: (f: With<{ source?: string; reason?: string }>) => withAttrs("webhook.signature_invalid", f, { source: f.source, reason: f.reason }),
+    redirectRejected: (f: With<{ host?: string }>) => withAttrs("redirect.rejected", f, { host: f.host }),
+    /** `kind`: what was exported, `rows`: how many records. */
+    dataExport: (f: With<{ kind?: string; rows?: number }>) => withAttrs("data.export", f, { kind: f.kind, rows: f.rows }),
 
     /**
      * Distinct records (e.g. "member:<id>") `userId` was shown, for the harvest rule. `alertOnly` for
@@ -397,7 +462,7 @@ export function createSecurity(options: SecurityOptions = {}) {
           const d = engine.hit("hammering", { kind: "ip", id: ip }, now);
           if (d) report(d, { ip, route: o.route, method: o.method, userAgent: o.userAgent ?? undefined });
         }
-        return engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted }, now);
+        return engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined }, now);
       }, { allowed: true } as Decision),
 
     /** Lifts local blocks and counters of an IP or account (user id or email). */
@@ -410,6 +475,8 @@ export function createSecurity(options: SecurityOptions = {}) {
     refreshPolicy,
     /** The configured client IP source (see SecurityOptions.clientIp). */
     clientIp: options.clientIp,
+    /** The configured country source (see SecurityOptions.country). */
+    country: options.country,
     /** Logs a message once per key (used by the adapters). */
     warnOnce: (key: string, message: string) => warnOnce(key, message),
     /** The policy in force (defaults until the platform answered). */
@@ -495,6 +562,7 @@ export function normalizePolicy(raw: unknown): Policy | null {
     blocklist: entries(r.blocklist),
     allowlist: entries(r.allowlist),
     stepUp: entries(r.stepUp),
+    blockCountries: Array.isArray(r.blockCountries) ? r.blockCountries.filter((c): c is string => typeof c === "string").map((c) => c.toUpperCase()) : [],
     clear: Array.isArray(r.clear)
       ? r.clear.filter((e): e is ClearEntry => !!e && typeof e === "object" && ["ip", "account"].includes((e as ClearEntry).kind) && typeof (e as ClearEntry).value === "string" && typeof (e as ClearEntry).id === "string")
       : [],

@@ -83,15 +83,16 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [autoBlock, setAutoBlock] = useState(data.settings.autoBlock);
   const [minutes, setMinutes] = useState(String(data.settings.autoBlockMinutes));
   const [userLink, setUserLink] = useState(data.settings.userLink);
+  const [countries, setCountries] = useState(data.settings.blockCountries.join(", "));
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const act = useAction();
   const { busy, error: err } = act;
   // Rule table cells have no Field of their own: their errors are listed in the alert.
-  const ruleErrors = Object.entries(act.fields).filter(([k]) => k !== "autoBlockMinutes" && k !== "userLink");
+  const ruleErrors = Object.entries(act.fields).filter(([k]) => k !== "autoBlockMinutes" && k !== "userLink" && k !== "blockCountries");
   const setRule = (name: string, patch: Partial<RuleConfig>) => setRules((r) => ({ ...r, [name]: { ...r[name]!, ...patch } }));
   const save = () =>
     act.run(async () => {
-    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink } });
+    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink, blockCountries: countries.split(/[\s,]+/).filter(Boolean) } });
     toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
     onSaved();
     });
@@ -146,6 +147,13 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
             hint="Optional. User IDs in Security link there, e.g. https://app.example.com/users/{userId}, so names stay in your app and only signed-in staff see them."
           >
             <Input mono value={userLink} disabled={!edit} onChange={(e) => setUserLink(e.target.value)} placeholder="https://app.example.com/users/{userId}" />
+          </Field>
+          <Field
+            label="Blocked countries"
+            error={err?.fields.blockCountries}
+            hint="Optional. Country codes (ISO 3166-1 alpha-2, T1 = Tor) refused on guarded requests in every mode. Needs a country header your edge sets (Cloudflare cf-ipcountry, Vercel x-vercel-ip-country) configured in the app."
+          >
+            <Input mono className="sm:w-80" value={countries} disabled={!edit} onChange={(e) => setCountries(e.target.value)} placeholder="T1, KP" />
           </Field>
         </div>
       </Panel>

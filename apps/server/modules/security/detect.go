@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,11 +27,14 @@ type platformRule struct {
 	Name, Title, Description string
 	Severity                 string // "" = the event's severity (sdk_detection)
 	Subject                  string // ip | account
-	Unit                     string // what Measure counts, for the evidence summary
-	Match                    func(*event) bool
-	Where                    string // SQL predicate on security.events
+	// Victim: the subject is the target, not the actor (others' failures or a takeover). Its
+	// automatic account blocks let through IPs the account signed in from (exceptKnownIps).
+	Victim bool
+	Unit   string // what Measure counts, for the evidence summary
+	Match  func(*event) bool
+	Where  string // SQL predicate on security.events
 	// Measure is the SQL aggregate compared with the limit. It may use $4 (the event's country)
-	// and $5 (the event's id).
+	// and $5 (the event's id); {col} in Where and Measure is the subject's column.
 	Measure string
 	Default ruleConfig
 }
@@ -44,7 +48,7 @@ var platformRules = []*platformRule{
 
 	},
 	{
-		Name: "brute_force_account", Title: "Brute force on an account", Severity: "high", Subject: "account", Unit: "failed sign-ins",
+		Name: "brute_force_account", Title: "Brute force on an account", Severity: "high", Subject: "account", Victim: true, Unit: "failed sign-ins",
 		Description: "Failed sign-ins for one account across all apps.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL, Measure: "count(*)",
 		Default: ruleConfig{true, 10, 600, 900}, // shared with the SDK: same defaults
@@ -55,10 +59,10 @@ var platformRules = []*platformRule{
 		Description: "Failed sign-ins for many different accounts from one IP.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL,
 		Measure: "count(DISTINCT NULLIF(COALESCE(NULLIF(email_hash, ''), actor_id), ''))",
-		Default: ruleConfig{true, 5, 600, 0},
+		Default: ruleConfig{true, 5, 600, 3600}, // shared with the SDK: same defaults
 	},
 	{
-		Name: "distributed_attack", Title: "Distributed attack on an account", Severity: "high", Subject: "account", Unit: "IPs",
+		Name: "distributed_attack", Title: "Distributed attack on an account", Severity: "high", Subject: "account", Victim: true, Unit: "IPs",
 		Description: "Failed sign-ins for one account from many different IPs.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL, Measure: "count(DISTINCT NULLIF(ip_hash, ''))",
 		Default: ruleConfig{true, 5, 1800, 0},
@@ -94,12 +98,69 @@ var platformRules = []*platformRule{
 	},
 	{
 		Name: "probing", Title: "Unusual denials (probing)", Severity: "medium", Subject: "ip", Unit: "denied requests",
-		Description: "Access denials, unauthenticated calls and rejected input from one IP: endpoint enumeration or permission probing.",
-		Match: func(e *event) bool {
-			return e.Outcome == "denied" || e.Type == "access.unauthenticated" || e.Type == "input.rejected"
-		},
-		Where:   "(outcome = 'denied' OR type IN ('access.unauthenticated', 'input.rejected'))",
-		Measure: "count(*)", Default: ruleConfig{true, 30, 600, 0},
+		Description: "Access denials, unauthenticated calls, rejected input and unknown routes from one IP: endpoint enumeration or permission probing.",
+		Match:       probingEvent,
+		Where:       "(outcome = 'denied' OR type IN ('access.unauthenticated', 'input.rejected', 'access.not_found'))",
+		Measure:     "count(*)", Default: ruleConfig{true, 30, 600, 900}, // shared with the SDK: same defaults
+	},
+	{
+		Name: "scanner", Title: "Vulnerability scanner", Severity: "medium", Subject: "ip", Unit: "scanner requests",
+		Description: "Requests for files no app serves (/.env, /.git/, ...) from one IP, reported as access.scanner or with such a route.",
+		Match:       func(e *event) bool { return e.Type == "access.scanner" || scannerRoute.MatchString(e.Route) },
+		Where:       "(type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "')", Measure: "count(*)",
+		Default: ruleConfig{true, 3, 600, 3600}, // shared with the SDK: same defaults
+	},
+	{
+		Name: "enumeration", Title: "Account enumeration", Severity: "medium", Subject: "ip", Unit: "unknown accounts",
+		Description: "Sign-ins, resets or links requested for accounts that do not exist (attributes.reason unknown_user) from one IP.",
+		Match:       func(e *event) bool { return strings.HasPrefix(e.Type, "auth.") && e.reason() == "unknown_user" },
+		Where:       "type LIKE 'auth.%' AND attributes->>'reason' = 'unknown_user'", Measure: "count(*)",
+		Default: ruleConfig{true, 10, 600, 3600}, // shared with the SDK: same defaults
+	},
+	{
+		Name: "signup_flood", Title: "Sign-up flood", Severity: "medium", Subject: "ip", Unit: "sign-ups",
+		Description: "Many sign-ups from one IP: fake accounts.",
+		Match:       func(e *event) bool { return e.Type == "auth.signup" }, Where: "type = 'auth.signup'", Measure: "count(*)",
+		Default: ruleConfig{true, 10, 3600, 3600}, // shared with the SDK: same defaults
+	},
+	{
+		Name: "reset_flood", Title: "Reset and link flood", Severity: "medium", Subject: "account", Unit: "requests",
+		Description: "Many password reset or magic link requests for one account: mail bombing or a takeover attempt.",
+		Match:       func(e *event) bool { return resetTypes[e.Type] },
+		Where:       "type IN ('auth.password_reset.requested', 'auth.magic_link.requested')", Measure: "count(*)",
+		Default: ruleConfig{true, 5, 3600, 3600}, // shared with the SDK: same defaults
+	},
+	{
+		Name: "account_takeover", Title: "Account takeover", Severity: "high", Subject: "account", Victim: true, Unit: "takeover signals",
+		Description: "A sensitive account change (password, email, 2FA disabled, passkey added) after a sign-in from an IP and country the account never used in 30 days.",
+		Match:       func(e *event) bool { return takeoverChanges[e.Type] },
+		Where:       "type IN ('auth.login.succeeded', 'auth.password.changed', 'auth.email.changed', 'auth.2fa.disabled', 'auth.passkey.added')",
+		// ponytail: both within the window, in either order; a strictly ordered sequence needs a window function.
+		Measure: `(count(*) FILTER (WHERE type <> 'auth.login.succeeded') > 0 AND count(*) FILTER (WHERE type = 'auth.login.succeeded' AND ip_hash <> ''
+			AND EXISTS (SELECT 1 FROM security.events o WHERE o.org_id = $1 AND o.{col} = $2 AND o.type = 'auth.login.succeeded'
+				AND o.timestamp < events.timestamp AND o.timestamp > now() - interval '30 days')
+			AND NOT EXISTS (SELECT 1 FROM security.events o WHERE o.org_id = $1 AND o.{col} = $2 AND o.type = 'auth.login.succeeded'
+				AND o.timestamp < events.timestamp AND o.timestamp > now() - interval '30 days'
+				AND (o.ip_hash = events.ip_hash OR (events.country <> '' AND o.country = events.country)))) > 0)::int`,
+		Default: ruleConfig{true, 1, 3600, 0},
+	},
+	{
+		Name: "token_reuse", Title: "Session token reused", Severity: "high", Subject: "account", Victim: true, Unit: "reused tokens",
+		Description: "A rotated refresh or session token was presented again (auth.token.reused): it was copied.",
+		Match:       func(e *event) bool { return e.Type == "auth.token.reused" }, Where: "type = 'auth.token.reused'", Measure: "count(*)",
+		Default: ruleConfig{true, 1, 600, 0},
+	},
+	{
+		Name: "bulk_export", Title: "Bulk data export", Severity: "medium", Subject: "account", Unit: "exports",
+		Description: "Many data exports by one account (data.export): exfiltration with legitimate access.",
+		Match:       func(e *event) bool { return e.Type == "data.export" }, Where: "type = 'data.export'", Measure: "count(*)",
+		Default: ruleConfig{true, 10, 86400, 0},
+	},
+	{
+		Name: "webhook_forgery", Title: "Forged webhooks", Severity: "medium", Subject: "ip", Unit: "invalid signatures",
+		Description: "Webhook calls with an invalid or stale signature from one IP.",
+		Match:       func(e *event) bool { return e.Type == "webhook.signature_invalid" }, Where: "type = 'webhook.signature_invalid'", Measure: "count(*)",
+		Default: ruleConfig{true, 5, 3600, 0},
 	},
 	{
 		Name: "admin_burst", Title: "Burst of admin actions", Severity: "medium", Subject: "account", Unit: "admin actions",
@@ -123,6 +184,26 @@ var platformRules = []*platformRule{
 		Where:       "type LIKE 'detection.%'", Measure: "count(*)",
 		Default: ruleConfig{true, 1, 600, 0},
 	},
+}
+
+// scannerRoutePattern: paths no app serves, in RE2 and Postgres ARE syntax alike. Stack-neutral on
+// purpose (a PHP app may serve /wp-admin); the SDK adds stack-specific ones for Node apps.
+const scannerRoutePattern = `(^|/)(\.(env|git|svn|hg|aws|ssh|htpasswd|htaccess|DS_Store|npmrc|dockerenv)|eval-stdin\.php)`
+
+var (
+	scannerRoute    = regexp.MustCompile(scannerRoutePattern)
+	resetTypes      = map[string]bool{"auth.password_reset.requested": true, "auth.magic_link.requested": true}
+	takeoverChanges = map[string]bool{"auth.password.changed": true, "auth.email.changed": true, "auth.2fa.disabled": true, "auth.passkey.added": true}
+)
+
+// probingEvent: what counts toward probing (SQL twin in the rule's Where; SDK twin in client.ts).
+func probingEvent(e *event) bool {
+	return e.Outcome == "denied" || e.Type == "access.unauthenticated" || e.Type == "input.rejected" || e.Type == "access.not_found"
+}
+
+// victim: automatic blocks of this check's account let through the account's known IPs.
+func (c *check) victim() bool {
+	return c.kind == "account" && (c.rule.Victim || c.ev.Type == "detection.brute_force_account")
 }
 
 const maxChecks = 100 // rule evaluations per batch
@@ -201,7 +282,7 @@ func (m *Module) detect(ctx context.Context, org kernel.Org, proj kernel.Project
 
 // filter is the WHERE clause selecting a check's events in its window ($1 org, $2 subject, $3 since).
 func (c *check) filter() string {
-	return `org_id = $1 AND ` + c.column + ` = $2 AND timestamp > $3 AND (` + c.rule.Where + `)`
+	return `org_id = $1 AND ` + c.column + ` = $2 AND timestamp > $3 AND (` + strings.ReplaceAll(c.rule.Where, "{col}", c.column) + `)`
 }
 
 func (c *check) args(orgID string, cfg ruleConfig) []any {
@@ -216,7 +297,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	var measured, count int
 	var projects []string
 	var first, last time.Time
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT `+c.rule.Measure+`, count(*), COALESCE(array_agg(DISTINCT project_id::text), '{}'),
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT `+strings.ReplaceAll(c.rule.Measure, "{col}", c.column)+`, count(*), COALESCE(array_agg(DISTINCT project_id::text), '{}'),
 		COALESCE(min(timestamp), now()), COALESCE(max(timestamp), now()) FROM security.events WHERE `+c.filter(),
 		c.args(org.ID, cfg)...).Scan(&measured, &count, &projects, &first, &last); err != nil {
 		return fmt.Errorf("measure: %w", err)
@@ -316,11 +397,11 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, pro
 	}
 	var id string
 	// One active block per subject: another finding on an already blocked subject adds none.
-	err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, automatic, expires_at)
-		SELECT $1, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6)
+	err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, automatic, expires_at, except_known_ips)
+		SELECT $1, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6), $7
 		WHERE NOT EXISTS (SELECT 1 FROM security.actions WHERE project_id = $1 AND type = 'block' AND kind = $3 AND value = $4
 			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-		RETURNING id::text`, proj.ID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes).Scan(&id)
+		RETURNING id::text`, proj.ID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes, c.victim()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
