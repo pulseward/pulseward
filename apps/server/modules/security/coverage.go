@@ -38,6 +38,8 @@ var coverageChecks = []coverageCheck{
 	{Key: "admin_action", Label: "Admin actions", Hint: "admin.action: role changes, deletes, exports.", Optional: true, types: []string{"admin.action"}},
 	{Key: "rate_limited", Label: "Rate limits", Hint: "rate.limited: the app's own limiters.", Optional: true, types: []string{"rate.limited"}},
 	{Key: "two_factor", Label: "Two-factor", Hint: "auth.2fa.*: wrong codes, lockouts.", Optional: true, types: []string{"auth.2fa."}},
+	{Key: "account_changes", Label: "Account changes", Hint: "auth.password.changed, auth.email.changed, auth.passkey.added: account takeover.", Optional: true,
+		types: []string{"auth.password.changed", "auth.email.changed", "auth.passkey.added"}},
 }
 
 func (c coverageCheck) matches(typ string) bool {
@@ -79,7 +81,7 @@ func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
 		}
 		pc := &projectCoverage{Project: p.Slug}
 		for _, c := range coverageChecks {
-			f := c.types[0]
+			f := strings.Join(c.types, ",") // the events list takes several exact types, or one prefix
 			if strings.HasSuffix(f, ".") {
 				f += "*"
 			}

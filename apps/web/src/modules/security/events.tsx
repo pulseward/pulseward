@@ -23,6 +23,7 @@ const TYPES = [
   { value: "auth.login.failed", label: "Failed sign-ins" },
   { value: "auth.login.succeeded", label: "Sign-ins" },
   { value: "access.denied", label: "Access denied" },
+  { value: "access.scanner", label: "Scanner requests" },
   { value: "rate.limited", label: "Rate limited" },
   { value: "input.rejected", label: "Input rejected" },
   { value: "admin.action", label: "Admin actions" },

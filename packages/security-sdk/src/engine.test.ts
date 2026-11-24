@@ -206,3 +206,61 @@ describe("ip parsing", () => {
     expect(matches([{ kind: "ip", value: "::ffff:1.2.3.4" }], "1.2.3.4", [], T)).toBeDefined();
   });
 });
+
+describe("new rules", () => {
+  it("credential_stuffing counts distinct accounts per IP, not attempts", () => {
+    const e = new Engine({}, "enforce");
+    for (let i = 0; i < 10; i++) expect(e.hitDistinct("credential_stuffing", ip("5.5.5.5"), "same", T + i)).toBeNull();
+    for (let i = 1; i < 4; i++) expect(e.hitDistinct("credential_stuffing", ip("5.5.5.5"), `a${i}`, T + 20 + i)).toBeNull();
+    expect(e.hitDistinct("credential_stuffing", ip("5.5.5.5"), "a4", T + 30)).toMatchObject({ rule: "credential_stuffing", count: 5, blocks: true });
+    expect(e.decide({ ip: "5.5.5.5" }, T + 31)).toMatchObject({ allowed: false, rule: "credential_stuffing" });
+    // Accounts that slid out of the window no longer count.
+    const f = new Engine();
+    for (let i = 0; i < 4; i++) f.hitDistinct("credential_stuffing", ip("6.6.6.6"), `b${i}`, T);
+    expect(f.hitDistinct("credential_stuffing", ip("6.6.6.6"), "b9", T + 600_001)).toBeNull();
+  });
+
+  it("opt-in rules block only where the app names them", () => {
+    const e = new Engine({ signup_flood: { limit: 2 }, reset_flood: { limit: 1 } }, "enforce");
+    e.hit("signup_flood", ip("7.7.7.7"), T);
+    expect(e.hit("signup_flood", ip("7.7.7.7"), T)).toMatchObject({ blocks: true });
+    expect(e.decide({ ip: "7.7.7.7" }, T)).toEqual({ allowed: true }); // sign-in, browsing: untouched
+    expect(e.decide({ ip: "7.7.7.7", rules: ["signup_flood"] }, T)).toMatchObject({ allowed: false, rule: "signup_flood" });
+    e.hit("reset_flood", acct("victim"), T);
+    expect(e.decide({ accounts: ["victim"] }, T)).toEqual({ allowed: true }); // mail bombing never locks the account
+    expect(e.decide({ accounts: ["victim"], rules: ["reset_flood"] }, T)).toMatchObject({ allowed: false });
+  });
+
+  it("brute force blocks of an account spare IPs it signed in from (lockout protection)", () => {
+    const e = new Engine({ brute_force_account: { limit: 2 } }, "enforce");
+    e.remember(["victim"], "1.1.1.1", T);
+    e.remember(["victim"], "2001:db8:1:1::5", T);
+    e.hit("brute_force_account", acct("victim"), T);
+    e.hit("brute_force_account", acct("victim"), T);
+    expect(e.decide({ ip: "9.9.9.9", accounts: ["victim"] }, T)).toMatchObject({ allowed: false, rule: "brute_force_account" });
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["victim"] }, T)).toEqual({ allowed: true });
+    expect(e.decide({ ip: "2001:db8:1:1::9", accounts: ["victim"] }, T)).toEqual({ allowed: true }); // same /64
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["victim"], ipTrusted: false }, T)).toMatchObject({ allowed: false });
+    // Other account rules are the user's own doing: no exception.
+    e.hit("authz_probe", acct("victim"), T);
+    const g = new Engine({ authz_probe: { limit: 1 } }, "enforce");
+    g.remember(["u"], "1.1.1.1", T);
+    g.hit("authz_probe", acct("u"), T);
+    expect(g.decide({ ip: "1.1.1.1", accounts: ["u"] }, T)).toMatchObject({ allowed: false, rule: "authz_probe" });
+    // Known IPs expire after 30 days.
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["victim"] }, T + 31 * 86_400_000)).toEqual({ allowed: true }); // block over too
+  });
+
+  it("policy: exceptKnownIps account blocks and blocked countries", () => {
+    const e = new Engine();
+    e.setPolicy(policy({ blocklist: [{ kind: "account", value: "victim", exceptKnownIps: true }, { kind: "account", value: "rogue" }], blockCountries: ["T1", "RU"] }));
+    e.remember(["victim", "rogue"], "1.1.1.1", T);
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["victim"] }, T)).toEqual({ allowed: true });
+    expect(e.decide({ ip: "8.8.8.8", accounts: ["victim"] }, T)).toMatchObject({ allowed: false, reason: "blocklist" });
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["rogue"] }, T)).toMatchObject({ allowed: false, reason: "blocklist" });
+    expect(e.decide({ ip: "8.8.8.8", country: "t1" }, T)).toMatchObject({ allowed: false, reason: "country" });
+    expect(e.decide({ ip: "8.8.8.8", country: "AT" }, T)).toEqual({ allowed: true });
+    e.setPolicy(policy({ blockCountries: ["RU"], allowlist: [{ kind: "ip", value: "8.8.8.8" }] }));
+    expect(e.decide({ ip: "8.8.8.8", country: "RU" }, T)).toEqual({ allowed: true }); // the allowlist wins
+  });
+});

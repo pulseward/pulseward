@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSecurity, deriveOutcome, hashEmail, isFailedAuth, normalizePolicy, type SecurityOptions } from "./client.js";
+import { createSecurity, deriveOutcome, hashEmail, isFailedAuth, isScannerPath, normalizePolicy, type SecurityOptions } from "./client.js";
 import type { WireEvent } from "./types.js";
 
 const EP = "https://pw.test/ingest/security";
@@ -278,4 +278,78 @@ it("derives outcomes and failed auth", () => {
   expect(isFailedAuth("auth.captcha", "failed")).toBe(true);
   expect(isFailedAuth("api.key.invalid")).toBe(true);
   expect(isFailedAuth("access.denied", "denied")).toBe(false);
+  // Same as the platform (model.go): .invalid fails, .locked blocks, an explicit outcome wins.
+  expect(deriveOutcome("auth.token.invalid")).toBe("failed");
+  expect(isFailedAuth("auth.token.invalid")).toBe(true);
+  expect(isFailedAuth("api.key.invalid", "denied")).toBe(false);
+  expect(deriveOutcome("auth.2fa.locked")).toBe("blocked");
+  expect(deriveOutcome("webhook.denied")).toBe("denied");
+  expect(isScannerPath("/.env")).toBe(true);
+  expect(isScannerPath("/app/.git/config")).toBe(true);
+  expect(isScannerPath("/wp-login.php")).toBe(true);
+  expect(isScannerPath("/.well-known/security.txt")).toBe(false);
+  expect(isScannerPath("/api/environments")).toBe(false);
+});
+
+describe("local rules from events", () => {
+  const local = (o: SecurityOptions = {}) => {
+    const got: WireEvent[] = [];
+    const s = createSecurity({ mode: "enforce", logger: quiet, sink: (e) => void got.push(...e), ...o });
+    return { s, got };
+  };
+
+  it("credential stuffing, probing, enumeration and scanners block the IP", async () => {
+    const { s, got } = local({ rules: { probing: { limit: 2 }, enumeration: { limit: 2 }, scanner: { limit: 1 } } });
+    for (let i = 0; i < 5; i++) await s.loginFailed({ email: `v${i}@x.test`, ip: "1.0.0.1" });
+    expect(await s.check({ ip: "1.0.0.1" })).toMatchObject({ allowed: false, rule: "credential_stuffing" });
+    await s.notFound({ ip: "1.0.0.2", route: "/nope" });
+    await s.unauthenticated({ ip: "1.0.0.2", route: "/api/x" });
+    expect(await s.check({ ip: "1.0.0.2" })).toMatchObject({ allowed: false, rule: "probing" });
+    await s.passwordResetRequested({ email: "a@x.test", ip: "1.0.0.3", reason: "unknown_user" });
+    await s.magicLinkRequested({ email: "b@x.test", ip: "1.0.0.3", reason: "unknown_user" });
+    expect(await s.check({ ip: "1.0.0.3" })).toMatchObject({ allowed: false, rule: "enumeration" });
+    await s.track("access.scanner", { ip: "1.0.0.4", route: "/.env" });
+    expect(await s.check({ ip: "1.0.0.4" })).toMatchObject({ allowed: false, rule: "scanner" });
+    await s.flush();
+    const det = got.filter((e) => e.type.startsWith("detection."));
+    expect(det.map((e) => e.type).sort()).toEqual(["detection.credential_stuffing", "detection.enumeration", "detection.probing", "detection.scanner"]);
+    expect(det.every((e) => e.severity === "high")).toBe(true);
+  });
+
+  it("reset floods are reported as medium and block only the reset check", async () => {
+    const { s, got } = local({ rules: { reset_flood: { limit: 2 } } });
+    await s.passwordResetRequested({ email: "victim@x.test", ip: "2.0.0.1" });
+    await s.magicLinkRequested({ email: "victim@x.test", ip: "2.0.0.2" });
+    expect(await s.check({ ip: "2.0.0.3", email: "victim@x.test" })).toEqual({ allowed: true });
+    expect(await s.check({ ip: "2.0.0.3", email: "victim@x.test", rules: ["reset_flood"] })).toMatchObject({ allowed: false, rule: "reset_flood" });
+    await s.flush();
+    expect(got.find((e) => e.type === "detection.reset_flood")).toMatchObject({ severity: "medium", attributes: { subjectKind: "account" } });
+  });
+
+  it("a successful sign-in makes its IP known: brute force on the account spares it", async () => {
+    const { s } = local({ rules: { brute_force_account: { limit: 3 } } });
+    await s.loginSucceeded({ userId: "u1", email: "owner@x.test", ip: "3.0.0.1" });
+    for (let i = 0; i < 3; i++) await s.loginFailed({ email: "owner@x.test", ip: `3.0.1.${i}` });
+    expect(await s.check({ ip: "3.0.2.1", email: "owner@x.test" })).toMatchObject({ allowed: false, rule: "brute_force_account" });
+    expect(await s.check({ ip: "3.0.0.1", email: "owner@x.test" })).toEqual({ allowed: true });
+    expect(await s.check({ ip: "3.0.0.1", userId: "u1" })).toEqual({ allowed: true });
+  });
+
+  it("new helpers send their types", async () => {
+    const { s, got } = local({ mode: "monitor" });
+    await s.tokenReused({ userId: "u", reason: "refresh" });
+    await s.emailChanged({ userId: "u" });
+    await s.dataExport({ userId: "u", kind: "members", rows: 120 });
+    await s.webhookSignatureInvalid({ ip: "4.0.0.1", source: "stripe", reason: "stale" });
+    await s.apiKeyInvalid({ ip: "4.0.0.1", prefix: "pk_12" });
+    await s.flush();
+    expect(got.map((e) => [e.type, e.outcome, e.severity])).toEqual([
+      ["auth.token.reused", undefined, "high"],
+      ["auth.email.changed", undefined, "medium"],
+      ["data.export", undefined, undefined],
+      ["webhook.signature_invalid", undefined, undefined],
+      ["api.key.invalid", "failed", undefined],
+    ]);
+    expect(got[2]!.attributes).toEqual({ kind: "members", rows: 120 });
+  });
 });

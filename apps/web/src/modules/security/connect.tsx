@@ -39,6 +39,7 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   environment: process.env.NODE_ENV,
   mode: "monitor",                  // the Pulseward policy can switch it to enforce
   clientIp: { trustedProxies: 1 },  // match your deployment (README: Client IP)
+  // country: { header: "cf-ipcountry" }, // behind Cloudflare: countries for the policy's blocked countries
 }));`,
     auth: `// Sign-in flow (route handler, server action or auth hook)
 import { security } from "@/lib/security";
@@ -48,8 +49,13 @@ const ip = clientIp(request, security.clientIp);
 const d = await security.check({ ip, email });   // local blocks + policy, fails open
 if (!d.allowed) return Response.json({ error: "Too many attempts" }, { status: 429 });
 
-if (!ok) void security.loginFailed({ email, ip, reason: "bad_password" });
-else void security.loginSucceeded({ userId: user.id, email, ip });`,
+if (!user) void security.loginFailed({ email, ip, reason: exists ? "bad_password" : "unknown_user" });
+else void security.loginSucceeded({ userId: user.id, email, ip }); // makes this IP known: lockout protection
+
+// Password reset: count requests, refuse floods (mail bombing) only here
+const r = await security.check({ ip, email, rules: ["reset_flood"] });
+if (r.allowed) await sendResetMail(email);
+void security.passwordResetRequested({ email, ip, ...(!exists && { reason: "unknown_user" }) });`,
     proxy: `// proxy.ts (Next 16) or middleware.ts
 import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
@@ -57,17 +63,84 @@ import { security } from "@/lib/security";
 const guard = securityProxy(security, { match: (p) => p.startsWith("/api/") });
 
 export async function proxy(request: Request) {
-  const denied = await guard(request);   // 403 blocklist, 429 rule, else undefined
-  if (denied) return denied;
+  const denied = await guard(request);   // 403 blocklist/country, 429 rule, else undefined
+  if (denied) return denied;               // also reports scanner paths (/.env, /.git/) on every path
   // ... your logic
 }`,
+    php: `<?php
+// Pulseward.php: queue security events, send them in one request after the response.
+final class Pulseward
+{
+    private static array $events = [];
+
+    public static function event(string $type, array $f = []): void
+    {
+        if (!self::$events) register_shutdown_function([self::class, 'flush']);
+        self::$events[] = array_filter([
+            'id' => self::uuid(),
+            'type' => $type,
+            'timestamp' => gmdate('Y-m-d\\TH:i:s\\Z'),
+            'actor' => array_filter([
+                'id' => $f['userId'] ?? null,
+                // only the SHA-256 of the trimmed, lowercased email leaves the app
+                'emailHash' => isset($f['email']) ? hash('sha256', strtolower(trim($f['email']))) : null,
+            ]) ?: null,
+            'ip' => $f['ip'] ?? $_SERVER['REMOTE_ADDR'] ?? null, // behind a proxy: your framework's trusted client IP
+            'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? null,
+            'route' => strtok($_SERVER['REQUEST_URI'] ?? '', '?') ?: null, // never the query string
+            'method' => $_SERVER['REQUEST_METHOD'] ?? null,
+            'service' => 'my-app',
+            'attributes' => $f['attributes'] ?? null,
+        ], fn ($v) => $v !== null);
+    }
+
+    public static function flush(): void
+    {
+        if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); // answer the user first
+        $ch = curl_init(getenv('PULSEWARD_SECURITY_ENDPOINT') . '/v1/events');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true, CURLOPT_TIMEOUT => 3, CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Authorization: Bearer ' . getenv('PULSEWARD_SECURITY_KEY')],
+            CURLOPT_POSTFIELDS => json_encode(['events' => self::$events]),
+        ]);
+        curl_exec($ch); // errors are ignored: reporting never breaks the app
+        self::$events = [];
+    }
+
+    private static function uuid(): string
+    {
+        $b = random_bytes(16);
+        $b[6] = chr(ord($b[6]) & 0x0f | 0x40);
+        $b[8] = chr(ord($b[8]) & 0x3f | 0x80);
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($b), 4));
+    }
+}
+
+// Sign-in
+if (!$user) Pulseward::event('auth.login.failed', ['email' => $email, 'attributes' => ['reason' => $exists ? 'bad_password' : 'unknown_user']]);
+else Pulseward::event('auth.login.succeeded', ['userId' => $user->id, 'email' => $email]);`,
+    http: `# Any language: POST events (JSON, at most 500 events and 1 MB per request)
+curl -X POST "$PULSEWARD_SECURITY_ENDPOINT/v1/events" \\
+  -H "Authorization: Bearer $PULSEWARD_SECURITY_KEY" -H "Content-Type: application/json" \\
+  -d '{"events":[{"id":"<uuid v4>","type":"auth.login.failed","timestamp":"2026-11-24T10:00:00Z",
+       "ip":"203.0.113.7","actor":{"emailHash":"<sha256 of the trimmed, lowercased email>"},
+       "route":"/login","method":"POST","attributes":{"reason":"bad_password"}}]}'
+# -> {"accepted":1,"duplicates":0,"rejected":[]}  (resending an id is harmless; retry 429/5xx later)
+
+# Pull the policy: cache it, poll every refreshSeconds with If-None-Match (304 = unchanged)
+curl "$PULSEWARD_SECURITY_ENDPOINT/v1/policy" -H "Authorization: Bearer $PULSEWARD_SECURITY_KEY"
+# -> {"blocklist":[{"kind":"ip","value":"203.0.113.7"}],"allowlist":[],"stepUp":[],"blockCountries":[],...}
+# In a middleware: allowlist wins; refuse blocklisted IPs, CIDRs and accounts with 403, except
+# account entries with "exceptKnownIps" for an IP the account signed in from before.`,
   };
 }
 
 const TABS = [
-  { value: "client", label: "Client" },
-  { value: "auth", label: "Auth events" },
-  { value: "proxy", label: "Proxy" },
+  { value: "client", label: "Node.js SDK", language: "ts" },
+  { value: "auth", label: "Auth events", language: "ts" },
+  { value: "proxy", label: "Next.js proxy", language: "ts" },
+  { value: "php", label: "PHP", language: "php" },
+  { value: "http", label: "Any language (HTTP)", language: "shell" },
 ] as const;
 
 export function ConnectPage() {
@@ -82,28 +155,28 @@ export function ConnectPage() {
       <Panel
         icon={<KeyRound />}
         title="1. Get a Security key"
-        description="Apps send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. The key is a secret: server side only."
+        description="Node.js apps send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. Other backends (PHP, Python, Go, ...) post the same events over HTTP. The key is a secret: server side only, never in a browser app."
       >
         <div className="flex flex-col gap-4">
           <ConnectKey k={k} label="Security key" defaultName="Security SDK" value={(key) => key} />
           <CodeBlock title="2. Set these in your app (.env)" language="shell" code={code.env} />
           <p className="m-0 text-sm text-ink-2">
-            The SDK posts batches to /v1/events and polls /v1/policy every minute. Without endpoint and key it runs local-only: detection and blocking still work.
+            The SDK posts batches to /v1/events and polls /v1/policy every minute. Without endpoint and key it runs local-only: detection and blocking still work. Browser apps (Angular, React, Vue) report from their backend.
           </p>
         </div>
       </Panel>
-      <Panel icon={<Code />} title="3. Wire the SDK (Next.js)">
+      <Panel icon={<Code />} title="3. Wire it into your app">
         <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
           {TABS.map((t) => (
             <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={code[t.value]} title={t.label} language="ts" />
+              <CodeBlock code={code[t.value]} title={t.label} language={t.language} />
             </TabPanel>
           ))}
         </Tabs>
       </Panel>
       <CoveragePanel s={s} />
       <AiPromptPanel
-        description="Or copy a prompt for the coding assistant working in your Next.js app (Claude Code, Cursor, Codex, ...). It finds the sign-in flows, permission checks, admin actions and API routes, wires the SDK in monitor mode, adds tests and reports what it changed."
+        description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...): the SDK for Node.js apps, plain HTTP for PHP, Python, Go and others. It finds the sign-in flows, permission checks, admin actions and API routes, wires the reporting in monitor mode, adds tests and reports what it changed."
         text={integrationPrompt(endpoint)}
       />
     </div>

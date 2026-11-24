@@ -3,7 +3,7 @@
  * the web standard Request/Response, so it runs in the Node.js and Edge runtimes and never imports
  * "next" (NextRequest extends Request).
  */
-import type { CheckOptions, IpSource, Security } from "./client.js";
+import { isScannerPath, type CheckOptions, type CountrySource, type IpSource, type Security } from "./client.js";
 import type { Decision, LocalRule } from "./types.js";
 
 /**
@@ -32,15 +32,28 @@ export function clientIp(input: Request | Headers, source?: IpSource): string | 
   }
 }
 
+/** The request's country from a configured source (see SecurityOptions.country); never guessed. */
+export function clientCountry(input: Request | Headers, source?: CountrySource): string | undefined {
+  try {
+    if (!source) return undefined;
+    const h = input instanceof Headers ? input : input.headers;
+    const c = (typeof source === "function" ? source(h) : h.get(source.header))?.trim().toUpperCase();
+    return c && /^([A-Z]{2}|T1)$/.test(c) && c !== "XX" ? c : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What the SDK records about a request: never the query string, body or cookies. */
-export function requestInfo(request: Request, source?: IpSource) {
+export function requestInfo(request: Request, source?: IpSource, countrySource?: CountrySource) {
   let route = "";
   try {
     route = new URL(request.url).pathname;
   } catch {
     // relative or invalid URL: leave the route out
   }
-  return { ip: clientIp(request, source), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method };
+  const country = clientCountry(request, countrySource);
+  return { ip: clientIp(request, source), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method, ...(country && { country }) };
 }
 
 export type GuardOptions = Pick<CheckOptions, "userId" | "email" | "account" | "rules"> & {
@@ -55,7 +68,7 @@ export type GuardResult = Decision & {
 
 /** Checks a request (and counts it for the hammering rule). Fails open. */
 export async function guard(security: Security, request: Request, opts: GuardOptions = {}): Promise<GuardResult> {
-  const info = requestInfo(request, security.clientIp);
+  const info = requestInfo(request, security.clientIp, security.country);
   if (opts.ip === undefined && !info.ip) {
     security.warnOnce("no-ip", "No client IP: set createSecurity({ clientIp }) for your deployment (see README, Client IP) or pass ip to guard(). Per-IP rules are off.");
   }
@@ -67,7 +80,7 @@ export async function guard(security: Security, request: Request, opts: GuardOpt
 /** The response for a denied decision. */
 export function denied(d: Decision): Response {
   const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
-  if (d.reason === "blocklist") return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers });
+  if (d.reason === "blocklist" || d.reason === "country") return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers });
   if (d.retryAfterSeconds) headers["Retry-After"] = String(d.retryAfterSeconds);
   return new Response(JSON.stringify({ error: "Too many requests. Try again later." }), { status: 429, headers });
 }
@@ -78,6 +91,11 @@ export type WithSecurityOptions = {
   reportDenied?: boolean;
   /** Resolve the signed-in user for the guard and events (e.g. from the session cookie). Errors are ignored. */
   user?: (request: Request) => Promise<{ userId?: string; email?: string } | null | undefined> | { userId?: string; email?: string } | null | undefined;
+  /**
+   * The answer when the policy asks this user for a step-up (re-authentication or a second
+   * factor), e.g. a redirect to your re-auth page. Unset: the handler runs as usual.
+   */
+  stepUp?: (request: Request) => Response | Promise<Response>;
 };
 
 /**
@@ -96,10 +114,11 @@ export function withSecurity<C>(security: Security, handler: (request: Request, 
     }
     const g = await guard(security, request, { rules: opts.rules, userId: user?.userId, email: user?.email });
     if (g.response) return g.response;
+    if (g.stepUp && opts.stepUp) return opts.stepUp(request);
     const res = await handler(request, ctx);
     if (opts.reportDenied !== false) {
       const type = res.status === 401 ? "access.unauthenticated" : res.status === 403 ? "access.denied" : res.status === 429 ? "rate.limited" : null;
-      if (type) void security.track(type, { ...requestInfo(request, security.clientIp), status: res.status, userId: user?.userId });
+      if (type) void security.track(type, { ...requestInfo(request, security.clientIp, security.country), status: res.status, userId: user?.userId });
     }
     return res;
   };
@@ -109,6 +128,8 @@ export type ProxyOptions = {
   /** Paths to guard (default: every path). E.g. (p) => p.startsWith("/api/"). */
   match?: (pathname: string) => boolean;
   rules?: LocalRule[];
+  /** Report requests for scanner paths (/.env, /.git/, /wp-login.php, ...) on every path, matched or not (default true). */
+  scanners?: boolean;
 };
 
 /**
@@ -120,8 +141,12 @@ export type ProxyOptions = {
  */
 export function securityProxy(security: Security, opts: ProxyOptions = {}) {
   return async (request: Request): Promise<Response | undefined> => {
-    const { route } = requestInfo(request, security.clientIp);
-    if (opts.match && !opts.match(route)) return undefined;
+    const info = requestInfo(request, security.clientIp, security.country);
+    if (opts.scanners !== false && isScannerPath(info.route)) {
+      await security.track("access.scanner", { ...info, status: 404 }); // counted before the guard, so the request that trips the rule is refused
+      return (await guard(security, request, { rules: opts.rules })).response;
+    }
+    if (opts.match && !opts.match(info.route)) return undefined;
     return (await guard(security, request, { rules: opts.rules })).response;
   };
 }

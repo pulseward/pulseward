@@ -31,8 +31,12 @@ export type EventType =
   | "auth.session.created"
   | "auth.session.revoked"
   | "auth.session.refresh_failed"
+  | "auth.token.reused"
+  | "auth.email.changed"
   | "access.denied"
   | "access.unauthenticated"
+  | "access.not_found"
+  | "access.scanner"
   | "rate.limited"
   | "input.rejected"
   | "admin.action"
@@ -88,9 +92,27 @@ export type EventFields = {
 export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
 
 /** Rules the SDK evaluates in-process. The policy may carry more (platform rules); the SDK ignores those. */
-export type LocalRule = "brute_force_ip" | "brute_force_account" | "authz_probe" | "harvest" | "hammering";
+export type LocalRule =
+  | "brute_force_ip"
+  | "brute_force_account"
+  | "authz_probe"
+  | "harvest"
+  | "hammering"
+  | "credential_stuffing"
+  | "probing"
+  | "scanner"
+  | "enumeration"
+  | "signup_flood"
+  | "reset_flood";
 
-export type PolicyEntry = { kind: "ip" | "cidr" | "account"; value: string; expiresAt?: string | null; reason?: string };
+export type PolicyEntry = {
+  kind: "ip" | "cidr" | "account";
+  value: string;
+  expiresAt?: string | null;
+  reason?: string;
+  /** An automatic account block others can trigger: it does not apply to IPs the account signed in from before. */
+  exceptKnownIps?: boolean;
+};
 
 /** Lift the local blocks and counters of a subject, once per entry ID (a "lift" in the dashboard, or a revoked block). */
 export type ClearEntry = { id: string; kind: "ip" | "account"; value: string };
@@ -105,13 +127,15 @@ export type Policy = {
   allowlist: PolicyEntry[];
   stepUp: PolicyEntry[];
   clear: ClearEntry[];
+  /** Countries (ISO 3166-1 alpha-2, "T1" = Tor) refused on guarded requests, in every mode. */
+  blockCountries: string[];
 };
 
 /** Result of `check` / `guard`. */
 export type Decision = {
   allowed: boolean;
   /** Why it was denied (or would have been, see wouldBlock). */
-  reason?: "blocklist" | "rule";
+  reason?: "blocklist" | "rule" | "country";
   rule?: string;
   retryAfterSeconds?: number;
   /** Monitor mode: a local rule would have blocked this request. */
