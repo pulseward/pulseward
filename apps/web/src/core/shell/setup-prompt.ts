@@ -17,7 +17,8 @@ const STANDARDS = `## Standard SDKs only
 - **Observe**: the official OpenTelemetry SDKs, auto-instrumentations and the OpenTelemetry Collector (also for servers and infrastructure); only the OTLP exporter points to Pulseward. Traces, logs and metrics go here, never through Sentry.
 - **Uptime**: no SDK; checks come from Pulseward, scheduled jobs call their heartbeat URL (instead of Sentry Crons).
 - **Security** is the only product with its own SDK (\`@pulseward/security\`, Node.js) or, on other backends, its HTTP API.
-- Never write a custom error reporter, telemetry client or exporter, and never vendor or fork an SDK.`;
+- Never write a custom error reporter, telemetry client or exporter, and never vendor or fork an SDK.
+- **Current docs, not memory**: SDK APIs, option names, package names and Collector components change between versions. Before writing setup code, read the current official documentation for the installed version, or for the latest stable one when installing: the platform's manual setup guide on docs.sentry.io; the language's page on opentelemetry.io/docs/languages, the OpenTelemetry Registry (opentelemetry.io/ecosystem/registry) for instrumentations, and the component READMEs in opentelemetry-collector-contrib. Without web access, read the installed package's README, types and CHANGELOG. Install current stable versions, not the ones you remember. If the docs and these guides disagree on an SDK API, follow the docs; on Pulseward facts (endpoints, env vars, headers, what is stored or dropped), follow these guides. Name every such difference in the report.`;
 
 /** "Where parts meet" of the guide; kept in sync with `core/mcp/guide.md`. */
 const MEET = `   - Errors and Observe in one process: only one OpenTelemetry tracer provider. Sentry runs for errors only on top of the app's OpenTelemetry setup (the part's "Use Sentry for Error Monitoring Only" step), so error events carry the trace ID and link to their trace.

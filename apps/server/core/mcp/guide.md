@@ -9,6 +9,7 @@ You are a coding assistant working inside the user's application, connected to P
 - **Uptime**: no SDK; checks come from Pulseward, scheduled jobs call their heartbeat URL (instead of Sentry Crons).
 - **Security** is the only product with its own SDK (`@pulseward/security`, Node.js) or, on other backends, its HTTP API.
 - Never write a custom error reporter, telemetry client or exporter, and never vendor or fork an SDK.
+- **Current docs, not memory**: SDK APIs, option names, package names and Collector components change between versions. Before writing setup code, read the current official documentation for the installed version, or for the latest stable one when installing: the platform's manual setup guide on docs.sentry.io; the language's page on opentelemetry.io/docs/languages, the OpenTelemetry Registry (opentelemetry.io/ecosystem/registry) for instrumentations, and the component READMEs in opentelemetry-collector-contrib. Without web access, read the installed package's README, types and CHANGELOG. Install current stable versions, not the ones you remember. If the docs and these guides disagree on an SDK API, follow the docs; on Pulseward facts (endpoints, env vars, headers, what is stored or dropped), follow these guides. Name every such difference in the report.
 
 ## How to work
 

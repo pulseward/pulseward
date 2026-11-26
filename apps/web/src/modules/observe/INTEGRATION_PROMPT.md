@@ -38,6 +38,8 @@ OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production,service.version=
 
 ## 3. Instrument
 
+The setups below name the official packages; take their current API and configuration from the docs, not from memory: opentelemetry.io/docs/languages/<language>/ (incl. zero-code instrumentation), the OpenTelemetry Registry (opentelemetry.io/ecosystem/registry) for library instrumentations, and for the Collector the component READMEs in opentelemetry-collector-contrib of the release you pin. Without web access, read the installed packages' README, types and CHANGELOG. Install current stable versions. If the docs and this guide disagree on an SDK API, follow the docs; on Pulseward facts (endpoint, header, attributes it reads, request size limit), follow this guide, and name the difference in the report.
+
 - **Node.js**: `@opentelemetry/sdk-node` with the OTLP proto exporters for traces, metrics (`PeriodicExportingMetricReader`) and logs (`BatchLogRecordProcessor`), and `@opentelemetry/auto-instrumentations-node` (disable noisy ones such as `fs` and `dns`). Start it before anything else (`--import ./instrumentation.mjs` or the first import), and `await sdk.shutdown()` on SIGTERM so the last batch is sent.
 - **Next.js**: `instrumentation.ts` `register()` loading the Node SDK above only when `process.env.NEXT_RUNTIME === "nodejs"`. Keep `@vercel/otel` (`registerOTel({ serviceName })`) only if the app already uses it; it is Vercel's wrapper around the same SDK and reads the same env vars.
 - **Python**: `opentelemetry-distro` + `opentelemetry-exporter-otlp-proto-http`, `opentelemetry-bootstrap -a install`, start with `opentelemetry-instrument`; logs with `OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED=true` and `OTEL_LOGS_EXPORTER=otlp`.
