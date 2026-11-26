@@ -1,0 +1,70 @@
+{
+  "id": "containers",
+  "title": "Containers",
+  "description": "CPU, memory, network and disk I/O of Docker containers, from the OpenTelemetry Collector's docker_stats receiver or cAdvisor.",
+  "instance": "Container",
+  "setup": "Run the OpenTelemetry Collector with the docker_stats receiver (it reads the Docker socket), or scrape cAdvisor. The Connect page has a ready configuration.",
+  "sources": [
+    { "metric": "container.cpu.utilization", "attribute": "container.name" },
+    { "metric": "container.memory.usage.total", "attribute": "container.name" },
+    { "metric": "container_cpu_usage_seconds_total", "attribute": "name" }
+  ],
+  "summary": [
+    {
+      "label": "CPU", "unit": "percent",
+      "metrics": [
+        { "name": "container.cpu.utilization", "agg": "avg" },
+        { "name": "container_cpu_usage_seconds_total", "agg": "rate", "unit": "cores" }
+      ]
+    },
+    {
+      "label": "Memory", "unit": "bytes",
+      "metrics": [
+        { "name": "container.memory.usage.total", "agg": "avg" },
+        { "name": "container_memory_working_set_bytes", "agg": "avg" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "cpu", "title": "CPU", "kind": "line",
+      "hint": "Enable the docker_stats receiver.",
+      "metrics": [
+        { "name": "container.cpu.utilization", "agg": "avg", "unit": "percent", "label": "CPU (share of the host)" },
+        { "name": "container_cpu_usage_seconds_total", "agg": "rate", "unit": "cores", "label": "CPU (cores)" }
+      ]
+    },
+    {
+      "id": "memory", "title": "Memory", "kind": "line",
+      "hint": "Enable the docker_stats receiver.",
+      "metrics": [
+        { "name": "container.memory.usage.total", "agg": "avg", "unit": "bytes" },
+        { "name": "container_memory_working_set_bytes", "agg": "avg", "unit": "bytes", "label": "Memory (working set)" }
+      ]
+    },
+    {
+      "id": "network_rx", "title": "Network received", "kind": "line",
+      "hint": "Containers on the host network have no network counters of their own.",
+      "metrics": [
+        { "name": "container.network.io.usage.rx_bytes", "agg": "rate", "groupBy": "interface", "unit": "bytes/s" },
+        { "name": "container_network_receive_bytes_total", "agg": "rate", "groupBy": "interface", "unit": "bytes/s" }
+      ]
+    },
+    {
+      "id": "network_tx", "title": "Network sent", "kind": "line",
+      "hint": "Containers on the host network have no network counters of their own.",
+      "metrics": [
+        { "name": "container.network.io.usage.tx_bytes", "agg": "rate", "groupBy": "interface", "unit": "bytes/s" },
+        { "name": "container_network_transmit_bytes_total", "agg": "rate", "groupBy": "interface", "unit": "bytes/s" }
+      ]
+    },
+    {
+      "id": "disk_io", "title": "Disk I/O", "kind": "line",
+      "hint": "Block I/O appears once the container reads or writes its disk.",
+      "metrics": [
+        { "name": "container.blockio.io_service_bytes_recursive", "agg": "rate", "groupBy": "operation", "unit": "bytes/s" },
+        { "name": "container_blkio_device_usage_total", "agg": "rate", "groupBy": "operation", "unit": "bytes/s" }
+      ]
+    }
+  ]
+}

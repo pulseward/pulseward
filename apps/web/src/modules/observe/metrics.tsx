@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { ChartLine, List } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -6,6 +6,7 @@ import { ButtonLink } from "@a31labs/rax/button";
 import { Combobox } from "@a31labs/rax/combobox";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
+import { FilterChips } from "@a31labs/rax/chip-group";
 import { Field } from "@a31labs/rax/field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -16,6 +17,7 @@ import { metricMarkdown } from "./ai";
 import { SavedViews } from "./views";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
+import { clip } from "@/kernel/format";
 import { alertFilters, FilterLink, LinesChart, LoadError, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
 import type { Agg, Exemplar, MetricInfo, MetricSeries } from "./types";
 
@@ -62,6 +64,14 @@ export function MetricsPage() {
   const o = useObserve();
   const navigate = useNavigate();
   const { params, set } = useParam();
+  const [, setSearch] = useSearchParams();
+  const setAttrs = (next: string[]) =>
+    setSearch((prev) => {
+      const n = new URLSearchParams(prev);
+      n.delete("attr");
+      for (const a of next) n.append("attr", a);
+      return n;
+    });
   const catalog = useApi<{ metrics: MetricInfo[] }>(o.api("/metrics", { from: null, to: null }));
   const metrics = catalog.data?.metrics ?? [];
   const name = params.get("name") ?? "";
@@ -69,7 +79,10 @@ export function MetricsPage() {
   const aggs = metric ? aggsFor(metric) : [];
   const agg = aggs.find((a) => a.value === params.get("agg"))?.value ?? "";
   const groupBy = params.get("groupBy") ?? "";
-  const series = useApi<MetricSeries>(metric ? o.api("/metrics/query", { name, agg, groupBy }) : null);
+  // service and attr (key=value, key!=value) narrow the series; dashboards link here with them.
+  const service = params.get("service") ?? "";
+  const attrs = params.getAll("attr");
+  const series = useApi<MetricSeries>(metric ? o.api("/metrics/query", { name, agg, groupBy, service, attr: attrs }) : null);
   const s = series.stale?.metric.name === name ? series.stale : undefined;
 
   const keys = s?.series.map((_, i) => `s${i}`) ?? [];
@@ -129,6 +142,14 @@ export function MetricsPage() {
         </Field>
         <TimeRangePicker range={o.range} />
       </div>
+      <FilterChips
+        items={[...(service ? [{ value: "service", label: `service.name = ${clip(service)}` }] : []), ...attrs.map((a, i) => ({ value: `attr${i}`, label: clip(a.replace("!=", " ≠ ").replace("=", " = "), 60) }))]}
+        onRemove={(v) => {
+          if (v === "service") return set({ service: null });
+          const i = Number(v.slice(4));
+          setAttrs(attrs.filter((_, j) => j !== i));
+        }}
+      />
       {metric ? (
         <Panel
           icon={<ChartLine />}

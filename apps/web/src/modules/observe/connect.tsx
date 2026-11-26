@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Code, KeyRound, Plug } from "lucide-react";
+import { Code, KeyRound, Plug, Server } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -65,6 +65,7 @@ func setupTracing(ctx context.Context) (func(context.Context) error, error) {
 }
 // Metrics and logs: otlpmetrichttp and otlploghttp work the same way.`,
     collector: `# OpenTelemetry Collector: forward everything to Pulseward
+# Component names of current Collectors; older ones call otlp_http otlphttp
 receivers:
   otlp:
     protocols:
@@ -73,9 +74,10 @@ receivers:
 
 processors:
   batch:
+    send_batch_max_size: 8192 # caps a request below Pulseward's 8 MB limit
 
 exporters:
-  otlphttp/pulseward:
+  otlp_http/pulseward:
     endpoint: ${endpoint}
     headers:
       Authorization: Bearer \${env:PULSEWARD_OBSERVE_KEY}
@@ -85,15 +87,112 @@ service:
     traces:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp/pulseward]
+      exporters: [otlp_http/pulseward]
     metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp/pulseward]
+      exporters: [otlp_http/pulseward]
     logs:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp/pulseward]`,
+      exporters: [otlp_http/pulseward]`,
+    host: `# otelcol-config.yaml: host metrics for Observe > Dashboards > Hosts (OpenTelemetry Collector contrib)
+# Component names of current Collectors; older ones call them otlphttp, hostmetrics, resourcedetection
+receivers:
+  host_metrics:
+    root_path: /hostfs
+    collection_interval: 30s
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.utilization: { enabled: true }
+      load:
+      memory:
+        metrics:
+          system.memory.utilization: { enabled: true }
+      filesystem:
+        metrics:
+          system.filesystem.utilization: { enabled: true }
+        exclude_fs_types:
+          fs_types: [autofs, binfmt_misc, cgroup2, devpts, devtmpfs, nsfs, overlay, proc, squashfs, sysfs, tmpfs, tracefs]
+          match_type: strict
+      disk:
+      network:
+
+processors:
+  resource_detection:
+    detectors: [env, system] # host.name from OTEL_RESOURCE_ATTRIBUTES, else the OS
+  batch:
+    send_batch_max_size: 8192 # caps a request below Pulseward's 8 MB limit
+
+exporters:
+  otlp_http/pulseward:
+    endpoint: ${endpoint}
+    headers:
+      Authorization: Bearer \${env:PULSEWARD_OBSERVE_KEY}
+
+service:
+  pipelines:
+    metrics:
+      receivers: [host_metrics]
+      processors: [resource_detection, batch]
+      exporters: [otlp_http/pulseward]`,
+    compose: `# compose.yaml on the host, next to otelcol-config.yaml
+services:
+  otelcol:
+    image: otel/opentelemetry-collector-contrib:latest # pin the current release
+    restart: unless-stopped
+    network_mode: host # the host's network counters
+    # user: "0:0" # Containers tab: the Docker socket is readable by root only
+    volumes:
+      - ./otelcol-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - /:/hostfs:ro
+      # - /var/run/docker.sock:/var/run/docker.sock:ro # Containers tab
+    environment:
+      PULSEWARD_OBSERVE_KEY: ${key}
+      OTEL_RESOURCE_ATTRIBUTES: host.name=my-server,service.name=host-metrics
+      # POSTGRES_MONITOR_PASSWORD: ... # PostgreSQL tab`,
+    docker: `# Add to otelcol-config.yaml: Observe > Dashboards > Containers
+receivers:
+  docker_stats:
+    endpoint: unix:///var/run/docker.sock # mount it into the Collector (Docker Compose tab)
+    collection_interval: 30s
+
+service:
+  pipelines:
+    metrics:
+      receivers: [host_metrics, docker_stats]
+
+# cAdvisor instead: scrape it with the Collector's prometheus receiver, or remote write (Shippers tab).`,
+    postgres: `# Add to otelcol-config.yaml: Observe > Dashboards > PostgreSQL
+# In Postgres: CREATE ROLE otel_monitor LOGIN PASSWORD '...' IN ROLE pg_monitor;
+receivers:
+  postgresql:
+    endpoint: localhost:5432
+    username: otel_monitor
+    password: \${env:POSTGRES_MONITOR_PASSWORD}
+    databases: [app] # name them: without a list every database and table is collected
+    collection_interval: 30s
+    tls:
+      insecure: true # plain connection; for TLS set insecure: false and ca_file
+
+service:
+  pipelines:
+    metrics:
+      receivers: [host_metrics, postgresql]
+
+# postgres_exporter instead: scrape it with the Collector's prometheus receiver, or remote write.`,
+    traefik: `# traefik.yml (static configuration): metrics straight to Pulseward, no Collector needed
+metrics:
+  otlp:
+    serviceName: traefik # the instance name on the dashboard
+    addServicesLabels: true # per-service panels
+    http:
+      endpoint: ${endpoint}/v1/metrics
+      headers:
+        Authorization: Bearer ${key}
+
+# Prometheus metrics (metrics.prometheus) scraped by the Collector work too.`,
     shippers: `# Log shippers and Prometheus (same key; Basic auth: any user name, the key as password)
 
 # Fluent Bit: JSON over HTTP
@@ -135,6 +234,14 @@ remote_write:
   };
 }
 
+const HOST_TABS = [
+  { value: "host", label: "Host", file: "otelcol-config.yaml" },
+  { value: "docker", label: "Containers", file: "otelcol-config.yaml" },
+  { value: "postgres", label: "PostgreSQL", file: "otelcol-config.yaml" },
+  { value: "traefik", label: "Traefik", file: "traefik.yml" },
+  { value: "compose", label: "Docker Compose", file: "compose.yaml" },
+] as const;
+
 const TABS = [
   { value: "node", label: "Node.js" },
   { value: "python", label: "Python" },
@@ -149,6 +256,7 @@ export function ConnectPage() {
   const endpoint = `${origin}/ingest/observe`;
   const s = snippets(endpoint, k.secret() ?? KEY);
   const [tab, setTab] = useState<string>("node");
+  const [hostTab, setHostTab] = useState<string>("host");
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
@@ -172,6 +280,19 @@ export function ConnectPage() {
           {TABS.map((t) => (
             <TabPanel key={t.value} value={t.value} className="pt-4">
               <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" || t.value === "shippers" ? "yaml" : t.value} />
+            </TabPanel>
+          ))}
+        </Tabs>
+      </Panel>
+      <Panel
+        icon={<Server />}
+        title="4. Servers and infrastructure (optional)"
+        description="Host, container, PostgreSQL and Traefik metrics fill their dashboards by themselves: one OpenTelemetry Collector per server or VM, Traefik sends directly. Prometheus exporters (node_exporter, cAdvisor, postgres_exporter) work too, scraped by the Collector or by remote write (Shippers tab)."
+      >
+        <Tabs value={hostTab} onValueChange={setHostTab} items={HOST_TABS.map((t) => ({ value: t.value, label: t.label }))}>
+          {HOST_TABS.map((t) => (
+            <TabPanel key={t.value} value={t.value} className="pt-4">
+              <CodeBlock code={s[t.value]} title={t.file} language="yaml" />
             </TabPanel>
           ))}
         </Tabs>

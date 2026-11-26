@@ -349,6 +349,15 @@ func optFinite(f *float64) any {
 	return finite(*f)
 }
 
+// identityKeys are the resource attributes copied into every metric point's attributes (a point
+// attribute of the same name wins): they name the host, container or process a series comes from,
+// so dashboards can list and filter instances, and two replicas of a service are separate series
+// (their cumulative counters would otherwise interleave). The Collector's postgresql receiver
+// names its database, schema, table and index only as resource attributes. Metric rows keep no
+// resource column.
+var identityKeys = []string{"host.name", "container.name", "k8s.namespace.name", "k8s.pod.name", "k8s.node.name", "service.instance.id",
+	"postgresql.database.name", "postgresql.schema.name", "postgresql.table.name", "postgresql.index.name"}
+
 // noValue is the OTLP data point flag "no recorded value" (a staleness marker).
 const noValue = uint32(metricspb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK)
 
@@ -380,6 +389,11 @@ func metricRows(d *metricspb.MetricsData, w window) *batch {
 						start, _ = w.at(startNs, t)
 					}
 					a := attrs(attributes, 0)
+					for _, k := range identityKeys {
+						if v, ok := r.attrs[k]; ok && a[k] == nil && len(a) < maxAttrs {
+							a[k] = v
+						}
+					}
 					if info.keys == nil {
 						info.keys = map[string]bool{}
 					}

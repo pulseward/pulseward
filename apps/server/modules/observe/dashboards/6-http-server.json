@@ -1,0 +1,59 @@
+{
+  "id": "http-server",
+  "title": "HTTP servers",
+  "description": "Request rate, status codes and latency of HTTP services from the http.server.request.duration metric (services that send spans also have their Services page).",
+  "instance": "Service",
+  "setup": "HTTP instrumentations of the OpenTelemetry SDKs record http.server.request.duration once a metric exporter is configured.",
+  "sources": [
+    { "metric": "http.server.request.duration", "attribute": "service.name" },
+    { "metric": "http.server.duration", "attribute": "service.name" }
+  ],
+  "summary": [
+    {
+      "label": "Requests", "unit": "/s",
+      "metrics": [
+        { "name": "http.server.request.duration", "agg": "rate" },
+        { "name": "http.server.duration", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "p95", "unit": "s",
+      "metrics": [
+        { "name": "http.server.request.duration", "agg": "p95" },
+        { "name": "http.server.duration", "agg": "p95", "unit": "ms" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "requests", "title": "Requests by status", "kind": "stacked",
+      "metrics": [
+        { "name": "http.server.request.duration", "agg": "rate", "groupBy": "http.response.status_code", "unit": "/s" },
+        { "name": "http.server.duration", "agg": "rate", "groupBy": "http.status_code", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "latency", "title": "Latency p95", "kind": "line",
+      "metrics": [
+        { "name": "http.server.request.duration", "agg": "p95", "unit": "s" },
+        { "name": "http.server.duration", "agg": "p95", "unit": "ms" }
+      ]
+    },
+    {
+      "id": "routes", "title": "p95 by route", "kind": "line",
+      "hint": "Routes appear when the instrumentation sets http.route.",
+      "metrics": [
+        { "name": "http.server.request.duration", "agg": "p95", "groupBy": "http.route", "unit": "s" },
+        { "name": "http.server.duration", "agg": "p95", "groupBy": "http.route", "unit": "ms" }
+      ]
+    },
+    {
+      "id": "route_rate", "title": "Requests by route", "kind": "line",
+      "hint": "Routes appear when the instrumentation sets http.route.",
+      "metrics": [
+        { "name": "http.server.request.duration", "agg": "rate", "groupBy": "http.route", "unit": "/s" },
+        { "name": "http.server.duration", "agg": "rate", "groupBy": "http.route", "unit": "/s" }
+      ]
+    }
+  ]
+}

@@ -8,7 +8,8 @@ import { serviceMarkdown, servicesMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart, withProject } from "./lib";
-import type { Operation, ServiceDetail, ServiceSummary } from "./types";
+import { DashboardSections } from "./dashboards";
+import type { DashboardSummary, Operation, ServiceDetail, ServiceSummary } from "./types";
 
 type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined>) => string; allProjects: boolean };
 
@@ -79,6 +80,8 @@ export function ServicePage() {
   const name = useParams().name ?? "";
   const res = useApi<ServiceDetail>(o.api(`/services/${encodeURIComponent(name)}`));
   const d = res.stale;
+  // Built-in dashboards of this service (runtime, HTTP metrics), shown as cards when its metrics arrive.
+  const dash = useApi<{ dashboards: DashboardSummary[] }>(o.api("/dashboards", { service: name }));
   const opColumns: Column<Operation>[] = [
     { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate">{x.name}</span> },
     { id: "requests", hideBelow: "sm", header: "Requests", hideable: true, numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
@@ -136,6 +139,7 @@ export function ServicePage() {
           )}
         </Panel>
       </div>
+      {!!dash.data?.dashboards.length && <DashboardSections dashboards={dash.data.dashboards} />}
       <DataTable
         label="Operations"
         icon={<ListTree />}
