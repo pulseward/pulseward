@@ -323,7 +323,13 @@ describe("dashboards", () => {
             title: "Hosts",
             description: "Servers",
             instance: "Host",
-            instances: [{ project: "web", key: "host.name", value: "vm-1", summary: [{ label: "Memory", unit: "percent", value: 0.9, tone: "warn" }, { label: "Disk", unit: "percent", value: null }] }],
+            instances: [{ project: "web", key: "host.name", value: "vm-1", summary: [
+                  { label: "Memory", unit: "percent", value: 0.9, tone: "warn", max: 8 * 1024 ** 3 },
+                  { label: "Disk", unit: "percent", value: null },
+                  { label: "Load (1m)", unit: "count", value: 0.32, trend: [0.5, null, 0.4, 0.32] },
+                ],
+              },
+            ],
           },
         ],
       },
@@ -332,7 +338,10 @@ describe("dashboards", () => {
     open("/acme/observe/dashboards", null);
     const card = await screen.findByRole("link", { name: "vm-1" });
     expect(card.getAttribute("href")).toMatch(/\/acme\/observe\/dashboards\/host\?.*key=host.name.*value=vm-1.*in=web/);
-    expect(screen.getByText("Memory 90.0%")).toBeTruthy();
+    // A share with its capacity is a bar ("90.0% of 8.0 GiB"); other figures a row with the last hour as a sparkline.
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuetext")).toBe("90.0% of 8.0 GiB");
+    expect(screen.getByRole("img", { name: "Load (1m), last hour" })).toBeTruthy();
+    expect(screen.getByText("0.32")).toBeTruthy();
     expect(screen.queryByText(/Disk/)).toBeNull();
     expect(calls.some((c) => c.startsWith(`${API}/dashboards?`) && !c.includes("project="))).toBe(true);
   });

@@ -54,6 +54,9 @@ type dashSummary struct {
 	Warn    *float64     `json:"warn"`
 	Danger  *float64     `json:"danger"`
 	Metrics []dashMetric `json:"metrics"`
+	// Max: candidates of the capacity behind the figure (bytes), e.g. a host's total memory or a
+	// container's memory limit; the card then shows "used of max".
+	Max []dashMetric `json:"max"`
 }
 
 type dashPanel struct {
@@ -189,18 +192,22 @@ type DashInstance struct {
 }
 
 // DashFigure is a summary value; Value is nil without data. Tone is ok, warn or danger where the
-// template sets thresholds.
+// template sets thresholds. Trend is the figure over the last hour (trendStep buckets, nil = no
+// data), Max the capacity behind it in bytes (template `max`), when known.
 type DashFigure struct {
-	Label string   `json:"label"`
-	Unit  string   `json:"unit"`
-	Value *float64 `json:"value"`
-	Tone  string   `json:"tone,omitempty"`
+	Label string     `json:"label"`
+	Unit  string     `json:"unit"`
+	Value *float64   `json:"value"`
+	Tone  string     `json:"tone,omitempty"`
+	Trend []*float64 `json:"trend,omitempty"`
+	Max   *float64   `json:"max,omitempty"`
 }
 
 const (
 	maxDashInstances = 200
 	instanceWindow   = time.Hour
-	summaryWindow    = 5 * time.Minute
+	trendWindow      = time.Hour
+	trendStep        = 2 * time.Minute
 )
 
 func (m *Module) metricCatalog(ctx context.Context, projects []string) (map[string]MetricInfo, error) {
@@ -293,8 +300,9 @@ func (m *Module) instances(ctx context.Context, q *query, metrics, keys []string
 	return out, nil
 }
 
-// summaries fills each instance's figures over the last 5 minutes of the range: per project,
-// figure and instance attribute one metricSeries grouped by that attribute.
+// summaries fills each instance's figures: per project, figure and instance attribute one
+// metricSeries grouped by that attribute over the last hour of the range in trendStep buckets; the
+// value is the newest bucket with data, the buckets are the trend.
 func (m *Module) summaries(ctx context.Context, q *query, t dashTemplate, cat map[string]MetricInfo, inst []DashInstance) error {
 	type scope struct{ pid, key string }
 	byScope := map[scope][]int{}
@@ -306,38 +314,64 @@ func (m *Module) summaries(ctx context.Context, q *query, t dashTemplate, cat ma
 			inst[i].Summary = append(inst[i].Summary, DashFigure{Label: s.Label, Unit: s.Unit})
 		}
 	}
-	for sc, idx := range byScope {
-		for j, s := range t.Summary {
-			// Candidates in order; each fills the instances still without a value (senders name
-			// attributes differently, e.g. the Collector "state", the Node.js host-metrics "system.cpu.state").
-			for _, c := range resolve(s.Metrics, cat, sc.key, "") {
-				open := slices.ContainsFunc(idx, func(i int) bool { return inst[i].Summary[j].Value == nil })
-				if !open {
-					break
+	// fill runs the candidates in order; each fills the instances still open (senders name
+	// attributes differently, e.g. the Collector "state", the Node.js host-metrics "system.cpu.state").
+	fill := func(sc scope, idx []int, cands []dashMetric, open func(i int) bool, set func(i int, c dashMetric, last float64, trend []*float64)) error {
+		for _, c := range resolve(cands, cat, sc.key, "") {
+			if !slices.ContainsFunc(idx, open) {
+				return nil
+			}
+			sq := &query{qs: q.qs, projects: []string{sc.pid}, slugs: q.slugs, env: q.env, from: q.to.Add(-trendWindow), to: q.to,
+				step: trendStep, groups: maxDashInstances, bad: map[string]string{}}
+			sq.origin = sq.from
+			res, err := m.metricSeries(ctx, sq, cat[c.Name], c.Agg, sc.key, "", c.Where)
+			if err != nil {
+				return err
+			}
+			got := map[string][]*float64{}
+			for _, se := range res.Series {
+				if se.Group == nil {
+					continue
 				}
-				sq := &query{qs: q.qs, projects: []string{sc.pid}, slugs: q.slugs, env: q.env, from: q.to.Add(-summaryWindow), to: q.to,
-					step: summaryWindow, groups: maxDashInstances, bad: map[string]string{}}
-				sq.origin = sq.from
-				res, err := m.metricSeries(ctx, sq, cat[c.Name], c.Agg, sc.key, "", c.Where)
-				if err != nil {
-					return err
-				}
-				vals := map[string]float64{}
-				for _, se := range res.Series {
-					if se.Group != nil && len(se.Points) > 0 && se.Points[len(se.Points)-1].Value != nil {
-						v := *se.Points[len(se.Points)-1].Value
+				trend := make([]*float64, len(se.Points))
+				for k, pt := range se.Points {
+					if pt.Value != nil {
+						v := *pt.Value
 						if c.Invert {
 							v = 1 - v
 						}
-						vals[*se.Group] = v
+						trend[k] = &v
 					}
 				}
-				for _, i := range idx {
-					if v, ok := vals[inst[i].Value]; ok && inst[i].Summary[j].Value == nil {
-						f := &inst[i].Summary[j]
-						f.Value, f.Tone, f.Unit = &v, s.tone(v), cmp.Or(c.Unit, s.Unit)
+				got[*se.Group] = trend
+			}
+			for _, i := range idx {
+				trend := got[inst[i].Value]
+				for k := len(trend) - 1; k >= 0; k-- {
+					if trend[k] != nil && open(i) {
+						set(i, c, *trend[k], trend)
+						break
 					}
 				}
+			}
+		}
+		return nil
+	}
+	for sc, idx := range byScope {
+		for j, s := range t.Summary {
+			if err := fill(sc, idx, s.Metrics, func(i int) bool { return inst[i].Summary[j].Value == nil }, func(i int, c dashMetric, v float64, trend []*float64) {
+				f := &inst[i].Summary[j]
+				f.Value, f.Tone, f.Unit, f.Trend = &v, s.tone(v), cmp.Or(c.Unit, s.Unit), trend
+			}); err != nil {
+				return err
+			}
+			// A capacity of 0 or below means "no limit" (cAdvisor reports unlimited containers as 0).
+			if err := fill(sc, idx, s.Max, func(i int) bool { return inst[i].Summary[j].Max == nil }, func(i int, _ dashMetric, v float64, _ []*float64) {
+				if v > 0 {
+					inst[i].Summary[j].Max = &v
+				}
+			}); err != nil {
+				return err
 			}
 		}
 	}

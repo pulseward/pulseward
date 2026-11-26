@@ -22,6 +22,10 @@
       "metrics": [
         { "name": "container.memory.usage.total", "agg": "avg" },
         { "name": "container_memory_working_set_bytes", "agg": "avg" }
+      ],
+      "max": [
+        { "name": "container.memory.usage.limit", "agg": "avg", "unit": "bytes" },
+        { "name": "container_spec_memory_limit_bytes", "agg": "avg", "unit": "bytes" }
       ]
     }
   ],

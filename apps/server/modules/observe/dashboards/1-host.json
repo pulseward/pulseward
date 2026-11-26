@@ -26,6 +26,10 @@
       "metrics": [
         { "name": "system.memory.utilization", "agg": "avg", "where": ["state=used"] },
         { "name": "system.memory.utilization", "agg": "avg", "where": ["system.memory.state=used"] }
+      ],
+      "max": [
+        { "name": "system.memory.limit", "agg": "avg", "unit": "bytes" },
+        { "name": "node_memory_MemTotal_bytes", "agg": "avg", "unit": "bytes" }
       ]
     },
     {
