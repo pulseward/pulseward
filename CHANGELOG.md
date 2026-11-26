@@ -6,7 +6,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ### Changed
 
-- **AI setup prompts**: a "Standard SDKs only" rule (official Sentry and OpenTelemetry SDKs, own SDK only for Security), Sentry Logs, metrics and Crons named as dropped with their Pulseward replacements, errors linked to Observe traces via Sentry's error-only OpenTelemetry setup, a servers and infrastructure step for Observe (Collector, Docker, PostgreSQL, Traefik, container logs, Kubernetes), PHP, Java and .NET in Observe and Errors, server ping monitors, host jobs and bot protection in Uptime, starter alert rules per product, and Security offered for every backend.
+- **AI setup prompts**: a "Standard SDKs only" rule (official Sentry and OpenTelemetry SDKs, own SDK only for Security), Sentry Logs, metrics and Crons named as dropped with their Pulseward replacements, errors linked to Observe traces via Sentry's error-only OpenTelemetry setup, a servers and infrastructure step for Observe (Collector, Docker, PostgreSQL, Traefik, container logs, Kubernetes), PHP, Java and .NET in Observe and Errors, server ping monitors, host jobs and bot protection in Uptime, starter alert rules per product, Security offered for every backend, and a rule to follow the current Sentry and OpenTelemetry docs instead of remembered APIs.
 
 ## [0.1.0] - 2026-11-26
 
