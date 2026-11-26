@@ -134,4 +134,15 @@ export type ModuleDef = {
    * created channel's ID (e.g. Uptime adds it to its default alert channels).
    */
   channelDefaults?: { label: string; hint: string; permission: string; apply: (org: string, channelId: string) => Promise<void> };
+  /**
+   * "Finish setup" (Connect page with a project, banner on the project overview): whether the project
+   * has an alert rule of this product (`has`), and `create` sets up the recommended rule
+   * (`recommended`, one line) sending to the given channels. Shown to holders of `permission` there.
+   */
+  alerts?: {
+    permission: string;
+    recommended: string;
+    has: (org: string, project: string) => Promise<boolean>;
+    create: (org: string, project: string, channels: string[]) => Promise<void>;
+  };
 };

@@ -73,3 +73,4 @@ Finish with:
 5. Release, deploy and source map setup.
 6. Sentry features turned off or left out (tracing, Logs, metrics, Crons) and where their data goes instead.
 7. Open questions and risks (other reporters, OpenTelemetry conflicts, runtimes you could not cover).
+8. Last, as the final lines: **Finish in Pulseward**: open {{ORIGIN}}/<org>/connect?project=<slug> → "Finish setup" (what is still open, and the recommended alert rules with one click); or, with the Pulseward MCP tools connected (see above), say "finish the Pulseward setup" and you create the alert rules.

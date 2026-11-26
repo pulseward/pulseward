@@ -264,7 +264,8 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		Countries   []country      `json:"countries"`
 		BySeverity  map[string]int `json:"openBySeverity"`
 		Findings    []findingJSON  `json:"recentFindings"`
-		// SetUp: the projects in scope ever reported an event or have a finding (any time; events within retention).
+		// SetUp: the projects in scope ever reported an event, have a finding (any time; events within
+		// retention) or used a Security ingest key, e.g. the SDK's policy fetch (kernel.KeyActivity).
 		SetUp bool `json:"setUp"`
 	}
 	out.Interval = int64(interval.Seconds())
@@ -316,6 +317,11 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	}
 	if out.Findings, _, err = m.findings(ctx, `status IN ('open', 'acknowledged')`, nil, 5); err != nil {
 		return err
+	}
+	if ka, ok := m.tenancy.(kernel.KeyActivity); ok && !out.SetUp {
+		if out.SetUp, err = ka.IngestKeyUsed(ctx, ids, "security"); err != nil {
+			return err
+		}
 	}
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil

@@ -650,6 +650,28 @@ func TestAPIEvents(t *testing.T) {
 	e.want("GET", b+"/events?tag=nocolon", u, nil, 422)
 }
 
+// A project whose Errors ingest key was used (the SDK's sessions) counts as set up before its first error;
+// an upload key or another product's key does not.
+func TestOverviewSetUpByKeyUse(t *testing.T) {
+	e := newAPIEnv(t)
+	o := e.org("web")
+	pid, b := o.projects["web"], o.base("web")
+	key := func(module, kind string, used bool) {
+		e.exec(`INSERT INTO tenancy.api_keys (project_id, name, prefix, key_hash, module, kind, last_used_at)
+			VALUES ($1, 'k', 'pwk_x', $2, $3, $4, CASE WHEN $5 THEN now() END)`, pid, []byte(apiUniq()), module, kind, used)
+	}
+	key("errors", "ingest", false)
+	key("errors", "upload", true)
+	key("observe", "ingest", true)
+	if ov := apiGet[Overview](e, b+"/overview", o.owner); ov.SetUp {
+		t.Fatal("set up without an used Errors ingest key")
+	}
+	key("errors", "ingest", true)
+	if ov := apiGet[Overview](e, b+"/overview", o.owner); !ov.SetUp {
+		t.Fatal("not set up after the ingest key was used")
+	}
+}
+
 func TestAPIOverviewAndDetail(t *testing.T) {
 	e := newAPIEnv(t)
 	o := e.org("web")

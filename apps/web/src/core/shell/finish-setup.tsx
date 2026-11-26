@@ -1,0 +1,139 @@
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import { CheckCircle2, Circle } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { Button } from "@a31labs/rax/button";
+import { FieldGroup } from "@a31labs/rax/field";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { ChannelPicker, useChannels } from "@/kernel/channels";
+import { useTenant } from "@/kernel/context";
+import { useAction } from "@/kernel/data";
+import { textLink } from "@/kernel/entity-link";
+import type { ModuleDef } from "@/kernel/module";
+import { withFilters } from "./routing";
+
+/** Per product: data arrived (or its app connected), and whether the project has an alert rule (null = not the user's to manage). */
+type Status = { data: boolean | null; alert: boolean | null };
+
+/**
+ * What is still open in a project's setup: a notification channel, data (or a connected app) per
+ * product, an alert rule per product the user may configure. From the products' own `summary` and
+ * `alerts.has`; `reload` after creating rules.
+ */
+export function useFinishSetup(products: ModuleDef[], project: string) {
+  const { org, canIn } = useTenant();
+  const channels = useChannels();
+  const [status, setStatus] = useState<Record<string, Status> | null>(null);
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((n) => n + 1), []);
+  const managed = products.filter((m) => m.alerts && canIn(project, m.alerts.permission)).map((m) => m.id);
+  // Products and permission checks are new objects on every render; this key says when they changed.
+  const key = [org.slug, project, products.map((m) => m.id).join(), managed.join(), tick].join("|");
+  useEffect(() => {
+    const ctl = new AbortController();
+    void Promise.all(
+      products.map(async (m): Promise<[string, Status]> => {
+        const data = m.summary ? await m.summary(org.slug, ctl.signal, project).then((s) => s.setUp, () => null) : null;
+        const alert = managed.includes(m.id) ? await m.alerts!.has(org.slug, project).catch(() => null) : null;
+        return [m.id, { data, alert }];
+      }),
+    ).then((rows) => !ctl.signal.aborted && setStatus(Object.fromEntries(rows)));
+    return () => ctl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers products, managed and the reload tick
+  }, [key]);
+  const missingAlerts = status ? products.filter((m) => managed.includes(m.id) && status[m.id]?.alert === false) : [];
+  const open = status
+    ? (channels.loaded && channels.list.length === 0 ? 1 : 0) + products.filter((m) => status[m.id]?.data === false).length + missingAlerts.length
+    : 0;
+  return { status, channels, missingAlerts, open, reload, loaded: !!status && channels.loaded };
+}
+
+/** The checklist of the Connect page: every open step with its way forward, and the recommended alert rules in one click. */
+export function FinishSetup({ products, project }: { products: ModuleDef[]; project: { slug: string; name: string } }) {
+  const { org } = useTenant();
+  const s = useFinishSetup(products, project.slug);
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const act = useAction();
+  if (!s.loaded) return <Skeleton width="100%" className="h-32" />;
+  const chosen = picked ?? (s.channels.list.length === 1 ? [s.channels.list[0]!.id] : []);
+  const createAll = () =>
+    act.run(async () => {
+      for (const m of s.missingAlerts) await m.alerts!.create(org.slug, project.slug, chosen);
+      s.reload();
+    });
+  const hasChannel = s.channels.list.length > 0;
+  return (
+    <div className="flex flex-col gap-4">
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        <Step done={hasChannel} label="A notification channel for alerts">
+          {!hasChannel && (
+            <Link to={s.channels.newHref} className={textLink}>
+              Add a channel
+            </Link>
+          )}
+        </Step>
+        {products.map((m) => {
+          const st = s.status![m.id];
+          return (
+            <Fragment key={m.id}>
+              {st?.data !== null && (
+                <Step done={!!st?.data} label={`${m.label}: data arriving or the app connected`}>
+                  {!st?.data && m.nav.some((n) => n.path === "connect") && (
+                    <Link to={withFilters(`/${org.slug}/${m.id}/connect`, { project: project.slug })} className={textLink}>
+                      Open its setup
+                    </Link>
+                  )}
+                </Step>
+              )}
+              {st?.alert !== null && st?.alert !== undefined && (
+                <Step done={st.alert} label={`${m.label}: an alert rule`}>
+                  {!st.alert && <span className="text-ink-2">Recommended: {m.alerts!.recommended}</span>}
+                </Step>
+              )}
+            </Fragment>
+          );
+        })}
+      </ul>
+      {s.missingAlerts.length > 0 && hasChannel && (
+        <div className="flex flex-col gap-3 border-t border-line pt-4">
+          <FieldGroup label="Send the recommended alerts to" error={act.field("channels") ?? act.field("channelIds")}>
+            <ChannelPicker channels={s.channels} value={chosen} onChange={setPicked} />
+          </FieldGroup>
+          {act.message && <Alert tone="danger">{act.message}</Alert>}
+          <div>
+            <Button variant="primary" onClick={() => void createAll()} loading={act.busy} disabled={chosen.length === 0}>
+              Create the recommended alerts ({s.missingAlerts.map((m) => m.label).join(", ")})
+            </Button>
+          </div>
+        </div>
+      )}
+      {s.open === 0 && <Alert tone="ok">Everything is set up for {project.name}.</Alert>}
+    </div>
+  );
+}
+
+/** Project overview: how many setup steps are open, linking to the checklist (nothing while all are done or loading). */
+export function FinishSetupBanner({ products, project }: { products: ModuleDef[]; project: string }) {
+  const { org } = useTenant();
+  const s = useFinishSetup(products, project);
+  if (!s.loaded || s.open === 0) return null;
+  return (
+    <Alert tone="info" title={`Finish the setup: ${s.open} ${s.open === 1 ? "step" : "steps"} open`}>
+      Data, a notification channel and the recommended alert rules.{" "}
+      <Link to={withFilters(`/${org.slug}/connect`, { project })} className={textLink}>
+        Open the checklist
+      </Link>
+    </Alert>
+  );
+}
+
+function Step({ done, label, children }: { done: boolean; label: string; children?: ReactNode }) {
+  return (
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+      {done ? <CheckCircle2 aria-hidden size={18} className="text-ok" /> : <Circle aria-hidden size={18} className="text-ink-3" />}
+      <span className={done ? "text-ink-2" : "font-medium"}>{label}</span>
+      <span className="sr-only">{done ? "(done)" : "(open)"}</span>
+      {children}
+    </li>
+  );
+}

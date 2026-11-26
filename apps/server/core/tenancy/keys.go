@@ -49,6 +49,18 @@ type keyJSON struct {
 	RevokedAt  *time.Time `json:"revokedAt"`
 }
 
+// IngestKeyUsed implements kernel.KeyActivity (last_used_at is written on every authenticated
+// ingest request, at most once a minute per key; revoked keys keep their history).
+func (m *Module) IngestKeyUsed(ctx context.Context, projectIDs []string, module string) (bool, error) {
+	var used bool
+	err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tenancy.api_keys WHERE project_id = ANY($1::uuid[])
+		AND module = $2 AND kind = 'ingest' AND last_used_at IS NOT NULL)`, projectIDs, module).Scan(&used)
+	if err != nil {
+		return false, fmt.Errorf("ingest key used: %w", err)
+	}
+	return used, nil
+}
+
 const keyColumns = `id::text, name, module, kind, prefix, created_by::text, created_at, last_used_at, revoked_at`
 
 func (m *Module) listKeys(w http.ResponseWriter, r *http.Request) error {

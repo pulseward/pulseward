@@ -78,7 +78,8 @@ type Overview struct {
 	Events24h    int64    `json:"events24h"`
 	Hourly       []Bucket `json:"hourly"`
 	TopIssues    []Issue  `json:"topIssues"`
-	// SetUp: the projects in scope ever received an event (any environment), so the dashboard shows the setup only before that.
+	// SetUp: the projects in scope ever received an event (any environment) or used an Errors ingest key
+	// (kernel.KeyActivity), so the dashboard shows the setup only before that.
 	SetUp bool `json:"setUp"`
 }
 
@@ -396,6 +397,12 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	a = args{}
 	if err := m.deps.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM errors.issues i WHERE "+inScope(ctx, &a, "i.project_id")+")", a...).Scan(&o.SetUp); err != nil {
 		return fmt.Errorf("any issue: %w", err)
+	}
+	if ka, ok := m.tenancy.(kernel.KeyActivity); ok && !o.SetUp {
+		// A connected app without errors yet (the SDK's sessions already use the key) is set up too.
+		if o.SetUp, err = ka.IngestKeyUsed(ctx, kernel.ProjectIDs(ctx), "errors"); err != nil {
+			return err
+		}
 	}
 	kernel.WriteJSON(w, http.StatusOK, o)
 	return nil

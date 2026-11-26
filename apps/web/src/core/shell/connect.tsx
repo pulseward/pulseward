@@ -7,6 +7,7 @@ import { modules } from "@/modules";
 import { visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
 import { AllKeys } from "./connect-keys";
+import { FinishSetup } from "./finish-setup";
 
 /** /:org/connect (?project=): how to connect an app to every product the user may see, by AI assistant or by hand. */
 export function ConnectPage() {
@@ -39,6 +40,12 @@ export function ConnectPage() {
           steps={steps}
           prompt={products.some((m) => m.setupPrompt) ? () => setupPrompt(products, { origin: window.location.origin, org, project }) : undefined}
         />
+      </Panel>
+      <Panel
+        title="Finish setup"
+        description={project ? `What is still open in ${project.name}: data, a notification channel and the recommended alert rules.` : "Choose a project in the top bar to see what is still open."}
+      >
+        {project && <FinishSetup products={products} project={project} />}
       </Panel>
       {products.some((m) => m.ingest?.env) && (
         <Panel title="API keys for all products" description="Creates one key per product in one step and shows the app's .env. Keys stay separate per product: the DSN may be public, the others are secret.">
