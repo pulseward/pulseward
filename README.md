@@ -1,4 +1,9 @@
-<h1 align="center">Pulseward</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-horizontal-dark.svg">
+    <img src="docs/brand/lockup-horizontal-light.svg" alt="Pulseward" height="64">
+  </picture>
+</h1>
 
 <p align="center">
   <strong>Errors, observability, app security and uptime in one self-hosted binary.</strong><br>
@@ -53,7 +58,7 @@ The first build takes a few minutes. Then open <http://localhost:8080/setup> to 
 
 For a public installation, set `PULSEWARD_BASE_URL=https://pulseward.example.com` in the environment or Compose file and point your HTTPS reverse proxy at the loopback port (default 8080, configurable with `PULSEWARD_PORT`). Complete setup before opening access to others. OTLP/gRPC requires HTTP/2 forwarding (h2c) from the proxy.
 
-Keep the Compose project name stable and back up PostgreSQL together with the `app-data` and `db-auth` volumes. The application encryption key is required to read stored secrets after restoring a database.
+Keep the Compose project name stable and back up the database together with the application encryption key (in the `app-data` volume): without the key, stored secrets cannot be read after a restore. Backup, restore, upgrades, retention, health checks and reverse proxy setup are covered in the [operations guide](docs/operations.md).
 
 To build on a host with only the Compose file, copy `compose.yaml` there and run `PULSEWARD_BUILD_CONTEXT='https://your-git-host/owner/pulseward.git#release-tag' docker compose up -d --build --wait`. Use a Git URL and revision accessible to the builder that contains the Dockerfile.
 
@@ -91,6 +96,10 @@ pnpm run check                       # lint, typecheck, tests, build
 | `apps/server` | Go server: `kernel` (module contract), `core` (auth, tenancy, audit, notify, MCP), `modules` (errors, observe, security, uptime) |
 | `apps/web` | React dashboard, embedded into the binary at build time |
 | `packages/security-sdk` | `@pulseward/security`, the in-app security SDK (TypeScript, no runtime deps) |
+
+## Security
+
+Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
