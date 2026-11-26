@@ -5,6 +5,9 @@ export const fmt = (n: number) => n.toLocaleString();
 export const timeFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** "brute_force_ip" -> "Brute force ip": a key or enum value as a label. */
+/** `s` cut to `n` characters with an ellipsis (chip labels, which never wrap). */
+export const clip = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
 export const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
 
 /** Another user in module data (assignee, comment author, action creator): never the email (AGENTS.md). */

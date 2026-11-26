@@ -260,6 +260,7 @@ function UserMenu() {
   };
   return (
     <Menu
+      align="end"
       className="min-w-56"
       items={[
         // Who is signed in (the email under Profile), then the account pages people open most.

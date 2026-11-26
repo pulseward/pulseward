@@ -5,8 +5,7 @@ import { DataTable } from "@a31labs/rax/data-table";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { StatGrid } from "@a31labs/rax/stat";
-import { StatLink } from "@/kernel/stat-link";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
 import { EventsChart, fmt, LoadError, shortId, useApi, useErrors } from "./lib";
@@ -18,7 +17,7 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const res = useApi<Overview>(e.api("/overview"));
   const d = res.data;
-  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), to });
+  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), href: to });
   const noData = d && !d.setUp;
 
   return (
@@ -37,9 +36,9 @@ export function OverviewPage() {
           description="Pulseward speaks the Sentry protocol: your app keeps the official Sentry SDK, only its DSN points here."
         >
           <StatGrid separate>
-            <StatLink label="Unresolved issues" {...stat(d?.unresolved, e.href("/issues"))} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
-            <StatLink label="New issues" {...stat(d?.newIssues24h, e.href("/issues", { status: "all", sort: "firstSeen", q: "age:-24h" }))} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
-            <StatLink label="Events" {...stat(d?.events24h, e.href("/events"))} hint="last 24 hours" icon={<Activity />} />
+            <Stat label="Unresolved issues" {...stat(d?.unresolved, e.href("/issues"))} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
+            <Stat label="New issues" {...stat(d?.newIssues24h, e.href("/issues", { status: "all", sort: "firstSeen", q: "age:-24h" }))} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
+            <Stat label="Events" {...stat(d?.events24h, e.href("/events"))} hint="last 24 hours" icon={<Activity />} />
           </StatGrid>
           <Panel icon={<Activity />} title="Events, last 24 hours">
             <EventsChart buckets={d?.hourly} unit="hour" label="Events, last 24 hours" />

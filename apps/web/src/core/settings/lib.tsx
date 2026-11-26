@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Button } from "@a31labs/rax/button";
 import { Dialog } from "@a31labs/rax/dialog";
-import { Field } from "@a31labs/rax/field";
+import { Field, FieldGroup } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Alert } from "@a31labs/rax/alert";
 import { Checkbox } from "@a31labs/rax/checkbox";
@@ -201,7 +201,7 @@ export function ProductsPanel({ disabled, canManage, description, save }: {
     e.preventDefault();
     void act.run(async () => {
       await save(v); // ponytail: the edit stays as is; the reloaded tenant then shows the same list
-      toast.show({ title: "Saved", tone: "ok" });
+      toast.show({ title: "Saved", tone: "ok", duration: 4000 });
     });
   };
   return (
@@ -219,7 +219,7 @@ export function ProductsPanel({ disabled, canManage, description, save }: {
       >
         <div className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />
-          <Field label="Enabled products" error={act.field("disabledModules")} hint="Data keeps arriving for disabled products; they are only hidden.">
+          <FieldGroup label="Enabled products" error={act.field("disabledModules")} hint="Data keeps arriving for disabled products; they are only hidden.">
             <div className="flex flex-col gap-2">
               {modules.map((m) => (
                 <Checkbox
@@ -231,7 +231,7 @@ export function ProductsPanel({ disabled, canManage, description, save }: {
                 />
               ))}
             </div>
-          </Field>
+          </FieldGroup>
         </div>
       </Panel>
     </form>

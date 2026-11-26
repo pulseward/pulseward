@@ -27,8 +27,9 @@ type platformRule struct {
 	Name, Title, Description string
 	Severity                 string // "" = the event's severity (sdk_detection)
 	Subject                  string // ip | account
-	// Victim: the subject is the target, not the actor (others' failures or a takeover). Its
-	// automatic account blocks let through IPs the account signed in from (exceptKnownIps).
+	// Victim: the subject is the target of others' failures, which strangers can cause. Its
+	// automatic account blocks let through IPs the account signed in from (exceptKnownIps). Not for
+	// takeover or token reuse: the attacker already signed in, so their IP is known.
 	Victim bool
 	Unit   string // what Measure counts, for the evidence summary
 	Match  func(*event) bool
@@ -131,7 +132,7 @@ var platformRules = []*platformRule{
 		Default: ruleConfig{true, 5, 3600, 3600}, // shared with the SDK: same defaults
 	},
 	{
-		Name: "account_takeover", Title: "Account takeover", Severity: "high", Subject: "account", Victim: true, Unit: "takeover signals",
+		Name: "account_takeover", Title: "Account takeover", Severity: "high", Subject: "account", Unit: "takeover signals",
 		Description: "A sensitive account change (password, email, 2FA disabled, passkey added) after a sign-in from an IP and country the account never used in 30 days.",
 		Match:       func(e *event) bool { return takeoverChanges[e.Type] },
 		Where:       "type IN ('auth.login.succeeded', 'auth.password.changed', 'auth.email.changed', 'auth.2fa.disabled', 'auth.passkey.added')",
@@ -145,7 +146,7 @@ var platformRules = []*platformRule{
 		Default: ruleConfig{true, 1, 3600, 0},
 	},
 	{
-		Name: "token_reuse", Title: "Session token reused", Severity: "high", Subject: "account", Victim: true, Unit: "reused tokens",
+		Name: "token_reuse", Title: "Session token reused", Severity: "high", Subject: "account", Unit: "reused tokens",
 		Description: "A rotated refresh or session token was presented again (auth.token.reused): it was copied.",
 		Match:       func(e *event) bool { return e.Type == "auth.token.reused" }, Where: "type = 'auth.token.reused'", Measure: "count(*)",
 		Default: ruleConfig{true, 1, 600, 0},

@@ -58,7 +58,7 @@ export function useObserve() {
   // Dashboard links stay under whatever prefix the shell mounted the module at (/:org[/:project]/observe).
   const at = pathname.search(/\/observe(\/|$)/);
   const linkBase = at >= 0 ? pathname.slice(0, at) : project ? `/${org.slug}/${project.slug}` : `/${org.slug}`;
-  const keep = Object.fromEntries(TIME_KEYS.map((k) => [k, params.get(k)]));
+  const keep = { ...Object.fromEntries(TIME_KEYS.map((k) => [k, params.get(k)])), project: project?.slug };
   return {
     org,
     /** The project filter, null = all projects of the organization. */
@@ -88,7 +88,7 @@ export function withProject<T extends { project: string }>(o: { allProjects: boo
 export function serviceItems(all: { name: string }[] | undefined, current: string, allLabel = "All services") {
   const names = [...new Set((all ?? []).map((s) => s.name))];
   if (current && !names.includes(current)) names.push(current);
-  return [{ value: "*", label: allLabel }, ...names.map((n) => ({ value: n, label: n }))];
+  return [{ value: "", label: allLabel }, ...names.map((n) => ({ value: n, label: n }))];
 }
 
 export function fmtDuration(ms: number) {

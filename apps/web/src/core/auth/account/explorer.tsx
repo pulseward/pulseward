@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { Link } from "react-router";
+import { ButtonLink } from "@a31labs/rax/button";
 import { ArrowLeft } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Skeleton } from "@a31labs/rax/skeleton";
@@ -25,9 +25,9 @@ export function ApiExplorerPage() {
   return (
     <>
       <div>
-        <Link to="/account/api" className="rax-btn rax-btn--ghost rax-btn--sm">
+        <ButtonLink href="/account/api" variant="ghost" size="sm">
           <ArrowLeft aria-hidden /> API reference
-        </Link>
+        </ButtonLink>
       </div>
       {error ? (
         <Alert tone="danger" title="Could not load the API description">

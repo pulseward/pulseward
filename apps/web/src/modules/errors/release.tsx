@@ -11,7 +11,6 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
-import { StatLink } from "@/kernel/stat-link";
 import { api, ApiError, projectPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -81,8 +80,8 @@ export function ReleasePage() {
         Version <Copyable value={version} what="release" mono />
       </p>
       <StatGrid separate>
-        <StatLink label="Events" value={fmt(events)} to={e.href("/events", { release: version })} hint="all environments" icon={<Activity />} />
-        <StatLink label="New issues" value={fmt(newIssues)} to={e.href("/issues", newIssuesQ)} hint="first seen here" icon={<Sparkles />} iconTone="warn" />
+        <Stat label="Events" value={fmt(events)} href={e.href("/events", { release: version })} hint="all environments" icon={<Activity />} />
+        <Stat label="New issues" value={fmt(newIssues)} href={e.href("/issues", newIssuesQ)} hint="first seen here" icon={<Sparkles />} iconTone="warn" />
         <Stat label="First seen" value={<RelativeTime date={first} />} icon={<History />} iconTone="neutral" />
         <Stat label="Last seen" value={<RelativeTime date={last} />} icon={<Clock />} iconTone="neutral" />
       </StatGrid>
@@ -112,15 +111,11 @@ export function ReleasePage() {
         </div>
         <div className="flex min-w-0 flex-col gap-6">
           <Panel icon={<Layers />} title="Environments">
-            {d.environments.length ? (
-              <BarList
-                label="Events per environment"
-                className="[&_li]:min-w-0"
-                items={d.environments.map((x) => ({ label: x.name || "(none)", value: x.eventCount, href: x.name ? e.href("/events", { release: version, env: x.name }) : undefined }))}
-              />
-            ) : (
-              <p className="m-0 text-ink-2">No environment reported.</p>
-            )}
+            <BarList
+              label="Events per environment"
+              empty={{ title: "No environment reported" }}
+              items={d.environments.map((x) => ({ label: x.name || "(none)", value: x.eventCount, href: x.name ? e.href("/events", { release: version, env: x.name }) : undefined }))}
+            />
           </Panel>
           {d.releases.length > 1 && (
             <DataTable label="Projects" icon={<FolderKanban />} title="Projects" rows={d.releases} columns={projects} getRowId={(r) => r.project} pageSize={1000} />

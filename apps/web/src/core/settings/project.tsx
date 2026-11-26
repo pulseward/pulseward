@@ -147,7 +147,8 @@ export function EnvironmentsPage() {
   if (canManage)
     columns.push({
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (e) => (
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="ghost" onClick={() => setRenaming(e)}>
@@ -254,7 +255,8 @@ export function ApiKeysPage() {
     },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (k) =>
         !k.revokedAt && (
           <div className="flex justify-end">
@@ -354,9 +356,9 @@ function CreateKeyDialog({ base, onClose }: { base: string; onClose: () => void 
       {secret ? (
         <div className="flex flex-col gap-5">
           <Alert tone="warn">Copy the key now. It is shown only once and cannot be recovered.</Alert>
-          <CopyField label="API key" value={secret} />
+          <CopyField showLabel label="API key" value={secret} />
           {connection.map((c) => (
-            <CopyField key={c.label} label={c.label} value={c.value} />
+            <CopyField key={c.label} showLabel label={c.label} value={c.value} />
           ))}
         </div>
       ) : (

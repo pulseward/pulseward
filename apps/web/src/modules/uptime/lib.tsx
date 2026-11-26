@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
+import { Tracker } from "@a31labs/rax/tracker";
 import { ApiError, orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 export { ProjectField, useDefaultProject } from "@/kernel/project-field";
@@ -32,12 +33,16 @@ export function useUptime() {
 
 /** Reloads every `ms` while the page is visible (live monitor status). */
 export function usePoll(reload: () => void, ms = 15000) {
+  const latest = useRef(reload);
+  useEffect(() => {
+    latest.current = reload;
+  });
   useEffect(() => {
     const t = setInterval(() => {
-      if (document.visibilityState === "visible") reload();
+      if (document.visibilityState === "visible") latest.current();
     }, ms);
     return () => clearInterval(t);
-  });
+  }, [ms]);
 }
 
 export const TYPE_LABEL: Record<MonitorType, string> = {
@@ -119,34 +124,28 @@ export const errorText = (err: Error | undefined | null, field?: string) => (fie
 // URL values go into API paths: accept only their real shape.
 export const validId = (s: string | undefined) => (s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : null);
 
-const beatClass = (s: Beat["s"] | null) => (s === "up" ? "bg-ok" : s === "degraded" ? "bg-warn" : s === "down" ? "bg-danger" : "bg-surface-3");
+const BEAT_TONE = { up: "ok", degraded: "warn", down: "danger" } as const;
 const fmtTime = (t: string) => new Date(t).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" });
 
 /**
- * The last checks as small bars (oldest left, Uptime Kuma's heartbeat bar), padded on the left to
- * `slots`. Each bar has a title with time, latency and message; the whole bar a text summary.
+ * The last checks as a rax Tracker (oldest left, Uptime Kuma's heartbeat bar), padded on the left to
+ * `slots`. Each segment has a tooltip with time, latency and message; the whole bar a text summary.
  */
-export function HeartbeatBar({ beats, slots = 50, label, height = 24, onSelect }: { beats: Beat[]; slots?: number; label: string; height?: number; onSelect?: (b: Beat) => void }) {
+export function HeartbeatBar({ beats, slots = 50, label, height = 24 }: { beats: Beat[]; slots?: number; label: string; height?: number }) {
   const shown = beats.slice(-slots);
-  const pad = Math.max(0, slots - shown.length);
   const down = shown.filter((b) => b.s === "down").length;
   const degraded = shown.filter((b) => b.s === "degraded").length;
-  const summary = `${label}: last ${shown.length} checks, ${down} down, ${degraded} degraded`;
   return (
-    <div role="img" aria-label={summary} className="flex w-full min-w-0 items-stretch gap-[2px]" style={{ height }}>
-      {Array.from({ length: pad }, (_, i) => (
-        <span key={`p${i}`} className="min-w-0 flex-1 rounded-[2px] bg-surface-3 opacity-50" />
-      ))}
-      {shown.map((b) => (
-        <span
-          key={b.t}
-          data-status={b.s}
-          title={`${fmtTime(b.t)} · ${b.s}${b.ms !== null ? ` · ${b.ms} ms` : ""}${b.msg ? ` · ${b.msg}` : ""}`}
-          onClick={onSelect && (() => onSelect(b))}
-          className={`min-w-0 flex-1 rounded-[2px] ${beatClass(b.s)}${onSelect ? " cursor-pointer" : ""}`}
-        />
-      ))}
-    </div>
+    <Tracker
+      label={`${label}: last ${shown.length} checks, ${down} down, ${degraded} degraded`}
+      slots={slots}
+      height={height}
+      items={shown.map((b) => ({
+        key: b.t,
+        tone: BEAT_TONE[b.s] ?? "idle",
+        label: `${fmtTime(b.t)} · ${b.s}${b.ms !== null ? ` · ${b.ms} ms` : ""}${b.msg ? ` · ${b.msg}` : ""}`,
+      }))}
+    />
   );
 }
 

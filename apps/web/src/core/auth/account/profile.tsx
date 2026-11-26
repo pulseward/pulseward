@@ -22,7 +22,7 @@ export function ProfilePage() {
     a.run(async () => {
       await api("/api/v1/account", { method: "PATCH", body: { name } });
       await session.refresh();
-      toast.show({ title: "Profile saved", tone: "ok" });
+      toast.show({ title: "Profile saved", tone: "ok", duration: 4000 });
     });
   }
 

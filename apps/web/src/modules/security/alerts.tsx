@@ -5,7 +5,7 @@ import { Button } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
-import { Field } from "@a31labs/rax/field";
+import { Field, FieldGroup } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Select } from "@a31labs/rax/select";
@@ -57,7 +57,8 @@ export function AlertsPage() {
           { id: "state", header: "State", cell: (r) => (r.enabled ? <Badge tone="ok">Active</Badge> : <Badge tone="idle">Disabled</Badge>), sortValue: (r) => (r.enabled ? "Active" : "Disabled"), hideable: true },
           {
             id: "actions",
-            header: "",
+            header: "Actions",
+            actions: true,
             cell: (r) => (
               <span className="flex gap-2">
                 <Button size="sm" variant="ghost" onClick={() => setEdit(r)}>
@@ -147,10 +148,9 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
         <Field label="New findings from severity" error={err?.fields.minSeverity}>
           <Select value={minSeverity} onValueChange={setMin} items={SEVERITIES.map((v) => ({ value: v, label: capitalize(v) }))} />
         </Field>
-        <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-          <legend className="mb-2 text-sm font-semibold">Channels</legend>
-          <ChannelPicker channels={channels} value={picked} onChange={setPicked} error={err?.fields.channels} />
-        </fieldset>
+        <FieldGroup label="Channels" error={err?.fields.channels}>
+          <ChannelPicker channels={channels} value={picked} onChange={setPicked} />
+        </FieldGroup>
         <Switch label="Enabled" checked={enabled} onCheckedChange={setEnabled} />
       </div>
     </Drawer>

@@ -85,7 +85,8 @@ export function InstanceAdminPage() {
     { id: "created", header: "Created", cell: (u) => <RelativeTime date={u.createdAt} />, sortValue: (u) => u.createdAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (u) => (
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="ghost" onClick={() => void createLink(u)}>
@@ -149,7 +150,7 @@ export function InstanceAdminPage() {
         }
       >
         {reset?.error && <Alert tone="danger">{reset.error}</Alert>}
-        {reset?.url && <CopyField label="Reset link" value={reset.url} />}
+        {reset?.url && <CopyField showLabel label="Reset link" value={reset.url} />}
         {reset?.user.disabledAt && <Alert tone="warn">This user is disabled. Enable them in the list so they can sign in.</Alert>}
       </Dialog>
     </div>

@@ -80,7 +80,7 @@ export function ApiReferencePage() {
             The explorer lists the same routes with their parameters and sends requests as you (or with a token you enter). The OpenAPI description is at{" "}
             <code className="font-mono">/api/v1/openapi.json</code>.
           </p>
-          <CopyField label="Base URL" value={`${origin}/api/v1`} />
+          <CopyField showLabel label="Base URL" value={`${origin}/api/v1`} />
           <CodeBlock
             title="Example: list your organizations"
             language="bash"
@@ -100,7 +100,7 @@ export function ApiReferencePage() {
         description="Connect an assistant once and it can call these routes for you, with tools to set up a project, its keys, monitors and alerts."
       >
         <div className="flex flex-col gap-3">
-          <CopyField label="MCP endpoint (Streamable HTTP)" value={data?.mcpUrl ?? `${origin}/mcp`} />
+          <CopyField showLabel label="MCP endpoint (Streamable HTTP)" value={data?.mcpUrl ?? `${origin}/mcp`} />
           <p className="m-0 text-sm text-ink-2">
             The client setup is on <Link to="/account/tokens" className="text-accent-text hover:underline">API tokens</Link>.
           </p>

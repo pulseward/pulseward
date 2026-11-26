@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Button } from "@a31labs/rax/button";
-import { ChevronDown, ChevronRight, List, X } from "lucide-react";
+import { ChevronDown, ChevronRight, List } from "lucide-react";
+import { FilterChips } from "@a31labs/rax/chip-group";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
@@ -12,11 +12,11 @@ import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { eventsMarkdown } from "./ai";
 import { AccountLink, capitalize, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, useCursorList, useParam, useSecurity } from "./lib";
+import { clip } from "@/kernel/format";
 import type { SecurityEvent } from "./types";
 import { ListSkeleton } from "@/kernel/data";
 import { EmptyState } from "@a31labs/rax/empty-state";
 
-const ALL = "*";
 const OUTCOMES = ["succeeded", "failed", "denied", "blocked", "detected"];
 const TYPES = [
   { value: "auth.*", label: "Authentication (auth.*)" },
@@ -42,7 +42,7 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
     <li className="flex flex-col">
       <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full min-w-0 cursor-pointer items-center gap-3 bg-transparent px-4 py-2 text-left hover:bg-surface-2">
         {open ? <ChevronDown aria-hidden size={16} className="shrink-0" /> : <ChevronRight aria-hidden size={16} className="shrink-0" />}
-        <time dateTime={e.timestamp} className="w-36 shrink-0 text-sm whitespace-nowrap text-ink-2 max-sm:hidden">
+        <time dateTime={e.timestamp} className="shrink-0 text-sm whitespace-nowrap text-ink-2 sm:w-36">
           {fmtTime(e.timestamp)}
         </time>
         <span className="min-w-0 flex-1 truncate font-mono text-sm">{e.type}</span>
@@ -103,7 +103,7 @@ export function EventsPage() {
     route: params.get("route") ?? "",
   };
   const list = useCursorList<SecurityEvent>(s.api("/events", { ...filters, from: s.range.from, to: s.range.to }), "events");
-  const typeItems = [{ value: ALL, label: "All types" }, ...TYPES];
+  const typeItems = [{ value: "", label: "All types" }, ...TYPES];
   if (filters.type && !typeItems.some((t) => t.value === filters.type)) typeItems.push({ value: filters.type, label: filters.type });
   const chips = (["ip", "account", "service", "route"] as const).filter((k) => filters[k]);
   return (
@@ -113,21 +113,17 @@ export function EventsPage() {
         title="Events"
         actions={<CopyForAI getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />}
       />
-      <FilterBar query={filters.route} onQueryChange={(v) => set({ route: v.trim() || null })} placeholder="Exact route, e.g. /api/auth/login">
+      <FilterBar query={filters.route} onQueryChange={(v) => set({ route: v.trim() || null }, true)} placeholder="Exact route, e.g. /api/auth/login">
         <RangePicker s={s} />
-        <Select aria-label="Type" className="w-full sm:w-56" value={filters.type || ALL} onValueChange={(v) => set({ type: v === ALL ? null : v })} items={typeItems} />
+        <Select aria-label="Type" className="w-full sm:w-56" value={filters.type} onValueChange={(v) => set({ type: v || null })} items={typeItems} />
         <Select
           aria-label="Outcome"
           className="w-full sm:w-40"
-          value={filters.outcome || ALL}
-          onValueChange={(v) => set({ outcome: v === ALL ? null : v })}
-          items={[{ value: ALL, label: "All outcomes" }, ...OUTCOMES.map((o) => ({ value: o, label: capitalize(o) }))]}
+          value={filters.outcome}
+          onValueChange={(v) => set({ outcome: v || null })}
+          items={[{ value: "", label: "All outcomes" }, ...OUTCOMES.map((o) => ({ value: o, label: capitalize(o) }))]}
         />
-        {chips.map((k) => (
-          <Button key={k} size="sm" onClick={() => set({ [k]: null })} aria-label={`Remove filter ${k}`}>
-            {k}: {filters[k].length > 24 ? `${filters[k].slice(0, 12)}…` : filters[k]} <X aria-hidden size={14} />
-          </Button>
-        ))}
+        <FilterChips items={chips.map((k) => ({ value: k, label: `${k}: ${clip(filters[k], 24)}` }))} onRemove={(k) => set({ [k]: null })} />
       </FilterBar>
       {list.error && <LoadError title="Could not load events" error={list.error} retry={list.reload} />}
       <Panel flush title={`${list.rows.length}${list.next ? "+" : ""} events`}>

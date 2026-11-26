@@ -192,7 +192,7 @@ describe("logs page", () => {
     expect(screen.getByRole("link", { name: "View trace" }).getAttribute("href")).toContain(`/observe/traces/${log.traceId}?`);
 
     // Removing the attribute filter updates the URL.
-    await userEvent.click(screen.getByRole("button", { name: "Remove filter user=ada" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove user=ada" }));
     await waitFor(() => expect(at()).not.toContain("attr="));
   });
 });

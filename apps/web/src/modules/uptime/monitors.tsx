@@ -27,7 +27,6 @@ export const STATUS_CHIPS = ["down", "degraded", "up", "pending", "paused", "mai
 type Chip = (typeof STATUS_CHIPS)[number];
 const CHIP_LABEL: Record<Chip, string> = { down: "Down", degraded: "Degraded", up: "Up", pending: "Pending", paused: "Paused", maintenance: "Maintenance" };
 const ORDER = ["down", "degraded", "pending", "up", "paused"];
-const ALL = "*";
 
 export const chipOf = (m: Monitor): Chip => (m.inMaintenance && !m.paused ? "maintenance" : (shownStatus(m) as Chip));
 const splitList = (v: string | null) => (v ? v.split(",").filter(Boolean) : []);
@@ -118,6 +117,13 @@ export function MonitorsPage() {
   const shown = filterMonitors(all, f);
   const secs = sections(all, shown, f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Changing a filter or the scope clears the selection, so bulk actions never hit hidden monitors.
+  const scope = [u.api("/monitors"), f.q, f.status, f.type, f.tags].join("|");
+  const [selectedFor, setSelectedFor] = useState(scope);
+  if (selectedFor !== scope) {
+    setSelectedFor(scope);
+    setSelected(new Set());
+  }
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string>();
@@ -153,7 +159,14 @@ export function MonitorsPage() {
   };
 
   const exportJSON = async () => {
-    const data = await api<unknown>(u.api("/monitors/export"));
+    setError(undefined);
+    let data: unknown;
+    try {
+      data = await api<unknown>(u.api("/monitors/export"));
+    } catch (e) {
+      setError((e as Error).message);
+      return;
+    }
     const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: `uptime-monitors-${new Date().toISOString().slice(0, 10)}.json` });
     a.click();
@@ -219,9 +232,9 @@ export function MonitorsPage() {
         <Select
           aria-label="Type"
           className="w-full sm:w-36"
-          value={f.type || ALL}
-          onValueChange={(v) => set("type", v === ALL ? "" : (v ?? ""))}
-          items={[{ value: ALL, label: "All types" }, ...TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
+          value={f.type}
+          onValueChange={(v) => set("type", v)}
+          items={[{ value: "", label: "All types" }, ...TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
         />
         {tagOptions.length > 0 && (
           <Combobox

@@ -41,8 +41,8 @@ export function FeedbackPage() {
           </Link>
         ),
     },
-    { id: "email", header: "User", sortValue: (f) => f.email, hideable: true, cell: (f) => f.email && <UserLink org={e.org.slug} user={f.email} className="max-w-56" /> },
-    { id: "source", header: "Source", cell: (f) => f.source.replaceAll("_", " "), sortValue: (f) => f.source, hideable: true },
+    { id: "email", hideBelow: "sm", header: "User", sortValue: (f) => f.email, hideable: true, cell: (f) => f.email && <UserLink org={e.org.slug} user={f.email} className="max-w-56" /> },
+    { id: "source", hideBelow: "md", header: "Source", cell: (f) => f.source.replaceAll("_", " "), sortValue: (f) => f.source, hideable: true },
     { id: "time", header: "Received", cell: (f) => <RelativeTime date={f.createdAt} />, sortValue: (f) => f.createdAt, firstSort: "desc", hideable: true },
   ];
   return (

@@ -7,10 +7,6 @@
    take the accent hue, so dark mode gets a warm near-black. Dark is the default mode (index.html).
    Light-mode text and icons use the preset's darker gold (rax DESIGN.md, Accent inputs). */
 :root { --rax-h: 92; --rax-c: 0.17; --rax-al: 0.8; --rax-al-dark: 0.86; --rax-accent-ink-l: 0.16; --rax-accent-ink-l-dark: 0.16; --rax-accent-text-color: oklch(0.54 0.12 80); --rax-accent-icon-color: oklch(0.64 0.14 85); }
-/* Overview figures (core/shell/pages.tsx): larger values for focus, tinted when they need attention. */
-.overview-stat .rax-stat__value { font-size: 1.875rem; line-height: 1.2; }
-.overview-stat--danger .rax-stat__value { color: var(--rax-danger); }
-.overview-stat--warn .rax-stat__value { color: var(--rax-warn); }
 /* Everything clickable shows the pointer (Tailwind's preflight gives buttons the default cursor). In the
    base layer, so rax components and utilities that set their own cursor still win. */
 @layer base {
@@ -18,3 +14,6 @@
     cursor: pointer;
   }
 }
+/* The visually hidden header of DataTable action columns (.rax-th-sr, absolute) escapes the table's
+   scroll box and widens the page on phones. Remove with rax > 0.8.0. */
+.rax-table-scroll { position: relative; }

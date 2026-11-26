@@ -6,8 +6,7 @@ import { SetupOverlay } from "@/kernel/setup-guide";
 import { TimeBars } from "@/kernel/time-bars";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { StatGrid } from "@a31labs/rax/stat";
-import { StatLink } from "@/kernel/stat-link";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { AccountLink, countryName, FilterLink, fmt, IpLink, LoadError, RangePicker, useApi, useSecurity } from "./lib";
 import { findingColumns } from "./findings";
 import { overviewMarkdown } from "./ai";
@@ -21,7 +20,7 @@ export function OverviewPage() {
   const res = useApi<Overview>(s.api("/overview", { from: s.range.from, to: s.range.to }));
   const d = res.stale;
   const range = { range: s.range.param };
-  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), to });
+  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), href: to });
   const empty = res.data && !res.data.setUp;
 
   return (
@@ -46,10 +45,10 @@ export function OverviewPage() {
         description="The Pulseward security SDK detects and blocks locally in your app and reports here. Already sending? Widen the time range."
       >
         <StatGrid separate>
-          <StatLink label="Events" {...stat(d?.totals.events, s.href("/events", range))} icon={<List />} />
-          <StatLink label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", { ...range, outcome: "failed" }))} icon={<UserX />} iconTone="danger" />
-          <StatLink label="Blocked" {...stat(d?.totals.blocked, s.href("/events", { ...range, outcome: "blocked" }))} icon={<Ban />} iconTone="warn" />
-          <StatLink label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
+          <Stat label="Events" {...stat(d?.totals.events, s.href("/events", range))} icon={<List />} />
+          <Stat label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", { ...range, outcome: "failed" }))} icon={<UserX />} iconTone="danger" />
+          <Stat label="Blocked" {...stat(d?.totals.blocked, s.href("/events", { ...range, outcome: "blocked" }))} icon={<Ban />} iconTone="warn" />
+          <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
         </StatGrid>
         <Panel icon={<List />} title="Event volume" description="All events, failed sign-ins and blocked or denied requests.">
           <VolumeChart data={d} />

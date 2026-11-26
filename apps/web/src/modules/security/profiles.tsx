@@ -8,7 +8,6 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { StatLink } from "@/kernel/stat-link";
 import { DetailFallback } from "@/kernel/data";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
@@ -23,12 +22,12 @@ import { ListSkeleton } from "@/kernel/data";
 import { EmptyState } from "@a31labs/rax/empty-state";
 
 export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
-  const link = (n: number, extra: Record<string, string> = {}) => ({ value: fmt(n), to: s.href("/events", { range: "30d", ...filter, ...extra }) });
+  const link = (n: number, extra: Record<string, string> = {}) => ({ value: fmt(n), href: s.href("/events", { range: "30d", ...filter, ...extra }) });
   return (
     <StatGrid separate>
-      <StatLink label="Events" {...link(st.events)} icon={<List />} />
-      <StatLink label="Failed sign-ins" {...link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
-      <StatLink label="Sign-ins" {...link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
+      <Stat label="Events" {...link(st.events)} icon={<List />} />
+      <Stat label="Failed sign-ins" {...link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
+      <Stat label="Sign-ins" {...link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
       <Stat label="Denied or blocked" value={fmt(st.denied + st.blocked)} hint={`${fmt(st.denied)} denied, ${fmt(st.blocked)} blocked`} icon={<Ban />} iconTone="warn" />
     </StatGrid>
   );

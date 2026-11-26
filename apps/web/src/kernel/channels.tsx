@@ -40,8 +40,8 @@ export function NoChannels({ channels }: { channels: Channels }) {
   );
 }
 
-/** Checkboxes of the org's channels, or how to create the first one. `error`: the rule's field error. */
-export function ChannelPicker({ channels, value, onChange, error }: { channels: Channels; value: string[]; onChange: (ids: string[]) => void; error?: string }) {
+/** Checkboxes of the org's channels, or how to create the first one. Wrap it in a rax `FieldGroup` with the rule's field error. */
+export function ChannelPicker({ channels, value, onChange }: { channels: Channels; value: string[]; onChange: (ids: string[]) => void }) {
   return (
     <div className="flex flex-col gap-2">
       {channels.error ? (
@@ -67,7 +67,6 @@ export function ChannelPicker({ channels, value, onChange, error }: { channels: 
           )}
         </>
       )}
-      {error && <p className="m-0 text-sm text-danger-ink">{error}</p>}
     </div>
   );
 }

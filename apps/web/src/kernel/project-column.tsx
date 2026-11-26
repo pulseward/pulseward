@@ -18,6 +18,6 @@ export function ProjectCell({ slug }: { slug: string }) {
 /** Adds a sortable, hideable Project column after the first one when `show` (rows of several projects). */
 export function withProjectColumn<T extends { project: string }>(show: boolean, cols: Column<T>[]): Column<T>[] {
   if (!show) return cols;
-  const col: Column<T> = { id: "project", header: "Project", hideable: true, sortValue: (r) => r.project, cell: (r) => <ProjectCell slug={r.project} /> };
+  const col: Column<T> = { id: "project", hideBelow: "md", header: "Project", hideable: true, sortValue: (r) => r.project, cell: (r) => <ProjectCell slug={r.project} /> };
   return [cols[0]!, col, ...cols.slice(1)];
 }

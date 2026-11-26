@@ -20,7 +20,6 @@ import { EventList } from "./events";
 import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
 import type { Action, Finding, FindingStatus, SecurityEvent } from "./types";
 
-const ALL = "*";
 
 export const subject = (s: Sec, f: Finding) => (f.subjectKind === "ip" ? <IpLink s={s} ip={f.ip} hash={f.subject} /> : <AccountLink s={s} account={f.subject} />);
 
@@ -42,9 +41,9 @@ export function findingColumns(s: Sec): Column<Finding>[] {
       sortValue: (f) => f.title,
     },
     { id: "severity", header: "Severity", cell: (f) => <SeverityBadge severity={f.severity} />, sortValue: (f) => severityRank(f.severity), firstSort: "desc", hideable: true },
-    { id: "subject", header: "Subject", cell: (f) => subject(s, f), sortValue: (f) => (f.subjectKind === "ip" ? f.ip || f.subject : f.subject), hideable: true },
-    { id: "status", header: "Status", cell: (f) => <StatusBadge status={f.status} />, sortValue: (f) => STATUS_LABEL[f.status], hideable: true },
-    { id: "events", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount), sortValue: (f) => f.eventCount, firstSort: "desc", hideable: true },
+    { id: "subject", hideBelow: "md", header: "Subject", cell: (f) => subject(s, f), sortValue: (f) => (f.subjectKind === "ip" ? f.ip || f.subject : f.subject), hideable: true },
+    { id: "status", hideBelow: "sm", header: "Status", cell: (f) => <StatusBadge status={f.status} />, sortValue: (f) => STATUS_LABEL[f.status], hideable: true },
+    { id: "events", hideBelow: "sm", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount), sortValue: (f) => f.eventCount, firstSort: "desc", hideable: true },
     { id: "last", header: "Last seen", cell: (f) => <RelativeTime date={f.lastSeen} />, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
   ];
 }
@@ -74,7 +73,7 @@ export function FindingsPage() {
         onQueryChange={(v) => {
           const q = v.trim();
           const ip = /^[0-9.]+$|:/.test(q);
-          set({ ip: ip && q ? q : null, account: !ip && q ? q : null });
+          set({ ip: ip && q ? q : null, account: !ip && q ? q : null }, true); // typing replaces the history entry
         }}
         placeholder="IP, user ID or email hash"
       >
@@ -89,18 +88,18 @@ export function FindingsPage() {
         <Select
           aria-label="Severity"
           className="w-full sm:w-40"
-          value={severity || ALL}
-          onValueChange={(v) => set({ severity: v === ALL ? null : v })}
-          items={[{ value: ALL, label: "All severities" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: capitalize(v) }))]}
+          value={severity}
+          onValueChange={(v) => set({ severity: v || null })}
+          items={[{ value: "", label: "All severities" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: capitalize(v) }))]}
         />
-        <Select aria-label="Rule" className="w-full sm:w-48" value={rule || ALL} onValueChange={(v) => set({ rule: v === ALL ? null : v })} items={[{ value: ALL, label: "All rules" }, ...RULES.map((r) => ({ value: r, label: capitalize(r) }))]} />
+        <Select aria-label="Rule" className="w-full sm:w-48" value={rule} onValueChange={(v) => set({ rule: v || null })} items={[{ value: "", label: "All rules" }, ...RULES.map((r) => ({ value: r, label: capitalize(r) }))]} />
         <Select
           aria-label="Assignee"
           className="w-full sm:w-40"
-          value={assignee || ALL}
-          onValueChange={(v) => set({ assignee: v === ALL ? null : v })}
+          value={assignee}
+          onValueChange={(v) => set({ assignee: v || null })}
           items={[
-            { value: ALL, label: "Anyone" },
+            { value: "", label: "Anyone" },
             { value: "me", label: "Assigned to me" },
           ]}
         />

@@ -128,7 +128,7 @@ export type ProxyOptions = {
   /** Paths to guard (default: every path). E.g. (p) => p.startsWith("/api/"). */
   match?: (pathname: string) => boolean;
   rules?: LocalRule[];
-  /** Report requests for scanner paths (/.env, /.git/, /wp-login.php, ...) on every path, matched or not (default true). */
+  /** Report requests for scanner paths (/.env, /.git/, /wp-login.php, ...) on every path, matched or not, except cross-site browser requests (default true). */
   scanners?: boolean;
 };
 
@@ -142,7 +142,8 @@ export type ProxyOptions = {
 export function securityProxy(security: Security, opts: ProxyOptions = {}) {
   return async (request: Request): Promise<Response | undefined> => {
     const info = requestInfo(request, security.clientIp, security.country);
-    if (opts.scanners !== false && isScannerPath(info.route)) {
+    // Not cross-site browser requests: another site could embed scanner URLs and get its visitors blocked.
+    if (opts.scanners !== false && isScannerPath(info.route) && request.headers.get("sec-fetch-site") !== "cross-site") {
       await security.track("access.scanner", { ...info, status: 404 }); // counted before the guard, so the request that trips the rule is refused
       return (await guard(security, request, { rules: opts.rules })).response;
     }

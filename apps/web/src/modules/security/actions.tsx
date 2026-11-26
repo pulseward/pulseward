@@ -197,6 +197,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
     { id: "status", header: "Status", cell: actionStatus, sortValue: (a) => actionState(a)[1], hideable: true },
     {
       id: "expires",
+      hideBelow: "md",
       header: "Expires",
       cell: (a) => (a.type === "lock_suggested" || a.type === "clear" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never"),
       // "Never" sorts after every date; recorded-only actions have no expiry
@@ -206,6 +207,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
     },
     {
       id: "by",
+      hideBelow: "md",
       sortValue: (a) => a.createdAt,
       firstSort: "desc",
       hideable: true,
@@ -221,13 +223,14 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
     },
     {
       id: "finding",
+      hideBelow: "lg",
       header: "Finding",
       sortValue: (a) => a.findingId || null,
       hideable: true,
       cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)} aria-label={`Open finding ${a.findingId}`}>Open</Link> : "–"),
     },
-    { id: "reason", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
-    { id: "revoke", header: "", cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
+    { id: "reason", hideBelow: "lg", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
+    { id: "revoke", header: "Revoke", actions: true, cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
   ];
 }
 

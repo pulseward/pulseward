@@ -195,7 +195,7 @@ Events are sent in batches every 2 s (or at 100 events). On a long-running serve
 | `hammering` | guarded requests per IP (`guard`, `check({ request: true })`) | 300 per min, block 5 min |
 | `credential_stuffing` | distinct accounts with failed auth per IP | 5 in 10 min, block 1 h |
 | `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP | 30 in 10 min, block 15 min |
-| `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` reports them as `access.scanner`) | 3 in 10 min, block 1 h |
+| `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` reports them as `access.scanner`, except cross-site browser requests (`Sec-Fetch-Site: cross-site`), so another site embedding such URLs cannot get its visitors blocked) | 3 in 10 min, block 1 h |
 | `enumeration` | auth events with `reason: "unknown_user"` per IP | 10 in 10 min, block 1 h |
 | `signup_flood` | `auth.signup` per IP; blocks only where `rules` names it | 10 per h, block 1 h |
 | `reset_flood` | reset and magic link requests per account and per IP; blocks only where `rules` names it | 5 per h, block 1 h |

@@ -19,7 +19,6 @@ import { Copyable } from "@/kernel/copy";
 import { alertFilters, FilterLink, LinesChart, LoadError, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
 import type { Agg, Exemplar, MetricInfo, MetricSeries } from "./types";
 
-const NONE = "*";
 
 /** The metric page's filters an alert rule can use (service, attr, env): without the metric, aggregation and grouping. */
 const metricAlertFilters = (params: URLSearchParams) => {
@@ -122,9 +121,9 @@ export function MetricsPage() {
         </Field>
         <Field label="Group by" className="lg:w-56">
           <Select
-            value={groupBy || NONE}
-            onValueChange={(v) => set({ groupBy: v === NONE ? null : v })}
-            items={[{ value: NONE, label: "None" }, { value: "service.name", label: "service.name" }, ...(metric?.attributeKeys ?? []).map((k) => ({ value: k, label: k }))]}
+            value={groupBy}
+            onValueChange={(v) => set({ groupBy: v || null })}
+            items={[{ value: "", label: "None" }, { value: "service.name", label: "service.name" }, ...(metric?.attributeKeys ?? []).map((k) => ({ value: k, label: k }))]}
             disabled={!metric}
           />
         </Field>
