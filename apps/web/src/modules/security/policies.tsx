@@ -141,6 +141,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
               <Input className="w-32" inputMode="numeric" value={minutes} disabled={!edit} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
             </Field>
           )}
+          <OrgAutoBlock s={s} on={data.orgAutoBlock} onSaved={onSaved} />
           <Field
             label="Link to your app's user page"
             error={err?.fields.userLink}
@@ -185,5 +186,33 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         ]}
       />
     </>
+  );
+}
+
+/**
+ * The org's opt-in for automatic blocks across projects (an immediate setting, saved on toggle):
+ * without it a finding spanning several projects blocks only in the project that raised it.
+ */
+function OrgAutoBlock({ s, on, onSaved }: { s: ReturnType<typeof useSecurity>; on: boolean; onSaved: () => void }) {
+  const toast = useToast();
+  const [value, setValue] = useState(on);
+  const act = useAction();
+  const set = (v: boolean) =>
+    act.run(async () => {
+      await api(s.entityApi("/org-policy"), { method: "PUT", body: { autoBlockOrgWide: v } });
+      setValue(v);
+      toast.show({ title: v ? "Automatic blocks apply across projects" : "Automatic blocks stay in their project", tone: "ok" });
+      onSaved();
+    });
+  return (
+    <div className="flex flex-col gap-2">
+      <Switch
+        label={`Organization: block across all projects of ${s.org.name} when an attack spans several (applies to every project's automatic blocks)`}
+        checked={value}
+        disabled={!s.canAll("security.settings.manage") || act.busy}
+        onCheckedChange={(v) => void set(v)}
+      />
+      {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
+    </div>
   );
 }

@@ -1,6 +1,7 @@
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar, type ChartConfig } from "@a31labs/rax/chart";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import type { SummaryItem } from "@/kernel/module";
+import { fmtCompact } from "@/kernel/format";
 
 /**
  * The trends of one product panel (SummaryItem.trend) as one area chart with a time axis and a
@@ -26,10 +27,10 @@ export default function ProductChart({ items, label }: { items: SummaryItem[]; l
       height={140}
       label={`${label}: ${series.map((s) => `${s.label} ${s.value.toLocaleString()}, peak ${Math.max(...s.trend).toLocaleString()}`).join("; ")}`}
     >
-      <AreaChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -16 }}>
+      <AreaChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
         <CartesianGrid vertical={false} />
         <XAxis dataKey="t" hide={!timed} tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={48} />
-        <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={48} tickCount={3} />
+        <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={44} tickCount={3} tickFormatter={fmtCompact} />
         {/* ponytail: custom tooltip content gets the raw x value, recharts' labelFormatter is not applied to it */}
         <ChartTooltip
           content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={timed && p.active ? when(Number(p.label)) : undefined} hideLabel={!timed} />}

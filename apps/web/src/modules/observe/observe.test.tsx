@@ -128,9 +128,9 @@ describe("helpers", () => {
     ]);
   });
 
-  it("is org-wide; no page needs a project (Connect links to a project's keys only when one is selected)", () => {
+  it("is org-wide; only the per-project privacy settings need a project", () => {
     expect(observe.orgWide).toBe(true);
-    expect(observe.nav.filter((n) => n.project).map((n) => n.path)).toEqual([]);
+    expect(observe.nav.filter((n) => n.project).map((n) => n.path)).toEqual(["privacy"]);
   });
 
   it("shows the OTLP endpoint and header for a new key", () => {
@@ -225,6 +225,19 @@ describe("trace page", () => {
     await userEvent.click(rows[2]!.querySelector("button")!);
     await waitFor(() => expect(at()).toContain("span=c"));
     expect(await screen.findByText("Client span of db")).toBeTruthy();
+  });
+
+  it("links to the trace's errors only when Errors is visible", async () => {
+    const replies = { [`${API}/traces/${log.traceId}`]: { traceId: log.traceId, spans }, [`${API}/logs`]: { logs: [], nextCursor: null } };
+    mockApi(replies);
+    open(`/acme/web/observe/traces/${log.traceId}`, undefined, { can: (p) => p === "errors.overview.view" });
+    const link = await screen.findByRole("link", { name: "Errors in this trace" });
+    expect(link.getAttribute("href")).toBe(`/acme/errors/issues?q=trace%3A${log.traceId}&project=web&env=prod`);
+    cleanup();
+    mockApi(replies);
+    open(`/acme/web/observe/traces/${log.traceId}`, undefined, { can: (p) => p === "errors.overview.view", moduleEnabled: (m) => m !== "errors" });
+    await screen.findByRole("list", { name: "Spans" });
+    expect(screen.queryByRole("link", { name: "Errors in this trace" })).toBeNull();
   });
 
   it("answers an invalid trace id without calling the API", async () => {
@@ -378,7 +391,8 @@ describe("saved views and live tail", () => {
       [`${API}/views`]: { views: [{ id: "v1", mine: true, page: "logs", name: "Errors", query: "severity=error", createdAt: "2026-11-22T10:00:00Z" }] },
     });
     const at = open("/acme/web/observe/logs?severity=error");
-    // Fields: a value adds an attribute filter.
+    // Fields (collapsed): a value adds an attribute filter.
+    await userEvent.click(await screen.findByRole("button", { name: /^Fields/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Filter by user=ada" }));
     await waitFor(() => expect(at()).toContain("attr=user%3Dada"));
     await userEvent.click(screen.getByRole("button", { name: /Saved views/ }));
@@ -397,7 +411,7 @@ describe("alerts page", () => {
   it("lists rules org-wide and creates one from a list page's filters in the project", async () => {
     const rule = {
       id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5,
-      windowMinutes: 5, cooldownMinutes: 30, channels: ["c1"], state: "firing", lastValue: 7, lastError: "",
+      windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: ["c1"], state: "firing", lastValue: 7, lastError: "",
       lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z",
     };
     const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] }, "/api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }, { id: "c2", name: "Pager", type: "alphorn" }] } });
@@ -429,6 +443,21 @@ describe("alerts page", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
     await waitFor(() =>
       expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/api/observe/alerts") && c.includes('"agg":"error_rate"') && c.includes('"threshold":0.05'))).toBe(true),
+    );
+  });
+});
+
+describe("privacy page", () => {
+  it("saves the project's attribute keys to drop and masks", async () => {
+    const path = "/api/v1/orgs/acme/projects/web/observe/redaction";
+    const calls = mockApi({ [path]: { dropKeys: ["password"], mask: ["email"], storeIp: true, ipKeys: ["client.address"] } });
+    open("/acme/web/observe/privacy");
+    expect(await screen.findByText("Client IP addresses are stored")).toBeTruthy();
+    await userEvent.type(screen.getByLabelText("Attribute keys to drop"), "http.request.header.*{Enter}");
+    await userEvent.click(screen.getByRole("checkbox", { name: /IPv4 and IPv6/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls).toContain(`PUT ${path} {"dropKeys":["password","http.request.header.*"],"mask":["email","ip"]}`),
     );
   });
 });

@@ -15,3 +15,26 @@ func TestInt(t *testing.T) {
 		t.Errorf("min 0: %d", got)
 	}
 }
+
+func TestSecurityContact(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	for _, c := range []struct {
+		contact, policy string
+		ok              bool
+	}{
+		{"", "", true},
+		{"mailto:security@example.com", "", true},
+		{"https://example.com/report", "https://example.com/policy", true},
+		{"security@example.com", "", false},
+		{"http://example.com", "", false},
+		{"mailto:nobody", "", false},
+		{"https://example.com", "mailto:a@b.c", false},
+		{"", "https://example.com/policy", false},
+	} {
+		t.Setenv("PULSEWARD_SECURITY_CONTACT", c.contact)
+		t.Setenv("PULSEWARD_SECURITY_POLICY", c.policy)
+		if _, err := Load(); (err == nil) != c.ok {
+			t.Errorf("%q %q: err %v", c.contact, c.policy, err)
+		}
+	}
+}

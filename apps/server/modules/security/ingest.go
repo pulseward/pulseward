@@ -26,7 +26,8 @@ import (
 //
 // A batch is answered after its events are committed; invalid events are reported per index and
 // must not be resent. Event ids make resends idempotent (same id and timestamp = stored once).
-// Detection runs after the commit, in the request (security event volume is low).
+// Detection runs after the commit in the background (detect.go, detector): a slow detection never
+// makes the SDK time out and resend.
 
 const (
 	maxBody   = 1 << 20
@@ -91,14 +92,7 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if len(stored) > 0 {
-		// The events are committed: a failing detection is logged, never answered as an error.
-		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if err := m.detect(dctx, org, proj, stored); err != nil {
-			m.deps.Log.Error("security detection", "project", proj.ID, "err", err)
-		}
-	}
+	m.detect(org, proj, stored) // queued: detection never delays the acknowledgement
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"accepted": len(stored), "duplicates": len(events) - len(stored), "rejected": rejected})
 	return nil
 }
@@ -232,17 +226,22 @@ func (m *Module) settings(ctx context.Context, q interface {
 	return s, nil
 }
 
-// policy builds the document the SDKs pull: settings plus the active actions as lists.
-func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error) {
+// policy builds the document the SDKs pull: settings plus the active actions of the project and
+// the org-wide ones as lists. Its version is the project's plus the org's (both only grow).
+func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc, error) {
 	s, err := m.settings(ctx, m.deps.Pool, projectID)
 	if err != nil {
 		return policyDoc{}, err
 	}
-	doc := policyDoc{Version: s.Version, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
+	var orgVersion int64
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT version FROM security.org_policies WHERE org_id = $1), 0)`, orgID).Scan(&orgVersion); err != nil {
+		return policyDoc{}, fmt.Errorf("load org policy: %w", err)
+	}
+	doc := policyDoc{Version: s.Version + orgVersion, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
 		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips FROM security.actions
-		WHERE project_id = $1 AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
-		ORDER BY created_at, id`, projectID)
+		WHERE (project_id = $1 OR org_id = $2) AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+		ORDER BY created_at, id`, projectID, orgID)
 	var typ string
 	var e policyEntry
 	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason, &e.ExceptKnownIps}, func() error {
@@ -259,8 +258,8 @@ func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error
 	if err != nil {
 		return policyDoc{}, fmt.Errorf("load policy entries: %w", err)
 	}
-	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, kind, value FROM security.actions WHERE project_id = $1 AND kind IN ('ip', 'account')
-		AND ((type = 'clear' AND expires_at > now()) OR (type = 'block' AND revoked_at > now() - interval '1 day')) ORDER BY created_at, id`, projectID)
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, kind, value FROM security.actions WHERE (project_id = $1 OR org_id = $2) AND kind IN ('ip', 'account')
+		AND ((type = 'clear' AND expires_at > now()) OR (type = 'block' AND revoked_at > now() - interval '1 day')) ORDER BY created_at, id`, projectID, orgID)
 	if doc.Clear, err = pgx.CollectRows(rows, pgx.RowToStructByPos[clearEntry]); err != nil {
 		return policyDoc{}, fmt.Errorf("load policy clears: %w", err)
 	}
@@ -270,7 +269,8 @@ func (m *Module) policy(ctx context.Context, projectID string) (policyDoc, error
 // servePolicy answers the SDK's poll. The ETag is a hash of the body, so it changes with every
 // setting or list change (including an entry expiring) and a 304 costs one query.
 func (m *Module) servePolicy(w http.ResponseWriter, r *http.Request) error {
-	doc, err := m.policy(r.Context(), kernel.ProjectFrom(r.Context()).ID)
+	p := kernel.ProjectFrom(r.Context())
+	doc, err := m.policy(r.Context(), p.OrgID, p.ID)
 	if err != nil {
 		return err
 	}

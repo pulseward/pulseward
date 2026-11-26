@@ -10,7 +10,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -48,6 +50,9 @@ var sample = message{
 // TestFormatGolden pins every channel type's body (go test ./core/notify -run Golden -update rewrites them).
 func TestFormatGolden(t *testing.T) {
 	for _, typ := range channelTypes {
+		if typ == "email" {
+			continue // TestFormatEmailGolden
+		}
 		b, err := format(typ, &sample, "0195f000-0000-7000-8000-00000000d001")
 		if err != nil {
 			t.Fatal(err)
@@ -70,8 +75,36 @@ func TestFormatGolden(t *testing.T) {
 			t.Errorf("%s:\n%s\nwant:\n%s", typ, out.Bytes(), want)
 		}
 	}
-	if _, err := format("email", &sample, ""); err == nil {
+	if _, err := format("sms", &sample, ""); err == nil {
 		t.Error("unknown type accepted")
+	}
+}
+
+// TestFormatEmailGolden pins the email channel's subject, text and HTML (testdata/email.{txt,html}).
+func TestFormatEmailGolden(t *testing.T) {
+	ml := formatEmail(&sample, []string{"ops@example.com"})
+	if ml.Subject != "[Error] New issue WEB-42: TypeError: a < b & c" || ml.To[0] != "ops@example.com" {
+		t.Errorf("subject %q to %q", ml.Subject, ml.To)
+	}
+	for path, got := range map[string]string{"testdata/email.txt": ml.Text, "testdata/email.html": ml.HTML} {
+		if *update {
+			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != string(want) {
+			t.Errorf("%s:\n%s\nwant:\n%s", path, got, want)
+		}
+	}
+	evil := sample
+	evil.Title, evil.URL = `<script>x</script>`, "javascript:alert(1)"
+	if h := formatEmail(&evil, nil).HTML; strings.Contains(h, "<script>") || strings.Contains(h, "javascript:") {
+		t.Errorf("unescaped: %s", h)
 	}
 }
 
@@ -157,6 +190,40 @@ func (a *recorder) json() string {
 	return string(b)
 }
 
+// fakeMail records SendEach calls, one Mail per recipient; fail is returned once for every
+// recipient when set, failFor per address.
+type fakeMail struct {
+	mu      sync.Mutex
+	enabled bool
+	sent    []kernel.Mail
+	fail    error
+	failFor map[string]error
+}
+
+func (f *fakeMail) Enabled() bool { return f.enabled }
+func (f *fakeMail) SendEach(_ context.Context, m kernel.Mail) []error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	errs := make([]error, len(m.To))
+	for i, to := range m.To {
+		if errs[i] = f.fail; errs[i] == nil {
+			errs[i] = f.failFor[to]
+		}
+		if errs[i] == nil {
+			one := m
+			one.To = []string{to}
+			f.sent = append(f.sent, one)
+		}
+	}
+	f.fail = nil
+	return errs
+}
+
+type permErr struct{}
+
+func (permErr) Error() string   { return "SMTP recipient rejected (550)" }
+func (permErr) Permanent() bool { return true }
+
 // receiver is a TLS endpoint answering with the queued status codes (then 200).
 type receiver struct {
 	mu      sync.Mutex
@@ -216,7 +283,7 @@ func setup(t *testing.T) *env {
 	}
 	t.Cleanup(pool.Close)
 	aud := &recorder{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud, Mail: kernel.NopMailer{}}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := tenancy.New(deps, p.Perms)
@@ -224,6 +291,7 @@ func setup(t *testing.T) *env {
 	ten.SetDirectory(au)
 	p.SetCore(testAuth{}, ten, ten)
 	m := New(deps)
+	m.SetMail(&fakeMail{})
 	if err := p.Add(au, ten, m); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +438,7 @@ func TestChannelAPI(t *testing.T) {
 
 	// Validation.
 	var apiErr struct{ Error kernel.APIError }
-	_ = json.Unmarshal(e.want("POST", b+"/channels", admin, map[string]any{"name": " ", "type": "email"}, 422), &apiErr)
+	_ = json.Unmarshal(e.want("POST", b+"/channels", admin, map[string]any{"name": " ", "type": "sms"}, 422), &apiErr)
 	for _, f := range []string{"name", "type", "url"} {
 		if apiErr.Error.Fields[f] == "" {
 			t.Errorf("no field error for %s: %+v", f, apiErr.Error.Fields)
@@ -590,5 +658,139 @@ func TestImportWebhook(t *testing.T) {
 	}
 	if _, err := e.m.ImportWebhook(context.Background(), o.Org, "x", "generic", "http://10.0.0.1/"); err == nil {
 		t.Error("private URL imported")
+	}
+}
+
+func TestEmailChannel(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	b := base(o)
+	fm := &fakeMail{}
+	e.m.SetMail(fm)
+	viewer := e.member(o, kernel.RoleViewer)
+	body := map[string]any{"name": "Ops mail", "type": "email", "recipients": []string{"ops@example.com", " OPS@example.com", "oncall@example.com"}}
+
+	// Not offered without SMTP.
+	if !strings.Contains(string(e.want("POST", b+"/channels", o.owner, body, 422)), "PULSEWARD_SMTP_HOST") {
+		t.Error("email channel accepted without SMTP")
+	}
+	fm.enabled = true
+	e.want("POST", b+"/channels", o.owner, map[string]any{"name": "x", "type": "email"}, 422)
+	e.want("POST", b+"/channels", o.owner, map[string]any{"name": "x", "type": "email", "recipients": []string{"Bob <bob@example.com>"}}, 422)
+	e.want("POST", b+"/channels", o.owner, map[string]any{"name": "x", "type": "email", "recipients": []string{"a@example.com"}, "url": "https://x.example"}, 422)
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = fmt.Sprintf("u%d@example.com", i)
+	}
+	e.want("POST", b+"/channels", o.owner, map[string]any{"name": "x", "type": "email", "recipients": many}, 422)
+
+	ch := e.create(o, body)
+	if strings.Join(ch.Recipients, ",") != "ops@example.com,oncall@example.com" || ch.Host != "" {
+		t.Fatalf("created %+v", ch)
+	}
+	// Recipients are personal data: not in the viewer list, not in audit meta (count only).
+	if strings.Contains(string(e.want("GET", b+"/channels", viewer, nil, 200)), "example.com") {
+		t.Error("viewer list leaks recipients")
+	}
+	if !strings.Contains(string(e.want("GET", b+"/channels/details", o.owner, nil, 200)), `"recipients":["ops@example.com","oncall@example.com"]`) {
+		t.Error("details lack recipients")
+	}
+	if a := e.aud.json(); strings.Contains(a, "ops@example.com") || !strings.Contains(a, `"recipients":2`) {
+		t.Errorf("audit: %s", a)
+	}
+	// Update without recipients keeps them.
+	var upd struct{ Channel channelJSON }
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+ch.ID, o.owner, map[string]any{"name": "Renamed", "type": "email"}, 200), &upd)
+	if len(upd.Channel.Recipients) != 2 {
+		t.Errorf("recipients after update: %v", upd.Channel.Recipients)
+	}
+
+	// Test sends right away through SMTP; a permanent SMTP error is recorded as failed.
+	if r := string(e.want("POST", b+"/channels/"+ch.ID+"/test", o.owner, nil, 200)); !strings.Contains(r, `"ok":true`) {
+		t.Fatalf("test: %s", r)
+	}
+	fm.mu.Lock()
+	if len(fm.sent) != 2 || fm.sent[0].Subject != "[Info] Test notification from Pulseward" || len(fm.sent[0].To) != 1 || fm.sent[0].HTML == "" {
+		t.Errorf("sent %+v", fm.sent)
+	}
+	fm.sent = nil
+	fm.mu.Unlock()
+
+	ctx := context.Background()
+	fm.fail = permErr{}
+	if err := e.m.Notify(ctx, o.Org, []string{ch.ID}, sample.Notification); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.m.deliverDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, lastErr, _, _ := e.state(ch.ID); status != "failed" || lastErr != "2 of 2 recipients failed: SMTP recipient rejected (550)" {
+		t.Errorf("permanent: %s %q", status, lastErr)
+	}
+	fm.fail = errors.New("SMTP connect timed out")
+	_ = e.m.Notify(ctx, o.Org, []string{ch.ID}, sample.Notification)
+	_ = e.m.deliverDue(ctx)
+	if status, lastErr, _, _ := e.state(ch.ID); status != "pending" || lastErr != "2 of 2 recipients failed: SMTP connect timed out" {
+		t.Errorf("temporary: %s %q", status, lastErr)
+	}
+	e.due()
+	_ = e.m.deliverDue(ctx)
+	if status, _, attempts, _ := e.state(ch.ID); status != "sent" || attempts != 2 {
+		t.Errorf("retry: %s %d", status, attempts)
+	}
+
+	// One recipient failing temporarily: the other gets it, the retry goes to the failed one only.
+	fm.mu.Lock()
+	fm.sent, fm.failFor = nil, map[string]error{"oncall@example.com": errors.New("SMTP recipient rejected (451)")}
+	fm.mu.Unlock()
+	_ = e.m.Notify(ctx, o.Org, []string{ch.ID}, sample.Notification)
+	_ = e.m.deliverDue(ctx)
+	if status, lastErr, _, _ := e.state(ch.ID); status != "pending" || lastErr != "1 of 2 recipients failed: SMTP recipient rejected (451)" {
+		t.Errorf("partial temporary: %s %q", status, lastErr)
+	}
+	var done []string
+	_ = e.pool.QueryRow(ctx, `SELECT email_done FROM notify.deliveries WHERE channel_id = $1 ORDER BY created_at DESC LIMIT 1`, ch.ID).Scan(&done)
+	if len(done) != 1 || strings.Contains(done[0], "@") {
+		t.Errorf("email_done %q", done)
+	}
+	fm.mu.Lock()
+	fm.failFor = nil
+	fm.mu.Unlock()
+	e.due()
+	_ = e.m.deliverDue(ctx)
+	if status, lastErr, _, _ := e.state(ch.ID); status != "sent" || lastErr != "" {
+		t.Errorf("partial retried: %s %q", status, lastErr)
+	}
+	fm.mu.Lock()
+	if len(fm.sent) != 2 || fm.sent[0].To[0] != "ops@example.com" || fm.sent[1].To[0] != "oncall@example.com" {
+		t.Errorf("partial sends %+v", fm.sent)
+	}
+	// One recipient rejected permanently: sent to the other, the failure noted.
+	fm.failFor = map[string]error{"oncall@example.com": permErr{}}
+	fm.mu.Unlock()
+	_ = e.m.Notify(ctx, o.Org, []string{ch.ID}, sample.Notification)
+	_ = e.m.deliverDue(ctx)
+	if status, lastErr, _, _ := e.state(ch.ID); status != "sent" || lastErr != "1 of 2 recipients failed: SMTP recipient rejected (550)" {
+		t.Errorf("partial permanent: %s %q", status, lastErr)
+	}
+	fm.mu.Lock()
+	fm.failFor = nil
+	fm.mu.Unlock()
+
+	// Tests are rate limited per channel (10 per hour; one was sent above).
+	for range 9 {
+		e.want("POST", b+"/channels/"+ch.ID+"/test", o.owner, nil, 200)
+	}
+	e.want("POST", b+"/channels/"+ch.ID+"/test", o.owner, nil, 429)
+
+	// Switching to a webhook needs a URL and drops the recipients.
+	e.want("PUT", b+"/channels/"+ch.ID, o.owner, map[string]any{"name": "Hook", "type": "webhook"}, 422)
+	upd.Channel = channelJSON{}
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+ch.ID, o.owner, map[string]any{"name": "Hook", "type": "webhook", "url": "https://hooks.example.com/x"}, 200), &upd)
+	if upd.Channel.Recipients != nil || upd.Channel.Host != "hooks.example.com" {
+		t.Errorf("switched: %+v", upd.Channel)
+	}
+	if _, err := e.m.ImportWebhook(ctx, o.Org, "x", "email", "https://x.example"); err == nil {
+		t.Error("email import accepted")
 	}
 }

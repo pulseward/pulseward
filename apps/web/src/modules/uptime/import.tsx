@@ -9,7 +9,21 @@ import { api, ApiError } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
 import { ProjectField, useDefaultProject, useUptime } from "./lib";
 
-type Result = { created: number; skipped: { name: string; reason: string }[] };
+type Note = { name: string; reason: string };
+/** skipped: monitors not created; notes: imported only in part (and Kuma notifications not imported); channels: notification channels created. */
+type Result = { created: number; skipped: Note[]; notes?: Note[]; channels?: number };
+
+function NoteList({ items }: { items: Note[] }) {
+  return (
+    <ul className="m-0 flex max-h-64 flex-col gap-1 overflow-auto pl-5 text-sm">
+      {items.map((s, i) => (
+        <li key={i}>
+          <span className="font-semibold">{s.name}</span>: {s.reason}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 /** Imports a Pulseward export or an Uptime Kuma backup (Settings > Backup > Export in Kuma 1.x). */
 export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
@@ -38,7 +52,7 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
       open
       onOpenChange={(o) => !o && onClose()}
       title="Import monitors"
-      description="A Pulseward export or an Uptime Kuma backup JSON. Secrets are not part of exports: monitors that need one are skipped and listed."
+      description="A Pulseward export or an Uptime Kuma 1.x backup JSON (its webhook, Slack, Discord, Teams and Google Chat notifications become notification channels). Secrets are not part of exports: monitors that need one are skipped and listed."
       footer={
         result ? (
           <Button variant="primary" onClick={onClose}>
@@ -55,15 +69,14 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
         <div className="flex flex-col gap-3">
           <Alert tone={result.skipped.length ? "warn" : "ok"} title={`${result.created} monitors imported`}>
             {result.skipped.length ? `${result.skipped.length} skipped:` : "Nothing was skipped."}
+            {!!result.channels && ` ${result.channels} notification channels created from Uptime Kuma notifications.`}
           </Alert>
-          {result.skipped.length > 0 && (
-            <ul className="m-0 flex max-h-64 flex-col gap-1 overflow-auto pl-5 text-sm">
-              {result.skipped.map((s, i) => (
-                <li key={i}>
-                  <span className="font-semibold">{s.name}</span>: {s.reason}
-                </li>
-              ))}
-            </ul>
+          {result.skipped.length > 0 && <NoteList items={result.skipped} />}
+          {!!result.notes?.length && (
+            <>
+              <h3 className="m-0 text-base font-semibold">Imported in part</h3>
+              <NoteList items={result.notes} />
+            </>
           )}
         </div>
       ) : (

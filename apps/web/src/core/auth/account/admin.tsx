@@ -7,9 +7,12 @@ import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
 import { FilterBar } from "@a31labs/rax/filter-bar";
+import { KeyValueList } from "@a31labs/rax/key-value-list";
+import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Send } from "lucide-react";
 import { api } from "@/kernel/api";
-import { useApi } from "@/kernel/data";
+import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { useSession } from "@/kernel/context";
 
@@ -26,10 +29,64 @@ export type AdminUser = {
   disabledAt: string | null;
 };
 
-/** /account/admin: the instance's users for instance admins (disable, enable, password reset link). */
+/** The instance's SMTP server (PULSEWARD_SMTP_*): host and sender, and a test email to the admin's own address. */
+function EmailPanel({ email }: { email: string }) {
+  const res = useApi<{ enabled: boolean; host: string; from: string; openSignup?: boolean }>("/api/v1/auth/admin/mail");
+  const [result, setResult] = useState<{ ok: boolean; error?: string } | null>(null);
+  const act = useAction();
+  const mail = res.data;
+  const send = () => void act.run(async () => setResult(await api<{ ok: boolean; error?: string }>("/api/v1/auth/admin/mail/test", { method: "POST" })));
+  return (
+    <Panel
+      title="Email"
+      description="Invitations, password reset links and Email notification channels go out through this SMTP server."
+      actions={
+        mail?.enabled && (
+          <Button size="sm" onClick={send} loading={act.busy}>
+            <Send aria-hidden /> Send test email
+          </Button>
+        )
+      }
+    >
+      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
+      {mail && !mail.enabled && mail.openSignup && (
+        <Alert tone="warn" title="Open sign-up cannot verify addresses" className="mb-4">
+          PULSEWARD_OPEN_SIGNUP is on, but without email nobody can prove an address is theirs: anyone can register someone else&apos;s address and accept the
+          invitations sent to it, also past an organization&apos;s allowed email domains. Configure SMTP (then invitations need a verified address) or turn open
+          sign-up off.
+        </Alert>
+      )}
+      {mail && !mail.enabled && (
+        <p className="text-ink-2">
+          Not configured. Set PULSEWARD_SMTP_HOST and PULSEWARD_SMTP_FROM (plus username and password for your provider, see .env.example) and restart. Until then
+          invitations show a link to pass on, "Forgot password?" is hidden and Email notification channels are not offered.
+        </p>
+      )}
+      {mail?.enabled && (
+        <div className="flex flex-col gap-4">
+          <KeyValueList
+            items={[
+              { key: "SMTP server", value: mail.host, mono: true },
+              { key: "Sender", value: mail.from },
+            ]}
+          />
+          {act.message && <Alert tone="danger">{act.message}</Alert>}
+          {result && (
+            <Alert tone={result.ok ? "ok" : "danger"} title={result.ok ? "Test email sent" : "Test email failed"}>
+              {result.ok ? `Check the inbox of ${email}.` : result.error}
+            </Alert>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** /account/admin: for instance admins, the SMTP status with a test email and the instance's users (disable, enable, password reset link). */
 export function InstanceAdminPage() {
   const { user } = useSession();
   const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
+  const version = useApi<{ version: string }>(user?.instanceAdmin ? "/api/v1/version" : null).data?.version;
   const data = res.data;
   const [query, setQuery] = useState("");
   const [toggling, setToggling] = useState<AdminUser | null>(null);
@@ -107,7 +164,9 @@ export function InstanceAdminPage() {
       <p className="text-ink-2">
         Every user of this Pulseward instance. Disabling signs a user out everywhere and blocks sign-in; their organization memberships stay.
         What happened to a member's account shows up in each organization's audit log.
+        {version && ` Pulseward version ${version}.`}
       </p>
+      <EmailPanel email={user.email} />
       {data?.truncated && <Alert tone="warn">Showing the newest 1000 users.</Alert>}
       <DataTable
         label="Users"

@@ -2,20 +2,21 @@
 
 The Pulseward security SDK. It records security events in your app (sign-ins, failed codes, permission denials, admin actions, ...), detects attacks **locally in real time** (brute force, credential stuffing, account enumeration, probing, vulnerability scanners, sign-up and reset floods, authorization probing, record harvesting, request hammering) and blocks them in your process, and reports everything to the Pulseward platform, which correlates across apps, raises findings, alerts and distributes policies (block lists, thresholds, mode) back to the SDK.
 
-- Zero runtime dependencies, ESM, tree-shakeable. Node.js 20+, Next.js Node and Edge runtimes.
+- Zero runtime dependencies, ESM, tree-shakeable. Node.js 20+, Next.js Node and Edge runtimes, Bun, Deno and Workers (through Hono).
 - Never throws into your app. A platform outage never blocks traffic and never disables local protection.
 - Works without the platform (local-only mode with a log or webhook sink).
-- Framework adapters are subpath exports: `@pulseward/security/next` (Next.js App Router). Other Node.js frameworks use `check()` and `track()` directly.
+- Framework adapters are subpath exports: `@pulseward/security/next` (Next.js App Router), `/express` (Express and Connect-style middleware), `/fastify`, `/hono`. They import no framework code; other frameworks use `check()` and `track()` directly.
 - Not on Node.js (PHP, Python, Go, ...)? Send the same events over HTTP and apply the policy yourself: see "Without the SDK" below. Browser apps (Angular, React, Vue) never hold the key; report from their backend.
 
 ## Install
 
-Until the package is published to npm:
+```sh
+pnpm add @pulseward/security
+# or: npm install @pulseward/security
+# or: yarn add @pulseward/security
+```
 
-- inside the Pulseward monorepo: `"@pulseward/security": "workspace:*"` (run `pnpm --filter @pulseward/security build` once),
-- in another repo: `pnpm pack` in `packages/security-sdk` of the Pulseward repo, copy the tarball into your repo (e.g. `vendor/`) and `pnpm add ./vendor/pulseward-security-0.1.0.tgz`.
-
-Once published: `pnpm add @pulseward/security`.
+Inside the Pulseward monorepo use `"@pulseward/security": "workspace:*"` (run `pnpm --filter @pulseward/security build` once).
 
 ## Configure
 
@@ -175,7 +176,70 @@ export const authOptions: NextAuthOptions = {
 
 ### Flushing
 
-Events are sent in batches every 2 s (or at 100 events). On a long-running server (`next start`, Docker, Railway) nothing else is needed. On serverless (Vercel) flush before the function freezes: `after(() => security.flush())` (from `next/server`) in route handlers and server actions. `security.shutdown()` flushes and stops timers.
+Events are sent in batches every 2 s (or at 100 events). On a long-running server (`next start`, Docker, Railway) nothing else is needed. On serverless (Vercel) flush before the function freezes: `after(() => security.flush())` (from `next/server`) in route handlers and server actions. `security.shutdown()` flushes and stops timers. Every request to the platform times out after `timeoutMs` (default 10 s), so a stuck platform never keeps `flush()` waiting; the batch stays queued for the next attempt.
+
+## Express (and Connect)
+
+Create the client once (as in `src/lib/security.ts` above, without `server-only` and `globalThis`), then:
+
+```ts
+import { deny, guard, requestFields, securityMiddleware } from "@pulseward/security/express";
+
+// Every path: scanner paths reported and blocked; matching paths guarded (403/429), their 401/403/429 answers reported.
+app.use(securityMiddleware(security, {
+  match: (p) => p.startsWith("/api/"),
+  user: (req: Request) => req.user && { userId: req.user.id }, // after your session middleware
+  stepUp: (req, res: Response) => res.redirect("/reauth"), // optional
+}));
+
+app.post("/api/login", async (req, res) => {
+  const { email, password } = req.body;
+  const d = await guard(security, req, { email, rules: ["brute_force_ip", "brute_force_account", "credential_stuffing", "enumeration"] });
+  if (!d.allowed) return deny(res, d);
+  const user = await verify(email, password);
+  if (!user) {
+    void security.loginFailed({ ...requestFields(security, req), email, reason: exists ? "bad_password" : "unknown_user" });
+    return res.status(401).json({ error: "Invalid credentials" });
+  }
+  void security.loginSucceeded({ ...requestFields(security, req), userId: user.id, email, authMethod: "password" });
+  // ...
+});
+```
+
+Client IP: the `clientIp` source when configured, else `req.ip`. `req.ip` follows Express's `trust proxy` setting and is the socket address by default: behind a proxy set `clientIp` (or `trust proxy`), or every request shares the proxy's IP and one hammering block hits everyone. On a plain Node.js server (Connect) the socket address is used.
+
+## Fastify
+
+```ts
+import { deny, guard, requestFields, securityPlugin } from "@pulseward/security/fastify";
+
+await app.register(securityPlugin(security, { match: (p) => p.startsWith("/api/"), user: (req: FastifyRequest) => req.user && { userId: req.user.id } }));
+
+app.post("/api/login", async (request, reply) => {
+  const d = await guard(security, request, { email: request.body.email, rules: ["brute_force_ip", "brute_force_account", "credential_stuffing", "enumeration"] });
+  if (!d.allowed) return deny(reply, d);
+  // ... security.loginFailed({ ...requestFields(security, request), email, reason }) / loginSucceeded(...)
+});
+```
+
+The plugin adds an `onRequest` hook (scanners, guard) and an `onResponse` hook (401/403/429 answers) to every route; `securityHooks(security, opts)` returns them for one scope. Client IP: the `clientIp` source, else `request.ip` (Fastify's `trustProxy` option; the socket address by default, so the same caveat as Express applies).
+
+## Hono (Node.js, Bun, Deno, Cloudflare Workers)
+
+```ts
+import { guard, requestFields, securityMiddleware } from "@pulseward/security/hono";
+
+app.use(securityMiddleware(security, { match: (p) => p.startsWith("/api/"), user: (c: Context) => c.get("user") && { userId: c.get("user").id } }));
+
+app.post("/api/login", async (c) => {
+  const { email } = await c.req.json();
+  const d = await guard(security, c, { email, rules: ["brute_force_ip", "brute_force_account", "credential_stuffing", "enumeration"] });
+  if (d.response) return d.response;
+  // ... security.loginFailed({ ...requestFields(security, c), email, reason }) / loginSucceeded(...)
+});
+```
+
+Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-connecting-ip" }`), else the `remoteIp` option, e.g. `remoteIp: (c) => getConnInfo(c).remote.address` with Hono's `getConnInfo` for your runtime; else none (warned once). On Workers an isolate's detection windows are per isolate; flush with `c.executionCtx.waitUntil(security.flush())`.
 
 ## Privacy
 
@@ -195,7 +259,7 @@ Events are sent in batches every 2 s (or at 100 events). On a long-running serve
 | `hammering` | guarded requests per IP (`guard`, `check({ request: true })`) | 300 per min, block 5 min |
 | `credential_stuffing` | distinct accounts with failed auth per IP | 5 in 10 min, block 1 h |
 | `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP | 30 in 10 min, block 15 min |
-| `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` reports them as `access.scanner`, except cross-site browser requests (`Sec-Fetch-Site: cross-site`), so another site embedding such URLs cannot get its visitors blocked) | 3 in 10 min, block 1 h |
+| `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` and the Express, Fastify and Hono middleware report them as `access.scanner` on every path; cross-site subresource loads (`Sec-Fetch-Site: cross-site` with `Sec-Fetch-Mode: no-cors` or `cors`, e.g. an `<img>` another site embeds) are reported with `attributes.embedded: true` but counted neither by the local rule nor by the platform's scanner rule, so another site cannot get its visitors blocked or flagged) | 3 in 10 min, block 1 h |
 | `enumeration` | auth events with `reason: "unknown_user"` per IP | 10 in 10 min, block 1 h |
 | `signup_flood` | `auth.signup` per IP; blocks only where `rules` names it | 10 per h, block 1 h |
 | `reset_flood` | reset and magic link requests per account and per IP; blocks only where `rules` names it | 5 per h, block 1 h |
@@ -223,6 +287,7 @@ type SecurityOptions = {
   country?: { header: "cf-ipcountry" | "x-vercel-ip-country" | ... } | (headers) => string;
   onDetection?: (d: Detection) => void;
   policySync?: boolean; logger?: { warn(msg, meta?) }; fetch?: typeof fetch;
+  timeoutMs?: number;   // per request to the platform, default 10000; a timed-out batch stays queued and is retried
   batchSize?: number; flushIntervalMs?: number; maxQueue?: number;   // 100, 2000, 1000
 }
 
@@ -267,6 +332,22 @@ withSecurity(security, handler, { rules?, reportDenied?, user?, stepUp? })
 securityProxy(security, { match?, rules?, scanners? }): (request) => Promise<Response | undefined>   // scanner paths reported on every path
 isScannerPath(pathname): boolean               // from the main entry, for other frameworks
 denied(decision): Response
+
+// @pulseward/security/express (R, S: your request/response types)
+securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(req), stepUp?(req, res) }): (req, res, next) => void
+guard(security, req, { userId?, email?, account?, rules?, ip? }): Promise<Decision>
+deny(res, decision)                             // 403 or 429 with Retry-After
+requestFields(security, req): { ip?, userAgent?, route, method, country? }
+
+// @pulseward/security/fastify
+securityPlugin(security, opts)                  // app.register(...): onRequest + onResponse on every route
+securityHooks(security, opts): { onRequest, onResponse }
+guard(security, request, opts?): Promise<Decision>; deny(reply, decision); requestFields(security, request)
+
+// @pulseward/security/hono
+securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(c), remoteIp?(c), stepUp?(c) }): MiddlewareHandler
+guard(security, c, { ...GuardOptions, remoteIp? }): Promise<Decision & { response?: Response }>
+requestFields(security, c, { remoteIp? }); denied(decision): Response
 ```
 
 Event types the platform understands: `auth.login.succeeded|failed`, `auth.logout`, `auth.signup`, `auth.magic_link.requested`, `auth.otp.failed`, `auth.captcha.failed`, `auth.token.invalid`, `auth.password_reset.requested|succeeded|failed`, `auth.password.changed`, `auth.2fa.succeeded|failed|enabled|disabled|locked`, `auth.passkey.added|removed`, `auth.session.created|revoked|refresh_failed`, `auth.token.reused`, `auth.email.changed`, `access.denied`, `access.unauthenticated`, `access.not_found`, `access.scanner`, `rate.limited`, `input.rejected`, `admin.action`, `api.abuse`, `api.key.invalid|revoked`, `api.scope.denied`, `webhook.signature_invalid`, `redirect.rejected`, `data.export`, and `custom.<name>` for your own.

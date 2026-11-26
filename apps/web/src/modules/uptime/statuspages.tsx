@@ -15,18 +15,19 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
 import { api } from "@/kernel/api";
 import { withProjectColumn } from "@/kernel/project-column";
-import { useAction } from "@/kernel/data";
+import { useAction, useCursorList } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { textLink, useApi, useUptime, validId, ProjectField, useDefaultProject } from "./lib";
 import { PostView, StatusPageView } from "./public";
-import type { Monitor, PageMonitor, Post, PublicPage, StatusPage } from "./types";
+import type { Monitor, PageMonitor, Post, PublicPage, StatusPage, Subscriber } from "./types";
 
 export const MANAGE_PAGES = "uptime.statuspages.manage";
-const publicUrl = (slug: string) => `${window.location.origin}/status/${slug}`;
+const publicUrl = (p: Pick<StatusPage, "slug" | "domain">) => (p.domain ? `https://${p.domain}/` : `${window.location.origin}/status/${p.slug}`);
 
 export function StatusPagesPage() {
   const u = useUptime();
@@ -41,26 +42,25 @@ export function StatusPagesPage() {
       cell: (p) => (
         <span className="flex max-w-64 min-w-0 flex-col">
           <span className="truncate">{p.title}</span>
-          <span className="truncate text-sm font-normal text-ink-2">
-            /status/{p.slug}
-          </span>
+          <span className="truncate text-sm font-normal text-ink-2">{p.domain || `/status/${p.slug}`}</span>
         </span>
       ),
     },
     { id: "published", header: "Visibility", cell: (p) => (p.published ? <Badge tone="ok">Published</Badge> : <Badge tone="idle">Draft</Badge>), sortValue: (p) => (p.published ? "Published" : "Draft"), hideable: true },
     { id: "monitors", header: "Monitors", numeric: true, cell: (p) => p.monitors.length, sortValue: (p) => p.monitors.length, firstSort: "desc", hideable: true },
+    { id: "subscribers", header: "Subscribers", numeric: true, cell: (p) => p.subscribers, sortValue: (p) => p.subscribers, firstSort: "desc", hideable: true },
     {
       id: "url",
       header: "Public URL",
-      sortValue: (p) => (p.published ? publicUrl(p.slug) : undefined),
+      sortValue: (p) => (p.published ? publicUrl(p) : undefined),
       hideable: true,
       cell: (p) =>
         p.published ? (
           <Copyable
-            value={publicUrl(p.slug)}
+            value={publicUrl(p)}
             what="public URL"
             display={
-              <a href={`/status/${p.slug}`} target="_blank" rel="noreferrer" className={textLink}>
+              <a href={publicUrl(p)} target="_blank" rel="noreferrer" className={textLink}>
                 Open
               </a>
             }
@@ -82,7 +82,7 @@ export function StatusPagesPage() {
         }
       />
       <DataTable
-        description="Public pages at /status/<slug> showing the monitors you choose, under the names you choose. For a custom domain, point a reverse proxy at this server (see the page editor)."
+        description="Public pages at /status/<slug> showing the monitors you choose, under the names you choose. A page can also have its own domain, and visitors can subscribe by email."
         label="Status pages"
         rows={res.data?.pages ?? []}
         columns={columns}
@@ -104,7 +104,7 @@ export function StatusPageEditorPage() {
   const u = useUptime();
   const raw = useParams().id;
   const id = raw === "new" ? null : validId(raw);
-  const res = useApi<{ page: StatusPage }>(id && u.api(`/status-pages/${id}`));
+  const res = useApi<{ page: StatusPage; mailEnabled: boolean }>(id && u.api(`/status-pages/${id}`));
   if (raw !== "new" && !id) return <EmptyState title="Status page not found" />;
   if (id && !res.data)
     return (
@@ -113,10 +113,10 @@ export function StatusPageEditorPage() {
         {res.error && <Alert tone="danger">{res.error.message}</Alert>}
       </div>
     );
-  return <Editor key={res.data?.page.updatedAt ?? "new"} page={res.data?.page ?? null} reload={res.reload} />;
+  return <Editor key={res.data?.page.updatedAt ?? "new"} page={res.data?.page ?? null} mailEnabled={res.data?.mailEnabled ?? false} reload={res.reload} />;
 }
 
-function Editor({ page, reload }: { page: StatusPage | null; reload: () => void }) {
+function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEnabled: boolean; reload: () => void }) {
   const u = useUptime();
   const navigate = useNavigate();
   const can = page ? u.canIn(page.project, MANAGE_PAGES) : u.can(MANAGE_PAGES);
@@ -129,6 +129,8 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
   const [footer, setFooter] = useState(page?.footer ?? "");
   const [showCert, setShowCert] = useState(page?.showCertExpiry ?? false);
   const [published, setPublished] = useState(page?.published ?? false);
+  const [domain, setDomain] = useState(page?.domain ?? "");
+  const [subscriptions, setSubscriptions] = useState(page?.subscriptions ?? true);
   const [picked, setPicked] = useState<PageMonitor[]>(page?.monitors ?? []);
   const act = useAction();
   const { busy } = act;
@@ -141,7 +143,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
   const save = async (ev: FormEvent) => {
     ev.preventDefault();
     await act.run(async () => {
-        const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, monitors: picked };
+        const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, domain, subscriptions, monitors: picked };
         const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
         if (page) reload();
         else navigate(u.href(`/status-pages/${r.page.id}`));
@@ -161,7 +163,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
                 <Eye aria-hidden size={16} /> Preview
               </ButtonLink>
               {page.published && (
-                <ButtonLink href={`/status/${page.slug}`} target="_blank" rel="noreferrer">
+                <ButtonLink href={publicUrl(page)} target="_blank" rel="noreferrer">
                   <Globe aria-hidden size={16} /> Open public page
                 </ButtonLink>
               )}
@@ -171,7 +173,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
       />
       {page && (
         <div className="text-sm">
-          Public URL: <Copyable value={publicUrl(page.slug)} what="public URL" mono />
+          Public URL: <Copyable value={publicUrl(page)} what="public URL" mono />
           {!page.published && <span className="text-ink-2"> (not published yet)</span>}
         </div>
       )}
@@ -186,6 +188,9 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
               <Field label="Slug" hint={`The page is served at /status/${slug || "<slug>"}.`} error={f.slug}>
                 <Input mono value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} maxLength={60} placeholder="acme" />
               </Field>
+              <Field label="Custom domain" hint="Optional: serve the page at the root of your own domain, e.g. status.example.com. Setup below, after saving." error={f.domain}>
+                <Input mono value={domain} onChange={(e) => setDomain(e.target.value.toLowerCase())} maxLength={253} placeholder="status.example.com" />
+              </Field>
               <Field label="Description" error={f.description}>
                 <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
               </Field>
@@ -197,6 +202,10 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
               </Field>
               <Checkbox label="Show certificate expiry (days) next to monitors that use TLS" checked={showCert} onCheckedChange={(v) => setShowCert(v)} />
               <Checkbox label="Published: anyone with the link can see the page" checked={published} onCheckedChange={(v) => setPublished(v)} />
+              <Checkbox label="Visitors can subscribe to email updates (incident posts and status changes)" checked={subscriptions} onCheckedChange={(v) => setSubscriptions(v)} />
+              {subscriptions && !mailEnabled && (
+                <p className="m-0 text-sm text-ink-2">Email is not set up on this instance yet, so the page shows no subscribe form until an admin configures SMTP.</p>
+              )}
             </div>
           </Panel>
           <Panel title="Monitors" description="Only the names and groups you set here are public; targets and error messages never are.">
@@ -263,24 +272,8 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
         )}
       </form>
       {page && <Posts page={page} can={can} onChange={reload} />}
-      {page && (
-        <Panel title="Custom domain">
-          <p className="m-0 text-sm">
-            Serve the page as <span className="font-mono">status.example.com</span> with a reverse proxy in front of Pulseward: rewrite <span className="font-mono">/</span> to{" "}
-            <span className="font-mono">/status/{page.slug}</span> and pass <span className="font-mono">/assets/*</span> and{" "}
-            <span className="font-mono">/api/v1/uptime/public/*</span> through unchanged. Caddy:
-          </p>
-          <CodeBlock
-            className="mt-3"
-            title="Caddyfile"
-            code={`status.example.com {
-  @page path /
-  rewrite @page /status/${page.slug}
-  reverse_proxy pulseward:8080
-}`}
-          />
-        </Panel>
-      )}
+      {page && <CustomDomain page={page} can={can} />}
+      {page && can && <Subscribers page={page} onChange={reload} />}
       {page && (
         <ConfirmDialog
           open={confirm}
@@ -306,8 +299,13 @@ const IMPACTS = [
   { value: "none", label: "Announcement" },
 ];
 
-function Posts({ page, can, onChange }: { page: StatusPage; can: boolean; onChange: () => void }) {
+function Posts({ page, can, onChange: pageChanged }: { page: StatusPage; can: boolean; onChange: () => void }) {
   const u = useUptime();
+  const list = useCursorList<Post>(u.api(`/status-pages/${page.id}/posts`), "posts", { next: "nextCursor", param: "before" });
+  const onChange = () => {
+    list.reload();
+    pageChanged();
+  };
   const [title, setTitle] = useState("");
   const [impact, setImpact] = useState("major");
   const [status, setStatus] = useState("investigating");
@@ -325,11 +323,17 @@ function Posts({ page, can, onChange }: { page: StatusPage; can: boolean; onChan
     });
   };
   return (
-    <Panel title="Incidents and announcements" description="Written for visitors and shown on the public page (open ones and those resolved in the last 14 days).">
+    <Panel title="Incidents and announcements" description="Written for visitors: open ones and those resolved in the last 14 days show on the public page, all of them in its incident history.">
       <div className="flex flex-col gap-6">
-        {(page.posts ?? []).map((p) => (
+        {list.rows.map((p) => (
           <PostItem key={p.id} page={page} post={p} can={can} onChange={onChange} />
         ))}
+        {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
+        {list.next && (
+          <Button className="self-start" onClick={() => void list.loadMore()} loading={list.loadingMore}>
+            Load older posts
+          </Button>
+        )}
         {can && (
           <form onSubmit={(ev) => void create(ev)} noValidate className="flex flex-col gap-4 rounded-panel border border-line p-4">
             <h3 className="m-0 text-base font-semibold">New post</h3>
@@ -426,5 +430,128 @@ export function StatusPagePreviewPage() {
       {res.error && <Alert tone="danger">{res.error.message}</Alert>}
       {res.data && <StatusPageView page={res.data} />}
     </div>
+  );
+}
+
+const pulsewardHost = () => window.location.hostname;
+
+/** DNS record, the one-time proxy setup (on-demand TLS) and "Check domain". */
+function CustomDomain({ page, can }: { page: StatusPage; can: boolean }) {
+  const u = useUptime();
+  const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const act = useAction();
+  const host = pulsewardHost();
+  const domain = page.domain || "status.example.com";
+  const check = () =>
+    act.run(async () => {
+      setResult(await api<{ ok: boolean; message: string }>(`${u.apiBase}/status-pages/${page.id}/domain-check`, { method: "POST" }));
+    });
+  const caddy = `{
+  on_demand_tls {
+    ask http://localhost:8080/api/v1/uptime/public/domains/check
+  }
+}
+
+${host} {
+  reverse_proxy localhost:8080
+}
+
+# Status page domains: certificates on demand, only for domains set on a page
+https:// {
+  tls {
+    on_demand
+  }
+  reverse_proxy localhost:8080
+}`;
+  return (
+    <Panel title="Custom domain" description="Serve the page at the root of your own domain, with a certificate issued automatically.">
+      <ol className="m-0 flex list-decimal flex-col gap-4 pl-5 text-sm">
+        <li>
+          {page.domain ? (
+            <>
+              Domain: <Copyable value={page.domain} what="domain" mono />
+            </>
+          ) : (
+            "Enter the domain above and save the page."
+          )}
+        </li>
+        <li>
+          At your DNS provider, create a <span className="font-semibold">CNAME</span> record for <span className="font-mono">{domain}</span> pointing to{" "}
+          <Copyable value={host} what="target host" mono />.
+        </li>
+        <li className="flex flex-col gap-2">
+          <span>
+            Once per instance, for every status page: let the proxy in front of Pulseward get certificates on demand. It asks Pulseward which domains belong to a page, so nobody else can
+            point a domain here and get a certificate. Caddy (replace <span className="font-mono">localhost:8080</span> with Pulseward&apos;s address; the self-hosted compose file
+            has this as an opt-in service: <span className="font-mono">docker compose --profile caddy up -d</span>):
+          </span>
+          <CodeBlock title="Caddyfile" code={caddy} />
+          <span className="text-ink-2">Traefik or nginx: add a route and a certificate for each page domain to the same upstream; Pulseward picks the page by the Host header.</span>
+        </li>
+        <li className="flex flex-col items-start gap-2">
+          <span>Check that the domain reaches this instance:</span>
+          <Button onClick={() => void check()} loading={act.busy} disabled={!page.domain || !can}>
+            <Globe aria-hidden size={16} /> Check domain
+          </Button>
+          {result && <Alert tone={result.ok ? "ok" : "warn"}>{result.message}</Alert>}
+          {act.message && <Alert tone="danger">{act.field("domain") ?? act.message}</Alert>}
+        </li>
+      </ol>
+    </Panel>
+  );
+}
+
+/** Email subscribers: confirmed count, the list (page managers only) and removal (audited). */
+function Subscribers({ page, onChange }: { page: StatusPage; onChange: () => void }) {
+  const u = useUptime();
+  const res = useApi<{ subscribers: Subscriber[] }>(u.api(`/status-pages/${page.id}/subscribers`));
+  const [remove, setRemove] = useState<Subscriber | null>(null);
+  const columns: Column<Subscriber>[] = [
+    { id: "email", header: "Email", cell: (s) => <Copyable value={s.email} what="email" />, sortValue: (s) => s.email },
+    {
+      id: "status",
+      header: "Status",
+      cell: (s) => (s.confirmed ? <Badge tone="ok">Confirmed</Badge> : <Badge tone="idle">Awaiting confirmation</Badge>),
+      sortValue: (s) => (s.confirmed ? 1 : 0),
+      hideable: true,
+    },
+    { id: "created", header: "Subscribed", cell: (s) => <RelativeTime date={s.createdAt} />, sortValue: (s) => s.createdAt, firstSort: "desc", hideable: true },
+    {
+      id: "actions",
+      header: "Actions",
+      actions: true,
+      cell: (s) => <IconButton label={`Remove ${s.email}`} icon={<Trash2 />} variant="ghost" size="sm" onClick={() => setRemove(s)} />,
+    },
+  ];
+  return (
+    <>
+      <DataTable
+        title="Email subscribers"
+        description={`${page.subscribers} confirmed. Unconfirmed sign-ups are deleted after 7 days.`}
+        label="Email subscribers"
+        rows={res.data?.subscribers ?? []}
+        columns={columns}
+        getRowId={(s) => s.id}
+        state={res.state}
+        error={res.error?.message}
+        onRetry={res.reload}
+        pageSize={50}
+        empty={{ title: "No subscribers yet", description: page.subscriptions ? "Visitors subscribe on the public page." : "Subscriptions are turned off for this page." }}
+      />
+      <ConfirmDialog
+        open={remove !== null}
+        onOpenChange={(o) => !o && setRemove(null)}
+        title={`Remove ${remove?.email ?? "subscriber"}?`}
+        description="They get no more emails from this page. They can subscribe again."
+        confirmLabel="Remove subscriber"
+        onConfirm={async () => {
+          if (!remove) return;
+          await api(`${u.apiBase}/status-pages/${page.id}/subscribers/${remove.id}`, { method: "DELETE" });
+          setRemove(null);
+          res.reload();
+          onChange();
+        }}
+      />
+    </>
   );
 }

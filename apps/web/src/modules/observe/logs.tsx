@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { ChevronDown, ChevronRight, Plus, ScrollText } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleHelp, Plus, ScrollText } from "lucide-react";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { EmptyState } from "@a31labs/rax/empty-state";
+import { Accordion } from "@a31labs/rax/accordion";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { Popover } from "@a31labs/rax/popover";
 import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
 import { api } from "@/kernel/api";
@@ -24,6 +26,39 @@ import { AttrList, capitalize, ClientSummary, FilterLink, LoadError, LoadMore, S
 import { clip } from "@/kernel/format";
 import type { FieldList, Histogram, LogPage, LogRecord, ServiceSummary } from "./types";
 
+/** One attribute condition of the attr filter (search.go): key=value, key!=value, key>N, key>=N, key<N, key<=N or key:*. */
+const ATTR_RE = /^[^\s=!<>]+(?:(?:!=|>=|<=|=|>|<).*|:\*)$/;
+
+const SEARCH_HELP: [string, string][] = [
+  ["timeout", "the body contains the word (any case)"],
+  ['"connection reset"', "the body contains the phrase"],
+  ["a b", "both (same as a AND b)"],
+  ["a OR b", "either; ( ) groups"],
+  ["-a  or  NOT a", "excludes"],
+  ["key=value  key!=value", "a record or resource attribute equals, or differs or is missing"],
+  ["key>500  >=  <  <=", "numeric comparison"],
+  ["key:*", "the attribute exists"],
+  ['"id=1"', "quote text with = or other operators to search the body"],
+];
+
+function SearchHelp() {
+  return (
+    <Popover aria-label="Search syntax" trigger={<IconButton label="Search syntax" icon={<CircleHelp aria-hidden />} variant="ghost" />}>
+      <div className="flex w-96 max-w-[calc(100vw-48px)] flex-col gap-2 text-sm">
+        <p className="m-0 font-semibold">Search syntax</p>
+        <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {SEARCH_HELP.map(([q, what]) => (
+            <div key={q} className="contents">
+              <dt className="font-mono whitespace-pre">{q}</dt>
+              <dd className="m-0 text-ink-2">{what}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="m-0 text-ink-2">Free text searches the body only. The attribute filter beside the search takes one key condition.</p>
+      </div>
+    </Popover>
+  );
+}
 
 export function LogsPage() {
   const o = useObserve();
@@ -49,7 +84,7 @@ export function LogsPage() {
   const filterHref = (key: string, value: string) => o.href("/logs", { attr: `${key}=${value}` });
   const addAttr = () => {
     const v = draft.trim();
-    if (!/^[^=]+=.*$/.test(v) || attrs.includes(v)) return;
+    if (!ATTR_RE.test(v) || attrs.includes(v)) return;
     setDraft("");
     setAttrParams([...attrs, v]);
   };
@@ -80,7 +115,8 @@ export function LogsPage() {
           </div>
         }
       />
-      <FilterBar query={text} onQueryChange={setText} placeholder="Search log bodies">
+      <FilterBar query={text} onQueryChange={setText} placeholder='Search: words, "phrase", -word, a OR b, key=value' searchLabel="Search logs">
+        <SearchHelp />
         <TimeRangePicker range={o.range} />
         <Select
           aria-label="Minimum severity"
@@ -97,8 +133,8 @@ export function LogsPage() {
             addAttr();
           }}
         >
-          <Input aria-label="Attribute filter" placeholder="key=value" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={draft} onChange={(e) => setDraft(e.target.value)} mono />
-          <IconButton type="submit" label="Add filter" icon={<Plus aria-hidden />} disabled={!/^[^=]+=.*$/.test(draft.trim())} />
+          <Input aria-label="Attribute filter" placeholder="key=value, key>N, key:*" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={draft} onChange={(e) => setDraft(e.target.value)} mono />
+          <IconButton type="submit" label="Add filter" icon={<Plus aria-hidden />} disabled={!ATTR_RE.test(draft.trim())} />
         </form>
         <FilterChips
           items={[...(traceId ? [{ value: "", label: `trace ${traceId.slice(0, 8)}…` }] : []), ...attrs.map((a) => ({ value: a, label: clip(a) }))]}
@@ -113,24 +149,36 @@ export function LogsPage() {
         )}
       </Panel>
       {fields.data && fields.data.fields.length > 0 && (
-        <Panel title="Fields" description={`Keys of the newest ${fields.data.sampled.toLocaleString()} matching records; pick a value to filter by it.`}>
-          <ul className="m-0 grid list-none grid-cols-1 gap-x-6 gap-y-3 p-0 sm:grid-cols-2 xl:grid-cols-3" aria-label="Fields">
-            {fields.data.fields.slice(0, 12).map((f) => (
-              <li key={f.key} className="flex min-w-0 flex-col gap-1">
-                <span className="truncate font-mono text-sm font-semibold" title={f.key}>
-                  {f.key} <span className="font-normal text-ink-2">{Math.round((f.count / fields.data!.sampled) * 100)}%</span>
-                </span>
-                <span className="flex flex-wrap gap-1">
-                  {f.values.map((v) => (
-                    <Button key={v.value} size="sm" variant="ghost" onClick={() => setAttrParams([...attrs, `${f.key}=${v.value}`])} aria-label={`Filter by ${f.key}=${v.value}`}>
-                      <span className="max-w-40 truncate font-mono">{v.value}</span> <span className="text-ink-2">{v.count}</span>
-                    </Button>
-                  ))}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Panel>
+        // Collapsed by default, so the log lines stay on the first screen.
+        <Accordion
+          items={[
+            {
+              value: "fields",
+              title: `Fields (${Math.min(fields.data.fields.length, 12)})`,
+              content: (
+                <div className="flex flex-col gap-3">
+                  <p className="m-0 text-sm text-ink-2">Keys of the newest {fields.data.sampled.toLocaleString()} matching records; pick a value to filter by it.</p>
+                  <ul className="m-0 grid list-none grid-cols-1 gap-x-6 gap-y-3 p-0 sm:grid-cols-2 xl:grid-cols-3" aria-label="Fields">
+                    {fields.data.fields.slice(0, 12).map((f) => (
+                      <li key={f.key} className="flex min-w-0 flex-col gap-1">
+                        <span className="truncate font-mono text-sm font-semibold" title={f.key}>
+                          {f.key} <span className="font-normal text-ink-2">{Math.round((f.count / fields.data!.sampled) * 100)}%</span>
+                        </span>
+                        <span className="flex flex-wrap gap-1">
+                          {f.values.map((v) => (
+                            <Button key={v.value} size="sm" variant="ghost" onClick={() => setAttrParams([...attrs, `${f.key}=${v.value}`])} aria-label={`Filter by ${f.key}=${v.value}`}>
+                              <span className="max-w-40 truncate font-mono">{v.value}</span> <span className="text-ink-2">{v.count}</span>
+                            </Button>
+                          ))}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ),
+            },
+          ]}
+        />
       )}
       {(live ? tail.error : list.error) ? (
         <LoadError title="Could not load logs" error={(live ? tail.error : list.error)!} retry={list.reload} />

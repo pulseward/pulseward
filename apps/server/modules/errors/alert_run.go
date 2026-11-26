@@ -277,7 +277,7 @@ func (m *Module) dryRun(ctx context.Context, r *alertRule, projs []string) ([]dr
 		case trigNew, trigRegression:
 			cond := "i.first_seen > $2 AND i.status <> 'ignored'"
 			if t.Type == trigRegression {
-				cond = "i.status = 'unresolved' AND i.status_changed_by IS NULL AND i.status_changed_at > $2"
+				cond = "i.auto_reopened AND i.status_changed_at > $2"
 				res.Note = "counts issues that regressed and are still open, at most once each"
 			}
 			sql = `SELECT count(*) FROM errors.issues i WHERE i.project_id = ANY($1::uuid[]) AND ` + cond + `

@@ -53,7 +53,10 @@ export type Finding = {
 
 export type Action = {
   id: string;
+  /** "" for an org-wide action (orgWide). */
   project: string;
+  /** Applies to every project of the org, including later ones. */
+  orgWide: boolean;
   findingId: string | null;
   type: "block" | "allow" | "step_up" | "lock_suggested" | "clear";
   kind: "ip" | "cidr" | "account";
@@ -112,6 +115,8 @@ export type PolicyResponse = {
   rules: Record<string, RuleConfig>;
   catalog: RuleInfo[];
   document: unknown;
+  /** The org's opt-in: automatic blocks of findings spanning several projects apply org-wide. */
+  orgAutoBlock: boolean;
 };
 
 export type AlertRule = {
@@ -119,8 +124,12 @@ export type AlertRule = {
   name: string;
   enabled: boolean;
   minSeverity: Severity;
+  /** Finding events the rule notifies of (default opened and escalated). */
+  events: AlertEvent[];
   channels: string[];
 };
+
+export type AlertEvent = "finding.opened" | "finding.escalated" | "finding.resolved";
 
 /** GET /coverage: which SDK event classes each project sent in the last 7 days. */
 export type CoverageCheck = { key: string; label: string; hint: string; optional: boolean; type: string; lastSeen: string | null; count: number };

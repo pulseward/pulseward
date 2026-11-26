@@ -39,6 +39,13 @@ const SPAN_AGGS = [
 ];
 const METRIC_AGGS = ["avg", "sum", "min", "max", "rate", "increase", "count", "p50", "p95", "p99"].map((v) => ({ value: v, label: v }));
 const OPS = [">", ">=", "<", "<="].map((v) => ({ value: v, label: v }));
+const NO_DATA = [
+  { value: "keep", label: "Keep the current state" },
+  { value: "alert", label: "Alert: no data" },
+  { value: "ok", label: "Treat as OK (resolves)" },
+];
+/** Counts are never without data; aggregations that can be keep their state by default (as the server does). */
+const canLackData = (signal: string, agg: string) => signal === "metrics" || agg === "error_rate" || agg === "p95";
 
 type Draft = {
   id?: string;
@@ -53,6 +60,8 @@ type Draft = {
   threshold: string;
   windowMinutes: string;
   cooldownMinutes: string;
+  /** "" = the server's default for the aggregation. */
+  noData: string;
   channels: string[];
 };
 
@@ -102,6 +111,7 @@ export function AlertsPage() {
     threshold: "0",
     windowMinutes: "5",
     cooldownMinutes: "30",
+    noData: "",
     channels: [],
   });
   // A new rule starts with a template, unless a list page's link already says what to watch.
@@ -125,6 +135,7 @@ export function AlertsPage() {
         threshold: String(r.threshold),
         windowMinutes: String(r.windowMinutes),
         cooldownMinutes: String(r.cooldownMinutes),
+        noData: r.noData,
         channels: r.channels,
       },
     });
@@ -166,6 +177,8 @@ export function AlertsPage() {
           <Badge tone="idle">Disabled</Badge>
         ) : r.state === "firing" ? (
           <Badge tone="danger">Firing</Badge>
+        ) : r.state === "no_data" ? (
+          <Badge tone="warn">No data</Badge>
         ) : r.state === "error" ? (
           <Badge tone="warn" title={r.lastError}>
             Query error
@@ -175,7 +188,7 @@ export function AlertsPage() {
         ),
     },
     { id: "channels", header: "Channels", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate">{r.channels.map(channelName).join(", ")}</span> },
-    { id: "value", header: "Last value", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? "–" : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
+    { id: "value", header: "Last value", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? (r.lastEvalAt ? <span className="text-ink-2">No data</span> : "–") : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
     { id: "fired", header: "Last fired", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
     {
       id: "actions",
@@ -282,6 +295,9 @@ function RuleDrawer({
   const errors = act.fields;
   const [sections, setSections] = useState<string[]>([]);
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
+  const lacks = canLackData(draft.signal, draft.agg);
+  const noData = draft.noData || "keep";
+  const noDataLabel = NO_DATA.find((x) => x.value === noData)?.label ?? noData;
 
   const save = () =>
     act.run(async () => {
@@ -297,13 +313,14 @@ function RuleDrawer({
         threshold: Number(draft.threshold),
         windowMinutes: Number(draft.windowMinutes),
         cooldownMinutes: Number(draft.cooldownMinutes),
+        noData: canLackData(draft.signal, draft.agg) ? draft.noData : "",
         channels: draft.channels,
       };
       try {
         await api(draft.id ? `${base(draft.project)}/${draft.id}` : base(draft.project), { method: draft.id ? "PUT" : "POST", body });
       } catch (e) {
         // The cooldown sits in the collapsed Advanced section: open it on its error.
-        if (e instanceof ApiError && e.fields.cooldownMinutes) setSections((s) => (s.includes("advanced") ? s : [...s, "advanced"]));
+        if (e instanceof ApiError && (e.fields.cooldownMinutes || e.fields.noData)) setSections((s) => (s.includes("advanced") ? s : [...s, "advanced"]));
         throw e;
       }
       onSaved();
@@ -408,11 +425,22 @@ function RuleDrawer({
             items={[
               {
                 value: "advanced",
-                title: `Advanced: notify again after ${draft.cooldownMinutes || "?"} min`,
+                title: `Advanced: notify again after ${draft.cooldownMinutes || "?"} min${lacks ? `, without data: ${noDataLabel.toLowerCase()}` : ""}`,
                 content: (
-                  <Field label="Cooldown (minutes)" hint="While the condition holds, notify again at most this often." error={errors.cooldownMinutes}>
-                    <Input value={draft.cooldownMinutes} onChange={(e) => set({ cooldownMinutes: e.target.value })} inputMode="numeric" />
-                  </Field>
+                  <div className="flex flex-col gap-4">
+                    <Field label="Cooldown (minutes)" hint="While the condition holds, notify again at most this often." error={errors.cooldownMinutes}>
+                      <Input value={draft.cooldownMinutes} onChange={(e) => set({ cooldownMinutes: e.target.value })} inputMode="numeric" />
+                    </Field>
+                    {lacks && (
+                      <Field
+                        label="When there is no data"
+                        hint="E.g. the metric stopped reporting or no spans arrived in the window. Keep: a firing rule stays firing; Alert: notifies “No data”; OK: resolves."
+                        error={errors.noData}
+                      >
+                        <Select value={noData} onValueChange={(v) => set({ noData: v })} items={NO_DATA} />
+                      </Field>
+                    )}
+                  </div>
                 ),
               },
             ]}

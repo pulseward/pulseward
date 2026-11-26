@@ -543,8 +543,8 @@ func (m *Module) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// adminResetLink creates a single-use password reset link (1 hour) the instance admin passes on.
-// ponytail: no SMTP yet; send the link by mail once a mailer exists.
+// adminResetLink creates a single-use password reset link (1 hour) the instance admin passes on
+// (users with email configured can also request one themselves: forgotPassword).
 func (m *Module) adminResetLink(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p := principal(r)

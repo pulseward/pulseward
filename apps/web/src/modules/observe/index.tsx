@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Activity, BellRing, Boxes, ChartLine, LayoutDashboard, LayoutGrid, Network, Plug, ScrollText, Waypoints } from "lucide-react";
+import { Activity, BellRing, Boxes, ChartLine, EyeOff, LayoutDashboard, LayoutGrid, Network, Plug, ScrollText, Waypoints } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview as OverviewData } from "./types";
@@ -35,6 +35,7 @@ export const observe: ModuleDef = {
     { label: "Services", path: "services", icon: Boxes },
     { label: "Service map", path: "servicemap", icon: Network },
     { label: "Alerts", path: "alerts", icon: BellRing },
+    { label: "Privacy", path: "privacy", icon: EyeOff, permission: "observe.settings.manage", project: true },
     { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {
@@ -76,6 +77,7 @@ export const observe: ModuleDef = {
     { path: "services/:name", lazy: async () => ({ Component: (await import("./services")).ServicePage }) },
     { path: "servicemap", lazy: async () => ({ Component: (await import("./servicemap")).ServiceMapPage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
+    { path: "privacy", lazy: async () => ({ Component: (await import("./privacy")).PrivacyPage }) },
     { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
   ],
 };

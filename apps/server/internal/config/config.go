@@ -4,6 +4,7 @@ package config
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -15,13 +16,28 @@ type Config struct {
 	// TrustProxy (PULSEWARD_TRUST_PROXY=true) takes the client IP from X-Forwarded-For.
 	// Only enable behind a reverse proxy that sets it, or clients can spoof their IP.
 	TrustProxy bool
+	// SecurityContact (PULSEWARD_SECURITY_CONTACT, a mailto: or https: URI) enables
+	// /.well-known/security.txt; SecurityPolicy (PULSEWARD_SECURITY_POLICY, https) is optional.
+	SecurityContact, SecurityPolicy string
 }
+
+// Version is set at build time: -ldflags "-X github.com/pulseward/pulseward/apps/server/internal/config.Version=v1.2.3".
+var Version = "dev"
 
 func Load() (Config, error) {
 	c := Config{
 		Addr:        os.Getenv("PULSEWARD_ADDR"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
 		TrustProxy:  os.Getenv("PULSEWARD_TRUST_PROXY") == "true",
+
+		SecurityContact: os.Getenv("PULSEWARD_SECURITY_CONTACT"),
+		SecurityPolicy:  os.Getenv("PULSEWARD_SECURITY_POLICY"),
+	}
+	if c.SecurityContact != "" && !validURI(c.SecurityContact, true) {
+		return c, errors.New("PULSEWARD_SECURITY_CONTACT must be a mailto: or https: URI")
+	}
+	if c.SecurityPolicy != "" && (c.SecurityContact == "" || !validURI(c.SecurityPolicy, false)) {
+		return c, errors.New("PULSEWARD_SECURITY_POLICY must be an https: URL and needs PULSEWARD_SECURITY_CONTACT")
 	}
 	if c.Addr == "" {
 		c.Addr = ":8080"
@@ -43,3 +59,18 @@ func Int(key string, def, min int) int {
 
 // BaseURL is PULSEWARD_BASE_URL without a trailing slash, for absolute dashboard links.
 func BaseURL() string { return strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/") }
+
+// validURI accepts https://host/... and, with mailto, mailto:someone@example.com.
+func validURI(s string, mailto bool) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return u.Host != ""
+	case "mailto":
+		return mailto && strings.Contains(u.Opaque, "@")
+	}
+	return false
+}

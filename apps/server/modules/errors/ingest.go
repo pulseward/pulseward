@@ -242,29 +242,26 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	id := eventID(hdr["event_id"])
+	// Only a broken event item fails the envelope, and only while no event is stored; every other
+	// item failure (feedback, also before the event) is logged and the item dropped.
+	stored := false
 	for _, it := range items {
+		var err error
 		switch it.typ {
 		case "user_report", "feedback":
-			in, ok := userReport(it.payload)
-			if it.typ == "feedback" {
-				in, ok = feedbackEvent(it.payload)
-			}
-			if !ok {
-				return errBadEvent
-			}
-			if err := limitFeedback(w, kernel.ProjectFrom(r.Context()).ID); err != nil {
-				return err
-			}
-			if err := m.saveFeedback(r.Context(), in); err != nil {
-				return err
-			}
-			continue
+			err = m.envelopeFeedback(w, r, it)
 		case "event":
+			var got string
+			if got, err = m.ingestEvent(w, r, it.payload, str(hdr["event_id"])); err == nil {
+				id, stored = got, true
+			} else if !stored {
+				return err
+			}
 		default:
 			continue // transactions, sessions, attachments, client reports, ...: accepted and dropped
 		}
-		if id, err = m.ingestEvent(w, r, it.payload, str(hdr["event_id"])); err != nil {
-			return err
+		if err != nil {
+			m.deps.Log.Warn("envelope item dropped", "project", kernel.ProjectFrom(r.Context()).ID, "item", it.typ, "err", err)
 		}
 	}
 	if id == "" {
@@ -273,6 +270,21 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]string{"id": id})
 	return nil
+}
+
+// envelopeFeedback stores a user_report or feedback item.
+func (m *Module) envelopeFeedback(w http.ResponseWriter, r *http.Request, it item) error {
+	in, ok := userReport(it.payload)
+	if it.typ == "feedback" {
+		in, ok = feedbackEvent(it.payload)
+	}
+	if !ok {
+		return errBadEvent
+	}
+	if err := limitFeedback(w, kernel.ProjectFrom(r.Context()).ID); err != nil {
+		return err
+	}
+	return m.saveFeedback(r.Context(), in)
 }
 
 // store is the legacy endpoint: the body is one event.
@@ -297,7 +309,7 @@ func validProjectID(r *http.Request) bool {
 	return err == nil
 }
 
-// ingestEvent rate-limits, normalizes, scrubs, groups and stores one event payload.
+// ingestEvent rate-limits, normalizes, filters (filters.go), scrubs, groups and stores one event payload.
 func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []byte, fallbackID string) (string, error) {
 	proj := kernel.ProjectFrom(r.Context())
 	now := time.Now().UTC()
@@ -312,9 +324,17 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 		return "", errBadEvent
 	}
 	n := normalize(raw, fallbackID, now)
+	meta := kernel.MetaFrom(r.Context())
+	f, err := m.projectFilters(r.Context(), proj.ID)
+	if err != nil {
+		return "", err
+	}
+	if name := filterEvent(f, &n, raw, meta.IP, meta.UserAgent); name != "" {
+		countFiltered(proj.ID, name, now)
+		return n.EventID, nil // accepted like Sentry does, not stored
+	}
 	m.symbolicate(r.Context(), proj.ID, raw, &n)
 	scrub(&n.Event)
-	meta := kernel.MetaFrom(r.Context())
 	enrich(&n.Event, raw, meta.IP, meta.UserAgent)
 	data, err := fit(&n.Event)
 	if err != nil {

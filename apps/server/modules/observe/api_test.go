@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -1043,5 +1044,40 @@ func TestSavedViews(t *testing.T) {
 	code, b = send("GET", path, grantee, nil)
 	if code != 200 || !strings.Contains(string(b), "api only") || !strings.Contains(string(b), "everything") {
 		t.Errorf("full list: %d %s", code, b)
+	}
+}
+
+func TestQueryTimeout(t *testing.T) {
+	e := newEnv(t)
+	defer func(d time.Duration) { queryTimeout = d }(queryTimeout)
+	queryTimeout = 50 * time.Millisecond
+	var ro string
+	h := e.mod.read(func(_ http.ResponseWriter, r *http.Request) error {
+		ctx := r.Context()
+		if err := e.mod.db(ctx).QueryRow(ctx, "SHOW transaction_read_only").Scan(&ro); err != nil {
+			return err
+		}
+		return e.mod.db(ctx).QueryRow(ctx, "SELECT pg_sleep(2)").Scan(new(any))
+	})
+	err := h(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if ro != "on" {
+		t.Errorf("transaction_read_only = %q, want on", ro)
+	}
+	var ae *kernel.APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity || ae.Code != "query_timeout" {
+		t.Fatalf("err = %v, want the query_timeout client error", err)
+	}
+}
+
+func TestUnsetSeverity(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	key := e.key(p, "observe")
+	t0 := time.Now().UTC().Add(-time.Minute)
+	e.export("/v1/logs", key, logsOf("api", "prod", logRecord(t0, 0, "no level", nil), logRecord(t0.Add(time.Second), 17, "boom", nil)))
+	for qs, want := range map[string]int{"": 2, "?severity=trace": 2, "?severity=debug": 1, "?severity=error": 1} {
+		if got := get[logPage](e, p, "/logs"+qs).Logs; len(got) != want {
+			t.Errorf("%q: %d logs, want %d", qs, len(got), want)
+		}
 	}
 }

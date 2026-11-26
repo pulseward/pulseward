@@ -12,8 +12,9 @@ import (
 // Housekeeping, every minute and under an advisory lock (one instance at a time): day partitions
 // of check_results from the retention cutoff to two days ahead, dropping older ones; response time
 // percentiles of today and yesterday into daily_stats; cleanup of old daily stats; the next
-// occurrence of recurring maintenance windows; push ping cleanup. Then reminders
-// for monitors still down (alerts.go, claimed per incident).
+// occurrence of recurring maintenance windows; push ping and unconfirmed subscriber cleanup. Then
+// reminders for monitors still down (alerts.go, claimed per incident) and status page status
+// mails to subscribers (subscribers.go, claimed per page).
 
 const (
 	housekeepEvery  = time.Minute
@@ -62,10 +63,16 @@ func (m *Module) housekeep(ctx context.Context) {
 		if _, err := tx.Exec(ctx, `DELETE FROM uptime.daily_stats WHERE day < $1`, now.AddDate(0, 0, -statsHistory)); err != nil {
 			return fmt.Errorf("stats cleanup: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM uptime.status_subscribers WHERE confirmed_at IS NULL AND created_at < now() - $1::interval`, unconfirmedTTL); err != nil {
+			return fmt.Errorf("subscriber cleanup: %w", err)
+		}
 		return nil
 	})
 	if err == nil {
 		err = m.remind(ctx)
+	}
+	if err == nil {
+		err = m.statusMails(ctx)
 	}
 	if err != nil && ctx.Err() == nil {
 		m.deps.Log.Error("uptime housekeeping", "err", err)

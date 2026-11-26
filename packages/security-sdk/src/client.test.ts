@@ -184,6 +184,39 @@ describe("events", () => {
   });
 });
 
+describe("timeouts", () => {
+  // A platform that never answers: the request only ends when its signal aborts.
+  const hanging = (c: Call) =>
+    new Promise<Response>((_, reject) => c.init.signal?.addEventListener("abort", () => reject(c.init.signal!.reason as Error)));
+
+  it("a hanging platform times out: flush returns, the batch stays queued and is retried", async () => {
+    vi.useRealTimers(); // AbortSignal.timeout runs on its own timer
+    let n = 0;
+    const f = mockFetch((c) => (++n === 1 ? hanging(c) : ok()));
+    const s = make({ fetch: f.fn, timeoutMs: 50 });
+    await s.track("custom.a");
+    await s.flush();
+    expect(f.calls).toHaveLength(1);
+    expect(s.stats().queued).toBe(1); // kept for the retry
+    await new Promise((r) => setTimeout(r, 1100)); // backoff 1 s
+    await s.flush();
+    expect(f.calls).toHaveLength(2);
+    expect(f.events()[1]![0]!.id).toBe(f.events()[0]![0]!.id);
+    expect(s.stats().queued).toBe(0);
+    await s.shutdown();
+  });
+
+  it("a hanging policy fetch times out and keeps the last policy", async () => {
+    vi.useRealTimers();
+    const f = mockFetch(hanging);
+    const s = createSecurity({ endpoint: EP, key: "k", fetch: f.fn, logger: quiet, timeoutMs: 50 });
+    await s.refreshPolicy();
+    expect(f.calls[0]!.init.signal).toBeInstanceOf(AbortSignal);
+    expect(s.policy.version).toBe(0);
+    await s.shutdown();
+  });
+});
+
 describe("local detection through the client", () => {
   it("brute force by IP and by account, reported as detection events, enforced in enforce mode", async () => {
     const f = mockFetch(ok);

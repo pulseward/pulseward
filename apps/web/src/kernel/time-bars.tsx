@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar, type ChartColor } from "@a31labs/rax/chart";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { useMode } from "@a31labs/rax/theme-toggle";
+import { fmtCompact } from "./format";
 
 /** One stacked series; "primary" is the accent, chart slot 1 in light mode (the pale accent is under 3:1 there, rax DESIGN.md, Chart). */
 export type BarSeries = { key: string; label: string; color: ChartColor | "primary" };
@@ -55,7 +56,7 @@ export function TimeBars({
         >
           <CartesianGrid vertical={false} />
           <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={24} />
-          <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={48} />
+          <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={48} tickFormatter={fmtCompact} />
           <ChartTooltip
             cursor={!!onZoom}
             content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? tooltipFmt.format(new Date(String(p.label))) : undefined} />}

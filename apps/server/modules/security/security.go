@@ -40,6 +40,7 @@ type Module struct {
 	limits    *ratelimit.Limiter
 	dir       kernel.Directory // assignee names
 	tenancy   kernel.Tenancy   // who may be assigned
+	det       *detector        // background detection queue
 }
 
 // New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 30), PULSEWARD_SECURITY_RATE_LIMIT (events
@@ -56,6 +57,7 @@ func New(deps kernel.Deps) *Module {
 	h := hmac.New(sha256.New, master)
 	h.Write([]byte("pulseward/security/ip-hash"))
 	m.ipKey = h.Sum(nil)
+	m.det = newDetector(deps.Log, maxPendingChecks)
 	return m
 }
 
@@ -89,8 +91,17 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run keeps the event partitions.
-func (m *Module) Run(ctx context.Context) error { return m.runPartitions(ctx) }
+// Run keeps the event partitions and evaluates the detection queue; it returns once both stopped.
+func (m *Module) Run(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		m.runDetect(ctx)
+		close(done)
+	}()
+	err := m.runPartitions(ctx)
+	<-done
+	return err
+}
 
 // ipHash is the keyed hash an IP is stored and looked up by (32 hex).
 func (m *Module) ipHash(ip string) string {

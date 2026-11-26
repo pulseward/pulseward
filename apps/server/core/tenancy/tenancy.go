@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -26,10 +27,17 @@ type Module struct {
 	perms   *kernel.Registry
 	users   kernel.Directory
 	modules []kernel.Module
+	invites *ratelimit.Window // invitation emails per org and per user (spam relay)
 }
 
-// SetDirectory wires the user directory (auth); called once at startup.
+// SetDirectory wires the user directory (auth); called once at startup. When it also implements
+// emailVerifier (auth does), accepting invitations needs a verified address while email is on.
 func (m *Module) SetDirectory(d kernel.Directory) { m.users = d }
+
+// emailVerifier: whether a user proved access to their account's address (auth).
+type emailVerifier interface {
+	EmailVerified(ctx context.Context, userID string) (bool, error)
+}
 
 // SetModules hands over the added modules, for the module labels of the permission catalog and
 // the reserved project slugs (product module IDs are dashboard URL segments: /:org/<module>).
@@ -83,7 +91,7 @@ func (m *Module) reportReservedProjects(ctx context.Context) {
 }
 
 func New(deps kernel.Deps, perms *kernel.Registry) *Module {
-	return &Module{deps: deps, perms: perms}
+	return &Module{deps: deps, perms: perms, invites: ratelimit.NewWindow()}
 }
 
 func (m *Module) Info() kernel.Info {
@@ -142,6 +150,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Org("GET", "/invitations", "tenancy.members.manage", m.listInvitations)
 	r.Org("POST", "/invitations", "tenancy.members.manage", m.createInvitation)
 	r.Org("DELETE", "/invitations/{id}", "tenancy.members.manage", m.revokeInvitation)
+	r.Org("POST", "/invitations/{id}/resend", "tenancy.members.manage", m.resendInvitation)
 	r.Org("GET", "/grants", "tenancy.members.view", m.listGrants)
 	r.Org("POST", "/grants", "tenancy.members.manage", m.addGrant)
 	r.Org("DELETE", "/grants/{id}", "tenancy.members.manage", m.removeGrant)

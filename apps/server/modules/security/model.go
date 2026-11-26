@@ -191,6 +191,16 @@ func (e *event) reason() string {
 	return s
 }
 
+// embedded: a browser loaded the URL as a subresource of another site (attributes.embedded = true,
+// set by the SDK's scanner tracking). A third-party page can cause such requests from its visitors.
+func (e *event) embedded() bool {
+	var a struct {
+		Embedded bool `json:"embedded"`
+	}
+	_ = json.Unmarshal(e.Attributes, &a)
+	return a.Embedded
+}
+
 // Rules: one format for the SDK (local, real time) and the platform (correlation). The policy
 // carries both sets; each side uses the rules it knows.
 

@@ -14,11 +14,11 @@
   <img src="docs/screenshots/overview.png" alt="Pulseward organization overview with Errors, Observe, Security and Uptime panels" width="100%">
 </p>
 
-Pulseward is a self-hosted developer operations platform. It replaces a stack of separate tools (an error tracker, a log and trace backend, an uptime monitor and an attack detector) with one dashboard that shares organizations, projects, permissions, alert channels and an audit log.
+Pulseward is a self-hosted developer operations platform. It brings error tracking, logs and traces, uptime monitoring and attack detection into one dashboard that shares organizations, projects, permissions, alert channels and an audit log.
 
 Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTelemetry** exporter at Pulseward and you are done. No proprietary agent, no lock-in, and nothing beyond PostgreSQL to run: no Redis, Kafka or ClickHouse.
 
-> Status: early development. Architecture and conventions live in [AGENTS.md](AGENTS.md).
+> Status: early development (0.x). Expect breaking changes between minor versions; database migrations are forward-only. See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved.
 
 ## Products
 
@@ -26,8 +26,8 @@ Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTel
 |---|---|
 | **Errors** | Sentry protocol ingest with the official Sentry SDKs: issues with short IDs, releases, source maps (sentry-cli works), regressions, assignees, comments and rich alert rules (new issue, regression, frequency, spikes, users affected). |
 | **Observe** | OTLP backend for logs, traces and metrics over HTTP and gRPC, plus Loki, Elasticsearch `_bulk`, Prometheus remote write and JSON logs. Explore with facets, saved views, live tail, a service map and query alerts. |
-| **Security** | Attack detection and response for your apps. The `@pulseward/security` SDK detects and blocks locally (brute force, credential stuffing, probing, API hammering) and reports to the platform, which correlates across projects and pushes block policies back. |
-| **Uptime** | Uptime Kuma parity: HTTP, TCP, ping, DNS, TLS, gRPC, WebSocket, SMTP, Postgres, MySQL, Redis, content change and heartbeat monitors, incidents, maintenance windows, badges, Prometheus metrics and public status pages. Imports Uptime Kuma backups. |
+| **Security** | Attack detection and response for your apps. The `@pulseward/security` SDK for Node.js (adapters for Next.js, Express, Fastify and Hono) detects and blocks locally (brute force, credential stuffing, probing, scanners, API hammering; other stacks post events over HTTP) and reports to the platform, which correlates across projects and pushes block policies back. |
+| **Uptime** | HTTP, TCP, ping, DNS, TLS, gRPC, WebSocket, SMTP, Postgres, MySQL, Redis, content change and heartbeat monitors, incidents, maintenance windows, badges, Prometheus metrics and public status pages (custom domains with automatic certificates through the optional Caddy profile, email subscribers, Atom feed). Imports Uptime Kuma backups (monitors and notifications where they map; skipped ones are listed); Uptime Kuma push URLs work. |
 
 <p align="center">
   <img src="docs/screenshots/uptime.png" alt="Uptime monitors list with heartbeat bars, response times and certificate expiry" width="100%">
@@ -48,23 +48,25 @@ The dashboard is a React 19 SPA built entirely on [**rax**](https://github.com/a
 
 ## Self-hosting with Docker Compose
 
-Requirements: Docker with Compose v2. Nothing to configure for a local try-out. From the repository root, run:
+Requirements: Docker with Compose v2. Nothing to configure for a local try-out. Copy [`compose.yaml`](compose.yaml) into an empty directory and run:
 
 ```sh
-docker compose up -d --build --wait
+docker compose up -d --wait
 ```
 
-The first build takes a few minutes. Then open <http://localhost:8080/setup> to create the first administrator. Compose builds the dashboard and server, starts PostgreSQL 19, and generates the database password and application encryption key on first use. Pulseward applies its migrations at startup. To update, pull the new source and run the same Compose command again.
+> Until the first release is published on Docker Hub, run this from a checkout of the repository instead: Compose then builds the image from source (a few minutes the first time, or `docker compose up -d --build --wait` to force it).
+
+Then open <http://localhost:8080/setup> to create the first administrator. Compose pulls `pulseward/pulseward:latest` (pin a release with `PULSEWARD_VERSION=X.Y`), starts PostgreSQL 19, and generates the database password and application encryption key on first use. Pulseward applies its migrations at startup. To update, run `docker compose pull pulseward && docker compose up -d --wait` (from a checkout: pull the new source and add `--build`).
 
 For a public installation, set `PULSEWARD_BASE_URL=https://pulseward.example.com` in the environment or Compose file and point your HTTPS reverse proxy at the loopback port (default 8080, configurable with `PULSEWARD_PORT`). Complete setup before opening access to others. OTLP/gRPC requires HTTP/2 forwarding (h2c) from the proxy.
 
 Keep the Compose project name stable and back up the database together with the application encryption key (in the `app-data` volume): without the key, stored secrets cannot be read after a restore. Backup, restore, upgrades, retention, health checks and reverse proxy setup are covered in the [operations guide](docs/operations.md).
 
-To build on a host with only the Compose file, copy `compose.yaml` there and run `PULSEWARD_BUILD_CONTEXT='https://your-git-host/owner/pulseward.git#release-tag' docker compose up -d --build --wait`. Use a Git URL and revision accessible to the builder that contains the Dockerfile.
-
-Once the image is published on Docker Hub, copy only `compose.yaml` to the host, replace the `build:` line with `image: pulseward/pulseward:<version>`, and run `docker compose up -d --wait`.
+To build from source on a host with only the Compose file, run `PULSEWARD_BUILD_CONTEXT='https://github.com/pulseward/pulseward.git#vX.Y.Z' docker compose up -d --build --wait`.
 
 All settings are environment variables, documented in [`.env.example`](.env.example).
+
+Email is optional: set `PULSEWARD_SMTP_HOST`, `PULSEWARD_SMTP_FROM` and your provider's credentials (Resend, Brevo, Postmark, Amazon SES or your own server; with Compose, put them in a `.env` file next to `compose.yaml`). Pulseward then emails invitations and password reset links ("Forgot password?") and offers Email notification channels. Account > Admin shows the SMTP status and sends a test email. With email, new accounts verify their address (a link mailed at sign-up, or a sign-in provider that vouches for it) before they can accept invitations. Without email, addresses cannot be verified: do not combine `PULSEWARD_OPEN_SIGNUP=true` with an instance that has no SMTP, or anyone can register someone else's address and accept the invitations sent to it.
 
 ## API and AI assistants (MCP)
 
@@ -80,14 +82,13 @@ Then ask the assistant in your app's repository to "set up Pulseward for this ap
 
 ## Development
 
-Requirements: Go 1.27, Node 24, pnpm 12, Docker.
+Requirements: Go 1.27, Node 24, pnpm 12, Docker (or your own PostgreSQL 19). Setup, tests and conventions are in [CONTRIBUTING.md](CONTRIBUTING.md); the short version:
 
 ```sh
 docker compose -f compose.dev.yml up -d   # optional: Postgres on localhost:5433
-cp .env.example .env && set -a && . ./.env && set +a
+cp .env.example .env
 pnpm install
-pnpm run server:dev                  # API on :8080
-pnpm run dev                         # dashboard on :5173
+pnpm run dev:all                     # API on :8080, dashboard on :5173
 pnpm run check                       # lint, typecheck, tests, build
 ```
 
@@ -96,6 +97,14 @@ pnpm run check                       # lint, typecheck, tests, build
 | `apps/server` | Go server: `kernel` (module contract), `core` (auth, tenancy, audit, notify, MCP), `modules` (errors, observe, security, uptime) |
 | `apps/web` | React dashboard, embedded into the binary at build time |
 | `packages/security-sdk` | `@pulseward/security`, the in-app security SDK (TypeScript, no runtime deps) |
+
+## Contributing
+
+Bug reports, feature ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and open an issue before larger changes or new dependencies.
+
+## Community
+
+Questions and ideas go to [GitHub Discussions](https://github.com/pulseward/pulseward/discussions), bugs to [issues](https://github.com/pulseward/pulseward/issues). Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security
 

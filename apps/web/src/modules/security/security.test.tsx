@@ -140,6 +140,26 @@ describe("security UI", () => {
     expect(JSON.parse(calls.find((c) => c.method === "POST")!.body!)).toMatchObject({ type: "clear", kind: "ip", value: "203.0.113.9", minutes: null });
   });
 
+  it("actions: org-wide block for all projects, listed and revoked through the org route", async () => {
+    const orgAction = { id: "a3", project: "", orgWide: true, type: "block", kind: "ip", value: "203.0.113.5", active: true, automatic: false, reason: "", createdAt: "2026-11-22T10:00:00Z" };
+    const calls = mockApi({
+      [`GET ${ORG}/actions`]: { actions: [orgAction], nextCursor: null },
+      [`POST ${ORG}/actions`]: { action: orgAction },
+      [`POST ${ORG}/actions/a3/revoke`]: { action: { ...orgAction, active: false } },
+    });
+    open("/acme/security/actions");
+    expect(await screen.findByText("All projects")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === `${ORG}/actions/a3/revoke`)).toBe(true));
+    await userEvent.click(screen.getByRole("button", { name: "New action" }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Project" }));
+    await userEvent.click(await screen.findByRole("option", { name: "All projects" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Value" }), "203.0.113.5");
+    await userEvent.click(screen.getByRole("button", { name: "Save action" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === `${ORG}/actions`)).toBe(true));
+  });
+
   it("finding detail hides triage and actions in projects where the user lacks them", async () => {
     mockApi({ [`GET ${ORG}/findings/${finding.id}`]: { finding, evidence: [], actions: [] } });
     // Held somewhere (can), but not in the finding's project web; actions only in hub.
@@ -198,5 +218,24 @@ describe("integration coverage", () => {
     expect(new URL(link.getAttribute("href")!, "http://x").searchParams.get("type")).toBe("auth.password_reset.*");
     expect(screen.getAllByText("Not seen in 7 days.", { exact: false })).toHaveLength(2);
     expect(screen.getByText("(if your app has it)")).toBeTruthy();
+  });
+});
+
+describe("alert rules", () => {
+  it("selects the finding events a rule notifies of", async () => {
+    const rules = "/api/v1/orgs/acme/projects/web/security/alerts/rules";
+    const rule = { id: "r1", name: "Pager", enabled: true, minSeverity: "high", events: ["finding.opened", "finding.escalated"], channels: ["c1"] };
+    const calls = mockApi({
+      [`GET ${rules}`]: { rules: [rule] },
+      [`PUT ${rules}/r1`]: { rule },
+      "GET /api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Slack", type: "slack", enabled: true }] },
+    });
+    open("/acme/security/alerts");
+    expect(await screen.findByText("Opened, Escalated")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "A finding is resolved" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "PUT")!.body!).events).toEqual(["finding.opened", "finding.escalated", "finding.resolved"]);
   });
 });

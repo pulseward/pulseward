@@ -24,6 +24,52 @@ export type Issue = {
   /** Distinct affected users (by user id, email, username or IP), all environments. */
   userCount: number;
   assignee: Person | null;
+  /** The condition of a resolved or ignored issue ({} without one); counts are what is left. */
+  statusDetails: StatusDetails;
+  /** Events counted but not stored: more than the per-issue hourly cap (PULSEWARD_ERRORS_ISSUE_HOURLY_CAP). */
+  sampledEvents?: number;
+};
+
+/** GET/PUT /filters (Project route): a project's inbound filters; matching events are dropped before storage. */
+export type InboundFilters = {
+  localhost: boolean;
+  browserExtensions: boolean;
+  legacyBrowsers: boolean;
+  webCrawlers: boolean;
+  /** Globs (* = any text), case-insensitive, against the message and "Type: value" of each exception. */
+  errorMessages: string[];
+  /** Globs against the event's release. */
+  releases: string[];
+};
+
+export type FilterName = "localhost" | "browser_extensions" | "legacy_browsers" | "web_crawlers" | "error_messages" | "releases";
+
+/** Dropped events per filter and UTC day, last 30 days. */
+export type FilterStats = { filters: InboundFilters; stats: { day: string; filter: FilterName; count: number }[] };
+
+/**
+ * Sentry's status qualifiers, at most one. Sent with PATCH: resolved with inNextRelease or
+ * inRelease (a version or "latest"); ignored with ignoreCount, ignoreUserCount, ignoreDuration
+ * (minutes), ignoreUntil or ignoreUntilEscalating.
+ */
+export type StatusDetails = {
+  inNextRelease?: boolean;
+  inRelease?: string;
+  ignoreCount?: number;
+  ignoreUserCount?: number;
+  ignoreDuration?: number;
+  ignoreUntil?: string;
+  ignoreUntilEscalating?: boolean;
+};
+
+/** A status change: by a user (resolved, ignored, unresolved) or automatic (regression, unignored). */
+export type Activity = {
+  kind: "resolved" | "ignored" | "unresolved" | "regression" | "unignored";
+  /** null for automatic entries and deleted users. */
+  user: Person | null;
+  /** resolved/ignored: their StatusDetails; regression: {release}; unignored: {reason}. */
+  data: StatusDetails & { release?: string; reason?: "until" | "events" | "users" | "escalating" };
+  createdAt: string;
 };
 
 /** A user as the Errors API shows them (assignee, comment author). `former`: can no longer see the project; name withheld. */
@@ -54,6 +100,8 @@ export type IssueDetail = {
   tags: { key: string; values: { value: string; count: number }[] }[];
   hourly: Bucket[]; // last 24 hours
   daily: Bucket[]; // last 30 days
+  /** Status changes, newest first, at most 50. */
+  activity: Activity[];
 };
 
 type EventSummary = {
@@ -69,10 +117,20 @@ type EventSummary = {
 
 export type ProjectEvent = EventSummary & { project: string; issueNumber: number; issueTitle: string };
 
-export type Release = { project: string; version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number };
+/** firstSeen: the first event, or the creation by sentry-cli; dateReleased: set by `releases finalize`. */
+export type Release = { project: string; version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number; dateReleased: string | null };
 
-/** GET /releases/{version}: the version in every project in view. */
-export type ReleaseDetail = { releases: Release[]; environments: { name: string; eventCount: number; lastSeen: string }[]; daily: Bucket[] };
+export type Deploy = { id: string; project: string; environment: string; name?: string; url?: string; dateStarted: string | null; dateFinished: string };
+export type Commit = { project: string; id: string; repository: string; message: string; author: string; timestamp: string | null };
+
+/** GET /releases/{version}: the version in every project in view, its deploys (newest first) and commits (as sent). */
+export type ReleaseDetail = {
+  releases: Release[];
+  environments: { name: string; eventCount: number; lastSeen: string }[];
+  daily: Bucket[];
+  deploys: Deploy[];
+  commits: Commit[];
+};
 
 export type Frame = {
   filename?: string;

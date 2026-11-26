@@ -24,9 +24,7 @@ export function snippets(endpoint: string, key = KEY) {
   return {
     env: `PULSEWARD_SECURITY_ENDPOINT=${endpoint}
 PULSEWARD_SECURITY_KEY=${key}`,
-    client: `pnpm add @pulseward/security
-# Until it is on npm: pnpm pack in packages/security-sdk of the Pulseward repo, then
-# pnpm add ./vendor/pulseward-security-<version>.tgz
+    next: `pnpm add @pulseward/security   # or: npm install / yarn add
 
 // src/lib/security.ts: one client per process
 import "server-only";
@@ -41,33 +39,83 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   mode: "monitor",                  // the Pulseward policy can switch it to enforce
   clientIp: { trustedProxies: 1 },  // match your deployment (README: Client IP)
   // country: { header: "cf-ipcountry" }, // behind Cloudflare: countries for the policy's blocked countries
-}));`,
-    auth: `// Sign-in flow (route handler, server action or auth hook)
-import { security } from "@/lib/security";
-import { clientIp } from "@pulseward/security/next";
+}));
 
-const ip = clientIp(request, security.clientIp);
-const d = await security.check({ ip, email });   // local blocks + policy, fails open
-if (!d.allowed) return Response.json({ error: "Too many attempts" }, { status: 429 });
-
-if (!user) void security.loginFailed({ email, ip, reason: exists ? "bad_password" : "unknown_user" });
-else void security.loginSucceeded({ userId: user.id, email, ip }); // makes this IP known: lockout protection
-
-// Password reset: count requests, refuse floods (mail bombing) only here
-const r = await security.check({ ip, email, rules: ["reset_flood"] });
-if (r.allowed) await sendResetMail(email);
-void security.passwordResetRequested({ email, ip, ...(!exists && { reason: "unknown_user" }) });`,
-    proxy: `// proxy.ts (Next 16) or middleware.ts
+// proxy.ts (Next 16) or middleware.ts
 import { securityProxy } from "@pulseward/security/next";
-import { security } from "@/lib/security";
-
-const guard = securityProxy(security, { match: (p) => p.startsWith("/api/") });
+const guardApi = securityProxy(security, { match: (p) => p.startsWith("/api/") });
 
 export async function proxy(request: Request) {
-  const denied = await guard(request);   // 403 blocklist/country, 429 rule, else undefined
-  if (denied) return denied;               // also reports scanner paths (/.env, /.git/) on every path
+  const denied = await guardApi(request);  // 403 blocklist/country, 429 rule, else undefined
+  if (denied) return denied;                // also reports scanner paths (/.env, /.git/) on every path
   // ... your logic
-}`,
+}
+
+// Sign-in route handler
+import { guard, requestInfo } from "@pulseward/security/next";
+
+const d = await guard(security, request, { email });   // local blocks + policy, fails open
+if (d.response) return d.response;
+const info = requestInfo(request, security.clientIp, security.country);
+if (!user) void security.loginFailed({ ...info, email, reason: exists ? "bad_password" : "unknown_user" });
+else void security.loginSucceeded({ ...info, userId: user.id, email }); // makes this IP known: lockout protection
+
+// Password reset: count requests, refuse floods (mail bombing) only here
+const r = await security.check({ ip: info.ip, email, rules: ["reset_flood"] });
+if (r.allowed) await sendResetMail(email);
+void security.passwordResetRequested({ ...info, email, ...(!exists && { reason: "unknown_user" }) });`,
+    express: `pnpm add @pulseward/security   # or: npm install / yarn add
+
+// security.ts: one client per process
+import { createSecurity } from "@pulseward/security";
+export const security = createSecurity({
+  endpoint: process.env.PULSEWARD_SECURITY_ENDPOINT,
+  key: process.env.PULSEWARD_SECURITY_KEY,
+  service: "my-api",
+  mode: "monitor",
+  clientIp: { trustedProxies: 1 },  // behind a proxy; unset: req.ip (Express "trust proxy")
+});
+
+// app.ts: scanners reported and blocked on every path, /api guarded, 401/403/429 answers reported
+import { deny, guard, requestFields, securityMiddleware } from "@pulseward/security/express";
+app.use(securityMiddleware(security, {
+  match: (p) => p.startsWith("/api/"),
+  user: (req) => req.user && { userId: req.user.id },
+}));
+
+app.post("/api/login", async (req, res) => {
+  const { email, password } = req.body;
+  const d = await guard(security, req, { email });
+  if (!d.allowed) return deny(res, d);   // 403 or 429 with Retry-After
+  const user = await verify(email, password);
+  if (!user) {
+    void security.loginFailed({ ...requestFields(security, req), email, reason: exists ? "bad_password" : "unknown_user" });
+    return res.status(401).json({ error: "Invalid credentials" });
+  }
+  void security.loginSucceeded({ ...requestFields(security, req), userId: user.id, email });
+  // ...
+});`,
+    fastify: `// Fastify: onRequest guard + onResponse reporting on every route
+import { deny, guard, requestFields, securityPlugin } from "@pulseward/security/fastify";
+await app.register(securityPlugin(security, { match: (p) => p.startsWith("/api/"), user: (req) => req.user && { userId: req.user.id } }));
+
+app.post("/api/login", async (request, reply) => {
+  const d = await guard(security, request, { email: request.body.email });
+  if (!d.allowed) return deny(reply, d);
+  // ... security.loginFailed({ ...requestFields(security, request), email, reason })
+});
+
+// Hono (Node.js, Bun, Deno, Cloudflare Workers)
+import { guard, requestFields, securityMiddleware } from "@pulseward/security/hono";
+// Workers behind Cloudflare: createSecurity({ ..., clientIp: { header: "cf-connecting-ip" } })
+app.use(securityMiddleware(security, { match: (p) => p.startsWith("/api/") }));
+
+app.post("/api/login", async (c) => {
+  const { email } = await c.req.json();
+  const d = await guard(security, c, { email });
+  if (d.response) return d.response;
+  // ... security.loginFailed({ ...requestFields(security, c), email, reason })
+});`,
     php: `<?php
 // Pulseward.php: queue security events, send them in one request after the response.
 final class Pulseward
@@ -137,9 +185,9 @@ curl "$PULSEWARD_SECURITY_ENDPOINT/v1/policy" -H "Authorization: Bearer $PULSEWA
 }
 
 const TABS = [
-  { value: "client", label: "Node.js SDK", language: "ts" },
-  { value: "auth", label: "Auth events", language: "ts" },
-  { value: "proxy", label: "Next.js proxy", language: "ts" },
+  { value: "next", label: "Next.js", language: "ts" },
+  { value: "express", label: "Express", language: "ts" },
+  { value: "fastify", label: "Fastify / Hono", language: "ts" },
   { value: "php", label: "PHP", language: "php" },
   { value: "http", label: "Any language (HTTP)", language: "shell" },
 ] as const;
@@ -149,14 +197,14 @@ export function ConnectPage() {
   const k = useConnectKey("security");
   const endpoint = `${window.location.origin}/ingest/security`;
   const code = snippets(endpoint, k.secret() ?? KEY);
-  const [tab, setTab] = useState<string>("client");
+  const [tab, setTab] = useState<string>("next");
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
       <Panel
         icon={<KeyRound />}
         title="1. Get a Security key"
-        description="Node.js apps send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. Other backends (PHP, Python, Go, ...) post the same events over HTTP. The key is a secret: server side only, never in a browser app."
+        description="Node.js apps (Next.js, Express, Fastify, Hono on Node, Bun, Deno or Workers) send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. Other backends (PHP, Python, Go, ...) post the same events over HTTP. The key is a secret: server side only, never in a browser app."
       >
         <div className="flex flex-col gap-4">
           <ConnectKey k={k} label="Security key" defaultName="Security SDK" value={(key) => key} />

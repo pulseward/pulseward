@@ -207,10 +207,11 @@ export function MonitorsPage() {
           </div>
         }
       />
+      {/* On phones the filters pair up: half the row minus half of FilterBar's 12px gap. */}
       <FilterBar query={f.q} onQueryChange={(v) => set("q", v)} placeholder="Search monitors">
         <MultiSelect
           aria-label="Status"
-          className="w-full sm:w-40"
+          className="w-[calc(50%-6px)] sm:w-40"
           value={f.status as Chip[]}
           onValueChange={(v) => set("status", v)}
           placeholder="All statuses"
@@ -218,7 +219,7 @@ export function MonitorsPage() {
         />
         <Select
           aria-label="Type"
-          className="w-full sm:w-36"
+          className="w-[calc(50%-6px)] sm:w-36"
           value={f.type}
           onValueChange={(v) => set("type", v)}
           items={[{ value: "", label: "All types" }, ...TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
@@ -226,7 +227,7 @@ export function MonitorsPage() {
         {tagOptions.length > 0 && (
           <Combobox
             aria-label="Tags"
-            className="w-full sm:w-40"
+            className="w-[calc(50%-6px)] sm:w-40"
             multiple
             value={f.tags}
             onValueChange={(v) => set("tag", v as string[])}
@@ -236,7 +237,7 @@ export function MonitorsPage() {
         )}
         <Select
           aria-label="Group by"
-          className="w-full sm:w-44"
+          className="w-[calc(50%-6px)] sm:w-44"
           value={f.group}
           onValueChange={(v) => set("group", v)}
           items={[
@@ -248,7 +249,7 @@ export function MonitorsPage() {
         />
         <Select
           aria-label="Sort"
-          className="w-full sm:w-40"
+          className="w-[calc(50%-6px)] sm:w-40"
           value={f.sort}
           onValueChange={(v) => set("sort", v)}
           items={[

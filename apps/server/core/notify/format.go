@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/url"
 	"regexp"
 	"slices"
@@ -17,10 +18,11 @@ import (
 )
 
 // Channel types. "webhook" is the Generic webhook (always called that in the UI and docs).
-var channelTypes = []string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn"}
+// "email" sends through core/mail (formatEmail) instead of an HTTP request.
+var channelTypes = []string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn", "email"}
 
 var typeLabels = map[string]string{"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams", "googlechat": "Google Chat",
-	"webhook": "Generic webhook", "alphorn": "Alphorn"}
+	"webhook": "Generic webhook", "alphorn": "Alphorn", "email": "Email"}
 
 func validType(t string) bool { return slices.Contains(channelTypes, t) }
 
@@ -256,4 +258,54 @@ func signature(secret string, t time.Time, body []byte) string {
 	h.Write([]byte(ts + "."))
 	h.Write(body)
 	return "t=" + ts + ",v1=" + hex.EncodeToString(h.Sum(nil))
+}
+
+// formatEmail renders m as an email to the channel's recipients: the subject is the title with its
+// severity, the text and a simple HTML version carry the body, the fields and the dashboard link.
+func formatEmail(m *message, to []string) kernel.Mail {
+	severity := string(m.Severity)
+	if severity != "" {
+		severity = "[" + strings.ToUpper(severity[:1]) + severity[1:] + "] "
+	}
+	link := ""
+	if strings.HasPrefix(m.URL, "https://") || strings.HasPrefix(m.URL, "http://") {
+		link = m.URL
+	}
+	fs := fields(m)
+
+	var t strings.Builder
+	t.WriteString(m.Title + "\n")
+	if m.Body != "" {
+		t.WriteString("\n" + m.Body + "\n")
+	}
+	if len(fs) > 0 {
+		t.WriteString("\n")
+		for _, f := range fs {
+			t.WriteString(f.Name + ": " + f.Value + "\n")
+		}
+	}
+	if link != "" {
+		t.WriteString("\nOpen in Pulseward: " + link + "\n")
+	}
+	t.WriteString("\n-- \n" + footer(m) + "\n")
+
+	esc := func(s string) string { return strings.ReplaceAll(html.EscapeString(s), "\n", "<br>") }
+	var h strings.Builder
+	h.WriteString(`<!doctype html><html><body style="margin:0;padding:24px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1c2024">` + "\n")
+	h.WriteString(`<h1 style="margin:0 0 8px;font-size:18px">` + esc(m.Title) + "</h1>\n")
+	if m.Body != "" {
+		h.WriteString(`<p style="margin:0 0 16px">` + esc(m.Body) + "</p>\n")
+	}
+	if len(fs) > 0 {
+		h.WriteString(`<table style="margin:0 0 16px;border-collapse:collapse">` + "\n")
+		for _, f := range fs {
+			h.WriteString(`<tr><td style="padding:2px 16px 2px 0;color:#60646c">` + esc(f.Name) + `</td><td style="padding:2px 0">` + esc(f.Value) + "</td></tr>\n")
+		}
+		h.WriteString("</table>\n")
+	}
+	if link != "" {
+		h.WriteString(`<p style="margin:0 0 16px"><a href="` + html.EscapeString(link) + `" style="color:#0b68cb">Open in Pulseward</a></p>` + "\n")
+	}
+	h.WriteString(`<p style="margin:0;font-size:12px;color:#8b8d98">` + esc(footer(m)) + "</p>\n</body></html>\n")
+	return kernel.Mail{To: to, Subject: severity + m.Title, Text: t.String(), HTML: h.String(), Tag: "notify." + m.Source}
 }

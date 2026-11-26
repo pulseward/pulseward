@@ -1,22 +1,29 @@
-// Package uptime is the Uptime product module (Uptime Kuma parity): HTTP(S), TCP, ping, DNS, TLS,
-// gRPC health, WebSocket, SMTP, Postgres, MySQL and Redis monitors, push (heartbeat) monitors,
-// groups, tags, incidents, alerts through kernel.Notifier, maintenance windows (once, recurring,
-// manual), public status pages, badges and Prometheus metrics.
+// Package uptime is the Uptime product module. It covers Uptime Kuma's common monitor types, not
+// all of them (no Docker, MQTT, Kafka, RADIUS, game server or similar monitors; gRPC is a health
+// check only): HTTP(S), TCP, ping, DNS, TLS, gRPC health, WebSocket, SMTP, Postgres, MySQL and
+// Redis monitors, content change monitors, push (heartbeat) monitors, groups, tags, incidents,
+// alerts through kernel.Notifier, maintenance windows (once, recurring, manual), public status
+// pages (custom domains, incident history, email subscribers, Atom feed), badges, Prometheus
+// metrics and an import of Pulseward exports and Uptime Kuma 1.x backups.
 //
 // Files: checks*.go run one check (every outbound connection through internal/safehttp),
 // scheduler.go claims due monitors and records results (state machine, incidents, alerts),
 // groups.go rolls group status up, heartbeat.go receives pushes, alerts.go holds the alert rule,
 // housekeeping.go keeps partitions, percentiles, maintenance occurrences and reminders,
 // api.go/api_org.go/api_more.go/status.go serve the dashboard and the public status pages,
-// badges.go the SVG badges and metrics, cron.go parses cron schedules.
+// domains.go custom page domains (kernel.HostClaimer), subscribers.go email subscriptions, status
+// mails and the Atom feed, badges.go the SVG badges and metrics, cron.go parses cron schedules.
 package uptime
 
 import (
 	"context"
 	"embed"
 	"io/fs"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
+	"time"
 
 	envconfig "github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -29,12 +36,19 @@ const defaultRetention = 30 // days of raw check results
 
 type Module struct {
 	deps      kernel.Deps
+	tenancy   kernel.Tenancy // permission checks beyond the route's (importing notification channels)
 	retention int
 	baseURL   string
 	sealer    sealer
 	checks    *checker
 	slots     chan struct{}
-	wg        sync.WaitGroup // running checks
+	wg        sync.WaitGroup // running checks and subscriber mails
+
+	ownHost string    // host of PULSEWARD_BASE_URL, never a page domain
+	marker  string    // identifies this instance to "Check domain"
+	hosts   hostCache // page domains (domains.go)
+	subIP   *windowLimit
+	subPage *windowLimit
 }
 
 // New reads PULSEWARD_UPTIME_RETENTION_DAYS (raw check results, default 30, minimum 1),
@@ -42,15 +56,28 @@ type Module struct {
 // and PULSEWARD_BASE_URL (links in alerts).
 func New(deps kernel.Deps) *Module {
 	s := newSealer()
+	base := envconfig.BaseURL()
+	var own string
+	if u, err := url.Parse(base); err == nil {
+		own = strings.ToLower(u.Hostname())
+	}
 	return &Module{
+		ownHost:   own,
+		marker:    newMarker(s),
+		subIP:     newWindowLimit(subscribesPerIP, time.Hour),
+		subPage:   newWindowLimit(subscribesPerPage, time.Hour),
 		deps:      deps,
 		retention: envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
-		baseURL:   envconfig.BaseURL(),
+		baseURL:   base,
 		sealer:    s,
 		checks:    newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
 		slots:     make(chan struct{}, maxConcurrent),
 	}
 }
+
+// SetTenancy wires the permission check; called once at startup. Without it the Kuma import
+// creates no notification channels.
+func (m *Module) SetTenancy(t kernel.Tenancy) { m.tenancy = t }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "uptime", Label: "Uptime"} }
 

@@ -1,6 +1,10 @@
-import { useEffect, useState } from "react";
-import { useParams } from "react-router";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useParams, useSearchParams } from "react-router";
+import { Rss } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
+import { Button } from "@a31labs/rax/button";
+import { Field } from "@a31labs/rax/field";
+import { Input } from "@a31labs/rax/input";
 import { Timeline } from "@a31labs/rax/timeline";
 import { Badge } from "@a31labs/rax/badge";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -9,9 +13,11 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
+import { useAction, useCursorList } from "@/kernel/data";
 import { fmtDateTime } from "@/kernel/format";
-import { fmtPct, StatusBadge, UptimeBars } from "./lib";
-import type { Post, PublicPage } from "./types";
+import { hostedPage } from "@/kernel/hosted";
+import { fmtPct, StatusBadge, textLink, UptimeBars } from "./lib";
+import type { Post, PostPage, PublicPage } from "./types";
 
 const OVERALL: Record<PublicPage["status"], { tone: "ok" | "warn" | "danger" | "info"; text: string }> = {
   operational: { tone: "ok", text: "All systems operational" },
@@ -52,8 +58,8 @@ export function PostView({ post }: { post: Post }) {
   );
 }
 
-/** The status page itself, for /status/:slug and the dashboard preview. Shows only public data. */
-export function StatusPageView({ page }: { page: PublicPage }) {
+/** The status page itself, for /status/:slug and the dashboard preview. Shows only public data. historyHref links the incident history. */
+export function StatusPageView({ page, historyHref }: { page: PublicPage; historyHref?: string }) {
   const overall = OVERALL[page.status];
   const open = page.posts.filter((p) => !p.resolvedAt);
   const past = page.posts.filter((p) => p.resolvedAt);
@@ -115,15 +121,157 @@ export function StatusPageView({ page }: { page: PublicPage }) {
           </div>
         </Panel>
       )}
+      {historyHref && (
+        <Link to={historyHref} className={`${textLink} self-start text-sm`}>
+          {past.length > 0 ? "All past incidents" : "Past incidents"}
+        </Link>
+      )}
       {page.footer && <footer className="border-t border-line pt-4 text-sm whitespace-pre-wrap text-ink-2">{page.footer}</footer>}
     </div>
   );
 }
 
-/** Public, unauthenticated /status/:slug. Refreshes every minute. */
+const publicApi = "/api/v1/uptime/public";
+
+/** "Get updates by email": double opt-in, the server answers the same whether the address is known. */
+function Subscribe({ slug }: { slug: string }) {
+  const [email, setEmail] = useState("");
+  const [done, setDone] = useState(false);
+  const act = useAction();
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault();
+    await act.run(async () => {
+      await api(`${publicApi}/status-pages/${slug}/subscribe`, { method: "POST", body: { email } });
+      setDone(true);
+    });
+  };
+  return (
+    <Panel title="Get updates by email" description="Incident updates and status changes of this page. Every email has an unsubscribe link.">
+      {done ? (
+        <Alert tone="ok" title="Check your inbox">
+          Confirm the subscription with the link we sent to {email}.
+        </Alert>
+      ) : (
+        <form onSubmit={(ev) => void submit(ev)} noValidate className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <Field label="Email" error={act.field("email") ?? act.message} className="flex-1">
+            <Input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          </Field>
+          <Button type="submit" variant="primary" loading={act.busy}>
+            Subscribe
+          </Button>
+        </form>
+      )}
+    </Panel>
+  );
+}
+
+/** ?confirm=<token> (confirmed on arrival) and ?unsubscribe=<token> (one click) from subscriber emails. */
+function SubscriptionLink() {
+  const [params] = useSearchParams();
+  const confirm = params.get("confirm");
+  const unsubscribe = params.get("unsubscribe");
+  const [result, setResult] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+  const act = useAction();
+  const call = (kind: "confirm" | "unsubscribe", token: string) =>
+    act.run(async () => {
+      try {
+        await api(`${publicApi}/status-subscriptions/${kind}`, { method: "POST", body: { token } });
+        setResult({ tone: "ok", text: kind === "confirm" ? "Subscription confirmed. You will get an email when something changes." : "You are unsubscribed. No more emails from this page." });
+      } catch (e) {
+        setResult({ tone: "danger", text: (e as Error).message });
+      }
+    });
+  useEffect(() => {
+    if (confirm) void call("confirm", confirm);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per link
+  }, [confirm]);
+  if (result) return <Alert tone={result.tone}>{result.text}</Alert>;
+  if (unsubscribe)
+    return (
+      <Alert tone="info" title="Unsubscribe from this page's emails?">
+        <Button className="mt-2" size="sm" loading={act.busy} onClick={() => void call("unsubscribe", unsubscribe)}>
+          Unsubscribe
+        </Button>
+      </Alert>
+    );
+  return null;
+}
+
+/** The page's slug: from the URL, or on its custom domain from the server's page meta. */
+function usePublicSlug() {
+  const slug = useParams().slug ?? hostedPage?.split("/").pop() ?? "";
+  return { slug, valid: /^[a-z0-9-]{3,60}$/.test(slug) };
+}
+
+function PublicFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="min-h-screen bg-bg">
+      <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8 sm:py-12">
+        <div className="flex justify-end">
+          <ThemeToggle />
+        </div>
+        {children}
+        <footer className="text-center text-sm text-ink-2">Powered by Pulseward</footer>
+      </main>
+    </div>
+  );
+}
+
+const notFound = (
+  <Panel>
+    <EmptyState title="Status page not found" description="Check the address, or the page is not published." />
+  </Panel>
+);
+
+/** Public incident history (archive) of a status page: /status/:slug/history, or /history on its custom domain. */
+export function PublicHistoryPage() {
+  const { slug, valid } = usePublicSlug();
+  const list = useCursorList<Post>(valid ? `${publicApi}/status-pages/${slug}/history` : null, "posts", { next: "nextCursor", param: "before" });
+  const head = list.data as PostPage | undefined;
+  useEffect(() => {
+    if (head?.title) document.title = `Incident history - ${head.title}`;
+  }, [head?.title]);
+  return (
+    <PublicFrame>
+      {!valid || list.error ? (
+        notFound
+      ) : !head ? (
+        <Skeleton width="100%" className="h-64" />
+      ) : (
+        <>
+          <header className="flex items-center gap-3">
+            {head.logoUrl && <img src={head.logoUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-auto max-w-40 object-contain" />}
+            <h1 className="m-0 min-w-0 flex-1 text-2xl font-bold break-words">{head.title}</h1>
+          </header>
+          <Link to=".." className={`${textLink} self-start text-sm`}>
+            Back to the current status
+          </Link>
+          <Panel title="Incident history" description="Every incident and announcement, newest first.">
+            {list.rows.length === 0 ? (
+              <EmptyState title="No incidents" description="Nothing has been posted on this page yet." />
+            ) : (
+              <div className="flex flex-col gap-6">
+                {list.rows.map((p) => (
+                  <PostView key={p.id} post={p} />
+                ))}
+              </div>
+            )}
+          </Panel>
+          {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
+          {list.next && (
+            <Button className="self-start" onClick={() => void list.loadMore()} loading={list.loadingMore}>
+              Show older incidents
+            </Button>
+          )}
+        </>
+      )}
+    </PublicFrame>
+  );
+}
+
+/** Public, unauthenticated /status/:slug, or "/" on the page's custom domain. Refreshes every minute. */
 export function PublicStatusPage() {
-  const slug = useParams().slug ?? "";
-  const valid = /^[a-z0-9-]{3,60}$/.test(slug);
+  const { slug, valid } = usePublicSlug();
   const [page, setPage] = useState<PublicPage | null>(null);
   const [error, setError] = useState<string | null>(valid ? null : "Not found");
   const [n, setN] = useState(0);
@@ -145,22 +293,21 @@ export function PublicStatusPage() {
     };
   }, [slug, valid, n]);
   return (
-    <div className="min-h-screen bg-bg">
-      <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8 sm:py-12">
-        <div className="flex justify-end">
-          <ThemeToggle />
-        </div>
-        {page ? (
-          <StatusPageView page={page} />
-        ) : error ? (
-          <Panel>
-            <EmptyState title="Status page not found" description="Check the address, or the page is not published." />
-          </Panel>
-        ) : (
-          <Skeleton width="100%" className="h-64" />
-        )}
-        <footer className="text-center text-sm text-ink-2">Powered by Pulseward</footer>
-      </main>
-    </div>
+    <PublicFrame>
+      <SubscriptionLink />
+      {page ? (
+        <>
+          <StatusPageView page={page} historyHref="history" />
+          {page.subscribe && <Subscribe slug={slug} />}
+          <a href={`${publicApi}/status-pages/${slug}/feed.atom`} className="inline-flex items-center gap-1 self-start text-sm text-ink-2 hover:underline">
+            <Rss aria-hidden size={14} /> Atom feed of incidents
+          </a>
+        </>
+      ) : error ? (
+        notFound
+      ) : (
+        <Skeleton width="100%" className="h-64" />
+      )}
+    </PublicFrame>
   );
 }

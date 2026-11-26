@@ -1,6 +1,10 @@
 /** A count with the viewer's digit grouping. */
 export const fmt = (n: number) => n.toLocaleString();
 
+const compactFmt = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+/** A count shortened to fit a chart axis (52,931 -> 52.9K). */
+export const fmtCompact = (n: number) => compactFmt.format(n);
+
 /** Date and time to the second, for event and log timestamps. */
 export const timeFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 

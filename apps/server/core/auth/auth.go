@@ -20,6 +20,7 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -70,24 +71,28 @@ type Module struct {
 	totpKey   []byte
 	codeKey   []byte // recovery code HMAC
 	stateKey  []byte
-	byIP      *limiter // rate limits per client IP
-	byAccount *limiter // rate limits per email or user
+	byIP      *ratelimit.Window // rate limits per client IP
+	byAccount *ratelimit.Window // rate limits per email or user
 	providers []*provider
 	perms     *kernel.Registry // token scopes (SetCatalog)
+	mail      mailAdmin        // SMTP status and test email (SetMail); nil in tests
 	modules   []kernel.Module
+	// resetSlots bounds the reset emails prepared in the background (forgotPassword).
+	resetSlots chan struct{}
 }
 
 func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
 	m := &Module{
-		deps:      deps,
-		tenancy:   tenancy,
-		cfg:       cfg,
-		secure:    strings.HasPrefix(cfg.BaseURL, "https://"),
-		totpKey:   deriveKey(cfg.SecretKey, "totp"),
-		codeKey:   deriveKey(cfg.SecretKey, "recovery-codes"),
-		stateKey:  deriveKey(cfg.SecretKey, "oauth-state"),
-		byIP:      newLimiter(),
-		byAccount: newLimiter(),
+		deps:       deps,
+		tenancy:    tenancy,
+		cfg:        cfg,
+		secure:     strings.HasPrefix(cfg.BaseURL, "https://"),
+		totpKey:    deriveKey(cfg.SecretKey, "totp"),
+		codeKey:    deriveKey(cfg.SecretKey, "recovery-codes"),
+		stateKey:   deriveKey(cfg.SecretKey, "oauth-state"),
+		byIP:       ratelimit.NewWindow(),
+		byAccount:  ratelimit.NewWindow(),
+		resetSlots: make(chan struct{}, 4),
 	}
 	for _, pc := range cfg.Providers {
 		m.providers = append(m.providers, newProvider(pc, cfg.BaseURL))
@@ -116,6 +121,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Public("POST", "/auth/login/2fa", m.login2FA)
 	r.Public("POST", "/auth/logout", m.logout)
 	r.Public("POST", "/auth/reset-password", m.resetPassword)
+	r.Public("POST", "/auth/forgot-password", m.forgotPassword)
+	r.Public("POST", "/auth/verify-email", m.verifyEmail)
 	r.Public("GET", "/auth/oauth/{provider}/start", m.oauthStart)
 	r.Public("GET", "/auth/oauth/{provider}/callback", m.oauthCallback)
 
@@ -127,6 +134,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("PATCH", "/account", m.patchAccount)
 	r.User("POST", "/account/password", m.changePassword)
 	r.User("POST", "/account/reauth", m.reauth)
+	r.User("POST", "/account/verify-email", m.resendVerification)
 	r.User("POST", "/account/2fa/setup", m.setup2FA)
 	r.User("POST", "/account/2fa/enable", m.enable2FA)
 	r.User("POST", "/account/2fa/disable", m.disable2FA)
@@ -144,6 +152,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("GET", "/auth/admin/users", m.adminListUsers)
 	r.User("POST", "/auth/admin/users/{id}/disable", m.adminDisableUser)
 	r.User("POST", "/auth/admin/users/{id}/enable", m.adminEnableUser)
+	r.User("GET", "/auth/admin/mail", m.adminMail)
+	r.User("POST", "/auth/admin/mail/test", m.adminMailTest)
 	return nil
 }
 
@@ -234,10 +244,14 @@ type user struct {
 	InstanceAdmin bool    `json:"instanceAdmin"`
 	TwoFactor     bool    `json:"twoFactorEnabled"`
 	HasPassword   bool    `json:"hasPassword"`
+	// EmailVerified: the user proved access to the address (verify.go). Accepting invitations needs
+	// it while email is configured.
+	EmailVerified bool `json:"emailVerified"`
 }
 
 const userCols = `u.id::text, u.email, u.name, u.avatar_url, u.instance_admin,
-	EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL), u.password_hash IS NOT NULL`
+	EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL), u.password_hash IS NOT NULL,
+	u.email_verified_at IS NOT NULL`
 
 func (m *Module) userByID(ctx context.Context, id string) (user, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+userCols+` FROM auth.users u WHERE u.id = $1`, id)

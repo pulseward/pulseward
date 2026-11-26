@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 )
 
 func TestSPA(t *testing.T) {
@@ -39,8 +42,8 @@ func TestSPA(t *testing.T) {
 
 // Builds the real mux: ServeMux panics on conflicting patterns at registration, so this catches them.
 func TestRoutes(t *testing.T) {
-	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux()) // nil pool: these routes never touch the database
-	for path, want := range map[string]int{"/healthz": 200, "/api/v1/unknown": 404, "/ingest/x": 404} {
+	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux(), config.Config{}) // nil pool: these routes never touch the database
+	for path, want := range map[string]int{"/healthz": 200, "/api/v1/unknown": 404, "/ingest/x": 404, "/.well-known/security.txt": 404} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != want {
@@ -82,5 +85,28 @@ func TestContentSecurityPolicy(t *testing.T) {
 	}
 	if csp := contentSecurityPolicy(fstest.MapFS{}); !strings.Contains(csp, "script-src 'self';") {
 		t.Errorf("csp without a build = %s", csp)
+	}
+}
+
+func TestSecurityTxt(t *testing.T) {
+	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example.com/")
+	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux(), config.Config{SecurityContact: "mailto:sec@example.com", SecurityPolicy: "https://example.com/policy"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	body := rec.Body.String()
+	expires := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 180).Format(time.RFC3339)
+	for _, want := range []string{"Contact: mailto:sec@example.com\n", "Expires: " + expires + "\n", "Policy: https://example.com/policy\n", "Preferred-Languages: en\n", "Canonical: https://pw.example.com/.well-known/security.txt\n"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in\n%s", want, body)
+		}
+	}
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Errorf("got %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	// No Canonical without an https base URL.
+	rec = httptest.NewRecorder()
+	securityTxt("https://example.com/report", "", "http://localhost:8080").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
+	if strings.Contains(rec.Body.String(), "Canonical") || strings.Contains(rec.Body.String(), "Policy") {
+		t.Errorf("unexpected fields:\n%s", rec.Body.String())
 	}
 }

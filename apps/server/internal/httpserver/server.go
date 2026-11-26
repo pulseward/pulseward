@@ -16,12 +16,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/webui"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
-// mux already holds every module route (kernel.Platform.Register).
-func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux) http.Handler {
+// mux already holds every module route (kernel.Platform.Register). wrap (optional) runs inside the
+// security headers, around the mux (webui.CustomHosts).
+func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux, cfg config.Config, wrap ...func(http.Handler) http.Handler) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -33,6 +35,8 @@ func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux) http.Handler 
 		}
 		w.WriteHeader(http.StatusOK)
 	})
+	// Always mounted: without a contact it answers 404 instead of the dashboard's index.html.
+	mux.Handle("GET /.well-known/security.txt", securityTxt(cfg.SecurityContact, cfg.SecurityPolicy, config.BaseURL()))
 	notFound := func(w http.ResponseWriter, _ *http.Request) {
 		kernel.WriteError(w, kernel.Errorf(http.StatusNotFound, "not_found", "No such endpoint."))
 	}
@@ -40,7 +44,34 @@ func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux) http.Handler 
 	mux.HandleFunc("/ingest/", notFound)
 	// No method in the pattern: "GET /" would conflict with the method-less "/api/" above.
 	mux.Handle("/", spa(webui.FS))
-	return securityHeaders(mux, contentSecurityPolicy(webui.FS))
+	var h http.Handler = mux
+	for _, f := range wrap {
+		h = f(h)
+	}
+	return securityHeaders(h, contentSecurityPolicy(webui.FS))
+}
+
+// securityTxt serves RFC 9116 security.txt when the operator configured a contact (validated by
+// config.Load). Expires rolls: always 180 days ahead (the RFC recommends less than a year).
+func securityTxt(contact, policy, baseURL string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if contact == "" {
+			http.NotFound(w, r)
+			return
+		}
+		var b strings.Builder
+		b.WriteString("Contact: " + contact + "\n")
+		b.WriteString("Expires: " + time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 180).Format(time.RFC3339) + "\n")
+		if policy != "" {
+			b.WriteString("Policy: " + policy + "\n")
+		}
+		b.WriteString("Preferred-Languages: en\n")
+		if strings.HasPrefix(baseURL, "https://") { // Canonical URIs must be https
+			b.WriteString("Canonical: " + baseURL + "/.well-known/security.txt\n")
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte(b.String()))
+	})
 }
 
 var inlineScript = regexp.MustCompile(`(?s)<script>(.*?)</script>`)

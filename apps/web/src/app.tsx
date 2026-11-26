@@ -1,5 +1,5 @@
 // Owned by the shell area: assembles the router from src/core/*/routes.tsx and src/modules.
-import { createBrowserRouter, Link, Outlet, RouterProvider, type RouteObject } from "react-router";
+import { createBrowserRouter, Link, matchPath, Navigate, Outlet, RouterProvider, type RouteObject } from "react-router";
 import { LinkProvider, type LinkRender } from "@a31labs/rax/link";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { accountRoutes, authRoutes } from "@/core/auth/routes";
@@ -11,6 +11,7 @@ import { LegacyRedirect, OrgOverview, ProjectOverview, RootRedirect } from "@/co
 import { RouteError } from "@/core/shell/route-error";
 import { RequireUser, SessionRoot } from "@/core/shell/session";
 import { OrgScope } from "@/core/shell/tenant";
+import { hostedPage } from "@/kernel/hosted";
 import { modules } from "@/modules";
 
 // Every rax link (ButtonLink, Menu items, Card, the shell) navigates through the router.
@@ -25,14 +26,28 @@ function RouterLinks() {
   );
 }
 
-export const routes: RouteObject[] = [
+const publicRoutes = modules.flatMap((m) => m.publicRoutes ?? []);
+
+// A custom domain (status page): only the page the server named, at "/"; everything else goes there.
+const hostedRoutes = (page: string): RouteObject[] => [
+  {
+    element: <RouterLinks />,
+    errorElement: <RouteError />,
+    children: [
+      ...publicRoutes.filter((r) => r.path && matchPath(r.path, page)).map((r) => ({ ...r, path: "/" })),
+      { path: "*", element: <Navigate to="/" replace /> },
+    ],
+  },
+];
+
+export const routes: RouteObject[] = hostedPage ? hostedRoutes(hostedPage) : [
   {
     element: <RouterLinks />,
     // Catches every route error, including lazy chunks of an older build (reloads once).
     errorElement: <RouteError />,
     children: [
       // Public module pages (status pages): no session, no frame.
-      ...modules.flatMap((m) => m.publicRoutes ?? []),
+      ...publicRoutes,
       {
         element: <SessionRoot />,
         children: [

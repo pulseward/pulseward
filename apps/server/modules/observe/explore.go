@@ -70,11 +70,11 @@ func (m *Module) spanFields(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) fields(w http.ResponseWriter, r *http.Request, sample string, a args) error {
 	ctx := r.Context()
 	var out FieldList
-	if err := m.deps.Pool.QueryRow(ctx, "SELECT count(*) FROM ("+sample+") s", a...).Scan(&out.Sampled); err != nil {
+	if err := m.db(ctx).QueryRow(ctx, "SELECT count(*) FROM ("+sample+") s", a...).Scan(&out.Sampled); err != nil {
 		return fmt.Errorf("field sample: %w", err)
 	}
 	// Values longer than 200 characters are not useful facets: counted for the key, not listed.
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT e.key, CASE WHEN length(e.value) <= 200 THEN e.value END, count(*)
+	rows, _ := m.db(ctx).Query(ctx, `SELECT e.key, CASE WHEN length(e.value) <= 200 THEN e.value END, count(*)
 		FROM (`+sample+`) s, jsonb_each_text(s.a) e GROUP BY 1, 2 LIMIT 50000`, a...)
 	byKey := map[string]*Field{}
 	var k string
@@ -138,7 +138,7 @@ func (m *Module) serviceMap(w http.ResponseWriter, r *http.Request) error {
 			AND p.start_time >= t.start_time - interval '1 hour' AND p.start_time <= t.start_time
 		WHERE ` + q.base(&a, "start_time") + ` AND t.parent_span_id IS NOT NULL AND p.service <> t.service
 		GROUP BY 1, 2 ORDER BY 3 DESC LIMIT ` + a.add(maxEdges)
-	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	rows, _ := m.db(ctx).Query(ctx, sql, a...)
 	edges, err := pgx.CollectRows(rows, pgx.RowToStructByPos[MapEdge])
 	if err != nil {
 		return fmt.Errorf("service map edges: %w", err)
@@ -147,7 +147,7 @@ func (m *Module) serviceMap(w http.ResponseWriter, r *http.Request) error {
 		edges = []MapEdge{}
 	}
 	a = nil
-	rows, _ = m.deps.Pool.Query(ctx, `SELECT t.service, count(*) FILTER (WHERE t.kind IN (2, 5)), count(*) FILTER (WHERE t.kind IN (2, 5) AND t.status_code = 2),
+	rows, _ = m.db(ctx).Query(ctx, `SELECT t.service, count(*) FILTER (WHERE t.kind IN (2, 5)), count(*) FILTER (WHERE t.kind IN (2, 5) AND t.status_code = 2),
 			COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) FILTER (WHERE t.kind IN (2, 5)), 0) / 1e6
 		FROM observe.spans t WHERE `+q.base(&a, "start_time")+" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1000", a...)
 	nodes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[MapNode])

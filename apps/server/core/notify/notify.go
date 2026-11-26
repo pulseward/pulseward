@@ -1,10 +1,10 @@
 // Package notify is the core notifications module: org-wide notification channels (Slack, Discord,
-// Microsoft Teams, Google Chat, Generic webhook, Alphorn), their encrypted secrets, the delivery
+// Microsoft Teams, Google Chat, Generic webhook, Alphorn, Email), their encrypted secrets, the delivery
 // outbox and its worker. It implements kernel.Notifier: product modules keep their own alert rules,
 // store channel IDs and call Notify; formatting per channel type happens only here (format.go).
 //
 // Channel URLs often embed a token (Slack, Discord, Teams) and Generic webhook signing secrets and
-// Alphorn API keys are credentials: they are sealed with AES-GCM under a key derived from
+// Alphorn API keys are credentials, and email recipients are personal data: they are sealed with AES-GCM under a key derived from
 // PULSEWARD_SECRET_KEY, never returned by the API, never logged and never put in audit meta.
 package notify
 
@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -39,8 +40,24 @@ type Module struct {
 	key     []byte       // nil when PULSEWARD_SECRET_KEY is missing: channels cannot be saved
 	client  *http.Client // safehttp
 	baseURL string       // PULSEWARD_BASE_URL, for links in test notifications
+	mail    mailer       // core/mail, for email channels; nil = no email
 	wake    chan struct{}
+	tests   *ratelimit.Window // channel tests per channel and per user (spam relay)
 }
+
+// mailer is what email channels need of core/mail: SendEach delivers over SMTP right away (not via
+// the mail outbox), one message per recipient, so the delivery log records the SMTP outcome and
+// notify's own retries apply. It returns one error per recipient; errors may implement
+// Permanent() bool.
+type mailer interface {
+	Enabled() bool
+	SendEach(ctx context.Context, m kernel.Mail) []error
+}
+
+// SetMail wires core/mail; called once at startup.
+func (m *Module) SetMail(ml mailer) { m.mail = ml }
+
+func (m *Module) mailEnabled() bool { return m.mail != nil && m.mail.Enabled() }
 
 // newClient builds the outbound client. Tests replace it to reach httptest servers on loopback;
 // production always uses the SSRF guard.
@@ -48,7 +65,7 @@ var newClient = func() *http.Client { return safehttp.NewClient(nil) }
 
 func New(deps kernel.Deps) *Module {
 	m := &Module{deps: deps, client: newClient(), baseURL: config.BaseURL(),
-		wake: make(chan struct{}, 1)}
+		wake: make(chan struct{}, 1), tests: ratelimit.NewWindow()}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the same variable at startup.
 	if master, err := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY")); err == nil && len(master) == 32 {
 		h := hmac.New(sha256.New, master)
@@ -92,8 +109,9 @@ var errNoSecretKey = errors.New("PULSEWARD_SECRET_KEY is not set")
 
 // secrets is what channels.secret seals.
 type secrets struct {
-	URL    string `json:"url"`
-	Secret string `json:"secret,omitempty"` // Generic webhook signing secret or Alphorn API key
+	URL        string   `json:"url"`
+	Secret     string   `json:"secret,omitempty"`     // Generic webhook signing secret or Alphorn API key
+	Recipients []string `json:"recipients,omitempty"` // Email
 }
 
 func (m *Module) gcm() (cipher.AEAD, error) {
@@ -193,7 +211,7 @@ func (m *Module) ImportWebhook(ctx context.Context, org kernel.Org, name, typ, u
 	if typ == "generic" {
 		typ = "webhook"
 	}
-	if !validType(typ) {
+	if !validType(typ) || typ == "email" {
 		return "", fmt.Errorf("unknown channel type %q", typ)
 	}
 	if err := safehttp.CheckURL(url); err != nil {

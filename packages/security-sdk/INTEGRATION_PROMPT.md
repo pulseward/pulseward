@@ -13,7 +13,16 @@ In `monitor` mode (the default) nothing is blocked by detection; the Pulseward a
 
 ## 0. Choose the path
 
-- The server side is Node.js: follow steps 1 to 7 (steps 2 and 4 show Next.js; in other Node.js frameworks use `security.check()` in a middleware instead of the `/next` helpers, and `isScannerPath(path)` + `security.track("access.scanner", ...)` for scanner paths, skipping requests with `Sec-Fetch-Site: cross-site`).
+- The server side is Node.js (or Bun, Deno, Workers with Hono): follow steps 1 to 7 with the adapter of the framework you found in step 1.1 (check `package.json` dependencies):
+
+  | Framework | Adapter | Middleware | In a route |
+  |---|---|---|---|
+  | Next.js App Router | `@pulseward/security/next` | `securityProxy` in `proxy.ts`/`middleware.ts`, `withSecurity` | `guard(security, request, ...)` then `return d.response`; events `...requestInfo(request, security.clientIp, security.country)` |
+  | Express, Connect (also NestJS on Express via `app.use`) | `@pulseward/security/express` | `app.use(securityMiddleware(security, { match, user }))` | `guard(security, req, ...)` then `deny(res, d)`; events `...requestFields(security, req)` |
+  | Fastify (also NestJS on Fastify) | `@pulseward/security/fastify` | `app.register(securityPlugin(security, { match, user }))` | `guard(security, request, ...)` then `return deny(reply, d)`; events `...requestFields(security, request)` |
+  | Hono (Node.js, Bun, Deno, Cloudflare Workers) | `@pulseward/security/hono` | `app.use(securityMiddleware(security, { match, user }))` | `guard(security, c, ...)` then `return d.response`; events `...requestFields(security, c)` |
+
+  Steps 2 and 4 show Next.js; the other adapters take the same options (`match`, `rules`, `user`, `stepUp`) and also report and block scanner paths on every path. Express and Fastify fall back to `req.ip` without `clientIp` (their own trust-proxy setting, the socket address by default): behind a proxy configure `clientIp` (step 2.3). Another Node.js framework (Koa, Remix, SvelteKit, ...): use `security.check()` in its middleware, and `isScannerPath(path)` + `security.track("access.scanner", ...)` for scanner paths, adding `attributes: { embedded: true }` (and not blocking) for requests with `Sec-Fetch-Site: cross-site` and `Sec-Fetch-Mode` `no-cors` or `cors`.
 - The server side is another language: follow steps 1, 3 (the event catalog and its rules, sent with your own small client) and 8 instead of 2, 4 and 5, then 6 and 7.
 - **A browser-only app** (Angular, React, Vue, Svelte SPA, mobile app): the Security key is a secret and must never ship to a client. Integrate in the backend that serves its API (find it: same repo, a sibling repo, or ask the user), and report from there. If the app has no backend of its own (only a third-party auth/BaaS), stop and tell the user what is possible (that provider's webhooks or logs) instead of exposing the key.
 - Several services (a frontend server and an API, microservices): integrate each one that authenticates users or decides permissions, with the same `service` name per service and one Security key per Pulseward project.
@@ -40,7 +49,7 @@ Find and write down (you will need it for the report):
 
 ## 2. Install and configure
 
-1. Install the package: `pnpm add @pulseward/security` (or the repo's package manager). If it is not on the registry, stop and ask the user for the tarball or workspace path; do not vendor the source.
+1. Install the package from npm with the repo's package manager: `pnpm add @pulseward/security`, `npm install @pulseward/security` or `yarn add @pulseward/security`. Do not vendor the source.
 2. Environment variables, added to `.env.example` (with a comment) and to the env validation schema if the app has one (both optional: without them the SDK runs local-only):
    ```sh
    # Pulseward security SDK. Ingest endpoint and the project's Security ingest key (Pulseward → Security → Connect).
@@ -68,7 +77,7 @@ Find and write down (you will need it for the report):
      // country: { header: "cf-ipcountry" },
    }));
    ```
-   Every `ip` you pass in events must come from the same resolver: `clientIp(request, security.clientIp)` or `clientIp(await headers(), security.clientIp)` from `@pulseward/security/next`, or the app's existing helper if it implements exactly the deployment's rule (if that helper takes the leftmost `X-Forwarded-For` entry or trusts `X-Real-IP` without a proxy that sets it, do not reuse it: report it as a finding). Never read the leftmost `X-Forwarded-For` entry yourself.
+   Every `ip` you pass in events must come from the same resolver: `clientIp(request, security.clientIp)` or `clientIp(await headers(), security.clientIp)` from `@pulseward/security/next`, `requestFields(security, req)` of the Express, Fastify or Hono adapter, or the app's existing helper if it implements exactly the deployment's rule (if that helper takes the leftmost `X-Forwarded-For` entry or trusts `X-Real-IP` without a proxy that sets it, do not reuse it: report it as a finding). Never read the leftmost `X-Forwarded-For` entry yourself.
 
 ## 3. Wire the events
 
@@ -133,7 +142,7 @@ Auth stack hints:
    const denied = await guardApi(request);
    if (denied) return denied;
    ```
-   Exclude health checks, static assets and session-keeping endpoints (refresh, session, logout): blocking those signs out everyone behind a shared IP. If the middleware runs on the Edge runtime, its windows are not shared with route handlers; then also guard the sensitive route handlers (step 2). `securityProxy` also reports requests for scanner paths (`/.env`, `/.git/config`, `/wp-login.php`, ...) on every path the proxy sees, so keep the proxy's `matcher` broad enough (or call `isScannerPath` in a catch-all).
+   Express, Fastify or Hono: register the adapter's middleware (step 0 table) early, before the routers, with the same `match`. Exclude health checks, static assets and session-keeping endpoints (refresh, session, logout): blocking those signs out everyone behind a shared IP. If the middleware runs on the Edge runtime, its windows are not shared with route handlers; then also guard the sensitive route handlers (step 2). `securityProxy` also reports requests for scanner paths (`/.env`, `/.git/config`, `/wp-login.php`, ...) on every path the proxy sees, so keep the proxy's `matcher` broad enough (or call `isScannerPath` in a catch-all).
 2. Guard the sensitive entry points with the account where known, so account-level blocks apply:
    ```ts
    const d = await guard(security, request, { email, rules: ["brute_force_ip", "brute_force_account", "credential_stuffing", "enumeration"] });

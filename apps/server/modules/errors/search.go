@@ -11,8 +11,13 @@ import (
 // Issue search syntax, as in Sentry and GlitchTip. Terms are separated by spaces; values with
 // spaces go in double quotes (browser:"Mobile Safari"); a leading ! negates a key:value term.
 //
-//	is:unresolved|resolved|ignored    status (overrides the status parameter)
+//	is:unresolved|resolved|ignored    status (overrides the status parameter; is:archived = is:ignored)
+//	is:regressed                      unresolved, came back by itself (a regression or a met ignore condition)
+//	is:resolved_in_release            resolved in the next or a given release
+//	is:archived_forever|archived_until_condition_met|archived_until_escalating   ignored, by condition
 //	is:assigned|unassigned            assignment
+//	trace:<32 hex>                    has an event of that trace (contexts.trace.trace_id); without
+//	                                  is: and status parameter, issues of every status match
 //	assigned:me|none|<user id>        assignee
 //	level:error                       issue level
 //	release:1.2.3                     has an event in that release
@@ -32,6 +37,7 @@ type term struct {
 }
 
 type search struct {
+	trace  bool   // has a trace: term
 	status string // "" = not given
 	terms  []term // key:value terms other than is:<status>
 	text   string // free text, joined with spaces
@@ -66,6 +72,12 @@ var (
 	ageRe = regexp.MustCompile(`^-([1-9][0-9]{0,4})([mhdw])$`)
 )
 
+// subStatus maps is: values beyond the statuses to the status they imply (Sentry's substatus names).
+var subStatus = map[string]string{
+	"archived": "ignored", "regressed": "unresolved", "resolved_in_release": "resolved",
+	"archived_forever": "ignored", "archived_until_condition_met": "ignored", "archived_until_escalating": "ignored",
+}
+
 var userKeys = map[string]string{"user.id": "id", "user.email": "email", "user.username": "username", "user.ip": "ip_address"}
 
 // parseSearch parses q; the error is a message for the q field.
@@ -84,17 +96,30 @@ func parseSearch(q string) (search, string) {
 		k = strings.ToLower(k)
 		switch k {
 		case "is":
+			st, sub := subStatus[v]
 			switch {
-			case slices.Contains(statuses, v) && !neg:
-				if s.status != "" && s.status != v {
+			case (slices.Contains(statuses, v) || sub) && !neg:
+				if !sub {
+					st = v
+				}
+				if s.status != "" && s.status != st {
 					return s, "can only hold one status (is:" + s.status + " and is:" + v + ")"
 				}
-				s.status = v
-				continue
+				s.status = st
+				if !sub || v == "archived" {
+					continue
+				}
 			case v == "assigned" || v == "unassigned":
 			default:
-				return s, "is: must be unresolved, resolved, ignored, assigned or unassigned"
+				return s, "is: must be unresolved, resolved, ignored, regressed, resolved_in_release, archived_forever, " +
+					"archived_until_condition_met, archived_until_escalating, assigned or unassigned"
 			}
+		case "trace":
+			if !hex32Re.MatchString(v) {
+				return s, "trace: must be a 32 hex character trace ID"
+			}
+			v = strings.ToLower(v)
+			s.trace = true
 		case "level":
 			if !slices.Contains(levels, v) {
 				return s, "level: must be fatal, error, warning, info or debug"
@@ -125,6 +150,8 @@ func eventCond(a *args, t term) string {
 	switch t.key {
 	case "is", "assigned", "level", "environment":
 		return ""
+	case "trace":
+		return "e.data->'contexts'->'trace'->>'trace_id' = " + a.add(t.value) // events_trace_idx
 	case "release":
 		return "e.release = " + a.add(t.value)
 	case "ip":
@@ -140,8 +167,19 @@ func eventCond(a *args, t term) string {
 func issueCond(a *args, t term, me string) string {
 	switch t.key {
 	case "is":
-		if t.value == "assigned" {
+		switch t.value {
+		case "assigned":
 			return "i.assignee_id IS NOT NULL"
+		case "regressed":
+			return "i.auto_reopened"
+		case "resolved_in_release":
+			return "i.resolution <> ''"
+		case "archived_forever":
+			return "num_nonnulls(i.ignore_until, i.ignore_events, i.ignore_users, i.ignore_rate) = 0"
+		case "archived_until_condition_met":
+			return "num_nonnulls(i.ignore_until, i.ignore_events, i.ignore_users) > 0"
+		case "archived_until_escalating":
+			return "i.ignore_rate IS NOT NULL"
 		}
 		return "i.assignee_id IS NULL"
 	case "assigned":

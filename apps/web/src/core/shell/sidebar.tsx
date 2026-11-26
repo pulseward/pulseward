@@ -206,7 +206,7 @@ function OrgPicker({ current }: { current: Tenant | null }) {
     <Picker
       name="Organization"
       icon={<Building2 aria-hidden />}
-      value={current?.name ?? "Select an organization"}
+      value={current?.name ?? "Organizations"}
       items={[
         ...orgs.map((o) => ({ label: o.name, icon: <Building2 aria-hidden />, current: o.slug === current?.slug, to: `/${o.slug}` })),
         { label: "Create organization", to: "/new" },
@@ -225,7 +225,8 @@ function Picker({ name, icon, value, items, selected }: { name: string; icon: Re
       items={items.map(({ to, ...i }) => ({ ...i, href: to }))}
       trigger={
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
-          {icon}
+          {/* The icon gives way on phones, so "All projects" fits next to the other top bar buttons. */}
+          <span className="contents max-sm:hidden">{icon}</span>
           <span className="max-w-48 truncate">{value}</span>
           <ChevronDown aria-hidden />
         </Button>

@@ -3,11 +3,15 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +43,9 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 	sec, err := m.open(ch.Sealed)
 	if err != nil {
 		return fmt.Errorf("%w: cannot decrypt the channel settings (was PULSEWARD_SECRET_KEY changed?)", errPermanent)
+	}
+	if ch.Type == "email" {
+		return m.sendEmail(ctx, deliveryID, sec.Recipients, msg)
 	}
 	body, err := format(ch.Type, msg, deliveryID)
 	if err != nil {
@@ -87,6 +94,84 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 		return fmt.Errorf("%w: HTTP %d", errPermanent, res.StatusCode)
 	}
 	return fmt.Errorf("HTTP %d", res.StatusCode)
+}
+
+// partialError: some recipients of an email channel accepted the message and others did not.
+// retry: some failures were temporary. The delivery counts as sent once nothing is left to retry.
+type partialError struct {
+	msg   string
+	retry bool
+}
+
+func (e *partialError) Error() string { return e.msg }
+
+// sendEmail delivers msg over SMTP right away (core/mail SendEach), one message per recipient, so
+// recipients never see each other and one bad address does not fail the rest. Recipients that
+// accepted are remembered (email_done, keyed hashes) and skipped on retries. Outcome: nil when all
+// accepted; partialError when some did (retried while a failure is temporary); otherwise the
+// failure, permanent only when every failure is. Mail errors carry no addresses.
+func (m *Module) sendEmail(ctx context.Context, deliveryID string, to []string, msg *message) error {
+	if !m.mailEnabled() {
+		return fmt.Errorf("%w: email is not configured on this instance (PULSEWARD_SMTP_HOST)", errPermanent)
+	}
+	var done []string
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT email_done FROM notify.deliveries WHERE id = $1`, deliveryID).Scan(&done); err != nil {
+		return fmt.Errorf("load delivery: %w", err)
+	}
+	var pending []string
+	for _, a := range to {
+		if !slices.Contains(done, m.recipientKey(a)) {
+			pending = append(pending, a)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	var accepted []string
+	var first error
+	failed, temporary := 0, false
+	for i, err := range m.mail.SendEach(ctx, formatEmail(msg, pending)) {
+		if err == nil {
+			accepted = append(accepted, m.recipientKey(pending[i]))
+			continue
+		}
+		failed++
+		if first == nil {
+			first = err
+		}
+		var p interface{ Permanent() bool }
+		if !errors.As(err, &p) || !p.Permanent() {
+			temporary = true
+		}
+	}
+	if len(accepted) > 0 {
+		if _, err := m.deps.Pool.Exec(context.WithoutCancel(ctx), `UPDATE notify.deliveries SET email_done = email_done || $2 WHERE id = $1`,
+			deliveryID, accepted); err != nil {
+			return fmt.Errorf("record recipients: %w", err)
+		}
+	}
+	if failed == 0 {
+		return nil
+	}
+	text := first.Error()
+	if len(to) > 1 {
+		text = fmt.Sprintf("%d of %d recipients failed: %s", failed, len(to), text)
+	}
+	switch {
+	case len(done)+len(accepted) > 0:
+		return &partialError{msg: text, retry: temporary}
+	case temporary:
+		return errors.New(text)
+	}
+	return fmt.Errorf("%w: %s", errPermanent, text)
+}
+
+// recipientKey is what email_done stores of an address: an HMAC under the channel key, not the
+// address itself.
+func (m *Module) recipientKey(addr string) string {
+	h := hmac.New(sha256.New, m.key)
+	h.Write([]byte("recipient:" + strings.ToLower(addr)))
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func (m *Module) runWorker(ctx context.Context) {
@@ -159,9 +244,13 @@ func (m *Module) deliverDue(ctx context.Context) error {
 func (m *Module) finish(ctx context.Context, id string, attempts int, err error) {
 	ctx = context.WithoutCancel(ctx)
 	var dbErr error
+	var partial *partialError
 	switch {
 	case err == nil:
 		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now(), last_error = '' WHERE id = $1`, id)
+	case errors.As(err, &partial) && (!partial.retry || attempts >= maxAttempts):
+		// Some recipients got it: sent, with the failures noted.
+		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now(), last_error = $2 WHERE id = $1`, id, errText(err))
 	case attempts >= maxAttempts || errors.Is(err, errPermanent):
 		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'failed', last_error = $2 WHERE id = $1`, id, errText(err))
 	default:

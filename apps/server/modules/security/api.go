@@ -594,6 +594,15 @@ func (m *Module) updateFinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("update finding: %w", err)
 	}
+	if in.Status != nil && *in.Status == "resolved" && f.Status != "resolved" {
+		proj := kernel.Project{ID: f.ProjectID, OrgID: kernel.OrgFrom(ctx).ID, Slug: f.Project}
+		for _, p := range kernel.ProjectsFrom(ctx) {
+			if p.ID == f.ProjectID {
+				proj = p
+			}
+		}
+		m.notifyFinding(ctx, kernel.OrgFrom(ctx), proj, f.ID, "finding.resolved", false)
+	}
 	if f, err = m.finding(ctx, f.ID); err != nil {
 		return err
 	}

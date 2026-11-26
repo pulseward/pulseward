@@ -79,6 +79,34 @@ export function NewOrgPage() {
 
 type InvitationInfo = { orgName: string; email: string; role: string };
 
+/** Accepting needs a verified address (while email is configured): explains it and sends the link again. */
+function UnverifiedAlert({ message }: { message: string }) {
+  const [sent, setSent] = useState(false);
+  const a = useAction();
+  const resend = () =>
+    a.run(async () => {
+      await api("/api/v1/account/verify-email", { method: "POST" });
+      setSent(true);
+    });
+  return (
+    <Alert tone="warn" title="Verify your email address first">
+      <div className="flex flex-col gap-3">
+        <p>{message}</p>
+        {a.message && <p className="text-danger-ink">{a.message}</p>}
+        {sent ? (
+          <p>A new link is on its way. Open it, then come back to this page to join.</p>
+        ) : (
+          <div>
+            <Button size="sm" onClick={resend} loading={a.busy}>
+              Send the link again
+            </Button>
+          </div>
+        )}
+      </div>
+    </Alert>
+  );
+}
+
 /** /invite/:token: shows the invitation; signed-in users with the invited email accept it. */
 export function InvitePage() {
   const { token = "" } = useParams();
@@ -109,7 +137,7 @@ export function InvitePage() {
             { key: "Invited email", value: inv.data.email },
           ]}
         />
-        <ErrorAlert message={act.message} />
+        {act.error?.code === "email_unverified" ? <UnverifiedAlert message={act.error.message} /> : <ErrorAlert message={act.message} />}
         {!user ? (
           <div className="flex flex-wrap gap-3">
             <Button variant="primary" onClick={() => navigate(`/register?invite=${encodeURIComponent(token)}`)}>

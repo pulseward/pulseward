@@ -25,8 +25,20 @@ import (
 //
 //	POST /actions {type, kind, value, minutes?, reason?, findingId?} -> 201 {action}  audit security.action.created
 //	POST /actions/{id}/revoke                                       -> {action}      audit security.action.revoked
-//	GET  /policy -> {settings, rules, catalog, document}
+//
+// The same two routes at /api/v1/orgs/{org}/security/actions (Org routes) create and revoke
+// org-wide actions: they apply to every project of the org, including later ones. They need
+// security.actions.manage org-wide (role or org-wide grant); a project grant is not enough.
+//
+//	GET  /policy -> {settings, rules, catalog, document, orgAutoBlock}
 //	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes, userLink} -> same   audit security.policy.updated
+//
+// Org route (security.settings.manage org-wide; a project grant is not enough):
+//
+//	PUT  /org-policy {autoBlockOrgWide} -> {autoBlockOrgWide}   audit security.org_policy.updated
+//
+// autoBlockOrgWide lets automatic blocks of findings spanning several projects apply org-wide
+// (detect.go autoBlock); off (default), they block in the raising project only.
 //
 // Actions: block / allow (ip, cidr, account) and step_up (account) become the policy's lists while
 // active (not revoked, not expired); lock_suggested (account) only records the recommendation for
@@ -36,14 +48,18 @@ import (
 func (m *Module) registerActions(r *kernel.Router) {
 	r.Project("POST", "/actions", "security.actions.manage", m.createAction)
 	r.Project("POST", "/actions/{id}/revoke", "security.actions.manage", m.revokeAction)
+	r.Org("POST", "/actions", "security.actions.manage", m.createAction)
+	r.Org("POST", "/actions/{id}/revoke", "security.actions.manage", m.revokeAction)
 	r.Project("GET", "/policy", "security.overview.view", m.getPolicy)
 	r.Project("PUT", "/policy", "security.settings.manage", m.putPolicy)
+	r.Org("PUT", "/org-policy", "security.settings.manage", m.putOrgPolicy)
 }
 
 type actionJSON struct {
 	ID        string         `json:"id"`
 	ProjectID string         `json:"-"`
-	Project   string         `json:"project"`
+	Project   string         `json:"project"` // "" for org-wide actions
+	OrgWide   bool           `json:"orgWide"`
 	FindingID *string        `json:"findingId"`
 	Type      string         `json:"type"`
 	Kind      string         `json:"kind"`
@@ -60,7 +76,7 @@ type actionJSON struct {
 	revoker   *string
 }
 
-const actionCols = `id::text, project_id::text, finding_id::text, type, kind, value, reason, automatic, expires_at, created_by::text,
+const actionCols = `id::text, COALESCE(project_id::text, ''), finding_id::text, type, kind, value, reason, automatic, expires_at, created_by::text,
 	created_at, revoked_at, revoked_by::text, revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
 
 func scanAction(row pgx.CollectableRow) (actionJSON, error) {
@@ -70,10 +86,11 @@ func scanAction(row pgx.CollectableRow) (actionJSON, error) {
 	return a, err
 }
 
-// actions lists actions of the visible projects matching where ($1 = project IDs).
+// actions lists actions of the visible projects and the org-wide ones matching where ($1 = project IDs).
 func (m *Module) actions(ctx context.Context, where string, extra []any, limit int) ([]actionJSON, bool, error) {
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+actionCols+` FROM security.actions WHERE project_id = ANY($1) AND `+where+
-		` ORDER BY created_at DESC, id DESC LIMIT `+strconv.Itoa(limit+1), append([]any{kernel.ProjectIDs(ctx)}, extra...)...)
+	orgArg := "$" + strconv.Itoa(len(extra)+2)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+actionCols+` FROM security.actions WHERE (project_id = ANY($1) OR org_id = `+orgArg+`::uuid) AND `+where+
+		` ORDER BY created_at DESC, id DESC LIMIT `+strconv.Itoa(limit+1), append(append([]any{kernel.ProjectIDs(ctx)}, extra...), kernel.OrgFrom(ctx).ID)...)
 	list, err := pgx.CollectRows(rows, scanAction)
 	if err != nil {
 		return nil, false, fmt.Errorf("list actions: %w", err)
@@ -93,7 +110,7 @@ func (m *Module) decorateActions(ctx context.Context, list []actionJSON) error {
 	}
 	var ids []string
 	for i := range list {
-		list[i].Project = slug[list[i].ProjectID]
+		list[i].Project, list[i].OrgWide = slug[list[i].ProjectID], list[i].ProjectID == ""
 		for _, id := range []*string{list[i].creator, list[i].revoker} {
 			if id != nil && !slices.Contains(ids, *id) {
 				ids = append(ids, *id)
@@ -201,9 +218,10 @@ func normalizeValue(kind, v string) (string, string) {
 	return "", "is invalid"
 }
 
+// createAction serves the project route and the org route (no project in the context: org-wide).
 func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p := kernel.ProjectFrom(ctx)
+	org, p := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
 	var in struct {
 		Type      string  `json:"type"`
 		Kind      string  `json:"kind"`
@@ -240,12 +258,12 @@ func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 		var found bool
 		if uuidRe.MatchString(*in.FindingID) {
 			if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.findings WHERE id = $1 AND org_id = $2
-				AND (project_id = $3 OR $3 = ANY(projects)))`, *in.FindingID, p.OrgID, p.ID).Scan(&found); err != nil {
+				AND ($3 = '' OR project_id = NULLIF($3, '')::uuid OR NULLIF($3, '')::uuid = ANY(projects)))`, *in.FindingID, org.ID, p.ID).Scan(&found); err != nil {
 				return fmt.Errorf("action finding: %w", err)
 			}
 		}
 		if !found {
-			bad["findingId"] = "is not a finding of this project"
+			bad["findingId"] = "is not a finding of this project or organization"
 		}
 	}
 	if len(bad) > 0 {
@@ -254,18 +272,22 @@ func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 	pr, _ := kernel.PrincipalFrom(ctx)
 	var id string
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, expires_at, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7::int IS NULL THEN NULL ELSE now() + make_interval(mins => $7) END, $8)
-			RETURNING id::text`, p.ID, in.FindingID, in.Type, in.Kind, value, in.Reason, in.Minutes, pr.UserID).Scan(&id); err != nil {
+		projectID, orgID := nullIf(p.ID), nullIf(org.ID)
+		if projectID != nil {
+			orgID = nil
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, org_id, finding_id, type, kind, value, reason, expires_at, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8::int IS NULL THEN NULL ELSE now() + make_interval(mins => $8) END, $9)
+			RETURNING id::text`, projectID, orgID, in.FindingID, in.Type, in.Kind, value, in.Reason, in.Minutes, pr.UserID).Scan(&id); err != nil {
 			return fmt.Errorf("insert action: %w", err)
 		}
-		return bumpPolicy(ctx, tx, p.ID)
+		return bumpScope(ctx, tx, org.ID, p.ID)
 	})
 	if err != nil {
 		return err
 	}
-	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "action",
-		TargetID: id, Meta: map[string]any{"type": in.Type, "kind": in.Kind, "value": value, "minutes": in.Minutes, "finding": in.FindingID}})
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: org.ID, ProjectID: p.ID, TargetType: "action",
+		TargetID: id, Meta: map[string]any{"type": in.Type, "kind": in.Kind, "value": value, "minutes": in.Minutes, "finding": in.FindingID, "orgWide": p.ID == ""}})
 	a, err := m.action(ctx, id)
 	if err != nil {
 		return err
@@ -274,9 +296,10 @@ func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// action loads one action of the route's project.
+// action loads one action of the route's project, or an org-wide one of the org on the org route.
 func (m *Module) action(ctx context.Context, id string) (actionJSON, error) {
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+actionCols+` FROM security.actions WHERE id = $1 AND project_id = $2`, id, kernel.ProjectFrom(ctx).ID)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+actionCols+` FROM security.actions WHERE id = $1 AND `+scopeSQL,
+		id, kernel.ProjectFrom(ctx).ID, kernel.OrgFrom(ctx).ID)
 	a, err := pgx.CollectExactlyOneRow(rows, scanAction)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, kernel.Errorf(http.StatusNotFound, "not_found", "Action not found.")
@@ -288,9 +311,20 @@ func (m *Module) action(ctx context.Context, id string) (actionJSON, error) {
 	return list[0], m.decorateActions(ctx, list)
 }
 
+// scopeSQL selects the actions of the route ($2 project ID, "" on the org route; $3 org ID).
+const scopeSQL = `CASE WHEN $2 = '' THEN org_id = $3::uuid ELSE project_id = NULLIF($2, '')::uuid END`
+
+func nullIf(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// revokeAction serves the project route and the org route (org-wide actions).
 func (m *Module) revokeAction(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p := kernel.ProjectFrom(ctx)
+	org, p := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
 	id := r.PathValue("id")
 	if !uuidRe.MatchString(id) {
 		return kernel.Errorf(http.StatusNotFound, "not_found", "Action not found.")
@@ -298,15 +332,15 @@ func (m *Module) revokeAction(w http.ResponseWriter, r *http.Request) error {
 	pr, _ := kernel.PrincipalFrom(ctx)
 	var a actionJSON
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE security.actions SET revoked_at = now(), revoked_by = $3 WHERE id = $1 AND project_id = $2
-			AND revoked_at IS NULL AND type <> 'clear'`, id, p.ID, pr.UserID)
+		tag, err := tx.Exec(ctx, `UPDATE security.actions SET revoked_at = now(), revoked_by = $4 WHERE id = $1 AND `+scopeSQL+`
+			AND revoked_at IS NULL AND type <> 'clear'`, id, p.ID, org.ID, pr.UserID)
 		if err != nil {
 			return fmt.Errorf("revoke action: %w", err)
 		}
 		if tag.RowsAffected() == 0 {
 			return kernel.Errorf(http.StatusNotFound, "not_found", "Action not found or already revoked.")
 		}
-		return bumpPolicy(ctx, tx, p.ID)
+		return bumpScope(ctx, tx, org.ID, p.ID)
 	})
 	if err != nil {
 		return err
@@ -314,8 +348,8 @@ func (m *Module) revokeAction(w http.ResponseWriter, r *http.Request) error {
 	if a, err = m.action(ctx, id); err != nil {
 		return err
 	}
-	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.revoked", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "action",
-		TargetID: id, Meta: map[string]any{"type": a.Type, "kind": a.Kind, "value": a.Value}})
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.revoked", OrgID: org.ID, ProjectID: p.ID, TargetType: "action",
+		TargetID: id, Meta: map[string]any{"type": a.Type, "kind": a.Kind, "value": a.Value, "orgWide": a.OrgWide}})
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"action": a})
 	return nil
 }
@@ -326,11 +360,34 @@ func (m *Module) writePolicy(w http.ResponseWriter, ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	doc, err := m.policy(ctx, p.ID)
+	doc, err := m.policy(ctx, p.OrgID, p.ID)
 	if err != nil {
 		return err
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc})
+	var orgAuto bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT auto_block_org_wide FROM security.org_policies WHERE org_id = $1), false)`, p.OrgID).Scan(&orgAuto); err != nil {
+		return fmt.Errorf("load org policy: %w", err)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc, "orgAutoBlock": orgAuto})
+	return nil
+}
+
+func (m *Module) putOrgPolicy(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	var in struct {
+		AutoBlockOrgWide bool `json:"autoBlockOrgWide"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.org_policies (org_id, auto_block_org_wide) VALUES ($1, $2)
+		ON CONFLICT (org_id) DO UPDATE SET auto_block_org_wide = $2, updated_at = now()`, org.ID, in.AutoBlockOrgWide); err != nil {
+		return fmt.Errorf("save org policy: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.org_policy.updated", OrgID: org.ID, TargetType: "org_policy", TargetID: org.ID,
+		Meta: map[string]any{"autoBlockOrgWide": in.AutoBlockOrgWide}})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"autoBlockOrgWide": in.AutoBlockOrgWide})
 	return nil
 }
 

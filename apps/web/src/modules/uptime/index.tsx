@@ -57,5 +57,14 @@ export const uptime: ModuleDef = {
     { path: "connect", lazy: async () => ({ Component: (await import("./connect")).ConnectPage }) },
   ],
   // Public, outside the dashboard (no sign-in): status pages. "status" is a reserved org slug.
-  publicRoutes: [{ path: "status/:slug", lazy: async () => ({ Component: (await import("./public")).PublicStatusPage }) }],
+  // Child routes of a status page also work on its custom domain ("/history"; the server lists them in kernel.CustomHost.Paths).
+  publicRoutes: [
+    {
+      path: "status/:slug",
+      children: [
+        { index: true, lazy: async () => ({ Component: (await import("./public")).PublicStatusPage }) },
+        { path: "history", lazy: async () => ({ Component: (await import("./public")).PublicHistoryPage }) },
+      ],
+    },
+  ],
 };

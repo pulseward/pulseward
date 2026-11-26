@@ -81,6 +81,9 @@ type env struct {
 	ten    *tenancy.Module
 	audit  *recAudit
 	notify *recNotify
+	mod    *Module
+	stop   func() // stops the detection workers (send then no longer waits for them)
+	halted bool
 }
 
 func newEnv(t *testing.T) *env {
@@ -112,7 +115,20 @@ func newEnv(t *testing.T) *env {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, h: mux, pool: pool, ten: ten, audit: aud, notify: nt}
+	dctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		mod.runDetect(dctx)
+		close(done)
+	}()
+	e := &env{t: t, h: mux, pool: pool, ten: ten, audit: aud, notify: nt, mod: mod}
+	e.stop = sync.OnceFunc(func() {
+		cancel()
+		<-done
+		e.halted = true
+	})
+	t.Cleanup(e.stop) // before pool.Close (cleanups run last in, first out)
+	return e
 }
 
 func uniq() string { return strings.ToLower(rand.Text()[:10]) }
@@ -208,6 +224,9 @@ func (e *env) send(p proj, events ...map[string]any) ingestResult {
 	}
 	var r ingestResult
 	_ = json.Unmarshal(body, &r)
+	if !e.halted {
+		e.mod.det.busy.Wait() // detection runs in the background: wait for its findings
+	}
 	return r
 }
 
@@ -819,17 +838,93 @@ func TestAlerts(t *testing.T) {
 	if n := len(e.notify.sent()); n != 1 {
 		t.Errorf("low findings notified: %d", n)
 	}
+	var rule struct{ Rule alertRule }
+	_ = json.Unmarshal(body, &rule)
+	if !slices.Equal(rule.Rule.Events, []string{"finding.escalated", "finding.opened"}) {
+		t.Errorf("default events: %v", rule.Rule.Events)
+	}
+	if code, _, body := e.do("PUT", p.papi("/alerts/rules/"+rule.Rule.ID), owner, map[string]any{"name": "Pager", "enabled": true, "minSeverity": "medium",
+		"channels": []string{"ch1"}, "events": []string{"finding.nope"}}); code != 422 || !strings.Contains(string(body), "events") {
+		t.Errorf("unknown event: %d %s", code, body)
+	}
+	// Escalation: an SDK detection finding raised from medium to high notifies (opened was below the rule).
+	sdk := func(sev string) map[string]any {
+		return ev("detection.brute_force_ip", map[string]any{"ip": "203.0.113.121", "severity": sev, "attributes": map[string]any{"subjectKind": "ip"}})
+	}
+	e.send(p, sdk("medium"))
+	e.send(p, sdk("high"))
+	got = e.notify.sent()
+	if len(got) != 2 || got[1].Event != "finding.escalated" || !strings.Contains(got[1].Title, "escalated to high") {
+		t.Fatalf("escalation: %+v", got)
+	}
+	// Resolved only reaches rules that select it.
+	f := e.findings(p, "rule=sdk_detection")
+	resolve := func() {
+		t.Helper()
+		if code, _, body := e.do("PATCH", p.api("/findings/"+f[0].ID), owner, map[string]any{"status": "resolved"}); code != 200 {
+			t.Fatalf("resolve: %d %s", code, body)
+		}
+	}
+	resolve()
+	if n := len(e.notify.sent()); n != 2 {
+		t.Errorf("resolved notified a rule without the event: %d", n)
+	}
+	if code, _, body := e.do("PUT", p.papi("/alerts/rules/"+rule.Rule.ID), owner, map[string]any{"name": "Pager", "enabled": true, "minSeverity": "high",
+		"channels": []string{"ch1"}, "events": []string{"finding.resolved"}}); code != 200 {
+		t.Fatalf("update rule: %d %s", code, body)
+	}
+	if code, _, _ := e.do("PATCH", p.api("/findings/"+f[0].ID), owner, map[string]any{"status": "open"}); code != 200 {
+		t.Fatal("reopen")
+	}
+	resolve()
+	if got = e.notify.sent(); len(got) != 3 || got[2].Event != "finding.resolved" || got[2].Severity != kernel.SeverityResolved {
+		t.Fatalf("resolved: %+v", got)
+	}
+}
+
+// A finding spanning several projects notifies the matching rules of every project, each channel once.
+func TestAlertsAcrossProjects(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	q := e.project(p.org, p.owner)
+	owner := map[string]string{"X-Test-User": p.owner}
+	for _, r := range []struct {
+		pr proj
+		ch []string
+	}{{p, []string{"ch1", "ch2"}}, {q, []string{"ch1"}}} {
+		if code, _, body := e.do("POST", r.pr.papi("/alerts/rules"), owner, map[string]any{"name": "All", "enabled": true, "minSeverity": "low", "channels": r.ch}); code != 201 {
+			t.Fatalf("rule: %d %s", code, body)
+		}
+	}
+	for range 3 {
+		e.send(p, failedLogin("203.0.113.130", "m@x"))
+	}
+	e.send(q, failedLogin("203.0.113.130", "m@x"), failedLogin("203.0.113.130", "m@x"))
+	var multi []kernel.Notification
+	for _, n := range e.notify.sent() {
+		if n.Data["finding"].(map[string]any)["rule"] == "multi_app" {
+			multi = append(multi, n)
+		}
+	}
+	if len(multi) != 1 || multi[0].Project.ID != q.id {
+		t.Fatalf("multi_app notifications: %+v", multi)
+	}
+	if n := len(e.notify.channels); n == 0 || !slices.Equal(e.notify.channels[n-1], []string{"ch1", "ch2"}) {
+		t.Errorf("channels: %v", e.notify.channels)
+	}
 }
 
 type recNotify struct {
-	mu sync.Mutex
-	ns []kernel.Notification
+	mu       sync.Mutex
+	ns       []kernel.Notification
+	channels [][]string
 }
 
-func (r *recNotify) Notify(_ context.Context, _ kernel.Org, _ []string, n kernel.Notification) error {
+func (r *recNotify) Notify(_ context.Context, _ kernel.Org, ch []string, n kernel.Notification) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ns = append(r.ns, n)
+	r.channels = append(r.channels, ch)
 	return nil
 }
 
@@ -936,5 +1031,221 @@ func TestCoverage(t *testing.T) {
 	}
 	if code, _, _ := e.do("GET", a.api("/coverage"), map[string]string{"X-Test-User": b.owner}, nil); code != 404 {
 		t.Errorf("a's coverage as stranger: %d", code)
+	}
+}
+
+// Org-wide actions apply to every project of the org (also later ones), never to another org,
+// and need security.actions.manage org-wide; cross-project findings auto block org-wide.
+func TestOrgWideActions(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	p := e.project("", "")
+	q := e.project(p.org, p.owner)
+	x := e.project("", "") // another org
+	pol := func(pr proj) (policyDoc, string) {
+		_, hdr, body := e.do("GET", "/ingest/security/v1/policy", map[string]string{"Authorization": "Bearer " + pr.key}, nil)
+		var d policyDoc
+		_ = json.Unmarshal(body, &d)
+		return d, hdr.Get("ETag")
+	}
+	blocks := func(pr proj, v string) int {
+		d, _ := pol(pr)
+		n := 0
+		for _, b := range d.Blocklist {
+			if b.Value == v {
+				n++
+			}
+		}
+		return n
+	}
+	before, etag := pol(q)
+	owner := map[string]string{"X-Test-User": p.owner}
+	code, _, body := e.do("POST", p.api("/actions"), owner, map[string]any{"type": "block", "kind": "ip", "value": "203.0.113.50", "minutes": 60})
+	var created struct{ Action actionJSON }
+	_ = json.Unmarshal(body, &created)
+	if code != 201 || !created.Action.OrgWide || created.Action.Project != "" || !e.audit.has("security.action.created", created.Action.ID) {
+		t.Fatalf("org block: %d %s", code, body)
+	}
+	after, etag2 := pol(q)
+	if blocks(p, "203.0.113.50") != 1 || blocks(q, "203.0.113.50") != 1 || etag2 == etag || after.Version <= before.Version {
+		t.Fatalf("org block not in every project's policy: %+v", after)
+	}
+	if blocks(x, "203.0.113.50") != 0 {
+		t.Fatal("another org got the block")
+	}
+	if r := e.project(p.org, p.owner); blocks(r, "203.0.113.50") != 1 {
+		t.Error("a later project misses the org block")
+	}
+	acts := get[struct{ Actions []actionJSON }](e, p.api("/actions?active=true&project="+p.slug), p.owner).Actions
+	if !slices.ContainsFunc(acts, func(a actionJSON) bool { return a.ID == created.Action.ID && a.OrgWide }) {
+		t.Errorf("org block not listed: %+v", acts)
+	}
+	if n := len(get[struct{ Actions []actionJSON }](e, x.api("/actions"), x.owner).Actions); n != 0 {
+		t.Errorf("another org lists %d actions", n)
+	}
+	// A project-level holder of security.actions.manage blocks per project only.
+	lead := e.user()
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.memberships (org_id, user_id, role) SELECT id, $2, 'member' FROM tenancy.organizations WHERE slug = $1`, p.org, lead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission, project_id)
+		SELECT org_id, $2, 'security.actions.manage', id FROM tenancy.projects WHERE id = $1`, p.id, lead); err != nil {
+		t.Fatal(err)
+	}
+	lh := map[string]string{"X-Test-User": lead}
+	if code, _, _ := e.do("POST", p.api("/actions"), lh, map[string]any{"type": "block", "kind": "ip", "value": "203.0.113.51"}); code != 404 {
+		t.Errorf("project holder created an org action: %d", code)
+	}
+	if code, _, _ := e.do("POST", p.api("/actions/"+created.Action.ID+"/revoke"), lh, nil); code != 404 {
+		t.Errorf("project holder revoked an org action: %d", code)
+	}
+	if code, _, body := e.do("POST", p.papi("/actions"), lh, map[string]any{"type": "block", "kind": "ip", "value": "203.0.113.51"}); code != 201 {
+		t.Errorf("project holder per project: %d %s", code, body)
+	}
+	// Revoking: not through a project route nor by another org; then in every project's clear list.
+	if code, _, _ := e.do("POST", p.papi("/actions/"+created.Action.ID+"/revoke"), owner, nil); code != 404 {
+		t.Errorf("revoked an org action per project: %d", code)
+	}
+	if code, _, _ := e.do("POST", x.api("/actions/"+created.Action.ID+"/revoke"), map[string]string{"X-Test-User": x.owner}, nil); code != 404 {
+		t.Errorf("another org revoked: %d", code)
+	}
+	if code, _, body := e.do("POST", p.api("/actions/"+created.Action.ID+"/revoke"), owner, nil); code != 200 || !e.audit.has("security.action.revoked", created.Action.ID) {
+		t.Fatalf("revoke org action: %d %s", code, body)
+	}
+	if d, _ := pol(q); blocks(q, "203.0.113.50") != 0 || !slices.Contains(d.Clear, clearEntry{created.Action.ID, "ip", "203.0.113.50"}) {
+		t.Errorf("revoked org block: %+v", d)
+	}
+	if d, _ := pol(x); len(d.Clear) != 0 {
+		t.Errorf("another org got the clear: %+v", d.Clear)
+	}
+	// Auto block: an attack across p and q (multi_app), raised by q (enforce, auto block). Without
+	// the org's opt-in, q's settings block in q only.
+	if code, _, body := e.do("PUT", q.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15}); code != 200 {
+		t.Fatalf("put policy: %d %s", code, body)
+	}
+	attack := func(ip string) {
+		for range 3 {
+			e.send(p, failedLogin(ip, "same@x"))
+		}
+		e.send(q, failedLogin(ip, "same@x"), failedLogin(ip, "same@x"))
+	}
+	attack("203.0.113.60")
+	if blocks(p, "203.0.113.60") != 0 || blocks(q, "203.0.113.60") != 1 {
+		t.Fatalf("cross-project auto block without opt-in: p %d q %d", blocks(p, "203.0.113.60"), blocks(q, "203.0.113.60"))
+	}
+	// The opt-in needs security.settings.manage org-wide: a project grant answers 404.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission, project_id)
+		SELECT org_id, $2, 'security.settings.manage', id FROM tenancy.projects WHERE id = $1`, q.id, lead); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := e.do("PUT", p.api("/org-policy"), lh, map[string]any{"autoBlockOrgWide": true}); code != 404 {
+		t.Errorf("project holder set the org opt-in: %d", code)
+	}
+	if code, _, body := e.do("PUT", p.api("/org-policy"), owner, map[string]any{"autoBlockOrgWide": true}); code != 200 || !e.audit.has("security.org_policy.updated", "") {
+		t.Fatalf("org opt-in: %d %s", code, body)
+	}
+	if got := get[struct{ OrgAutoBlock bool }](e, q.papi("/policy"), p.owner); !got.OrgAutoBlock {
+		t.Error("policy does not show the org opt-in")
+	}
+	attack("203.0.113.61")
+	if blocks(p, "203.0.113.61") != 1 || blocks(q, "203.0.113.61") != 1 || blocks(x, "203.0.113.61") != 0 {
+		t.Fatalf("cross-project auto block: p %d q %d x %d", blocks(p, "203.0.113.61"), blocks(q, "203.0.113.61"), blocks(x, "203.0.113.61"))
+	}
+}
+
+// A failing rule does not stop the others: every rule runs and the errors are joined.
+func TestDetectRunsAllRules(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	broken := &platformRule{Name: "broken", Title: "Broken", Severity: "high", Subject: "ip", Match: func(ev *event) bool { return ev.failedAuth() },
+		Where: "true", Measure: "no_such_function()", Default: ruleConfig{true, 1, 600, 0}}
+	platformRules = append([]*platformRule{broken}, platformRules...)
+	t.Cleanup(func() { platformRules = platformRules[1:] })
+	for range 20 {
+		e.send(p, failedLogin("198.51.100.77", "z@y"))
+	}
+	if n := len(e.findings(p, "rule=brute_force_ip")); n != 1 {
+		t.Errorf("rules after a failing one did not run: %d", n)
+	}
+}
+
+// Embedded scanner hits (a cross-site page loading scanner URLs) are stored but never open a finding.
+func TestScannerIgnoresEmbedded(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	embedded := func(route string) map[string]any {
+		return ev("access.scanner", map[string]any{"ip": "203.0.113.140", "route": route, "attributes": map[string]any{"embedded": true}})
+	}
+	if r := e.send(p, embedded("/.env"), embedded("/.git/config"), embedded("/wp-login.php"), embedded("/.aws/credentials")); r.Accepted != 4 {
+		t.Fatalf("ingest: %+v", r)
+	}
+	if f := e.findings(p, "rule=scanner"); len(f) != 0 {
+		t.Fatalf("embedded hits raised: %+v", f)
+	}
+	// Direct hits still count, and the embedded ones stay out of the measure.
+	e.send(p, ev("access.scanner", map[string]any{"ip": "203.0.113.140", "route": "/.env"}), ev("access.scanner", map[string]any{"ip": "203.0.113.140", "route": "/.git/HEAD"}))
+	if f := e.findings(p, "rule=scanner"); len(f) != 0 {
+		t.Fatalf("2 direct hits raised: %+v", f)
+	}
+	e.send(p, ev("access.not_found", map[string]any{"ip": "203.0.113.140", "route": "/.htpasswd"}))
+	if f := e.findings(p, "rule=scanner"); len(f) != 1 {
+		t.Fatalf("3 direct hits: %+v", f)
+	}
+}
+
+// Ingest acknowledges after the commit without waiting for detection; the queued checks raise
+// the findings once workers run.
+func TestDetectionInBackground(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	e.stop()
+	var evs []map[string]any
+	for range 20 {
+		evs = append(evs, failedLogin("203.0.113.170", "bg@x"))
+	}
+	if r := e.send(p, evs...); r.Accepted != 20 {
+		t.Fatalf("ingest: %+v", r)
+	}
+	if f := e.findings(p, "rule=brute_force_ip"); len(f) != 0 {
+		t.Fatalf("detection ran in the request: %+v", f)
+	}
+	// One check per (project, rule, subject): 20 events coalesce into a few checks.
+	if n := len(e.mod.det.keys); n == 0 || n > len(platformRules) {
+		t.Errorf("queued checks: %d", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		e.mod.runDetect(ctx)
+		close(done)
+	}()
+	e.mod.det.busy.Wait()
+	cancel()
+	<-done
+	if f := e.findings(p, "rule=brute_force_ip"); len(f) != 1 || f[0].EventCount != 20 {
+		t.Fatalf("background findings: %+v", f)
+	}
+}
+
+// The queue is bounded: a waiting check absorbs later events of its subject, and new subjects
+// beyond the cap are dropped and counted.
+func TestDetectorBounded(t *testing.T) {
+	d := newDetector(slog.New(slog.DiscardHandler), 2)
+	org, proj := kernel.Org{ID: "o"}, kernel.Project{ID: "p"}
+	rule := platformRules[0] // brute_force_ip
+	hit := func(hash string) *event { return &event{IPHash: hash} }
+	d.add(org, proj, rule, hit("a"))
+	d.add(org, proj, rule, hit("a"))
+	d.add(org, proj, rule, hit("b"))
+	d.add(org, proj, rule, hit("c"))
+	if len(d.pending) != 2 || len(d.keys) != 2 || d.dropped != 1 {
+		t.Fatalf("pending %d keys %d dropped %d", len(d.pending), len(d.keys), d.dropped)
+	}
+	if j := d.take(<-d.keys); j.c.n != 2 || j.c.subject != "a" {
+		t.Errorf("coalesced: %+v", j.c)
+	}
+	d.add(org, proj, rule, hit("c")) // room again
+	if len(d.pending) != 2 || d.dropped != 1 {
+		t.Errorf("after take: pending %d dropped %d", len(d.pending), d.dropped)
 	}
 }

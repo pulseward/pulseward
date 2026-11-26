@@ -214,7 +214,7 @@ export function MonitorPage() {
           ) : (
             <>
               <StatGrid>
-                <Stat label="Uptime 24h" value={fmtPct(stats?.uptime["24h"])} hint={`${stats?.checks ?? 0} ${stats?.checks === 1 ? "check" : "checks"}`} />
+                <Stat label="Uptime 24h" value={fmtPct(stats?.uptime["24h"])} hint={<span className="whitespace-nowrap">{`${stats?.checks ?? 0} ${stats?.checks === 1 ? "check" : "checks"}`}</span>} />
                 <Stat label="Uptime 7d" value={fmtPct(stats?.uptime["7d"])} />
                 <Stat label="Uptime 30d" value={fmtPct(stats?.uptime["30d"])} />
                 <Stat label="Uptime 1y" value={fmtPct(stats?.uptime["1y"])} />
@@ -362,10 +362,10 @@ export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: s
         </div>
         <figure className="m-0 flex min-w-0 flex-col gap-2">
           <ChartContainer config={{ avgMs: { label: bucket ? "Average ms" : "Response ms", color: 1 }, band: { label: "Min to max ms", color: 1 } }} height={220} label={`${title}, ${range}: average ${fmtMs(avg)}`}>
-            <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
+            <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
               <CartesianGrid vertical={false} />
               <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} tickMargin={8} />
-              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={56} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={64} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
               <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? new Date(String(p.label)).toLocaleString() : undefined} formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} />
               {bucket > 0 && <Area dataKey="band" stroke="none" fill={chartVar("band")} fillOpacity={0.15} isAnimationActive={false} />}
               <Line dataKey="avgMs" stroke={chartVar("avgMs")} strokeWidth={2} dot={!bucket && points.length < 120 ? { r: 2 } : false} isAnimationActive={false} connectNulls={false} />

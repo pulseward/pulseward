@@ -257,7 +257,10 @@ func (m *Module) listProviders(w http.ResponseWriter, r *http.Request) error {
 	for _, p := range m.providers {
 		list = append(list, item{p.ID, p.Label})
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"providers": list})
+	// passwordReset: "Forgot password?" works; emailVerification: verification links can be sent
+	// (both: SMTP is configured).
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"providers": list, "passwordReset": m.deps.Mail.Enabled(),
+		"emailVerification": m.deps.Mail.Enabled()})
 	return nil
 }
 
@@ -443,7 +446,15 @@ func (m *Module) finishOAuth(w http.ResponseWriter, r *http.Request) error {
 		}
 		m.audit(ctx, st.LinkUser, kernel.AuditEvent{Action: "auth.identity.linked", TargetType: "identity", TargetID: identityID,
 			Meta: map[string]any{"provider": p.ID}})
+		if err := m.verifyByProvider(ctx, st.LinkUser, method, ident); err != nil {
+			return err
+		}
 		return redirect(st.Redirect)
+
+	case known:
+		if err := m.verifyByProvider(ctx, userID, method, ident); err != nil {
+			return err
+		}
 
 	case !known:
 		if !ident.EmailVerified {
@@ -478,7 +489,7 @@ func (m *Module) finishOAuth(w http.ResponseWriter, r *http.Request) error {
 			avatar = &ident.Avatar
 		}
 		err := m.deps.Pool.QueryRow(ctx, `WITH u AS (
-				INSERT INTO auth.users (email, name, avatar_url) VALUES ($1, $2, $3) RETURNING id)
+				INSERT INTO auth.users (email, name, avatar_url, email_verified_at) VALUES ($1, $2, $3, now()) RETURNING id)
 			INSERT INTO auth.identities (user_id, provider, subject, email) SELECT id, $4, $5, $1 FROM u
 			RETURNING user_id::text`, ident.Email, truncate(name, 100), avatar, p.ID, ident.Subject).Scan(&userID)
 		if isUniqueViolation(err) {

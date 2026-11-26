@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { Activity, CircleAlert, Clock, FileCode, FolderKanban, History, Layers, Sparkles, Tag } from "lucide-react";
+import { Activity, CircleAlert, Clock, FileCode, FolderKanban, GitCommitHorizontal, History, Layers, Rocket, Sparkles, Tag } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { ButtonLink } from "@a31labs/rax/button";
@@ -17,7 +17,7 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { releaseMarkdown } from "./ai";
 import { issueColumns } from "./issues";
 import { EventsChart, fmt, LoadError, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
-import type { ArtifactBundle, Issue, Release, ReleaseDetail, SourceMaps } from "./types";
+import type { ArtifactBundle, Commit, Deploy, Issue, Release, ReleaseDetail, SourceMaps } from "./types";
 
 const bytes = (n: number) => (n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1024 ** 2).toFixed(1)} MiB`);
 
@@ -38,7 +38,7 @@ export function ReleasePage() {
         <Panel>
           <EmptyState
             title="Release not found"
-            description="No event of the projects in view carries this release."
+            description="No project in view has this release: no event carries it and it was not created with sentry-cli."
             action={<ButtonLink href={e.href("/releases")} variant="primary">Back to releases</ButtonLink>}
           />
         </Panel>
@@ -60,6 +60,7 @@ export function ReleasePage() {
   const newIssues = d.releases.reduce((s, r) => s + r.newIssues, 0);
   const first = d.releases.map((r) => r.firstSeen).sort()[0]!;
   const last = d.releases.map((r) => r.lastSeen).sort().at(-1)!;
+  const released = d.releases.map((r) => r.dateReleased).filter((t) => t !== null).sort()[0];
   const projects: Column<Release>[] = [
     { id: "project", header: "Project", cell: (r) => <Link to={e.href(`/releases/${encodeURIComponent(version)}`, { project: r.project })} className={textLink}>{r.project}</Link>, sortValue: (r) => r.project },
     { id: "events", header: "Events", numeric: true, cell: (r) => <Link to={e.href("/events", { release: version, project: r.project })} className={textLink}>{fmt(r.eventCount)}</Link>, sortValue: (r) => r.eventCount, firstSort: "desc", hideable: true },
@@ -78,6 +79,11 @@ export function ReleasePage() {
       />
       <p className="m-0 text-ink-2">
         Version <Copyable value={version} what="release" mono />
+        {released && (
+          <>
+            {" "}· released <RelativeTime date={released} />
+          </>
+        )}
       </p>
       <StatGrid separate>
         <Stat label="Events" value={fmt(events)} href={e.href("/events", { release: version })} hint="all environments" icon={<Activity />} />
@@ -120,10 +126,71 @@ export function ReleasePage() {
           {d.releases.length > 1 && (
             <DataTable label="Projects" icon={<FolderKanban />} title="Projects" rows={d.releases} columns={projects} getRowId={(r) => r.project} pageSize={1000} />
           )}
+          <DeploysPanel deploys={d.deploys} version={version} />
+          <CommitsPanel commits={d.commits} />
           <ReleaseSourceMaps version={version} projects={d.releases.map((r) => r.project)} />
         </div>
       </div>
     </div>
+  );
+}
+
+/** Deploys reported with `sentry-cli releases deploys <version> new -e <env>`, newest first. */
+function DeploysPanel({ deploys, version }: { deploys: Deploy[]; version: string }) {
+  const e = useErrors();
+  return (
+    <Panel icon={<Rocket />} title="Deploys">
+      {deploys.length === 0 ? (
+        <p className="m-0 text-ink-2">
+          None reported. Report one from your deploy step with <code>sentry-cli releases deploys {version} new -e production</code>.
+        </p>
+      ) : (
+        <ul className="m-0 flex list-none flex-col gap-3 p-0">
+          {deploys.map((d) => (
+            <li key={d.id} className="flex min-w-0 flex-col gap-1">
+              <span className="flex flex-wrap items-baseline gap-x-2 text-sm">
+                <Link to={e.href("/events", { release: version, env: d.environment, project: d.project })} className={`font-semibold ${textLink}`} title="Events of this release in the environment">
+                  {d.environment}
+                </Link>
+                <RelativeTime date={d.dateFinished} />
+              </span>
+              <span className="text-sm break-all text-ink-2">
+                {[d.project, d.name].filter(Boolean).join(" · ")}
+                {d.url && (
+                  <>
+                    {" · "}
+                    <Copyable value={d.url} what="deploy URL" />
+                  </>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+/** Commits set with `sentry-cli releases set-commits`, as sent (newest first). */
+function CommitsPanel({ commits }: { commits: Commit[] }) {
+  if (!commits.length) return null;
+  return (
+    <Panel icon={<GitCommitHorizontal />} title="Commits" description={`${fmt(commits.length)} ${commits.length === 1 ? "commit" : "commits"} in this release.`}>
+      <ul className="m-0 flex list-none flex-col gap-3 p-0">
+        {commits.map((c) => (
+          <li key={`${c.project}-${c.id}`} className="flex min-w-0 flex-col gap-1">
+            <span className="truncate text-sm font-semibold" title={c.message}>
+              {c.message.split("\n")[0] || "(no message)"}
+            </span>
+            <span className="flex flex-wrap items-baseline gap-x-2 text-sm text-ink-2">
+              <Copyable value={c.id} what="commit" mono display={<span>{c.id.slice(0, 12)}</span>} />
+              {[c.author, c.repository].filter(Boolean).join(" · ")}
+              {c.timestamp && <RelativeTime date={c.timestamp} />}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   );
 }
 

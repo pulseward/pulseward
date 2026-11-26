@@ -111,7 +111,7 @@ export function actionsMarkdown(actions: Action[], scope: string) {
     md.heading(1, "Pulseward Security: response actions"),
     md.kv([["Scope", scope], ["Actions shown", actions.length]]),
     actions.length
-      ? md.table(["Action", "Value", "Project", "Active", "Expires", "Automatic", "Reason", "Created"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.project, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.reason, a.createdAt]))
+      ? md.table(["Action", "Value", "Project", "Active", "Expires", "Automatic", "Reason", "Created"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.orgWide ? "all projects" : a.project, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.reason, a.createdAt]))
       : "None.",
     md.heading(2, "Request"),
     "Review these blocks and other responses: are any too broad, stale or missing? Suggest what to revoke or extend.",

@@ -22,7 +22,7 @@ import (
 // Alerts on queries: a rule counts or aggregates the logs, spans or metric points of one project
 // that match a list page's filters over the last window_minutes, every minute, and compares the
 // value with a threshold. When the condition starts to hold it fires, again at most once per
-// cooldown while it holds, and resolves when it stops: each notifies the rule's notification
+// cooldown while it holds, and resolves when it stops (no data: see transition and noData): each notifies the rule's notification
 // channels of the organization (kernel.Notifier; core/notify delivers).
 //
 //	GET    /alerts (org-wide, observe.overview.view)              -> {rules: AlertRule[]}
@@ -64,9 +64,10 @@ type AlertRule struct {
 	Threshold       float64    `json:"threshold"`
 	WindowMinutes   int        `json:"windowMinutes"`
 	CooldownMinutes int        `json:"cooldownMinutes"`
+	NoData          string     `json:"noData"`   // without data (an aggregation over no rows): ok | alert | keep
 	Channels        []string   `json:"channels"` // notification channel IDs (core/notify)
 	OrgID           string     `json:"-"`
-	State           string     `json:"state"` // ok | firing | error (the query failed: lastError)
+	State           string     `json:"state"` // ok | firing | no_data | error (the query failed: lastError)
 	LastValue       *float64   `json:"lastValue"`
 	LastError       string     `json:"lastError"`
 	LastEvalAt      *time.Time `json:"lastEvalAt"`
@@ -76,7 +77,7 @@ type AlertRule struct {
 }
 
 const alertCols = `id::text, project_id::text, project_slug, org_slug, name, enabled, signal, filters, metric, agg, op, threshold, window_minutes, cooldown_minutes,
-	channel_ids, org_id::text, state, last_value, last_error, last_eval_at, last_fired_at, created_at, updated_at`
+	no_data, channel_ids, org_id::text, state, last_value, last_error, last_eval_at, last_fired_at, created_at, updated_at`
 
 // public is the rule as the API returns it.
 func (r AlertRule) public() AlertRule {
@@ -88,16 +89,16 @@ func (r AlertRule) public() AlertRule {
 
 func (m *Module) registerAlerts(r *kernel.Router) {
 	const view, manage = "observe.overview.view", "observe.alerts.manage"
-	r.OrgWide("GET", "/alerts", view, m.listAlerts)
+	r.OrgWide("GET", "/alerts", view, m.read(m.listAlerts))
 	r.Project("POST", "/alerts", manage, m.saveAlert)
 	r.Project("PUT", "/alerts/{id}", manage, m.saveAlert)
 	r.Project("DELETE", "/alerts/{id}", manage, m.deleteAlert)
-	r.Project("POST", "/alerts/{id}/test", manage, m.testAlert)
+	r.Project("POST", "/alerts/{id}/test", manage, m.read(m.testAlert))
 }
 
 func (m *Module) listAlerts(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+alertCols+` FROM observe.alert_rules WHERE project_id = ANY($1::uuid[]) ORDER BY lower(name), id LIMIT 1000`,
+	rows, _ := m.db(ctx).Query(ctx, `SELECT `+alertCols+` FROM observe.alert_rules WHERE project_id = ANY($1::uuid[]) ORDER BY lower(name), id LIMIT 1000`,
 		kernel.ProjectIDs(ctx))
 	rules, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AlertRule])
 	if err != nil {
@@ -124,6 +125,7 @@ type alertInput struct {
 	Threshold       float64  `json:"threshold"`
 	WindowMinutes   int      `json:"windowMinutes"`
 	CooldownMinutes int      `json:"cooldownMinutes"`
+	NoData          string   `json:"noData"`
 	Channels        []string `json:"channels"`
 }
 
@@ -182,6 +184,13 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	default:
 		bad["signal"] = "must be logs, spans or metrics"
 	}
+	switch in.NoData {
+	case "":
+		in.NoData = defaultNoData(in.Signal, in.Agg)
+	case "ok", "alert", "keep":
+	default:
+		bad["noData"] = "must be ok, alert or keep"
+	}
 	if !slices.Contains(alertOps, in.Op) {
 		bad["op"] = "must be >, >=, < or <="
 	}
@@ -230,15 +239,15 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	var rows pgx.Rows
 	if id == "" {
 		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO observe.alert_rules (project_id, name, enabled, signal, filters, metric, agg, op, threshold,
-			window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING `+alertCols,
-			proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID)
+			window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING `+alertCols,
+			proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData)
 	} else {
 		// A changed condition starts over (state ok, evaluated on the next tick).
 		rows, _ = m.deps.Pool.Query(ctx, `UPDATE observe.alert_rules SET name = $3, enabled = $4, signal = $5, filters = $6, metric = $7, agg = $8,
 			op = $9, threshold = $10, window_minutes = $11, cooldown_minutes = $12, channel_ids = $13, state = 'ok', last_error = '', last_eval_at = NULL,
-			project_slug = $14, org_slug = $15, updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
+			project_slug = $14, org_slug = $15, no_data = $16, updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
 			proj.ID, id, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels,
-			proj.Slug, kernel.OrgFrom(ctx).Slug)
+			proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData)
 	}
 	saved, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AlertRule])
 	if err != nil {
@@ -249,7 +258,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		action, code = "observe.alert_rule.updated", http.StatusOK
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: proj.OrgID, ProjectID: proj.ID, TargetType: "alert_rule", TargetID: saved.ID,
-		Meta: map[string]any{"name": saved.Name, "signal": saved.Signal, "op": saved.Op, "threshold": saved.Threshold, "channels": saved.Channels}})
+		Meta: map[string]any{"name": saved.Name, "signal": saved.Signal, "op": saved.Op, "threshold": saved.Threshold, "noData": saved.NoData, "channels": saved.Channels}})
 	kernel.WriteJSON(w, code, map[string]any{"rule": saved.public()})
 	return nil
 }
@@ -364,7 +373,7 @@ func (m *Module) evaluate(ctx context.Context, rule AlertRule, now time.Time, dr
 		return nil, err
 	}
 	var v *float64
-	if err := m.deps.Pool.QueryRow(ctx, sql, a...).Scan(&v); err != nil {
+	if err := m.db(ctx).QueryRow(ctx, sql, a...).Scan(&v); err != nil {
 		return nil, fmt.Errorf("evaluate alert: %w", err)
 	}
 	return v, nil
@@ -377,6 +386,15 @@ func parseMs(s string) (float64, error) {
 		err = errors.New("out of range")
 	}
 	return ms, err
+}
+
+// defaultNoData: counts are never without data (0); aggregations that can be (metrics, a span
+// error rate or p95 without spans) keep their last state rather than resolve because a sender stopped.
+func defaultNoData(signal, agg string) string {
+	if signal == "metrics" || agg == "error_rate" || agg == "p95" {
+		return "keep"
+	}
+	return "ok"
 }
 
 func holds(op string, v, threshold float64) bool {
@@ -440,29 +458,13 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 		}
 		return
 	}
-	firing := v != nil && holds(rule.Op, *v, rule.Threshold)
-	event := ""
-	switch {
-	case firing && (rule.State != "firing" || rule.LastFiredAt == nil || now.Sub(*rule.LastFiredAt) >= time.Duration(rule.CooldownMinutes)*time.Minute):
-		event = "alert.firing"
-	case !firing && rule.State == "firing":
-		event = "alert.resolved"
+	state, event := transition(rule, v, now)
+	fired := rule.LastFiredAt
+	if event == "alert.firing" || event == "alert.no_data" {
+		fired = &now
 	}
-	state := "ok"
-	if firing {
-		state = "firing"
-	}
-	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
-		fired := rule.LastFiredAt
-		if event == "alert.firing" {
-			fired = &now
-		}
-		if _, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4 WHERE id = $1`,
-			rule.ID, state, v, fired); err != nil {
-			return err
-		}
-		return nil
-	})
+	_, err = m.deps.Pool.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4 WHERE id = $1`,
+		rule.ID, state, v, fired)
 	if err != nil {
 		if ctx.Err() == nil {
 			m.deps.Log.Error("observe alert state", "rule", rule.ID, "err", err)
@@ -476,9 +478,37 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 	}
 }
 
+// transition is the rule's next state for value v (nil = no data) and the event to notify ("" =
+// none). Firing and no data notify when they start and again after the cooldown while they last;
+// leaving either for ok resolves. Without data, noData decides: ok counts as not holding, alert
+// enters no_data, keep stays in the current state (an error state becomes ok) without notifying.
+func transition(rule AlertRule, v *float64, now time.Time) (state, event string) {
+	again := rule.LastFiredAt == nil || now.Sub(*rule.LastFiredAt) >= time.Duration(rule.CooldownMinutes)*time.Minute
+	switch {
+	case v == nil && rule.NoData == "keep":
+		if rule.State == "error" {
+			return "ok", ""
+		}
+		return rule.State, ""
+	case v == nil && rule.NoData == "alert":
+		if rule.State != "no_data" || again {
+			return "no_data", "alert.no_data"
+		}
+		return "no_data", ""
+	case v != nil && holds(rule.Op, *v, rule.Threshold):
+		if rule.State != "firing" || again {
+			return "firing", "alert.firing"
+		}
+		return "firing", ""
+	case rule.State == "firing" || rule.State == "no_data":
+		return "ok", "alert.resolved"
+	}
+	return "ok", ""
+}
+
 // AlertPayload is the notification's structured Data (Generic webhook, Alphorn).
 type AlertPayload struct {
-	Event         string   `json:"event"` // alert.firing | alert.resolved | test
+	Event         string   `json:"event"` // alert.firing | alert.no_data | alert.resolved | test
 	Rule          string   `json:"rule"`
 	RuleID        string   `json:"ruleId"`
 	Org           string   `json:"org"`
@@ -534,6 +564,8 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event string, v *fl
 	switch event {
 	case "alert.resolved":
 		sev, label = kernel.SeverityResolved, "Alert resolved"
+	case "alert.no_data":
+		label = "No data"
 	case "test":
 		sev, label = kernel.SeverityInfo, "Test alert"
 	}
@@ -541,6 +573,10 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event string, v *fl
 	fields := [][2]string{{"Value", fmtValue(v)}, {"Condition", rule.Op + " " + threshold}, {"Window", strconv.Itoa(rule.WindowMinutes) + " min"}, {"Project", rule.Project}}
 	if rule.Filters != "" {
 		fields = append(fields, [2]string{"Filters", rule.Filters})
+	}
+	body := fmt.Sprintf("%s over %d min = %s (threshold %s %s)", what, rule.WindowMinutes, fmtValue(v), rule.Op, threshold)
+	if event == "alert.no_data" {
+		body = fmt.Sprintf("%s reported no data over the last %d min", what, rule.WindowMinutes)
 	}
 	var data map[string]any
 	b, _ := json.Marshal(p)
@@ -550,7 +586,7 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event string, v *fl
 		Event:    event,
 		Severity: sev,
 		Title:    label + ": " + rule.Name,
-		Body:     fmt.Sprintf("%s over %d min = %s (threshold %s %s)", what, rule.WindowMinutes, fmtValue(v), rule.Op, threshold),
+		Body:     body,
 		URL:      p.URL,
 		Fields:   fields,
 		Project:  &kernel.Project{ID: rule.ProjectID, OrgID: rule.OrgID, Slug: rule.Project},

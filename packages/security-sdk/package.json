@@ -1,7 +1,7 @@
 {
   "name": "@pulseward/security",
-  "version": "0.1.0",
-  "description": "Detect and block brute force, credential stuffing and scanners inside your Node.js app, and report to Pulseward. Next.js adapter, zero dependencies.",
+  "version": "0.2.0",
+  "description": "Detect and block brute force, credential stuffing and scanners inside your Node.js app, and report to Pulseward. Next.js, Express, Fastify and Hono adapters, zero dependencies.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/pulseward/pulseward.git", "directory": "packages/security-sdk" },
   "publishConfig": { "access": "public" },
@@ -11,6 +11,9 @@
   "exports": {
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
     "./next": { "types": "./dist/next.d.ts", "default": "./dist/next.js" },
+    "./express": { "types": "./dist/express.d.ts", "default": "./dist/express.js" },
+    "./fastify": { "types": "./dist/fastify.d.ts", "default": "./dist/fastify.js" },
+    "./hono": { "types": "./dist/hono.d.ts", "default": "./dist/hono.js" },
     "./INTEGRATION_PROMPT.md": "./INTEGRATION_PROMPT.md"
   },
   "files": ["dist", "README.md", "INTEGRATION_PROMPT.md"],

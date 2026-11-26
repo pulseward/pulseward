@@ -13,14 +13,14 @@ import type { ErrorEvent, EventDetail, Issue, IssueDetail } from "./types";
 configure({ asyncUtilTimeout: 5000 });
 
 const API = "/api/v1/orgs/acme/errors";
-type Call = { method: string; url: string };
+type Call = { method: string; url: string; body?: unknown };
 
 /** Answers fetch by path (query ignored) and records every call. */
 function mockApi(replies: Record<string, unknown>) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
-    calls.push({ method, url });
+    calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     const path = url.split("?")[0]!;
     const body = replies[`${method} ${path}`] ?? replies[path];
     if (body === undefined) return new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 });
@@ -70,6 +70,7 @@ const issue: Issue = {
   lastRelease: "1.2.0",
   userCount: 0,
   assignee: null,
+  statusDetails: {},
 };
 
 describe("org-wide", () => {
@@ -83,7 +84,7 @@ describe("org-wide", () => {
   });
 
   it("redirects an issue number of the project-first model to its short ID", async () => {
-    mockApi({ [`${API}/issues/WEB-42`]: { issue, environments: [], tags: [], hourly: [], daily: [] } });
+    mockApi({ [`${API}/issues/WEB-42`]: { issue, environments: [], tags: [], hourly: [], daily: [], activity: [] } });
     const at = open("/acme/errors/issues/42?project=web&event=" + "b".repeat(32));
     await waitFor(() => expect(at()).toBe(`/acme/errors/issues/WEB-42?project=web&env=prod&event=${"b".repeat(32)}`));
   });
@@ -188,7 +189,7 @@ describe("stack trace", () => {
   });
 });
 
-const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [], hourly: [], daily: [] };
+const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [], hourly: [], daily: [], activity: [] };
 const ev = (id: string): ErrorEvent => ({ eventId: id, timestamp: issue.lastSeen, receivedAt: issue.lastSeen, level: "error", message: `message ${id}` });
 const id = (c: string) => c.repeat(32); // event IDs are 32 hex characters
 const latest: EventDetail = { event: ev(id("c")), prevEventId: id("b"), nextEventId: null };
@@ -215,9 +216,34 @@ describe("issue detail", () => {
     const calls = mockApi(replies);
     open("/acme/errors/issues/WEB-42", ["errors.issues.manage"]);
     await userEvent.click(await screen.findByRole("button", { name: "Resolve" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Resolve in next release/ }));
     expect(screen.getByRole("button", { name: "Ignore" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-    await waitFor(() => expect(calls.some((c) => c.method === "PATCH" && c.url === `${API}/issues/WEB-42?env=prod`)).toBe(true));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PATCH" && c.url === `${API}/issues/WEB-42?env=prod`)?.body).toEqual({ status: "resolved", statusDetails: { inNextRelease: true } }),
+    );
+  });
+
+  it("shows the status condition, the activity and the event's trace", async () => {
+    const trace = "ab".repeat(16);
+    mockApi({
+      ...replies,
+      [`${API}/issues/WEB-42`]: {
+        ...detail,
+        issue: { ...issue, status: "ignored", statusDetails: { ignoreCount: 7 } },
+        activity: [
+          { kind: "ignored", user: { id: "u1", name: "Ann" }, data: { ignoreCount: 10 }, createdAt: issue.lastSeen },
+          { kind: "regression", user: null, data: { release: "1.2" }, createdAt: issue.firstSeen },
+        ],
+      },
+      [`${API}/issues/WEB-42/events/latest`]: { ...latest, event: { ...latest.event, contexts: { trace: { trace_id: trace } } } },
+    });
+    open("/acme/errors/issues/WEB-42", ["observe.overview.view"]);
+    expect(await screen.findByText("until 7 more events")).toBeTruthy();
+    expect(screen.getByText("Ignored until 10 more events")).toBeTruthy();
+    expect(screen.getByText("by Ann")).toBeTruthy();
+    expect(screen.getByText("A new event in release 1.2 reopened it.")).toBeTruthy();
+    expect((await screen.findByRole("link", { name: trace })).getAttribute("href")).toBe(`/acme/observe/traces/${trace}?project=web&env=prod`);
   });
 
   it("asks before deleting", async () => {
@@ -297,9 +323,11 @@ describe("issue detail", () => {
 
 describe("release page", () => {
   const detail = {
-    releases: [{ project: "web", version: "shop@1.2.0", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 12, newIssues: 3 }],
+    releases: [{ project: "web", version: "shop@1.2.0", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 12, newIssues: 3, dateReleased: null }],
     environments: [{ name: "production", eventCount: 12, lastSeen: "2026-11-22T10:00:00Z" }],
     daily: [{ t: "2026-11-22T00:00:00Z", count: 12 }],
+    deploys: [{ id: "d1", project: "web", environment: "production", name: "Deploy 7", dateStarted: null, dateFinished: "2026-11-21T10:00:00Z" }],
+    commits: [{ project: "web", id: "abc123def4567890", repository: "acme/shop", message: "Fix checkout\n\nDetails", author: "Ada", timestamp: null }],
   };
 
   it("shows the release with its new issues, counts linking to exactly those rows", async () => {
@@ -313,6 +341,8 @@ describe("release page", () => {
     // Source maps need errors.settings.manage in the project: not requested without it.
     expect(calls.some((c) => c.url.includes("/sourcemaps"))).toBe(false);
     expect(screen.getByRole("button", { name: "Copy release" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "production" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=production&release=shop%401.2.0");
+    expect(screen.getByText("Fix checkout")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Copy for AI/ })).toBeTruthy();
   });
 

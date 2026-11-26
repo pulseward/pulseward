@@ -1,0 +1,78 @@
+name: Bug report
+description: Something in Pulseward does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security vulnerabilities do not belong here: follow [SECURITY.md](https://github.com/pulseward/pulseward/security/policy).
+        Remove secrets (API keys, DSNs with keys, tokens, passwords), email addresses and IP addresses from everything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: Pulseward version
+      description: Output of `pulseward version` (with Compose `docker compose exec pulseward pulseward version`), or the commit you built.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - Docker Compose (published image)
+        - Docker Compose (built from source)
+        - Docker image, other setup
+        - Binary built from source
+        - Other (describe below)
+    validations:
+      required: true
+  - type: input
+    id: postgres
+    attributes:
+      label: PostgreSQL version
+      placeholder: "19.1"
+  - type: dropdown
+    id: module
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Errors
+        - Observe
+        - Security (server)
+        - Security SDK (@pulseward/security)
+        - Uptime
+        - Notifications and alerts
+        - Accounts, organizations, permissions
+        - API, tokens, MCP
+        - Installation and operations
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant server log lines (`docker compose logs pulseward`) or browser console errors, without secrets.
+      render: text
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: SDK and version (Sentry, OpenTelemetry, security SDK), reverse proxy, browser, screenshots.

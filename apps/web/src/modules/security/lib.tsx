@@ -36,6 +36,10 @@ export function useSecurity() {
     canIn,
     /** Of `among` (default: the filter, else every project), those where the user holds `permission`. */
     projectsWith: (permission: string, among?: string[]) => (among ?? (project ? [project.slug] : projects.map((p) => p.slug))).filter((p) => canIn(p, permission)),
+    // ponytail: held in every project stands in for held org-wide (what org-wide actions need); grants on
+    // each single project pass here too, and the server then answers 404.
+    /** Whether the user may act org-wide with `permission` (org-wide actions). */
+    canAll: (permission: string) => projects.length > 0 && projects.every((p) => canIn(p.slug, permission)),
     /** What the view covers, for texts. */
     scopeName: project?.name ?? `${org.name} (all projects)`,
     range,

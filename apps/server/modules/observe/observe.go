@@ -43,6 +43,7 @@ type Module struct {
 	writers   chan struct{}
 	mem       *semaphore.Weighted // bytes, see memBudget
 	baseURL   string              // PULSEWARD_BASE_URL, for links in notifications
+	redactCache
 
 	mu         sync.Mutex
 	inflight   map[string]int   // requests per project
@@ -87,6 +88,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerOther(r)
 	m.registerAPI(r)
 	m.registerAlerts(r)
+	m.registerRedaction(r)
 	return nil
 }
 

@@ -13,12 +13,14 @@ RUN pnpm --filter web build
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4 AS server
 ARG TARGETOS TARGETARCH
+# Shown by "pulseward version" and GET /api/v1/version; the release workflow passes the tag's version.
+ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY apps/server/ apps/server/
 COPY --from=web /src/apps/server/internal/webui/dist/ apps/server/internal/webui/dist/
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags timetzdata -trimpath -ldflags="-s -w" -o /pulseward ./apps/server/cmd/pulseward
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags timetzdata -trimpath -ldflags="-s -w -X github.com/pulseward/pulseward/apps/server/internal/config.Version=${VERSION}" -o /pulseward ./apps/server/cmd/pulseward
 RUN mkdir -p /data
 
 FROM alpine:3.23

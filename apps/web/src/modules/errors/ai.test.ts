@@ -4,7 +4,7 @@ import type { ErrorEvent, Issue, IssueDetail } from "./types";
 
 const issue: Issue = {
   id: "i1", number: 42, project: "web", title: "TypeError: x is undefined", culprit: "app.js in save", type: "TypeError", level: "error", platform: "javascript",
-  status: "unresolved", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 17, firstRelease: "web@1.0", lastRelease: "web@1.1", userCount: 3, assignee: null,
+  status: "unresolved", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 17, firstRelease: "web@1.0", lastRelease: "web@1.1", userCount: 3, assignee: null, statusDetails: {},
 };
 
 const event: ErrorEvent = {
@@ -31,7 +31,7 @@ const event: ErrorEvent = {
 
 describe("errors Markdown", () => {
   it("describes an issue with its event", () => {
-    const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [{ key: "browser", values: [{ value: "Chrome 131", count: 9 }] }], hourly: [], daily: [] };
+    const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [{ key: "browser", values: [{ value: "Chrome 131", count: 9 }] }], hourly: [], daily: [], activity: [] };
     const full = issueMarkdown("Web", "WEB-42", detail, event);
     // The raw JSON comes last and carries the whole event.
     const [t = "", raw = ""] = full.split("## Raw event JSON");
@@ -54,6 +54,14 @@ describe("errors Markdown", () => {
     expect(t).toContain("- **Location**: Vienna, Austria (AT)");
     expect(t).toContain("- **runtime**: name=browser");
     expect(t).not.toContain("trace_id");
+  });
+
+  it("names the status condition and sampled events", () => {
+    const detail: IssueDetail = { issue: { ...issue, status: "resolved", statusDetails: { inRelease: "web@1.1" }, sampledEvents: 1200 }, environments: [], tags: [], hourly: [], daily: [], activity: [] };
+    const t = issueMarkdown("Web", "WEB-42", detail);
+    expect(t).toContain("- **Status condition**: in release web@1.1");
+    expect(t).toContain("(hourly cap per issue)**: 1200");
+    expect(issueMarkdown("Web", "WEB-42", { ...detail, issue: { ...issue, status: "ignored" } })).toContain("- **Status condition**: forever");
   });
 
   it("lists issues as a table", () => {

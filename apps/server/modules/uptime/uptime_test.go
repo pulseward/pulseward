@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +54,7 @@ type fakeNotify struct {
 	mu       sync.Mutex
 	sent     []kernel.Notification
 	channels [][]string
+	imported []string
 }
 
 func (f *fakeNotify) Notify(_ context.Context, _ kernel.Org, ids []string, n kernel.Notification) error {
@@ -71,6 +73,14 @@ func (f *fakeNotify) ValidChannels(_ context.Context, _ kernel.Org, ids []string
 		}
 	}
 	return bad, nil
+}
+
+// ImportWebhook implements kernel.ChannelImporter: it records "type name url" and returns a fake ID.
+func (f *fakeNotify) ImportWebhook(_ context.Context, _ kernel.Org, name, typ, url string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.imported = append(f.imported, typ+" "+name+" "+url)
+	return fmt.Sprintf("00000000-0000-4000-8000-%012d", len(f.imported)), nil
 }
 
 func (f *fakeNotify) events() string {
@@ -105,7 +115,7 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(pool.Close)
 	aud := &recAudit{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), Audit: aud, Notify: &fakeNotify{}}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})), Audit: aud, Notify: &fakeNotify{}, Mail: &fakeMail{}}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := tenancy.New(deps, p.Perms)
@@ -114,6 +124,11 @@ func newEnv(t *testing.T) *env {
 	p.SetCore(testAuth{}, ten, ten)
 	mod := New(deps)
 	mod.checks = newChecker(true, mod.sealer)
+	mod.SetTenancy(ten)
+	// core/notify's permission, checked by the Kuma import before it creates channels.
+	if err := p.Perms.Add("notify", []kernel.Permission{{Key: "notify.channels.manage", Label: "Manage channels", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.Add(au, ten, mod); err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +551,7 @@ func TestPublicStatusPage(t *testing.T) {
 	page["published"] = true
 	delete(page, "id")
 	page["monitors"] = []map[string]string{{"monitorId": shown, "displayName": "Website", "group": "Web"}}
-	for _, k := range []string{"project", "createdAt", "updatedAt", "posts"} {
+	for _, k := range []string{"project", "createdAt", "updatedAt", "posts", "subscribers"} {
 		delete(page, k)
 	}
 	e.must(200, "PUT", p.api("/status-pages/"+pid), p.owner, page)

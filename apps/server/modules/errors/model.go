@@ -142,6 +142,17 @@ type Issue struct {
 	Assignee     *kernel.Person `json:"assignee" db:"-"` // null = unassigned
 	ProjectID    string         `json:"-"`
 	Project      string         `json:"project" db:"-"` // project slug: the short ID is <PROJECT>-<number>
+	// StatusDetails is the condition of a resolved or ignored issue ({} without one), see issue_actions.go.
+	StatusDetails statusDetails `json:"statusDetails" db:"-"`
+	// The columns StatusDetails is built from (issueSQL).
+	Resolution        string     `json:"-"`
+	ResolutionRelease string     `json:"-"`
+	IgnoreUntil       *time.Time `json:"-"`
+	IgnoreEventsLeft  *int64     `json:"-"`
+	IgnoreUsersLeft   *int64     `json:"-"`
+	IgnoreEscalating  bool       `json:"-"`
+	// SampledEvents were counted but not stored: more than PULSEWARD_ERRORS_ISSUE_HOURLY_CAP in one hour.
+	SampledEvents int64 `json:"sampledEvents"`
 }
 
 // Limits on what is stored per event. Ingestion truncates rather than rejects.

@@ -1,0 +1,138 @@
+# Operations
+
+Running a Pulseward installation: backups, restores, upgrades, disk usage, health checks and reverse proxies. Commands assume the Docker Compose setup from the README (`compose.yaml`, project name `pulseward-host`) and are run from the directory that holds `compose.yaml`.
+
+## What holds state
+
+| What | Where (Compose) | Back up? |
+| --- | --- | --- |
+| PostgreSQL database `pulseward` (user `pulseward`) | volume `pulseward-host_pgdata` | yes, with `pg_dump` |
+| `PULSEWARD_SECRET_KEY` | file `/var/lib/pulseward/secret-key` in volume `pulseward-host_app-data`, generated on first start (unless you set the variable yourself) | **yes**, once and after any change |
+| Database password | volume `pulseward-host_db-auth`, generated on first start | no: a dump carries no role passwords, a fresh install generates a new one |
+| GeoIP databases (`PULSEWARD_GEOIP_DB`) | wherever you mounted them | optional, re-downloadable |
+| Your configuration (environment, Compose overrides) | your files | yes |
+
+The secret key encrypts two-factor secrets, notification channel URLs and secrets, uptime monitor credentials and header values, and keys the IP hashes of security events. A database restored without its key works, but every one of those secrets is unreadable: users must set up 2FA again, channels and monitor credentials must be re-entered. Keep a copy of the key apart from the database dumps (for example in a password manager).
+
+## Backup
+
+Database (custom format, compressed, consistent while the app runs):
+
+```sh
+docker compose exec -T postgres pg_dump -U pulseward -d pulseward -Fc > pulseward-$(date +%F).dump
+```
+
+Secret key (once; it never changes unless you change it):
+
+```sh
+docker compose exec -T pulseward cat /var/lib/pulseward/secret-key > pulseward-secret-key
+chmod 600 pulseward-secret-key
+```
+
+How often: daily is a good default, from cron on the host, keeping for example 7 daily and 4 weekly dumps off the host. Always take one right before an upgrade. Telemetry tables (Observe) dominate the size; if dumps get large, the retention settings below are the lever.
+
+## Restore
+
+Into the existing installation (replaces all data):
+
+```sh
+docker compose stop pulseward
+docker compose exec -T postgres dropdb -U pulseward --force pulseward
+docker compose exec -T postgres createdb -U pulseward pulseward
+docker compose exec -T postgres pg_restore -U pulseward -d pulseward --no-owner --exit-on-error < pulseward-2026-01-31.dump
+docker compose up -d --wait
+```
+
+Into a fresh Compose install (new host, or after losing the volumes): restore the key before the app's first start, so the entrypoint keeps it instead of generating a new one.
+
+```sh
+docker compose up -d --wait postgres
+docker compose run --rm --no-deps -T --entrypoint sh pulseward -c 'umask 077; cat > /var/lib/pulseward/secret-key' < pulseward-secret-key
+docker compose exec -T postgres pg_restore -U pulseward -d pulseward --no-owner --exit-on-error < pulseward-2026-01-31.dump
+docker compose up -d --wait
+```
+
+If the app was already started on the fresh install, run the `secret-key` command above (it overwrites the generated key), then the steps of the existing-installation restore.
+
+Restore with the same Pulseward version that made the dump, or a newer one (it migrates on start), never an older one.
+
+### Restore test
+
+A backup you never restored is a hope. Every few months, restore into a throwaway Compose project on another port and sign in:
+
+```sh
+export COMPOSE_PROJECT_NAME=pulseward-restore-test PULSEWARD_PORT=8099
+# run the fresh-install restore steps above, then:
+curl -fsS http://127.0.0.1:8099/readyz && echo ready
+# sign in at http://127.0.0.1:8099 and open a notification channel or a monitor with credentials:
+# if they load, the key matches the dump
+docker compose down -v
+unset COMPOSE_PROJECT_NAME PULSEWARD_PORT
+```
+
+## Upgrade
+
+Migrations run on every start and are forward-only: there is no downgrade.
+
+1. Read the release notes ([CHANGELOG.md](../CHANGELOG.md)).
+2. Back up the database (see above).
+3. Update:
+   - Published image (the default): set `PULSEWARD_VERSION` to the new release (for example `PULSEWARD_VERSION=0.2` in the `.env` next to `compose.yaml`) or keep a moving tag (`X.Y`, `latest`), then `docker compose pull pulseward && docker compose up -d --wait`.
+   - Built from source: `git pull` (or check out the release tag), then `docker compose up -d --build --wait`.
+4. Check the version: `docker compose exec pulseward pulseward version` (signed-in users also get it from `GET /api/v1/version`; instance admins see it under Account > Instance users).
+
+Rollback: stop the app, restore the pre-upgrade dump (existing-installation restore), and start the previous image tag.
+
+PostgreSQL major versions (for example 19 to 20) cannot open an older data volume: dump, start the new major on a new volume, restore. For pipelines that migrate before starting, `docker compose run --rm pulseward migrate` applies the migrations and exits.
+
+## Retention and disk growth
+
+Old data is removed automatically. Observe, Uptime and Security drop whole day partitions, which frees disk at once; the other stores delete rows (space is reused, not returned to the OS).
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `PULSEWARD_OBSERVE_RETENTION_DAYS` | 14 | logs, spans, metric points: usually by far the largest |
+| `PULSEWARD_ERRORS_RETENTION_DAYS` | 90 | error events |
+| `PULSEWARD_UPTIME_RETENTION_DAYS` | 30 | raw check results (daily rollups are kept 400 days) |
+| `PULSEWARD_SECURITY_RETENTION_DAYS` | 30 | raw security events (findings and their evidence are kept) |
+| `PULSEWARD_AUDIT_RETENTION_DAYS` | 365 | audit log (0 keeps it forever) |
+
+Size per product (each product has its own schema):
+
+```sh
+docker compose exec -T postgres psql -U pulseward -d pulseward -c "
+  SELECT n.nspname AS schema, pg_size_pretty(sum(pg_total_relation_size(c.oid))) AS size
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+  GROUP BY 1 ORDER BY sum(pg_total_relation_size(c.oid)) DESC;"
+```
+
+Rough planning: disk is about daily ingest volume times retention days, plus room for one extra day and a dump. Ingest is rate limited per project (`PULSEWARD_*_RATE_LIMIT`), which also caps how fast a noisy app can fill the disk. Watch free disk space on the host: PostgreSQL stops accepting writes when the disk is full.
+
+## Health endpoints
+
+- `GET /healthz`: 200 while the process serves HTTP (liveness).
+- `GET /readyz`: 200 when the database answers within 2 seconds, else 503 (readiness; the Compose healthcheck uses it).
+
+Both are unauthenticated. Logs are JSON on stdout (`docker compose logs pulseward`); the startup line `listening` carries the version.
+
+## Reverse proxy
+
+Compose publishes the app on `127.0.0.1:8080` only; put an HTTPS reverse proxy in front for anything public.
+
+- Set `PULSEWARD_BASE_URL=https://pulseward.example.com`: links in alerts, DSNs, OAuth callbacks, and `Secure` cookies.
+- Set `PULSEWARD_TRUST_PROXY=true` only with exactly one proxy in front that appends `X-Forwarded-For` (the rightmost entry is used as the client IP). Without a proxy, or with more than one, leave it `false`, or clients can spoof their IP (rate limits, audit log, security detection).
+- OTLP/gRPC needs HTTP/2 all the way: the proxy must forward HTTP/2 to the app as cleartext h2c. The app speaks HTTP/1.1 and h2c on the same port. Caddy:
+
+  ```
+  pulseward.example.com {
+      reverse_proxy h2c://127.0.0.1:8080
+  }
+  ```
+
+  With nginx, send the gRPC paths (`/opentelemetry.proto.collector.`) with `grpc_pass grpc://127.0.0.1:8080` and the rest with `proxy_pass`. OTLP over HTTP works through any proxy.
+- Allow request bodies up to 20 MB (nginx `client_max_body_size 20m`): Sentry envelopes and source map chunks are that large at most.
+
+## Security contact (security.txt)
+
+Set `PULSEWARD_SECURITY_CONTACT` (a `mailto:` or `https:` URI) and optionally `PULSEWARD_SECURITY_POLICY` (https URL) to serve an RFC 9116 `/.well-known/security.txt` for your installation. Without a contact the path answers 404. Vulnerabilities in Pulseward itself go upstream: see [SECURITY.md](../SECURITY.md).

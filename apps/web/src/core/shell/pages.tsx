@@ -184,7 +184,7 @@ function ProductPanels({ org, project, onData }: { org: string; project: string 
     return <EmptyState title="No products available" description="Your role gives you access to none of the products here. Ask an admin for access." />;
   }
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       {products.map((m) => (
         <ProductPanel key={m.id} module={m} org={org} project={project} onData={onData} />
       ))}
