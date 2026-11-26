@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, useLocation, useParams } from "react-router";
 import { textLink } from "@/kernel/entity-link";
@@ -45,8 +45,24 @@ export function RootRedirect() {
 }
 
 /** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
+const phoneQuery = "(max-width: 639px)"; // below Tailwind's sm
+/** Whether the viewport is phone-sized (false where matchMedia is missing, e.g. jsdom). */
+function usePhone() {
+  return useSyncExternalStore(
+    (cb) => {
+      if (typeof window.matchMedia !== "function") return () => {};
+      const m = window.matchMedia(phoneQuery);
+      m.addEventListener("change", cb);
+      return () => m.removeEventListener("change", cb);
+    },
+    () => typeof window.matchMedia === "function" && window.matchMedia(phoneQuery).matches,
+    () => false,
+  );
+}
+
 function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org: string; project: string | null; onData: OnData }) {
   const tenant = useTenant();
+  const phone = usePhone();
   const [summary, setSummary] = useState<Summary | null>(module.summary ? null : { items: [], setUp: false });
   useEffect(() => {
     if (!module.summary) return;
@@ -69,7 +85,8 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
       // the body (last child) fills the row's height, so "Start setup" sits in its middle in a shorter panel too
       className="flex flex-col *:last:flex-1"
       title={module.label}
-      description={module.description}
+      // Phones: no description, so a panel is a glance (name, figures, recent checks or shares).
+      description={phone ? undefined : module.description}
       icon={<module.icon aria-hidden />}
       iconTone={alert ? "danger" : "accent"}
       actions={
@@ -91,37 +108,56 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
           href={withFilters(`/${org}/${module.id}${connect ? "/connect" : ""}`, { project })}
           prompt={module.setupPrompt && (() => setupPrompt([module], { origin: window.location.origin, org: tenant.org, project: tenant.project }))}
         >
-          <StatGrid separate>
-            {items.map((i) => {
-              const n = trends.indexOf(i);
-              const attention = i.value > 0 && (i.tone === "danger" || i.tone === "warn") ? i.tone : undefined;
-              return (
-                <Stat
-                  key={i.label}
-                  href={summaryHref(org, module.id, i.path, project)}
-                  label={i.label}
-                  value={i.value.toLocaleString()}
-                  size="lg"
-                  tone={attention}
-                  // The alert icon goes into the hint, next to the number: Stat's `icon` switches to another layout (bold label,
-                  // value lower), so stats with and without attention would look different side by side.
-                  hint={
-                    attention || (n >= 0 && trends.length > 1) ? (
-                      <span aria-hidden className="inline-flex items-center gap-2">
-                        {n >= 0 && trends.length > 1 && <span className="inline-block size-2.5 rounded-full" style={{ background: `var(--rax-chart-${n + 1})` }} />}
-                        {attention && <CircleAlert className={`size-4 ${attention === "danger" ? "text-danger" : "text-warn"}`} />}
-                      </span>
-                    ) : undefined
-                  }
-                />
-              );
-            })}
-          </StatGrid>
+          {/* Phones: the figures compact, two or three per row so none is left alone. */}
+          {phone ? (
+            <StatGrid className={items.length === 1 ? "grid-cols-1" : items.length % 3 === 0 || items.length > 4 ? "grid-cols-3" : "grid-cols-2"}>
+              {items.map((i) => {
+                const attention = i.value > 0 && (i.tone === "danger" || i.tone === "warn") ? i.tone : undefined;
+                return (
+                  <Stat
+                    key={i.label}
+                    href={summaryHref(org, module.id, i.path, project)}
+                    label={i.label}
+                    value={i.value.toLocaleString()}
+                    tone={attention}
+                    className="px-3 py-2.5"
+                  />
+                );
+              })}
+            </StatGrid>
+          ) : (
+            <StatGrid separate>
+              {items.map((i) => {
+                const n = trends.indexOf(i);
+                const attention = i.value > 0 && (i.tone === "danger" || i.tone === "warn") ? i.tone : undefined;
+                return (
+                  <Stat
+                    key={i.label}
+                    href={summaryHref(org, module.id, i.path, project)}
+                    label={i.label}
+                    value={i.value.toLocaleString()}
+                    size="lg"
+                    tone={attention}
+                    // The alert icon goes into the hint, next to the number: Stat's `icon` switches to another layout (bold label,
+                    // value lower), so stats with and without attention would look different side by side.
+                    hint={
+                      attention || (n >= 0 && trends.length > 1) ? (
+                        <span aria-hidden className="inline-flex items-center gap-2">
+                          {n >= 0 && trends.length > 1 && <span className="inline-block size-2.5 rounded-full" style={{ background: `var(--rax-chart-${n + 1})` }} />}
+                          {attention && <CircleAlert className={`size-4 ${attention === "danger" ? "text-danger" : "text-warn"}`} />}
+                        </span>
+                      ) : undefined
+                    }
+                  />
+                );
+              })}
+            </StatGrid>
+          )}
           {module.SummaryView ? (
             <Suspense fallback={<Skeleton width="100%" className="h-[140px]" />}>
               <module.SummaryView org={org} project={project} />
             </Suspense>
-          ) : trends.length > 0 ? (
+          ) : trends.length > 0 && !phone ? (
             <Suspense fallback={<Skeleton width="100%" className="h-[140px]" />}>
               <ProductChart items={items} label={module.label} />
             </Suspense>

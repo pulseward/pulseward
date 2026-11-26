@@ -8,6 +8,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 - **Finish setup**: a checklist per project (Connect page, banner on the project overview) of what is still open: a notification channel, data per product and an alert rule per product, with the recommended alert rules created in one click. The AI setup prompts end by pointing to it (or to MCP).
 - **Setup detection**: Errors and Security count as set up once the app connected (its ingest key was used, e.g. the Sentry SDK's sessions or the security SDK's policy fetch), before the first error or security event.
+- **Mobile overviews**: on phones the org and project overviews show each product's figures compact in one row, without descriptions and trend charts, so the whole picture fits on about one screen.
 - **Connect**: "API keys for all products" creates the ingest keys of every product (and the source map upload key for CI) in one step and shows the app's `.env` once.
 - **Uptime**: "Add channels" and "Remove channels" for selected monitors.
 - **Observe dashboards**: cards show shares as bars in the threshold colour and other figures with a sparkline of the last hour; host memory shows "used of total" (Collector `system.memory.limit`, now in the suggested config) and containers their memory limit.
