@@ -27,6 +27,9 @@ export type SummaryItem = {
 /** Subjects that span modules; each has a core page the shell renders (see ModuleDef.entities). */
 export type EntityKind = "ip" | "user";
 
+/** What an entity page passes to a module's `EntitySection.markdown`: the entity and the page's filters. */
+export type EntityContext = { org: string; project: string | null; environment: string | null; value: string };
+
 /**
  * A module's part of a core entity page (/:org/ip/<ip>, /:org/user/<id or email>). The shell
  * renders the sections of the modules the user may see, in module order, below a common header.
@@ -38,7 +41,7 @@ export type EntitySection = {
    * What the module knows about the entity as Markdown (a "## <Module>" section), for the page's
    * Copy for AI. Called outside React: load with `api()`; errors leave the module out.
    */
-  markdown?: (ctx: { org: string; project: string | null; environment: string | null; value: string }) => Promise<string>;
+  markdown?: (ctx: EntityContext) => Promise<string>;
 };
 
 /** The core page of an entity, keeping the project filter. Link every IP and user shown to it. */

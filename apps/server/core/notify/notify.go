@@ -24,9 +24,9 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -47,7 +47,7 @@ type Module struct {
 var newClient = func() *http.Client { return safehttp.NewClient(nil) }
 
 func New(deps kernel.Deps) *Module {
-	m := &Module{deps: deps, client: newClient(), baseURL: strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
+	m := &Module{deps: deps, client: newClient(), baseURL: config.BaseURL(),
 		wake: make(chan struct{}, 1)}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the same variable at startup.
 	if master, err := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY")); err == nil && len(master) == 32 {
@@ -197,7 +197,7 @@ func (m *Module) ImportWebhook(ctx context.Context, org kernel.Org, name, typ, u
 		return "", fmt.Errorf("unknown channel type %q", typ)
 	}
 	if err := safehttp.CheckURL(url); err != nil {
-		return "", fmt.Errorf("webhook URL %v", err)
+		return "", fmt.Errorf("webhook URL %w", err)
 	}
 	sealed, err := m.seal(secrets{URL: url})
 	if err != nil {

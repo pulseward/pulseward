@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router";
 import { RefreshCw } from "lucide-react";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Select } from "@a31labs/rax/select";
+import { fmtDateTime } from "./format";
 
 export type RangePreset = { value: string; label: string; ms: number };
 
@@ -55,12 +56,10 @@ export function useTimeRange(presets: readonly RangePreset[], defaultPreset: str
 
 export type TimeRange = ReturnType<typeof useTimeRange>;
 
-const rangeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
 /** Preset select (plus the absolute range when one is set) and a refresh button, for a FilterBar. */
 export function TimeRangePicker({ range }: { range: TimeRange }) {
   const items = range.presets.map((p) => ({ value: p.value, label: p.label }));
-  if (range.absolute) items.unshift({ value: "custom", label: `${rangeFmt.format(new Date(range.from))} – ${rangeFmt.format(new Date(range.to))}` });
+  if (range.absolute) items.unshift({ value: "custom", label: `${fmtDateTime(range.from)} – ${fmtDateTime(range.to)}` });
   return (
     <div className="flex w-full items-center gap-2 sm:w-auto">
       <Select aria-label="Time range" className="min-w-0 flex-1 sm:w-52 sm:flex-none" value={range.preset} onValueChange={(v) => v !== "custom" && range.setPreset(v)} items={items} />

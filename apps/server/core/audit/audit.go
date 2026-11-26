@@ -12,7 +12,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,6 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -44,11 +45,7 @@ func (m *Module) SetMembers(f func(ctx context.Context, orgID string) (map[strin
 }
 
 func New(deps kernel.Deps) *Module {
-	days := defaultRetention
-	if d, err := strconv.Atoi(os.Getenv("PULSEWARD_AUDIT_RETENTION_DAYS")); err == nil {
-		days = max(0, d)
-	}
-	return &Module{deps: deps, retention: days}
+	return &Module{deps: deps, retention: config.Int("PULSEWARD_AUDIT_RETENTION_DAYS", defaultRetention, 0)}
 }
 
 func (m *Module) Info() kernel.Info { return kernel.Info{ID: "audit", Label: "Audit log", Core: true} }
@@ -173,7 +170,7 @@ func parseFilter(q url.Values) (filter, error) {
 	}
 	if s := q.Get("action"); s != "" {
 		// Prefix match; escape LIKE wildcards in the input.
-		s = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s) + "%"
+		s = db.EscapeLike(s) + "%"
 		f.action = &s
 	}
 	for k, dst := range map[string]**time.Time{"from": &f.from, "to": &f.to} {

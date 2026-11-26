@@ -9,6 +9,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
+import { fmtDateTime } from "@/kernel/format";
 import { fmtPct, StatusBadge, UptimeBars } from "./lib";
 import type { Post, PublicPage } from "./types";
 
@@ -26,7 +27,6 @@ const IMPACT: Record<Post["impact"], { tone: "neutral" | "warn" | "danger" | "in
   maintenance: { tone: "info", label: "Maintenance" },
 };
 const UPDATE_LABEL: Record<string, string> = { investigating: "Investigating", identified: "Identified", monitoring: "Monitoring", resolved: "Resolved", update: "Update" };
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 // The update's stage as a timeline dot: open stages warn, the last one is ok.
 const UPDATE_TONE: Record<string, "danger" | "warn" | "info" | "ok" | "neutral"> = { investigating: "danger", identified: "warn", monitoring: "info", resolved: "ok", update: "neutral" };
@@ -43,7 +43,7 @@ export function PostView({ post }: { post: Post }) {
         items={[...post.updates].reverse().map((u, i) => ({
           id: String(i),
           title: UPDATE_LABEL[u.status],
-          time: when(u.createdAt),
+          time: fmtDateTime(u.createdAt),
           description: <span className="whitespace-pre-wrap">{u.body}</span>,
           tone: UPDATE_TONE[u.status],
         }))}
@@ -69,7 +69,7 @@ export function StatusPageView({ page }: { page: PublicPage }) {
       </Alert>
       {page.maintenance.map((m, i) => (
         <Alert key={i} tone="info" title={m.title || "Scheduled maintenance"}>
-          {when(m.startsAt)} – {m.endsAt ? when(m.endsAt) : "until further notice"}
+          {fmtDateTime(m.startsAt)} – {m.endsAt ? fmtDateTime(m.endsAt) : "until further notice"}
           {m.monitors.length > 0 && `: ${m.monitors.join(", ")}`}
         </Alert>
       ))}

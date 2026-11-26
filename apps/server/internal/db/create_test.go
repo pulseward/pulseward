@@ -1,18 +1,17 @@
-package db
+package db_test
 
 import (
 	"context"
 	"net/url"
-	"os"
 	"testing"
+
+	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 )
 
-// Needs a server where the TEST_DATABASE_URL user may create databases.
+// Needs a server where the DATABASE_URL user may create databases.
 func TestCreate(t *testing.T) {
-	raw := os.Getenv("TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	raw := dbtest.URL(t)
 	ctx := context.Background()
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -20,7 +19,7 @@ func TestCreate(t *testing.T) {
 	}
 	u.Path = "/pulseward_create_test"
 	target := u.String()
-	pool, err := Open(ctx, raw)
+	pool, err := db.Open(ctx, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +33,7 @@ func TestCreate(t *testing.T) {
 	t.Cleanup(drop)
 
 	for i, want := range []bool{true, false} { // created, then already there
-		got, err := Create(ctx, target)
+		got, err := db.Create(ctx, target)
 		if err != nil {
 			t.Fatal(err)
 		}

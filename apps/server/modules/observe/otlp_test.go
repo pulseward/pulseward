@@ -407,25 +407,6 @@ func TestExportResponse(t *testing.T) {
 	}
 }
 
-func TestLimiter(t *testing.T) {
-	l := newLimiter(10) // burst 100
-	if ok, _ := l.allow("p", 100, testNow); !ok {
-		t.Fatal("burst refused")
-	}
-	if ok, wait := l.allow("p", 20, testNow); ok || wait != 2*time.Second {
-		t.Fatalf("over burst: %v %v", ok, wait)
-	}
-	if ok, _ := l.allow("other", 50, testNow); !ok {
-		t.Fatal("projects share a bucket")
-	}
-	if ok, _ := l.allow("p", 20, testNow.Add(2*time.Second)); !ok {
-		t.Fatal("refill")
-	}
-	if ok, _ := l.allow("q", 1000, testNow); !ok { // larger than the burst: admitted on a full bucket
-		t.Fatal("huge request starves")
-	}
-}
-
 func TestStepFor(t *testing.T) {
 	for d, want := range map[time.Duration]time.Duration{
 		5 * time.Minute: 10 * time.Second, time.Hour: time.Minute, 24 * time.Hour: 30 * time.Minute, 7 * 24 * time.Hour: 3 * time.Hour, 31 * 24 * time.Hour: 24 * time.Hour,

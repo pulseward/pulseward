@@ -10,9 +10,8 @@ import (
 	"context"
 	"embed"
 	"io/fs"
-	"os"
-	"strings"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -41,7 +40,7 @@ func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.te
 func (m *Module) SetProjects(p projectLookup) { m.projects = p }
 
 func New(deps kernel.Deps) *Module {
-	return &Module{deps: deps, baseURL: strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/")}
+	return &Module{deps: deps, baseURL: config.BaseURL()}
 }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }

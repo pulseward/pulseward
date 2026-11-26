@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -62,15 +63,6 @@ var (
 	uuidRe            = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	errMonitorMissing = kernel.Errorf(http.StatusNotFound, "not_found", "Monitor not found.")
 )
-
-// projectSlugs maps the route's project IDs to slugs.
-func projectSlugs(ctx context.Context) map[string]string {
-	out := map[string]string{}
-	for _, p := range kernel.ProjectsFrom(ctx) {
-		out[p.ID] = p.Slug
-	}
-	return out
-}
 
 // pickProject resolves MonitorInput.project (a slug) among the projects the route allows.
 func pickProject(ctx context.Context, slug string, bad map[string]string) kernel.Project {
@@ -209,7 +201,7 @@ func (m *Module) loadMonitors(ctx context.Context, where string, args ...any) ([
 	if err != nil {
 		return nil, err
 	}
-	slugs := projectSlugs(ctx)
+	slugs := kernel.ProjectSlugs(ctx)
 	for i := range list {
 		list[i].Project = slugs[list[i].Project]
 		for j := range list[i].Tags {
@@ -294,7 +286,7 @@ func (m *Module) listMonitors(w http.ResponseWriter, r *http.Request) error {
 		where += fmt.Sprintf(" AND $%d = ANY (m.tags)", len(args)+1)
 	}
 	if s := strings.TrimSpace(q.Get("q")); s != "" {
-		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(s)+"%")
+		args = append(args, db.Contains(s))
 		where += fmt.Sprintf(` AND (m.name ILIKE $%[1]d OR m.description ILIKE $%[1]d OR m.config->>'url' ILIKE $%[1]d OR m.config->>'host' ILIKE $%[1]d
 			OR array_to_string(m.tags, ' ') ILIKE $%[1]d)`, len(args)+1)
 	}
@@ -1051,7 +1043,7 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 				resend_every = $15, upside_down = $16, channel_ids = $17, notify_mode = $18,
 				next_check_at = CASE WHEN type = 'heartbeat' THEN $10 WHEN type = 'group' THEN '9999-12-31' ELSE now() END
 			WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
-			kernel.OrgFrom(ctx).Slug, projectSlugs(ctx)[cur.ProjectID], m.heartbeatDue(ctx, mon), strings.TrimSpace(in.Description), mon.ParentID,
+			kernel.OrgFrom(ctx).Slug, kernel.ProjectSlugs(ctx)[cur.ProjectID], m.heartbeatDue(ctx, mon), strings.TrimSpace(in.Description), mon.ParentID,
 			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
 		}

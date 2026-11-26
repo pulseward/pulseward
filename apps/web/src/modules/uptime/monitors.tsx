@@ -16,10 +16,11 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { useAction } from "@/kernel/data";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import { monitorsMarkdown } from "./ai";
 import { ImportDialog } from "./import";
-import { CertBadge, fmtMs, fmtPct, HeartbeatBar, LoadError, shownStatus, StatusBadge, TagPill, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
+import { CertBadge, fmtMs, fmtPct, HeartbeatBar, LoadError, shownStatus, StatusBadge, TagPill, textLink, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
 import type { Monitor } from "./types";
 
 /** Status chips: what a person filters by (paused wins, maintenance is shown on its own). */
@@ -125,8 +126,7 @@ export function MonitorsPage() {
     setSelected(new Set());
   }
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string>();
+  const act = useAction();
   const [confirm, setConfirm] = useState(false);
   const [importing, setImporting] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -144,34 +144,21 @@ export function MonitorsPage() {
       return n;
     });
 
-  const bulk = async (action: "pause" | "resume" | "check" | "delete") => {
-    setBusy(action);
-    setError(undefined);
-    try {
+  const bulk = (action: "pause" | "resume" | "check" | "delete") =>
+    act.run(async () => {
       await api(`${u.apiBase}/monitors/bulk`, { method: "POST", body: { ids: [...selected], action } });
       if (action === "delete") setSelected(new Set());
       res.reload();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
+    }, action);
 
-  const exportJSON = async () => {
-    setError(undefined);
-    let data: unknown;
-    try {
-      data = await api<unknown>(u.api("/monitors/export"));
-    } catch (e) {
-      setError((e as Error).message);
-      return;
-    }
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: `uptime-monitors-${new Date().toISOString().slice(0, 10)}.json` });
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const exportJSON = () =>
+    act.run(async () => {
+      const data = await api<unknown>(u.api("/monitors/export"));
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = Object.assign(document.createElement("a"), { href: url, download: `uptime-monitors-${new Date().toISOString().slice(0, 10)}.json` });
+      a.click();
+      URL.revokeObjectURL(url);
+    }, "export");
 
   // Keyboard, anywhere on the page but in text fields and open dialogs or menus: arrow keys move
   // between rows (from outside the list to the first one), x toggles the focused row's selection.
@@ -273,16 +260,16 @@ export function MonitorsPage() {
           ]}
         />
       </FilterBar>
-      {error && <Alert tone="danger">{error}</Alert>}
+      {act.error && <Alert tone="danger">{act.error.message}</Alert>}
       {canManage && (
         <SelectionBar count={selected.size} onClear={() => setSelected(new Set())} label="selected">
-          <Button size="sm" onClick={() => void bulk("pause")} loading={busy === "pause"}>
+          <Button size="sm" onClick={() => void bulk("pause")} loading={act.running === "pause"}>
             <Pause aria-hidden size={16} /> Pause
           </Button>
-          <Button size="sm" onClick={() => void bulk("resume")} loading={busy === "resume"}>
+          <Button size="sm" onClick={() => void bulk("resume")} loading={act.running === "resume"}>
             <Play aria-hidden size={16} /> Resume
           </Button>
-          <Button size="sm" onClick={() => void bulk("check")} loading={busy === "check"}>
+          <Button size="sm" onClick={() => void bulk("check")} loading={act.running === "check"}>
             <RefreshCw aria-hidden size={16} /> Check now
           </Button>
           <Button size="sm" variant="danger" onClick={() => setConfirm(true)}>
@@ -370,7 +357,7 @@ export function MonitorsPage() {
                       </button>
                       {s.group && <StatusBadge status={shownStatus(s.group)} />}
                       {s.group && (
-                        <Link to={u.href(`/monitors/${s.group.id}`)} className="ml-auto text-sm text-accent-text underline underline-offset-2">
+                        <Link to={u.href(`/monitors/${s.group.id}`)} className={`ml-auto text-sm ${textLink}`}>
                           Open group
                         </Link>
                       )}
@@ -402,7 +389,7 @@ export function MonitorsPage() {
       <p className="m-0 text-sm text-ink-2">
         {shown.length} of {all.length} monitors shown.{" "}
         {filtered && (
-          <Link to={u.href("")} className="text-accent-text underline underline-offset-2">
+          <Link to={u.href("")} className={textLink}>
             Clear filters
           </Link>
         )}

@@ -10,7 +10,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -77,14 +77,11 @@ type env struct {
 	audit *recAuditor
 }
 
-// newEnv resets the auth schema in TEST_DATABASE_URL and serves the module through a real
+// newEnv resets the auth schema in the test database and serves the module through a real
 // kernel.Platform. tweak may change the config (providers, open sign-up) before New.
 func newEnv(t *testing.T, invites map[string]string, tweak func(*Config)) *env {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, dsn)
 	if err != nil {

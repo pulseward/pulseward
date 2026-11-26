@@ -185,7 +185,7 @@ func (m *Module) uploadChunks(w http.ResponseWriter, r *http.Request) error {
 	}
 	for n := 0; ; n++ {
 		part, err := mr.NextPart()
-		if err == io.EOF {
+		if stderrors.Is(err, io.EOF) {
 			break
 		}
 		var mbe *http.MaxBytesError

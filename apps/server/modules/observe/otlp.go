@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -26,6 +25,7 @@ import (
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -169,7 +169,7 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		return status(w, enc, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
 	}
 	if len(b.rows) > 0 {
-		if ok, wait := m.limits.allow(proj.ID, len(b.rows), time.Now()); !ok {
+		if ok, wait := m.limits.Allow(proj.ID, len(b.rows), time.Now()); !ok {
 			return status(w, enc, http.StatusTooManyRequests, "Rate limit exceeded, retry later.", wait)
 		}
 		// Only fully read and decoded requests wait for one of the maxWriters database slots.
@@ -363,7 +363,7 @@ func status(w http.ResponseWriter, enc wire, httpStatus int, msg string, retry t
 		return nil
 	}
 	if retry > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
+		w.Header().Set("Retry-After", ratelimit.RetryAfter(retry))
 	}
 	if enc == wireJSON {
 		kernel.WriteJSON(w, httpStatus, map[string]any{"code": code, "message": msg})

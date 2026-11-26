@@ -19,7 +19,7 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { api } from "@/kernel/api";
-import { numOrNull, numText } from "@/kernel/format";
+import { fmtDateTime, numOrNull, numText } from "@/kernel/format";
 import { withProjectColumn } from "@/kernel/project-column";
 import { useAction } from "@/kernel/data";
 import { ProjectField, useApi, useDefaultProject, useUptime } from "./lib";
@@ -31,14 +31,13 @@ const toLocal = (iso: string) => {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 const fromLocal = (v: string) => (v ? new Date(v).toISOString() : null);
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /** "Daily at 02:00 (Europe/Vienna), 60 min · next ..." etc. */
 export function describeWindow(w: MaintenanceWindow) {
-  const next = w.nextStart ? ` · ${w.active ? "now until" : "next"} ${when(w.active && w.nextEnd ? w.nextEnd : w.nextStart)}` : "";
-  if (w.mode === "manual") return w.active ? `Manual, on since ${when(w.nextStart ?? w.startsAt)}` : "Manual, off";
+  const next = w.nextStart ? ` · ${w.active ? "now until" : "next"} ${fmtDateTime(w.active && w.nextEnd ? w.nextEnd : w.nextStart)}` : "";
+  if (w.mode === "manual") return w.active ? `Manual, on since ${fmtDateTime(w.nextStart ?? w.startsAt)}` : "Manual, off";
   if (w.mode === "recurring") return `${cronText(w.cron)} (${w.timezone}), ${w.durationMinutes} min${next}`;
-  return `${when(w.startsAt)} – ${w.endsAt ? when(w.endsAt) : "open"}`;
+  return `${fmtDateTime(w.startsAt)} – ${w.endsAt ? fmtDateTime(w.endsAt) : "open"}`;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

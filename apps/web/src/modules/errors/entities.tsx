@@ -3,6 +3,7 @@ import { ButtonLink } from "@a31labs/rax/button";
 import { CircleAlert, List } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { api, orgPath } from "@/kernel/api";
+import type { EntityContext } from "@/kernel/module";
 import { entityMarkdown } from "./ai";
 import { issueColumns } from "./issues";
 import { eventColumns } from "./lists";
@@ -81,5 +82,5 @@ async function markdown(f: Filter, what: string, ctx: { org: string; project: st
   return entityMarkdown(what, issues.issues, events.events);
 }
 
-export const ipMarkdown = (ctx: { org: string; project: string | null; environment: string | null; value: string }) => markdown(ipFilter(ctx.value), `IP ${ctx.value}`, ctx);
-export const userMarkdown = (ctx: { org: string; project: string | null; environment: string | null; value: string }) => markdown(userFilter(ctx.value), `user ${ctx.value}`, ctx);
+export const ipMarkdown = (ctx: EntityContext) => markdown(ipFilter(ctx.value), `IP ${ctx.value}`, ctx);
+export const userMarkdown = (ctx: EntityContext) => markdown(userFilter(ctx.value), `user ${ctx.value}`, ctx);

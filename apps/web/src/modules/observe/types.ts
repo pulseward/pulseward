@@ -5,22 +5,8 @@
 export type Attributes = Record<string, unknown>;
 
 /** Derived at query time from client.address and user_agent.original (server clientinfo). */
-export type ClientInfo = {
-  ip?: string;
-  country?: string;
-  countryCode?: string;
-  region?: string;
-  city?: string;
-  asn?: number;
-  asOrg?: string;
-  browser?: string;
-  browserVersion?: string;
-  os?: string;
-  osVersion?: string;
-  deviceType?: string;
-  deviceBrand?: string;
-  deviceModel?: string;
-};
+import type { ClientInfo } from "@/kernel/geo";
+export type { ClientInfo };
 
 export type VolumeBucket = { t: string; count: number; errors: number };
 

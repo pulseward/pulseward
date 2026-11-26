@@ -8,13 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -65,10 +65,7 @@ func uuid() string {
 // newEnv mounts the audit module on fake core services; orgs "a" and "b".
 func newEnv(t *testing.T) (m *Module, mux *http.ServeMux, orgA, orgB string) {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	url := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, url)
 	if err != nil {

@@ -1,7 +1,8 @@
 name: pulseward-host
 services:
   postgres:
-    image: postgres:18
+    # A new major version cannot open an older data volume: upgrade with dump/restore or pg_upgrade.
+    image: postgres:19
     restart: unless-stopped
     environment:
       POSTGRES_USER: pulseward

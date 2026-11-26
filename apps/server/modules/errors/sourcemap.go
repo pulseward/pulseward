@@ -250,7 +250,7 @@ func hasScheme(s string) bool {
 func sourceFilename(abs string) string {
 	s, ok := strings.CutPrefix(abs, "~/")
 	if !ok && hasScheme(abs) {
-		s = abs[strings.Index(abs, ":")+1:]
+		_, s, _ = strings.Cut(abs, ":")
 		if rest, ok := strings.CutPrefix(s, "//"); ok {
 			_, s, _ = strings.Cut(rest, "/") // drop the host
 		}

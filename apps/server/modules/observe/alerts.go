@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -102,7 +103,7 @@ func (m *Module) listAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("list alerts: %w", err)
 	}
-	slugs := projectSlugs(ctx)
+	slugs := kernel.ProjectSlugs(ctx)
 	out := make([]AlertRule, len(rules))
 	for i, x := range rules {
 		x.Project = slugs[x.ProjectID] // the current slug
@@ -329,7 +330,7 @@ func (m *Module) evaluate(ctx context.Context, rule AlertRule, now time.Time, dr
 			cond += " AND t.duration_ns >= " + a.add(int64(ms*1e6))
 		}
 		if s := qs.Get("q"); s != "" {
-			cond += " AND t.name ILIKE " + a.add(like(s))
+			cond += " AND t.name ILIKE " + a.add(db.Contains(s))
 		}
 		cond += q.attrConds(&a, "t")
 		expr := map[string]string{

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
+import { textLink } from "./entity-link";
 import { Bot, Plug, Rocket } from "lucide-react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Panel } from "@a31labs/rax/panel";
@@ -84,7 +85,7 @@ export function SetupSteps({ steps, prompt }: { steps: SetupStep[]; prompt?: Set
 /** An inline link inside a step's text. */
 export function StepLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="text-accent-text underline underline-offset-2">
+    <Link to={to} className={textLink}>
       {children}
     </Link>
   );

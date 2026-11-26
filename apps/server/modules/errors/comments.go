@@ -25,12 +25,12 @@ import (
 const maxCommentRunes = 10000
 
 type Comment struct {
-	ID        string    `json:"id"`
-	Author    *Person   `json:"author"` // null when the user was deleted
-	Body      string    `json:"body"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	Mine      bool      `json:"mine"`
+	ID        string         `json:"id"`
+	Author    *kernel.Person `json:"author"` // null when the user was deleted
+	Body      string         `json:"body"`
+	CreatedAt time.Time      `json:"createdAt"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+	Mine      bool           `json:"mine"`
 }
 
 var errCommentNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Comment not found.")
@@ -73,7 +73,7 @@ func (m *Module) comments(r *http.Request, cond string, a args) ([]Comment, erro
 	if _, err := pgx.ForEachRow(rows, []any{&c.ID, &author, &c.Body, &c.CreatedAt, &c.UpdatedAt}, func() error {
 		c.Mine, c.Author = author != "" && author == pr.UserID, nil
 		if author != "" {
-			c.Author = &Person{ID: author}
+			c.Author = &kernel.Person{ID: author}
 			authors = append(authors, author)
 		}
 		out = append(out, c)

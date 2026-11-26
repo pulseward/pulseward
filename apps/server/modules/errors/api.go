@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -155,11 +156,6 @@ type args []any
 func (a *args) add(v any) string {
 	*a = append(*a, v)
 	return "$" + strconv.Itoa(len(*a))
-}
-
-// like is a case-insensitive substring pattern for ILIKE (default escape character \).
-func like(q string) string {
-	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
 }
 
 // page reads limit and cursor. A cursor is base64url("<sort value>|<row id>"); isTime says
@@ -442,7 +438,7 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	pr, _ := kernel.PrincipalFrom(r.Context())
 	sql += sq.where(&a, pa, env, pr.UserID)
 	if sq.text != "" {
-		p := a.add(like(sq.text))
+		p := a.add(db.Contains(sq.text))
 		sql += " AND (i.title ILIKE " + p + " OR i.culprit ILIKE " + p + ")"
 	}
 	col := s.col
@@ -604,7 +600,7 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		sql += " AND e.environment = " + a.add(env)
 	}
 	if q := qs.Get("q"); q != "" {
-		p := a.add(like(q))
+		p := a.add(db.Contains(q))
 		sql += " AND (i.title ILIKE " + p + " OR e.data->>'message' ILIKE " + p + " OR e.data->'exceptions'->-1->>'value' ILIKE " + p + ")"
 	}
 	// ponytail: unindexed jsonb matches, bounded by project and the keyset page; a GIN index on

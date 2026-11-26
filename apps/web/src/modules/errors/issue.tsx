@@ -14,6 +14,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError } from "@/kernel/api";
+import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { eventOnlyMarkdown, issueMarkdown } from "./ai";
@@ -22,7 +23,7 @@ import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
 import { IssueFeedbackPanel } from "./feedback";
 import { AssigneeSelect } from "./triage";
-import { EventsChart, fmt, LevelBadge, LoadError, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import { EventsChart, fmt, LevelBadge, LoadError, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors, useParam } from "./lib";
 import type { EventDetail, IssueDetail, IssueStatus } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
@@ -38,8 +39,7 @@ export function IssuePage() {
   const valid = validIssue(param);
   const number = valid ?? "";
   const res = useApi<IssueDetail>(valid && e.issueApi(number));
-  const [busy, setBusy] = useState<IssueStatus | null>(null);
-  const [actionError, setActionError] = useState<string>();
+  const act = useAction();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const shortId = valid ?? "Issue";
 
@@ -83,20 +83,13 @@ export function IssuePage() {
     return issueMarkdown(issue.project, shortId, detail, ev);
   };
   const releaseLink = (v: string) => <ReleaseLink e={e} version={v} project={issue.project} />;
-  const setStatus = async (status: IssueStatus) => {
-    setBusy(status);
-    setActionError(undefined);
-    try {
+  const setStatus = (status: IssueStatus) =>
+    act.run(async () => {
       await api(e.issueApi(number), { method: "PATCH", body: { status } });
       res.reload();
-    } catch (err) {
-      setActionError((err as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
+    }, status);
   const statusButton = (status: IssueStatus, label: string) => (
-    <Button onClick={() => void setStatus(status)} loading={busy === status} disabled={busy !== null && busy !== status}>
+    <Button onClick={() => void setStatus(status)} loading={act.running === status} disabled={act.busy && act.running !== status}>
       {label}
     </Button>
   );
@@ -145,7 +138,7 @@ export function IssuePage() {
         </h2>
         {issue.culprit && <p className="m-0 font-mono text-sm break-all text-ink-2">{issue.culprit}</p>}
       </div>
-      {actionError && <Alert tone="danger">{actionError}</Alert>}
+      {act.error && <Alert tone="danger">{act.error.message}</Alert>}
 
       <StatGrid separate>
         <Stat label="Events" value={fmt(issue.eventCount)} icon={<Activity />} />
@@ -228,15 +221,10 @@ export function IssuePage() {
 /** One event of the issue, chosen by ?event=<id> (default: the latest), with oldest/older/newer/latest navigation. */
 export function EventViewer({ issueId: number, shortId, title }: { issueId: string; shortId: string; title: string }) {
   const e = useErrors();
-  const [params, setParams] = useSearchParams();
+  const { params, set } = useParam();
   const selected = validEvent(params.get("event"));
   const res = useApi<EventDetail>(selected && e.issueApi(number, `/events/${selected}`));
-  const go = (id: string) =>
-    setParams((p) => {
-      if (id === "latest") p.delete("event");
-      else p.set("event", id);
-      return p;
-    });
+  const go = (id: string) => set({ event: id === "latest" ? null : id });
   const d = res.data;
   const ev = d?.event;
 

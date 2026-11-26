@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
+import { textLink } from "@/kernel/entity-link";
 import { Code, KeyRound, ListChecks, Plug, RefreshCw } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { IconButton } from "@a31labs/rax/icon-button";
@@ -198,7 +199,7 @@ function checkItem(s: Sec, slug: string, c: CoverageCheck) {
       <span>
         {c.hint}{" "}
         {seen ? (
-          <Link to={s.href("/events", { project: slug, type: c.type || null, range: "7d" })} className="text-accent-text underline underline-offset-2">
+          <Link to={s.href("/events", { project: slug, type: c.type || null, range: "7d" })} className={textLink}>
             {fmt(c.count)} in 7 days, last <RelativeTime date={c.lastSeen!} />
           </Link>
         ) : (

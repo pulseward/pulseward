@@ -30,7 +30,7 @@ Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTel
 
 ## Highlights
 
-- **One binary, one database.** The Go server embeds the dashboard and runs on PostgreSQL 18. Day-partitioned tables keep retention cheap.
+- **One binary, one database.** The Go server embeds the dashboard and runs on PostgreSQL 19. Day-partitioned tables keep retention cheap.
 - **Open protocols in.** Sentry and OpenTelemetry SDKs as they are; only the DSN or endpoint changes.
 - **Org-wide views.** Every product shows the whole organization with projects as a filter, and shared entity pages for an IP or an end user across products.
 - **Alerts everywhere, defined once.** Slack, Discord, Teams, Google Chat, Alphorn and signed generic webhooks, with retries and a delivery log.
@@ -49,7 +49,7 @@ Requirements: Docker with Compose v2. Nothing to configure for a local try-out. 
 docker compose up -d --build --wait
 ```
 
-The first build takes a few minutes. Then open <http://localhost:8080/setup> to create the first administrator. Compose builds the dashboard and server, starts PostgreSQL 18, and generates the database password and application encryption key on first use. Pulseward applies its migrations at startup. To update, pull the new source and run the same Compose command again.
+The first build takes a few minutes. Then open <http://localhost:8080/setup> to create the first administrator. Compose builds the dashboard and server, starts PostgreSQL 19, and generates the database password and application encryption key on first use. Pulseward applies its migrations at startup. To update, pull the new source and run the same Compose command again.
 
 For a public installation, set `PULSEWARD_BASE_URL=https://pulseward.example.com` in the environment or Compose file and point your HTTPS reverse proxy at the loopback port (default 8080, configurable with `PULSEWARD_PORT`). Complete setup before opening access to others. OTLP/gRPC requires HTTP/2 forwarding (h2c) from the proxy.
 

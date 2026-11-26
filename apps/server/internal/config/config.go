@@ -5,6 +5,8 @@ package config
 import (
 	"errors"
 	"os"
+	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -29,3 +31,15 @@ func Load() (Config, error) {
 	}
 	return c, nil
 }
+
+// Int reads key as an integer: def when unset or not a number, else at least min.
+func Int(key string, def, min int) int {
+	n, err := strconv.Atoi(os.Getenv(key))
+	if err != nil {
+		return def
+	}
+	return max(min, n)
+}
+
+// BaseURL is PULSEWARD_BASE_URL without a trailing slash, for absolute dashboard links.
+func BaseURL() string { return strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/") }

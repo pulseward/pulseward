@@ -52,15 +52,6 @@ func (a *args) add(v any) string { *a = append(*a, v); return "$" + strconv.Itoa
 
 const pageSize = 50
 
-// slugs maps the visible project IDs to slugs.
-func slugs(ctx context.Context) map[string]string {
-	out := map[string]string{}
-	for _, p := range kernel.ProjectsFrom(ctx) {
-		out[p.ID] = p.Slug
-	}
-	return out
-}
-
 func timeRange(r *http.Request) (from, to time.Time, err error) {
 	q := r.URL.Query()
 	to, from = time.Now().UTC(), time.Now().UTC().Add(-24*time.Hour)
@@ -191,7 +182,7 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+snapshotSQL+` FROM security.events WHERE `+where+
 		` ORDER BY timestamp DESC, id DESC LIMIT `+strconv.Itoa(pageSize+1), a...)
-	events, err := scanEvents(rows, slugs(ctx))
+	events, err := scanEvents(rows, kernel.ProjectSlugs(ctx))
 	if err != nil {
 		return fmt.Errorf("list events: %w", err)
 	}
@@ -349,13 +340,6 @@ func fill[T any](pts []T, from, to time.Time, step time.Duration, zero func(time
 
 // Findings
 
-type person struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	AvatarURL string `json:"avatarUrl,omitempty"`
-	Former    bool   `json:"former,omitempty"`
-}
-
 type findingJSON struct {
 	ID          string          `json:"id"`
 	ProjectID   string          `json:"-"`
@@ -371,7 +355,7 @@ type findingJSON struct {
 	Details     json.RawMessage `json:"details"`
 	Status      string          `json:"status"`
 	AssigneeID  *string         `json:"-"`
-	Assignee    *person         `json:"assignee"`
+	Assignee    *kernel.Person  `json:"assignee"`
 	EventCount  int             `json:"eventCount"`
 	FirstSeen   time.Time       `json:"firstSeen"`
 	LastSeen    time.Time       `json:"lastSeen"`
@@ -408,7 +392,7 @@ func (m *Module) findings(ctx context.Context, where string, extra []any, limit 
 
 // decorate resolves project slugs (only visible ones) and assignees.
 func (m *Module) decorate(ctx context.Context, list []findingJSON) error {
-	slug := slugs(ctx)
+	slug := kernel.ProjectSlugs(ctx)
 	var ids []string
 	for i := range list {
 		f := &list[i]
@@ -438,7 +422,7 @@ func (m *Module) decorate(ctx context.Context, list []findingJSON) error {
 			continue
 		}
 		u, ok := users[*f.AssigneeID]
-		p := &person{ID: *f.AssigneeID, Former: !ok}
+		p := &kernel.Person{ID: *f.AssigneeID, Former: !ok}
 		if ok {
 			proj := kernel.Project{ID: f.ProjectID, OrgID: org.ID}
 			can, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: u.ID}, "security.overview.view", org, &proj)
@@ -544,7 +528,7 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT event FROM security.finding_events WHERE finding_id = $1 AND project_id = ANY($2)
 		ORDER BY timestamp DESC, event_id DESC`, f.ID, kernel.ProjectIDs(ctx))
-	evidence, err := scanEvents(rows, slugs(ctx))
+	evidence, err := scanEvents(rows, kernel.ProjectSlugs(ctx))
 	if err != nil {
 		return fmt.Errorf("evidence: %w", err)
 	}
@@ -642,7 +626,7 @@ type profileStats struct {
 func (m *Module) stats(ctx context.Context, where string, value string, b *pgx.Batch, s *profileStats) {
 	a := []any{kernel.ProjectIDs(ctx), kernel.OrgFrom(ctx).ID, value}
 	base := ` FROM security.events WHERE org_id = $2 AND project_id = ANY($1) AND ` + where
-	slug := slugs(ctx)
+	slug := kernel.ProjectSlugs(ctx)
 	b.Queue(`SELECT min(timestamp), max(timestamp), count(*), count(*) FILTER (WHERE `+failedAuthSQL+`),
 		count(*) FILTER (WHERE type = 'auth.login.succeeded'), count(*) FILTER (WHERE outcome = 'denied'),
 		count(*) FILTER (WHERE outcome = 'blocked'), COALESCE(array_agg(DISTINCT project_id::text), '{}')`+base, a...).QueryRow(func(row pgx.Row) error {
@@ -772,7 +756,7 @@ func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	})
 	out.UserLinks = []userLink{}
-	slug := slugs(ctx)
+	slug := kernel.ProjectSlugs(ctx)
 	b.Queue(`SELECT DISTINCT e.project_id::text, e.actor_id, p.user_link FROM security.events e
 		JOIN security.policies p ON p.project_id = e.project_id AND p.user_link <> ''
 		WHERE e.org_id = $2 AND e.project_id = ANY($1) AND e.actor_id <> '' AND (e.actor_id = $3 OR e.email_hash = $3) LIMIT 20`,

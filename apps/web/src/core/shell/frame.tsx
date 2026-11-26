@@ -1,5 +1,6 @@
 import { useContext, type ReactNode } from "react";
-import { Link, Outlet, useLocation, useSearchParams } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
+import { useParam } from "@/kernel/url-state";
 import { ChevronLeft } from "lucide-react";
 import { Select } from "@a31labs/rax/select";
 import { SidebarShell } from "@a31labs/rax/sidebar-shell";
@@ -70,19 +71,13 @@ export function Frame({ children }: { children?: ReactNode }) {
 
 /** The selected environment, kept in the `env` query parameter. */
 function EnvironmentSelect({ environments, current }: { environments: { slug: string; name: string }[]; current: string | null }) {
-  const [, setParams] = useSearchParams();
+  const { set } = useParam();
   return (
     <Select
       aria-label="Environment"
       value={current ?? ""}
       items={[{ value: "", label: "All environments" }, ...environments.map((e) => ({ value: e.slug, label: e.name }))]}
-      onValueChange={(v) =>
-        setParams((p) => {
-          if (!v) p.delete("env");
-          else p.set("env", v);
-          return p;
-        })
-      }
+      onValueChange={(v) => set({ env: v })}
     />
   );
 }

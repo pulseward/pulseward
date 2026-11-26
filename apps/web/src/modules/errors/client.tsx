@@ -4,13 +4,9 @@ import { MonitorSmartphone } from "lucide-react";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { Panel } from "@a31labs/rax/panel";
 import { Copyable } from "@/kernel/copy";
-import { GeoAttribution } from "@/kernel/geo";
+import { countryFlag, GeoAttribution } from "@/kernel/geo";
 import { IpLink, textLink, useErrors, UserLink } from "./lib";
 import type { ErrorEvent } from "./types";
-
-/** "AT" -> the flag emoji (regional indicator symbols); "" for anything but two letters. */
-const flag = (code?: string) =>
-  code && /^[A-Za-z]{2}$/.test(code) ? String.fromCodePoint(...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)) : "";
 
 /** The user's label and the derived `user` tag value (Sentry order: id, email, username, IP). */
 function userOf(user: Record<string, unknown> | undefined): { label: string; tag: string } | null {
@@ -53,7 +49,7 @@ export function ClientPanel({ event }: { event: ErrorEvent }) {
       key: "Location",
       value: (
         <span>
-          {flag(c.countryCode) && <span aria-hidden>{flag(c.countryCode)} </span>}
+          {countryFlag(c.countryCode) && <span aria-hidden>{countryFlag(c.countryCode)} </span>}
           {c.countryCode && tags.has("country") ? link(place, { tag: `country:${tags.get("country")}` }, `Events from ${c.country ?? c.countryCode}`) : place}
           {c.asn ? <span className="text-ink-2"> · AS{c.asn}</span> : null}
         </span>

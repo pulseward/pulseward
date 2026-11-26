@@ -20,6 +20,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -53,10 +54,7 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	url := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, url)
 	if err != nil {
@@ -292,9 +290,8 @@ func TestIngestPersistence(t *testing.T) {
 func TestIngestRateLimit(t *testing.T) {
 	e := setup(t)
 	webKey, _, webID, _ := e.tenant()
-	limits.mu.Lock()
-	limits.buckets[webID] = &bucket{tokens: 0, at: time.Now()}
-	limits.mu.Unlock()
+	// Overdraw the bucket by rate-1 tokens: the next event waits just under a second (Retry-After 1).
+	limits.Allow(webID, int(11*envRate()-1), time.Now())
 	r := e.send(envelopePath, webKey, envelopeOf(ev("E", "x", nil)))
 	if r.code != 429 || r.hdr.Get("Retry-After") != "1" || r.hdr.Get("X-Sentry-Rate-Limits") != "1::organization" {
 		t.Fatalf("got %d %v", r.code, r.hdr)

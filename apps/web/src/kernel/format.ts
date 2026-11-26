@@ -4,6 +4,10 @@ export const fmt = (n: number) => n.toLocaleString();
 /** Date and time to the second, for event and log timestamps. */
 export const timeFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+const dateTimeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+/** Date and time to the minute with the year, for schedules and ranges. */
+export const fmtDateTime = (iso: string) => dateTimeFmt.format(new Date(iso));
+
 /** "brute_force_ip" -> "Brute force ip": a key or enum value as a label. */
 /** `s` cut to `n` characters with an ellipsis (chip labels, which never wrap). */
 export const clip = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);

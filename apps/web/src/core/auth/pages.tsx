@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, Outlet, useNavigate, useParams, useSearchParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
@@ -9,6 +9,7 @@ import { Separator } from "@a31labs/rax/separator";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
+import { useApi } from "@/kernel/data";
 import { Logo } from "@/core/shell/logo";
 import { oauthStart, safeRedirect, useAction, type Provider } from "./lib";
 
@@ -51,15 +52,7 @@ const loginErrors: Record<string, string> = {
 };
 
 function useProviders() {
-  const [providers, setProviders] = useState<Provider[]>([]);
-  useEffect(() => {
-    const ctl = new AbortController();
-    api<{ providers: Provider[] }>("/api/v1/auth/providers", { signal: ctl.signal })
-      .then((r) => setProviders(r.providers))
-      .catch(() => {});
-    return () => ctl.abort();
-  }, []);
-  return providers;
+  return useApi<{ providers: Provider[] }>("/api/v1/auth/providers").data?.providers ?? [];
 }
 
 function ProviderButtons({ params }: { params: Record<string, string> }) {

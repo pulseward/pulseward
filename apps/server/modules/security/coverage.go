@@ -91,15 +91,12 @@ func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
 		out.Projects = append(out.Projects, pc)
 	}
 	// ponytail: one GROUP BY over 7 days of events; bounded by the distinct types per project.
-	rows, err := m.deps.Pool.Query(ctx, `SELECT project_id::text, type, max(timestamp), count(*) FROM security.events
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT project_id::text, type, max(timestamp), count(*) FROM security.events
 		WHERE project_id = ANY($1) AND timestamp >= $2 GROUP BY 1, 2`, ids, since)
-	if err != nil {
-		return fmt.Errorf("coverage: %w", err)
-	}
 	var pid, typ string
 	var last time.Time
 	var n int
-	_, err = pgx.ForEachRow(rows, []any{&pid, &typ, &last, &n}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&pid, &typ, &last, &n}, func() error {
 		pc := byID[pid]
 		if pc == nil {
 			return nil

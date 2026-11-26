@@ -207,23 +207,3 @@ func TestSentryKeyPreAuthBound(t *testing.T) {
 		t.Errorf("replayed body: %d bytes, %v", len(b), err)
 	}
 }
-
-func TestRateLimit(t *testing.T) {
-	l := newLimiter(defaultRate)
-	now := testNow
-	for i := range int(l.burst) {
-		if ok, _ := l.allow("p", now); !ok {
-			t.Fatalf("denied after %d", i)
-		}
-	}
-	ok, wait := l.allow("p", now)
-	if ok || wait <= 0 {
-		t.Fatalf("burst exceeded: %v %v", ok, wait)
-	}
-	if ok, _ := l.allow("other", now); !ok {
-		t.Error("other project limited")
-	}
-	if ok, _ := l.allow("p", now.Add(wait)); !ok {
-		t.Error("no refill")
-	}
-}

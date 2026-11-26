@@ -42,14 +42,14 @@ func (m *Module) registerIssueActions(r *kernel.Router) {
 // people returns the users with the given IDs as Persons. Users who can no longer see project p
 // come back as Former, without name or avatar.
 // ponytail: one permission check per distinct user; a kernel batch check if pages show many people.
-func (m *Module) people(ctx context.Context, p kernel.Project, ids []string) (map[string]Person, error) {
-	out := map[string]Person{}
+func (m *Module) people(ctx context.Context, p kernel.Project, ids []string) (map[string]kernel.Person, error) {
+	out := map[string]kernel.Person{}
 	var visible []string
 	for _, id := range ids {
 		if _, done := out[id]; done {
 			continue
 		}
-		out[id] = Person{ID: id, Former: true}
+		out[id] = kernel.Person{ID: id, Former: true}
 		ok, err := m.canSee(ctx, p, id)
 		if err != nil {
 			return nil, err
@@ -67,7 +67,7 @@ func (m *Module) people(ctx context.Context, p kernel.Project, ids []string) (ma
 	}
 	for _, id := range visible {
 		if u, ok := users[id]; ok {
-			out[id] = Person{ID: id, Name: cmp.Or(u.Name, "Unnamed member"), AvatarURL: u.AvatarURL}
+			out[id] = kernel.Person{ID: id, Name: cmp.Or(u.Name, "Unnamed member"), AvatarURL: u.AvatarURL}
 		}
 	}
 	return out, nil

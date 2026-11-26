@@ -1,7 +1,7 @@
 import { createContext } from "react";
 import type { Role, Tenant } from "@/kernel/context";
 
-type Disabling = { disabledModules?: string[] };
+export type Disabling = { disabledModules?: string[] };
 
 export type Scope = {
   org: Tenant & Disabling & { role: Role; requireTwoFactor: boolean };

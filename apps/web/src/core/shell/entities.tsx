@@ -9,7 +9,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { useTenant } from "@/kernel/context";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
-import { GeoAttribution, geoLookup, type GeoLocation } from "@/kernel/geo";
+import { countryFlag, GeoAttribution, geoLookup, type GeoLocation } from "@/kernel/geo";
 import type { EntityKind, ModuleDef } from "@/kernel/module";
 import { modules as allModules } from "@/modules";
 import { visibleModules } from "./routing";
@@ -17,10 +17,6 @@ import { visibleModules } from "./routing";
 // URL values go into API paths: accept only their real shapes.
 const validIp = (s: string) => /^[0-9a-f.:]{2,45}$/i.test(s) && (s.includes(".") || s.includes(":"));
 const validUser = (s: string) => s.trim() !== "" && s.length <= 200;
-
-/** "AT" -> the flag emoji; "" for anything but two letters. */
-const flag = (code?: string) =>
-  code && /^[A-Za-z]{2}$/.test(code) ? String.fromCodePoint(...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)) : "";
 
 /**
  * The page of an entity spanning modules: a header with copy and Copy for AI, the shell's own
@@ -116,7 +112,7 @@ export function IpPage({ modules = allModules }: { modules?: ModuleDef[] }) {
                 { key: "IP address", value: <Copyable value={ip} what="IP address" mono /> },
                 {
                   key: "Location",
-                  value: loc === undefined ? <Skeleton width="10rem" /> : place ? <span>{flag(loc?.countryCode) && <span aria-hidden>{flag(loc?.countryCode)} </span>}{place}</span> : "Unknown",
+                  value: loc === undefined ? <Skeleton width="10rem" /> : place ? <span>{countryFlag(loc?.countryCode) && <span aria-hidden>{countryFlag(loc?.countryCode)} </span>}{place}</span> : "Unknown",
                 },
                 ...(network ? [{ key: "Network", value: network }] : []),
               ]}

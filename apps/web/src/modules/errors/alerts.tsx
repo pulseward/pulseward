@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { textLink } from "@/kernel/entity-link";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
 import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { NumberInput } from "@a31labs/rax/number-input";
@@ -24,7 +24,7 @@ import { api, ApiError, orgPath } from "@/kernel/api";
 import { numOrNull, numText } from "@/kernel/format";
 import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
-import { capitalize, LEVELS, useApi, useErrors } from "./lib";
+import { capitalize, LEVELS, useApi, useErrors, useParam } from "./lib";
 import type { Level } from "./types";
 
 // Mirrors apps/server/modules/errors/alert_api.go.
@@ -163,18 +163,13 @@ function RuleStatus({ r }: { r: AlertRule }) {
 /** Org-wide alert rules. The open rule lives in `?rule=<id|new>`, so an edit link can be shared. */
 export function AlertsPage() {
   const e = useErrors();
-  const [params, setParams] = useSearchParams();
+  const { params, set } = useParam();
   const can = e.can(MANAGE);
   const rules = useApi<{ rules: AlertRule[] }>(can ? e.api("/alerts/rules") : null);
   const channels = useChannels();
   const open = params.get("rule");
   const editing = open === "new" ? null : rules.data?.rules.find((r) => r.id === open);
-  const setOpen = (id: string | null) =>
-    setParams((p) => {
-      if (id) p.set("rule", id);
-      else p.delete("rule");
-      return p;
-    });
+  const setOpen = (id: string | null) => set({ rule: id });
   const settings = `/${e.org.slug}/settings/notifications`;
 
   if (!can)

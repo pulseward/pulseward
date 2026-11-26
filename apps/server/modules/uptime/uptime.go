@@ -16,10 +16,9 @@ import (
 	"embed"
 	"io/fs"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 
+	envconfig "github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -45,20 +44,12 @@ func New(deps kernel.Deps) *Module {
 	s := newSealer()
 	return &Module{
 		deps:      deps,
-		retention: envInt("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention),
-		baseURL:   strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
+		retention: envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
+		baseURL:   envconfig.BaseURL(),
 		sealer:    s,
 		checks:    newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
 		slots:     make(chan struct{}, maxConcurrent),
 	}
-}
-
-func envInt(key string, def int) int {
-	n, err := strconv.Atoi(os.Getenv(key))
-	if err != nil {
-		return def
-	}
-	return max(1, n)
 }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "uptime", Label: "Uptime"} }

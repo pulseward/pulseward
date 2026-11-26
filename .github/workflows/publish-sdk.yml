@@ -1,0 +1,34 @@
+name: Publish security SDK
+
+# A tag sdk-vX.Y.Z publishes @pulseward/security X.Y.Z to npm (with provenance). The tag must match
+# packages/security-sdk/package.json "version". No token: npm trusted publishing (OIDC) for this
+# repository and workflow file, configured once on npmjs.com (see docs/releasing.md).
+on:
+  push:
+    tags: ["sdk-v*"]
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing and provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/security-sdk
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0; pnpm version from package.json packageManager
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24 # npm >= 11.5 for trusted publishing
+          registry-url: https://registry.npmjs.org
+      - name: Tag matches package.json
+        run: |
+          want="sdk-v$(node -p 'require("./package.json").version')"
+          [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, package.json says $want"; exit 1; }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: npm publish --provenance # prepack builds dist/

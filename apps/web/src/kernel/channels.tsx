@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { textLink } from "./entity-link";
 import { Alert } from "@a31labs/rax/alert";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { orgPath } from "./api";
@@ -32,7 +33,7 @@ export function NoChannels({ channels }: { channels: Channels }) {
   return (
     <Alert tone="info" title="No notification channels yet">
       Alerts go to the organization's channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn).{" "}
-      <Link to={channels.newHref} className="text-accent-text underline underline-offset-2">
+      <Link to={channels.newHref} className={textLink}>
         Create a channel
       </Link>{" "}
       in Organization settings, then pick it in a rule.
@@ -61,7 +62,7 @@ export function ChannelPicker({ channels, value, onChange }: { channels: Channel
             />
           ))}
           {channels.loaded && (
-            <Link to={channels.newHref} className="text-sm text-accent-text underline underline-offset-2">
+            <Link to={channels.newHref} className={`text-sm ${textLink}`}>
               Add a channel
             </Link>
           )}

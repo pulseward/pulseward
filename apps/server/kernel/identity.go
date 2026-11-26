@@ -100,6 +100,16 @@ type UserInfo struct {
 	TwoFactor bool   `json:"twoFactorEnabled"`
 }
 
+// Person is another user as module data shows them (assignee, comment author, who acted). No email:
+// viewers cannot see the member list. Former: no longer able to see the project (left the org, lost
+// access); name and avatar are withheld.
+type Person struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Former    bool   `json:"former,omitempty"`
+}
+
 // Directory is implemented by the auth module: how other modules look up users without reading auth tables.
 type Directory interface {
 	// Users returns the users with the given IDs; unknown IDs are missing from the map.
@@ -199,6 +209,15 @@ func ProjectIDs(ctx context.Context) []string {
 		ids[i] = p.ID
 	}
 	return ids
+}
+
+// ProjectSlugs maps the IDs of ProjectsFrom to their slugs, for rows from several projects.
+func ProjectSlugs(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	for _, p := range ProjectsFrom(ctx) {
+		out[p.ID] = p.Slug
+	}
+	return out
 }
 
 func MetaFrom(ctx context.Context) RequestMeta { m, _ := ctx.Value(keyMeta).(RequestMeta); return m }

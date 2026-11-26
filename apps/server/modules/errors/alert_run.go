@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -248,7 +249,7 @@ type dryRunResult struct {
 	Note string `json:"note,omitempty"`
 }
 
-var errTooMuchData = kernel.Errorf(422, "dry_run_timeout", "Too many events to simulate this rule in time. Narrow its projects or filters.")
+var errTooMuchData = kernel.Errorf(http.StatusUnprocessableEntity, "dry_run_timeout", "Too many events to simulate this rule in time. Narrow its projects or filters.")
 
 // dryRun estimates how often r would have fired in the last 24 hours, per trigger. Windowed
 // triggers use fixed windows of max(window, cooldown), so the numbers are close, not exact. Bounded

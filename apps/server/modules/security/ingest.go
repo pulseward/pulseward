@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -65,7 +65,7 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	org, proj := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
-	if ok, wait := m.limits.allow(proj.ID, max(1, len(body.Events)), time.Now()); !ok {
+	if ok, wait := m.limits.Allow(proj.ID, max(1, len(body.Events)), time.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait.Seconds()+0.999))))
 		return errRateLimit
 	}
@@ -155,7 +155,7 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 		return res.Close()
 	}
 	err := pgx.BeginFunc(ctx, m.deps.Pool, fn)
-	if noPartition(err) {
+	if partition.IsMissing(err) {
 		if _, perr := m.ensurePartitions(ctx, time.Now()); perr != nil {
 			return nil, perr
 		}
@@ -165,12 +165,6 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 		return nil, fmt.Errorf("store events: %w", err)
 	}
 	return stored, nil
-}
-
-// noPartition: an event's day has no partition yet (first start, or Run has not caught up).
-func noPartition(err error) bool {
-	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "23514" && strings.Contains(pe.Message, "no partition")
 }
 
 // cutoff is the oldest storable timestamp: the first day still within retention.

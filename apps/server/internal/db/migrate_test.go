@@ -1,20 +1,19 @@
-package db
+package db_test
 
 import (
 	"context"
-	"os"
 	"testing"
 	"testing/fstest"
+
+	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 )
 
-// Needs a disposable database, see TEST_DATABASE_URL in .env.example.
+// Needs the test database (internal/dbtest).
 func TestMigrate(t *testing.T) {
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	url := dbtest.URL(t)
 	ctx := context.Background()
-	pool, err := Open(ctx, url)
+	pool, err := db.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +23,7 @@ func TestMigrate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := Migrate(ctx, pool, "alpha", fstest.MapFS{}); err != nil { // creates schema_migrations
+	if err := db.Migrate(ctx, pool, "alpha", fstest.MapFS{}); err != nil { // creates schema_migrations
 		t.Fatal(err)
 	}
 	reset()
@@ -42,7 +41,7 @@ func TestMigrate(t *testing.T) {
 		return n
 	}
 	for range 2 { // the second run must apply nothing
-		if err := Migrate(ctx, pool, "alpha", fsys); err != nil {
+		if err := db.Migrate(ctx, pool, "alpha", fsys); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -52,7 +51,7 @@ func TestMigrate(t *testing.T) {
 
 	// Same file name in another scope is a different migration.
 	other := fstest.MapFS{"0002_b.sql": {Data: []byte("INSERT INTO migrate_test VALUES (3);")}}
-	if err := Migrate(ctx, pool, "beta", other); err != nil {
+	if err := db.Migrate(ctx, pool, "beta", other); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(); n != 3 {
@@ -60,7 +59,7 @@ func TestMigrate(t *testing.T) {
 	}
 
 	fsys["0003_bad.sql"] = &fstest.MapFile{Data: []byte("INSERT INTO migrate_test VALUES (4); SELECT nope;")}
-	if err := Migrate(ctx, pool, "alpha", fsys); err == nil {
+	if err := db.Migrate(ctx, pool, "alpha", fsys); err == nil {
 		t.Fatal("broken migration succeeded")
 	}
 	if n := count(); n != 3 {

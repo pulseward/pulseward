@@ -6,6 +6,7 @@ import { DataTable } from "@a31labs/rax/data-table";
 import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { api, orgPath } from "@/kernel/api";
+import type { EntityContext } from "@/kernel/module";
 import { md } from "@/kernel/copy-for-ai";
 import { LoadError, useApi, useObserve } from "./lib";
 import { LogRow } from "./logs";
@@ -105,9 +106,8 @@ function Section({ keys, value, what }: { keys: string[]; value: string; what: s
 export const IpSection = ({ value }: { value: string }) => <Section keys={ipKeys} value={value} what="IP" />;
 export const UserSection = ({ value }: { value: string }) => <Section keys={userKeys(value)} value={value} what="user" />;
 
-type Ctx = { org: string; project: string | null; environment: string | null; value: string };
 
-async function markdown(keys: string[], what: string, ctx: Ctx) {
+async function markdown(keys: string[], what: string, ctx: EntityContext) {
   const to = new Date();
   const from = new Date(to.getTime() - WEEK);
   const path = (p: string, k: string, limit: string) => {
@@ -132,5 +132,5 @@ async function markdown(keys: string[], what: string, ctx: Ctx) {
   );
 }
 
-export const ipMarkdown = (ctx: Ctx) => markdown(ipKeys, `IP ${ctx.value}`, ctx);
-export const userMarkdown = (ctx: Ctx) => markdown(userKeys(ctx.value), `user ${ctx.value}`, ctx);
+export const ipMarkdown = (ctx: EntityContext) => markdown(ipKeys, `IP ${ctx.value}`, ctx);
+export const userMarkdown = (ctx: EntityContext) => markdown(userKeys(ctx.value), `user ${ctx.value}`, ctx);

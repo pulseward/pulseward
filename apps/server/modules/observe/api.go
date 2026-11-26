@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -237,11 +238,6 @@ func (a *args) add(v any) string {
 	return "$" + strconv.Itoa(len(*a))
 }
 
-// like is a case-insensitive substring pattern for ILIKE (default escape character \).
-func like(q string) string {
-	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
-}
-
 var (
 	hex32Re = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	steps   = []time.Duration{10 * time.Second, 30 * time.Second, time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute,
@@ -265,7 +261,7 @@ type query struct {
 }
 
 func parseQuery(r *http.Request, now time.Time) *query {
-	q := &query{qs: r.URL.Query(), projects: kernel.ProjectIDs(r.Context()), slugs: projectSlugs(r.Context()), bad: map[string]string{}}
+	q := &query{qs: r.URL.Query(), projects: kernel.ProjectIDs(r.Context()), slugs: kernel.ProjectSlugs(r.Context()), bad: map[string]string{}}
 	q.env = q.qs.Get("env")
 	q.to = now
 	if s := q.qs.Get("to"); s != "" {
@@ -288,14 +284,6 @@ func parseQuery(r *http.Request, now time.Time) *query {
 	}
 	q.step = stepFor(q.to.Sub(q.from))
 	return q
-}
-
-func projectSlugs(ctx context.Context) map[string]string {
-	out := map[string]string{}
-	for _, p := range kernel.ProjectsFrom(ctx) {
-		out[p.ID] = p.Slug
-	}
-	return out
 }
 
 // stepFor picks the bucket size for about 60 buckets over d.
@@ -445,7 +433,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 func (q *query) logFilter(a *args) string {
 	c := q.base(a, "timestamp")
 	if s := q.qs.Get("q"); s != "" {
-		c += " AND t.body ILIKE " + a.add(like(s))
+		c += " AND t.body ILIKE " + a.add(db.Contains(s))
 	}
 	if s := q.qs.Get("severity"); s != "" {
 		n, ok := severities[s]
@@ -552,7 +540,7 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 		cond += " AND t.duration_ns >= " + a.add(int64(ms*1e6))
 	}
 	if s := q.qs.Get("q"); s != "" {
-		cond += " AND t.name ILIKE " + a.add(like(s))
+		cond += " AND t.name ILIKE " + a.add(db.Contains(s))
 	}
 	if len(q.qs["attr"]) > 0 {
 		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + q.attrConds(&a, "s") + ")"
@@ -669,7 +657,7 @@ func (m *Module) trace(w http.ResponseWriter, r *http.Request) error {
 	if len(spans) == 0 {
 		return errTraceNotFound
 	}
-	slugs := projectSlugs(r.Context())
+	slugs := kernel.ProjectSlugs(r.Context())
 	for i := range spans {
 		spans[i].Project = slugs[spans[i].ProjectID]
 		spans[i].Client = client(spans[i].ClientIP, spans[i].UserAgent)
@@ -713,7 +701,7 @@ func union(a, b []string) []string {
 }
 
 func (m *Module) listMetrics(w http.ResponseWriter, r *http.Request) error {
-	list, err := m.catalog(r.Context(), kernel.ProjectIDs(r.Context()), projectSlugs(r.Context()), "")
+	list, err := m.catalog(r.Context(), kernel.ProjectIDs(r.Context()), kernel.ProjectSlugs(r.Context()), "")
 	if err != nil {
 		return err
 	}
@@ -936,15 +924,8 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 			vals[k] = p
 		}
 	}
-	groups := make([]string, 0, len(weight))
-	for g := range weight {
-		groups = append(groups, g)
-	}
-	slices.SortFunc(groups, func(x, y string) int {
-		if weight[x] != weight[y] {
-			return weight[y] - weight[x]
-		}
-		return strings.Compare(x, y)
+	groups := slices.SortedFunc(maps.Keys(weight), func(x, y string) int {
+		return cmp.Or(cmp.Compare(weight[y], weight[x]), strings.Compare(x, y))
 	})
 	groups = groups[:min(len(groups), cmp.Or(q.groups, maxGroups))]
 	bs := q.buckets()

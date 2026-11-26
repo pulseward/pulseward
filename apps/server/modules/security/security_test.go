@@ -21,11 +21,12 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // These tests run through the real platform (tenancy keys, router, permission checks) against
-// TEST_DATABASE_URL. Geolocation uses the clientinfo test database: 192.0.2.0/24 AT,
+// the test database. Geolocation uses the clientinfo test database: 192.0.2.0/24 AT,
 // 198.51.100.0/24 US, 2001:db8::/32 DE.
 
 func TestMain(m *testing.M) {
@@ -84,10 +85,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {

@@ -6,6 +6,7 @@ import { useTenant } from "@/kernel/context";
 export { ProjectField, useDefaultProject } from "@/kernel/project-field";
 import type { Beat, Day, Monitor, MonitorType, PublicStatus, Tag } from "./types";
 export { LoadError, useApi } from "@/kernel/data";
+export { useParam } from "@/kernel/url-state";
 
 type Params = Record<string, string | number | null | undefined | false>;
 
@@ -115,8 +116,7 @@ export function UptimeBars({ days, label, height = 28 }: { days: Pick<Day, "day"
   );
 }
 
-/** rax button look for router links (navigation must stay a link). */
-export const textLink = "text-accent-text underline underline-offset-2";
+export { textLink } from "@/kernel/entity-link";
 
 // URL values go into API paths: accept only their real shape.
 export const validId = (s: string | undefined) => (s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : null);

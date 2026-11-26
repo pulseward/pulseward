@@ -630,11 +630,7 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 		return err
 	})
 	if err != nil {
-		var apiErr *kernel.APIError
-		if errors.As(err, &apiErr) {
-			return err
-		}
-		return fmt.Errorf("accept invitation: %w", err)
+		return fmt.Errorf("accept invitation: %w", err) // an *APIError inside still reaches the client
 	}
 	if joined {
 		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.joined", OrgID: p.orgID, TargetType: "user", TargetID: uid,

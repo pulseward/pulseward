@@ -4,13 +4,27 @@ import { api } from "./api";
 export type GeoSource = { name: string; url: string };
 /** GET /api/v1/geoip?ip=: what the server's geolocation database says about a public IP. */
 export type GeoLocation = { ip?: string; country?: string; countryCode?: string; region?: string; city?: string; asn?: number; asOrg?: string };
+/** The server's clientinfo.Info as modules return it for a client event: the geolocation plus what the user agent says. */
+export type ClientInfo = GeoLocation & {
+  browser?: string;
+  browserVersion?: string;
+  os?: string;
+  osVersion?: string;
+  deviceType?: string;
+  deviceBrand?: string;
+  deviceModel?: string;
+};
 
 // ponytail: one request per page load; the configured database changes only with a restart.
 let sources: Promise<GeoSource[]> | undefined;
 const loadSources = () => (sources ??= api<{ sources: GeoSource[] }>("/api/v1/geoip").then((r) => r.sources, () => []));
 
 /** Looks up a public IP in the server's geolocation database (empty fields without one). */
-export const geoLookup = (ip: string, signal?: AbortSignal) =>
+/** "AT" -> the flag emoji (regional indicator symbols); "" for anything but two letters. */
+export const countryFlag = (code?: string) =>
+  code && /^[A-Za-z]{2}$/.test(code) ? String.fromCodePoint(...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)) : "";
+
+export const geoLookup =(ip: string, signal?: AbortSignal) =>
   api<{ location: GeoLocation }>(`/api/v1/geoip?ip=${encodeURIComponent(ip)}`, { signal }).then((r) => r.location);
 
 /**

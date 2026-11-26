@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
+import { textLink } from "./entity-link";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { CopyField } from "@a31labs/rax/copy-field";
@@ -107,7 +108,7 @@ export function ConnectKey({
       {k.canCreate && keysHref && (
         <p className="m-0 text-sm text-ink-2">
           Already have one?{" "}
-          <Link to={keysHref} className="text-accent-text underline underline-offset-2">
+          <Link to={keysHref} className={textLink}>
             Manage the API keys of {k.project!.name}
           </Link>
           .

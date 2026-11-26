@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, useLocation, useParams } from "react-router";
+import { textLink } from "@/kernel/entity-link";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Plug, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Avatar } from "@a31labs/rax/avatar";
@@ -311,7 +312,7 @@ export function ChooseProject({ module }: { module: ModuleDef }) {
           ))}
         </CardGrid>
       )}
-      <Link to={`/${org.slug}`} className="self-start text-accent-text underline underline-offset-2">
+      <Link to={`/${org.slug}`} className={`self-start ${textLink}`}>
         Back to {org.name}
       </Link>
     </div>
