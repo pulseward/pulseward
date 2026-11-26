@@ -291,9 +291,14 @@ export function MonitorsPage() {
         </SelectionBar>
       )}
       <Panel flush>
-        {res.state === "error" ? (
+        {res.error && res.data && (
+          <div className="p-4 pb-0">
+            <LoadError title="Could not refresh monitors" error={res.error} retry={res.reload} />
+          </div>
+        )}
+        {res.error && !res.data ? (
           <div className="p-4">
-            <LoadError title="Could not load monitors" error={res.error!} retry={res.reload} />
+            <LoadError title="Could not load monitors" error={res.error} retry={res.reload} />
           </div>
         ) : res.state === "loading" ? (
           <div className="flex flex-col gap-3 p-4" aria-label="Loading monitors">

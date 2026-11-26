@@ -86,7 +86,7 @@ export function MonitorPage() {
         </Panel>
       </div>
     );
-  if (res.error)
+  if (res.error && !cur)
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<Radio />} title="Monitor" />
@@ -165,6 +165,7 @@ export function MonitorPage() {
         }
       />
       {actionError && <Alert tone="danger">{actionError}</Alert>}
+      {res.error && <Alert tone="warn" title="Could not refresh the monitor">{res.error.message}</Alert>}
       {m && (
         <>
           <Panel>

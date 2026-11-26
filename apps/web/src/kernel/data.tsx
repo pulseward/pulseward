@@ -7,7 +7,7 @@ import { Spinner } from "@a31labs/rax/spinner";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { api, ApiError } from "./api";
 
-/** GET path (null = skip). Keeps the last data while reloading. */
+/** GET path (null = skip). Keeps the last data while reloading, and with the error when a reload of the same path fails (polling survives a blip). */
 export function useApi<T>(path: string | null) {
   const [state, setState] = useState<{ key: string; data?: T; error?: Error }>();
   const [n, setN] = useState(0);
@@ -17,7 +17,7 @@ export function useApi<T>(path: string | null) {
     api<T>(path, { signal: ac.signal }).then(
       (data) => setState({ key: path, data }),
       (error: Error) => {
-        if (!ac.signal.aborted) setState({ key: path, error });
+        if (!ac.signal.aborted) setState((s) => ({ key: path, error, data: s?.key === path ? s.data : undefined }));
       },
     );
     return () => ac.abort();
