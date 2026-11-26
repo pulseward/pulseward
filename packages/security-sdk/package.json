@@ -1,7 +1,7 @@
 {
   "name": "@pulseward/security",
   "version": "0.1.0",
-  "description": "Pulseward security SDK: security events, local real-time detection and blocking, policy sync. Next.js adapter at /next.",
+  "description": "Detect and block brute force, credential stuffing and scanners inside your Node.js app, and report to Pulseward. Next.js adapter, zero dependencies.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/pulseward/pulseward.git", "directory": "packages/security-sdk" },
   "publishConfig": { "access": "public" },
