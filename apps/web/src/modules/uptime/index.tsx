@@ -1,6 +1,6 @@
 import { lazy } from "react";
 import { BellRing, Globe, Plug, Radio, Siren, Wrench } from "lucide-react";
-import { api, orgPath } from "@/kernel/api";
+import { api, orgPath, projectPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Counts } from "./types";
 
@@ -49,6 +49,24 @@ export const uptime: ModuleDef = {
       const { rule } = await api<{ rule: { channelIds: string[]; onDegraded: boolean; onRecovery: boolean; remindMinutes: number } }>(path);
       if (rule.channelIds.includes(channelId)) return;
       await api(path, { method: "PUT", body: { ...rule, channelIds: [...rule.channelIds, channelId] } });
+    },
+  },
+  alerts: {
+    permission: "uptime.settings.manage",
+    recommended: "Down, degraded and recovered monitors (the project's alert rule)",
+    // Monitors on default channels follow the project's rule, or without one the org's default rule.
+    has: async (org, project) => {
+      type Rule = { rule: { channelIds: string[]; updatedAt: string | null } };
+      const own = (await api<Rule>(`${projectPath(org, project)}/uptime/alerts`)).rule;
+      if (own.updatedAt) return own.channelIds.length > 0;
+      try {
+        return (await api<Rule>(`${orgPath(org)}/uptime/alerts/default`)).rule.channelIds.length > 0;
+      } catch {
+        return false; // the org default needs uptime.defaults.manage
+      }
+    },
+    create: async (org, project, channels) => {
+      await api(`${projectPath(org, project)}/uptime/alerts`, { method: "PUT", body: { channelIds: channels, onDegraded: true, onRecovery: true, remindMinutes: 0 } });
     },
   },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),

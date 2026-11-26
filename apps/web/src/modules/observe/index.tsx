@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Activity, BellRing, Boxes, ChartLine, EyeOff, LayoutDashboard, LayoutGrid, Network, Plug, ScrollText, Waypoints } from "lucide-react";
-import { api, orgPath } from "@/kernel/api";
+import { api, orgPath, projectPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview as OverviewData } from "./types";
 
@@ -51,6 +51,17 @@ export const observe: ModuleDef = {
     };
   },
   ingest: { connection: otlpConnection, env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/observe`, key).env },
+  alerts: {
+    permission: "observe.alerts.manage",
+    recommended: "Error rate above 5% over 5 minutes (spans of every service)",
+    has: async (org, project) => (await api<{ rules: unknown[] }>(`${orgPath(org)}/observe/alerts?project=${encodeURIComponent(project)}`)).rules.length > 0,
+    create: async (org, project, channels) => {
+      await api(`${projectPath(org, project)}/observe/alerts`, {
+        method: "POST",
+        body: { name: "Error rate above 5%", enabled: true, signal: "spans", filters: "", agg: "error_rate", op: ">", threshold: 0.05, windowMinutes: 5, cooldownMinutes: 60, channels },
+      });
+    },
+  },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   lookup: (q) => (/^[0-9a-f]{32}$/i.test(q) ? [{ label: q.toLowerCase(), hint: "Trace", path: `traces/${q.toLowerCase()}` }] : []),
   entities: {

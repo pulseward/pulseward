@@ -20,6 +20,7 @@ import type { ModuleDef, Summary, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
 import { legacyTarget, moduleEnabled, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
+import { FinishSetupBanner } from "./finish-setup";
 import { projectsWith, ScopeCtx } from "./scope";
 
 const ProductChart = lazy(() => import("./product-chart"));
@@ -253,7 +254,7 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
 
 /** /:org/:project: the products' figures and trends filtered to the project. */
 export function ProjectOverview() {
-  const { org, project, can } = useTenant();
+  const { org, project, can, moduleEnabled } = useTenant();
   const [fresh, onData] = useNothingSetUp();
   if (!project) return <NotFound />; // OrgScope already answers unknown projects; this only narrows the type
   const settings = can("tenancy.environments.manage") || can("tenancy.keys.manage");
@@ -274,6 +275,7 @@ export function ProjectOverview() {
           </>
         }
       />
+      <FinishSetupBanner products={visibleModules(modules, can, moduleEnabled)} project={project.slug} />
       <ProductPanels org={org.slug} project={project.slug} onData={onData} />
     </div>
   );

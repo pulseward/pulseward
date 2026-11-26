@@ -174,3 +174,4 @@ Finish with:
 5. Env vars added and where to set them.
 6. Servers and infrastructure: the hosts found, what the Collector collects on each (or why step 4 was skipped), and what the user still deploys.
 7. Open questions and risks (Sentry/APM conflicts, serverless flushing, sampling, data that might be sensitive).
+8. Last, as the final lines: **Finish in Pulseward**: open {{ORIGIN}}/<org>/connect?project=<slug> → "Finish setup" (what is still open, and the recommended alert rules with one click); or, with the Pulseward MCP tools connected (see above), say "finish the Pulseward setup" and you create the alert rules.

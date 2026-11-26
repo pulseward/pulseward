@@ -160,6 +160,13 @@ type Tenancy interface {
 	InvitationEmail(ctx context.Context, token string) (string, error)
 }
 
+// KeyActivity is optionally implemented by the Tenancy: whether an ingest key of module in one of
+// the projects was ever used. An app that connected counts as set up before it sends data (the
+// Sentry SDK's sessions, the security SDK's policy fetch), so products check it beside their own data.
+type KeyActivity interface {
+	IngestKeyUsed(ctx context.Context, projectIDs []string, module string) (bool, error)
+}
+
 // Request-scoped values, set by the Router before a handler runs.
 type ctxKey int
 

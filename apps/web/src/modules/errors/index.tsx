@@ -65,6 +65,19 @@ export const errors: ModuleDef = {
       ],
     },
   },
+  alerts: {
+    permission: "errors.settings.manage",
+    recommended: "New issues and regressions",
+    // Rules are org-wide with a project filter: one for every project (empty) or naming this one counts.
+    has: async (org, project) =>
+      (await api<{ rules: { projects: string[] }[] }>(`${orgPath(org)}/errors/alerts/rules`)).rules.some((r) => r.projects.length === 0 || r.projects.includes(project)),
+    create: async (org, project, channels) => {
+      await api(`${orgPath(org)}/errors/alerts/rules`, {
+        method: "POST",
+        body: { name: `New issues and regressions (${project})`, enabled: true, projects: [project], triggers: [{ type: "new_issue" }, { type: "regression" }], filters: {}, channels },
+      });
+    },
+  },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [

@@ -1,6 +1,6 @@
 import { lazy } from "react";
 import { Ban, BellRing, FileLock, LayoutDashboard, List, Plug, ShieldCheck, TriangleAlert } from "lucide-react";
-import { api, orgPath } from "@/kernel/api";
+import { api, orgPath, projectPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview } from "./types";
 
@@ -46,6 +46,17 @@ export const security: ModuleDef = {
       { label: "PULSEWARD_SECURITY_KEY", value: key },
     ],
     env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/security`, key).env,
+  },
+  alerts: {
+    permission: "security.settings.manage",
+    recommended: "High and critical findings, when opened or escalated",
+    has: async (org, project) => (await api<{ rules: unknown[] }>(`${projectPath(org, project)}/security/alerts/rules`)).rules.length > 0,
+    create: async (org, project, channels) => {
+      await api(`${projectPath(org, project)}/security/alerts/rules`, {
+        method: "POST",
+        body: { name: "High severity findings", enabled: true, minSeverity: "high", events: ["finding.opened", "finding.escalated"], channels },
+      });
+    },
   },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(`${origin}/ingest/security`),
   // Pages load on first visit, so a module adds nothing to the initial bundle.
