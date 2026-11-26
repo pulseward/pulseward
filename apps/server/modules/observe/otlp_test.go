@@ -300,6 +300,24 @@ func TestMergeBuckets(t *testing.T) {
 	if p, _ := percentile(c, b, 0.5); math.Abs(p-0.005*10/10.5) > 1e-9 {
 		t.Errorf("p50 %v", p)
 	}
+
+	// Senders control layouts: unsorted bounds are skipped, and past maxLayouts only the layouts
+	// with the most observations are merged (here the four with 100 each, not the one with 1).
+	sets := []*bucketSet{{bounds: []float64{9, 1}, counts: []float64{1000}}, {bounds: []float64{50}, counts: []float64{1}}}
+	for k := range maxLayouts {
+		sets = append(sets, &bucketSet{bounds: []float64{float64(k + 1)}, counts: []float64{100}})
+	}
+	c, b = mergeBuckets(sets)
+	if !equalF(b, []float64{1, 2, 3, 4}) {
+		t.Fatalf("merged bounds %v", b)
+	}
+	total := 0.0
+	for _, v := range c {
+		total += v
+	}
+	if total != 400 {
+		t.Errorf("merged total %v, want 400", total)
+	}
 }
 
 func TestPercentile(t *testing.T) {

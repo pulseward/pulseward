@@ -857,8 +857,9 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 			bucket = "CASE WHEN r.pc IS NULL THEN NULL WHEN r.restart OR r.count < r.pc THEN u.c ELSE u.c - COALESCE(r.pb[u.i], 0) END"
 		}
 		// Per bucket layout: senders of one metric may use different bounds (merged in mergeBuckets).
-		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8, r.explicit_bounds FROM (" + inner + ") r, unnest(r.bucket_counts) WITH ORDINALITY u(c, i)" +
-			inRange + " GROUP BY 1, 2, 3, 5"
+		// A layout is keyed by its hash; its bounds come once, with bucket 1, not on every row.
+		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8, md5(r.explicit_bounds::text), CASE WHEN u.i = 1 THEN r.explicit_bounds END" +
+			" FROM (" + inner + ") r, unnest(r.bucket_counts) WITH ORDINALITY u(c, i)" + inRange + " GROUP BY 1, 2, 3, r.explicit_bounds"
 	default:
 		expr := map[string]string{
 			"avg": "avg(r.value)", "sum": "sum(r.value)", "min": "min(r.value)", "max": "max(r.value)",
@@ -871,7 +872,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 				"p50": "avg((r.quantiles->>'0.5')::float8)", "p95": "avg((r.quantiles->>'0.95')::float8)", "p99": "avg((r.quantiles->>'0.99')::float8)",
 			}[agg]
 		}
-		sql = "SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8, NULL::float8[] FROM (" + inner + ") r" + inRange + " GROUP BY 1, 2"
+		sql = "SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8, NULL::text, NULL::float8[] FROM (" + inner + ") r" + inRange + " GROUP BY 1, 2"
 	}
 	sql += " LIMIT 200000" // ponytail: bounded result; 60 buckets x groups x buckets stays far below
 	type key struct {
@@ -886,9 +887,10 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	var g *string
 	var i int64
 	var v *float64
+	var layout *string
 	var bounds []float64
 	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
-	if _, err := pgx.ForEachRow(rows, []any{&t, &g, &i, &v, &bounds}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&t, &g, &i, &v, &layout, &bounds}, func() error {
 		gs := ""
 		if g != nil {
 			gs = *g
@@ -901,11 +903,17 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 			if hists[k] == nil {
 				hists[k] = map[string]*bucketSet{}
 			}
-			bk := fmt.Sprint(bounds)
+			bk := ""
+			if layout != nil {
+				bk = *layout
+			}
 			h := hists[k][bk]
 			if h == nil {
-				h = &bucketSet{bounds: bounds}
+				h = &bucketSet{}
 				hists[k][bk] = h
+			}
+			if i == 1 {
+				h.bounds = bounds
 			}
 			for int64(len(h.counts)) < i {
 				h.counts = append(h.counts, 0)
@@ -1009,13 +1017,32 @@ func percentile(counts, bounds []float64, p float64) (float64, bool) {
 // bucketSet is the bucket counts of one histogram layout (bounds); counts may stop early.
 type bucketSet struct{ bounds, counts []float64 }
 
+// maxLayouts caps the bucket layouts merged per point: senders control layouts, and merging is
+// linear in each layout times the union of their bounds.
+const maxLayouts = 4
+
 // mergeBuckets combines histograms of different layouts into one over the union of their bounds.
 // Each one's cumulative count is read at every union bound by interpolating linearly inside its
 // buckets, as percentile does, so one layout comes back unchanged; its overflow (above its top
-// bound) counts at its top bound.
+// bound) counts at its top bound. Layouts with unsorted bounds (invalid OTLP) are skipped; past
+// maxLayouts only the ones with the most observations are merged.
 func mergeBuckets(sets []*bucketSet) (counts, bounds []float64) {
+	sets = slices.DeleteFunc(slices.Clone(sets), func(s *bucketSet) bool { return !slices.IsSorted(s.bounds) })
+	if len(sets) == 0 {
+		return nil, nil
+	}
 	if len(sets) == 1 {
 		return sets[0].counts, sets[0].bounds
+	}
+	totals := make(map[*bucketSet]float64, len(sets))
+	for _, s := range sets {
+		for _, c := range s.counts {
+			totals[s] += c
+		}
+	}
+	if len(sets) > maxLayouts {
+		slices.SortStableFunc(sets, func(x, y *bucketSet) int { return cmp.Compare(totals[y], totals[x]) })
+		sets = sets[:maxLayouts]
 	}
 	for _, s := range sets {
 		bounds = append(bounds, s.bounds...)
@@ -1024,14 +1051,8 @@ func mergeBuckets(sets []*bucketSet) (counts, bounds []float64) {
 	bounds = slices.Compact(bounds)
 	cum := make([]float64, len(bounds)+1) // cumulative count at each union bound, then the total
 	for _, s := range sets {
-		total := 0.0
-		for _, c := range s.counts {
-			total += c
-		}
-		cum[len(bounds)] += total
-		for j, b := range bounds {
-			cum[j] += s.below(b, total)
-		}
+		cum[len(bounds)] += totals[s]
+		s.addBelow(cum[:len(bounds)], bounds, totals[s])
 	}
 	counts = make([]float64, len(cum))
 	prev := 0.0
@@ -1041,29 +1062,36 @@ func mergeBuckets(sets []*bucketSet) (counts, bounds []float64) {
 	return counts, bounds
 }
 
-// below is the interpolated count of observations up to x (percentile's bucket model).
-func (s *bucketSet) below(x, total float64) float64 {
-	acc := 0.0
-	for i, b := range s.bounds {
-		c := 0.0
+// addBelow adds to cum[j] the interpolated count of observations up to xs[j] (percentile's bucket
+// model), in one pass: xs and s.bounds are both sorted.
+func (s *bucketSet) addBelow(cum, xs []float64, total float64) {
+	i, acc := 0, 0.0 // acc: the full buckets below bucket i
+	for j, x := range xs {
+		for i < len(s.bounds) && x >= s.bounds[i] {
+			if i < len(s.counts) {
+				acc += s.counts[i]
+			}
+			i++
+		}
+		if i == len(s.bounds) {
+			cum[j] += total
+			continue
+		}
+		b, lo, c := s.bounds[i], 0.0, 0.0
 		if i < len(s.counts) {
 			c = s.counts[i]
 		}
-		if x < b {
-			lo := 0.0
-			if i > 0 {
-				lo = s.bounds[i-1]
-			} else if b < 0 {
-				lo = b
-			}
-			if x > lo {
-				acc += c * (x - lo) / (b - lo)
-			}
-			return acc
+		if i > 0 {
+			lo = s.bounds[i-1]
+		} else if b < 0 {
+			lo = b
 		}
-		acc += c
+		v := acc
+		if x > lo {
+			v += c * (x - lo) / (b - lo)
+		}
+		cum[j] += v
 	}
-	return total
 }
 
 // redSpans is the request condition: server and consumer spans (OTLP kinds 2 and 5).
