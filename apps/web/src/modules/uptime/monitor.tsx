@@ -113,7 +113,7 @@ export function MonitorPage() {
     return monitorMarkdown(m!, stats, r.results, incidents.data?.incidents ?? []);
   };
   const beats: Beat[] = [...(recent.data?.results ?? [])].reverse().map((r) => ({ t: r.checkedAt, s: r.status, ms: r.responseMs, msg: r.message }));
-  const isURL = m && (m.type === "http" || m.type === "websocket");
+  const isUrl = m && (m.type === "http" || m.type === "websocket");
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -188,7 +188,7 @@ export function MonitorPage() {
                 {m.type !== "group" && (
                   <span className="flex min-w-0 items-center gap-1">
                     <Copyable value={m.target} what="target" mono />
-                    {isURL && m.config.url?.startsWith("http") && (
+                    {isUrl && m.config.url?.startsWith("http") && (
                       <a href={m.config.url} target="_blank" rel="noreferrer noopener" className={textLink} aria-label="Open the target in a new tab">
                         <ExternalLink aria-hidden size={14} />
                       </a>

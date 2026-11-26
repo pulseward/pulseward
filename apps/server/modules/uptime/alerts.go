@@ -272,8 +272,11 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 			continue
 		case a.event == "up":
 			// Only incidents that were alerted get a recovery notice.
+			if !rule.OnRecovery {
+				continue
+			}
 			var notified bool
-			if err := m.deps.Pool.QueryRow(ctx, `SELECT notified_at IS NOT NULL FROM uptime.incidents WHERE id = $1`, a.inc.ID).Scan(&notified); err != nil || !notified || !rule.OnRecovery {
+			if err := m.deps.Pool.QueryRow(ctx, `SELECT notified_at IS NOT NULL FROM uptime.incidents WHERE id = $1`, a.inc.ID).Scan(&notified); err != nil || !notified {
 				continue
 			}
 		}

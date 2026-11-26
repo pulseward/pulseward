@@ -335,10 +335,12 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		created++
 		ids[it.key] = mo.ID
 		if it.paused {
-			if cur, err := m.storedMonitor(ctx, mo.ID); err == nil {
-				if err := m.setPaused(ctx, cur, true); err != nil {
-					return err
-				}
+			cur, err := m.storedMonitor(ctx, mo.ID)
+			if err != nil {
+				return err
+			}
+			if err := m.setPaused(ctx, cur, true); err != nil {
+				return err
 			}
 		}
 	}
@@ -453,7 +455,7 @@ func (m *Module) setBadge(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("badge: %w", err)
 	}
 	m.audit(ctx, action, cur.ProjectID, cur.ID, cur)
-	out, err := m.findMonitor(ctx, cur.ID)
+	out, err := m.loadMonitor(ctx, cur.ID)
 	if err != nil {
 		return err
 	}
@@ -473,7 +475,7 @@ type pingJSON struct {
 
 func (m *Module) listPings(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	mo, err := m.findMonitor(ctx, r.PathValue("id"))
+	mo, err := m.loadMonitor(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}

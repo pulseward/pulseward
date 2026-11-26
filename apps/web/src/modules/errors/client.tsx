@@ -17,7 +17,7 @@ function userOf(user: Record<string, unknown> | undefined): { label: string; tag
   return null;
 }
 
-const httpURL = (u?: string) => (u && /^https?:\/\//i.test(u) ? u : null);
+const httpUrl = (u?: string) => (u && /^https?:\/\//i.test(u) ? u : null);
 
 /** Who hit the error, from where and with what: the derived client fields, each linking to the events like it. */
 export function ClientPanel({ event }: { event: ErrorEvent }) {
@@ -60,7 +60,7 @@ export function ClientPanel({ event }: { event: ErrorEvent }) {
   if (c.device || c.deviceType)
     items.push({ key: "Device", value: [byTag(c.device, "device"), c.deviceType && byTag(c.deviceType, "device.type")].filter(Boolean).reduce<ReactNode[]>((acc, v, i) => (i ? [...acc, ", ", v] : [v]), []) });
   if (url) {
-    const href = httpURL(url);
+    const href = httpUrl(url);
     items.push({
       key: "URL",
       value: (

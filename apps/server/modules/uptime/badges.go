@@ -209,9 +209,7 @@ func (m *Module) badge(w http.ResponseWriter, r *http.Request) error {
 var errBadge = kernel.Errorf(http.StatusNotFound, "not_found", "No badge here.")
 
 // promLabel escapes a Prometheus label value.
-func promLabel(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
-}
+var promLabel = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace
 
 func (m *Module) metrics(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()

@@ -159,7 +159,7 @@ type changeJSON struct {
 // listChanges: GET /monitors/{id}/changes -> {changes} (newest first, at most keepChanges).
 func (m *Module) listChanges(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	mo, err := m.findMonitor(ctx, r.PathValue("id"))
+	mo, err := m.loadMonitor(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}

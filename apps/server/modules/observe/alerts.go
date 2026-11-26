@@ -127,7 +127,7 @@ type alertInput struct {
 	Channels        []string `json:"channels"`
 }
 
-func (m *Module) getAlert(ctx context.Context, projectID, id string) (AlertRule, error) {
+func (m *Module) loadAlert(ctx context.Context, projectID, id string) (AlertRule, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+alertCols+` FROM observe.alert_rules WHERE project_id = $1 AND id::text = $2`, projectID, id)
 	rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AlertRule])
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -145,7 +145,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	}
 	id := r.PathValue("id")
 	if id != "" {
-		if _, err := m.getAlert(ctx, proj.ID, id); err != nil {
+		if _, err := m.loadAlert(ctx, proj.ID, id); err != nil {
 			return err
 		}
 	}
@@ -257,7 +257,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) deleteAlert(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	proj := kernel.ProjectFrom(ctx)
-	rule, err := m.getAlert(ctx, proj.ID, r.PathValue("id"))
+	rule, err := m.loadAlert(ctx, proj.ID, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -274,7 +274,7 @@ func (m *Module) deleteAlert(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) testAlert(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	proj := kernel.ProjectFrom(ctx)
-	rule, err := m.getAlert(ctx, proj.ID, r.PathValue("id"))
+	rule, err := m.loadAlert(ctx, proj.ID, r.PathValue("id"))
 	if err != nil {
 		return err
 	}

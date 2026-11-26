@@ -148,7 +148,7 @@ export function TopBar() {
         name="Product"
         icon={<Icon aria-hidden />}
         value={active.module.label}
-        items={visibleModules(modules, can, tenant?.moduleEnabled).map((m) => ({
+        items={visibleModules(modules, can, tenant.moduleEnabled).map((m) => ({
           label: m.label,
           description: m.description,
           icon: <m.icon aria-hidden />,

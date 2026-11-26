@@ -211,7 +211,7 @@ func (m *Module) loadMonitors(ctx context.Context, where string, args ...any) ([
 	return list, nil
 }
 
-func (m *Module) findMonitor(ctx context.Context, id string) (monitorJSON, error) {
+func (m *Module) loadMonitor(ctx context.Context, id string) (monitorJSON, error) {
 	if !uuidRe.MatchString(id) {
 		return monitorJSON{}, errMonitorMissing
 	}
@@ -390,7 +390,7 @@ type statsJSON struct {
 
 func (m *Module) getMonitor(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	mo, err := m.findMonitor(ctx, r.PathValue("id"))
+	mo, err := m.loadMonitor(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -994,7 +994,7 @@ func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, push
 		}
 	}
 	m.audit(ctx, "uptime.monitor.created", p.ID, id, mon)
-	out, err := m.findMonitor(ctx, id)
+	out, err := m.loadMonitor(ctx, id)
 	return out, http.StatusCreated, err
 }
 
@@ -1037,13 +1037,17 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	// Checks run again right away; a heartbeat's deadline follows its new schedule from the last ping.
+	due, err := m.heartbeatDue(ctx, mon)
+	if err != nil {
+		return err
+	}
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET name = $3, config = $4, interval_s = $5, timeout_s = $6, retries = $7,
 				org_slug = $8, project_slug = $9, updated_at = now(), description = $11, parent_id = $12, tags = $13, retry_interval_s = $14,
 				resend_every = $15, upside_down = $16, channel_ids = $17, notify_mode = $18,
 				next_check_at = CASE WHEN type = 'heartbeat' THEN $10 WHEN type = 'group' THEN '9999-12-31' ELSE now() END
 			WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
-			kernel.OrgFrom(ctx).Slug, kernel.ProjectSlugs(ctx)[cur.ProjectID], m.heartbeatDue(ctx, mon), strings.TrimSpace(in.Description), mon.ParentID,
+			kernel.OrgFrom(ctx).Slug, kernel.ProjectSlugs(ctx)[cur.ProjectID], due, strings.TrimSpace(in.Description), mon.ParentID,
 			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
 		}
@@ -1060,7 +1064,7 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	m.audit(ctx, "uptime.monitor.updated", cur.ProjectID, cur.ID, mon)
-	out, err := m.findMonitor(ctx, cur.ID)
+	out, err := m.loadMonitor(ctx, cur.ID)
 	if err != nil {
 		return err
 	}
@@ -1069,16 +1073,18 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 }
 
 // heartbeatDue is a heartbeat's deadline counted from its last ping (or now, without one).
-func (m *Module) heartbeatDue(ctx context.Context, mon monitor) time.Time {
+func (m *Module) heartbeatDue(ctx context.Context, mon monitor) (time.Time, error) {
 	from := time.Now()
 	if mon.Type == "heartbeat" {
 		var last *time.Time
-		_ = m.deps.Pool.QueryRow(ctx, `SELECT last_ping_at FROM uptime.monitors WHERE id = $1`, mon.ID).Scan(&last)
+		if err := m.deps.Pool.QueryRow(ctx, `SELECT last_ping_at FROM uptime.monitors WHERE id = $1`, mon.ID).Scan(&last); err != nil {
+			return time.Time{}, fmt.Errorf("heartbeat last ping: %w", err)
+		}
 		if last != nil {
 			from = *last
 		}
 	}
-	return heartbeatDeadline(mon, from)
+	return heartbeatDeadline(mon, from), nil
 }
 
 func (m *Module) deleteMonitor(w http.ResponseWriter, r *http.Request) error {
@@ -1117,7 +1123,7 @@ func (m *Module) pauseMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err := m.setPaused(ctx, cur, strings.HasSuffix(r.URL.Path, "/pause")); err != nil {
 		return err
 	}
-	out, err := m.findMonitor(ctx, cur.ID)
+	out, err := m.loadMonitor(ctx, cur.ID)
 	if err != nil {
 		return err
 	}
@@ -1230,7 +1236,7 @@ func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
 
 func (m *Module) listResults(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	mo, err := m.findMonitor(ctx, r.PathValue("id"))
+	mo, err := m.loadMonitor(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -1318,7 +1324,7 @@ type pointJSON struct {
 // max and the worst status per bucket. Ranges reaching beyond raw retention use the daily rollups.
 func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	mo, err := m.findMonitor(ctx, r.PathValue("id"))
+	mo, err := m.loadMonitor(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}

@@ -151,7 +151,7 @@ export function MonitorsPage() {
       res.reload();
     }, action);
 
-  const exportJSON = () =>
+  const exportJson = () =>
     act.run(async () => {
       const data = await api<unknown>(u.api("/monitors/export"));
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -191,7 +191,7 @@ export function MonitorsPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <CopyForAI getText={() => monitorsMarkdown("Monitors", shown, { status: f.status.join(","), type: f.type, q: f.q, project: u.project?.slug })} />
-            <Button onClick={() => void exportJSON()}>
+            <Button onClick={() => void exportJson()}>
               <Download aria-hidden size={16} /> Export
             </Button>
             {canManage && (
@@ -238,7 +238,7 @@ export function MonitorsPage() {
           aria-label="Group by"
           className="w-full sm:w-44"
           value={f.group}
-          onValueChange={(v) => set("group", v ?? "group")}
+          onValueChange={(v) => set("group", v)}
           items={[
             { value: "group", label: "Group: groups" },
             { value: "project", label: "Group: project" },
@@ -250,7 +250,7 @@ export function MonitorsPage() {
           aria-label="Sort"
           className="w-full sm:w-40"
           value={f.sort}
-          onValueChange={(v) => set("sort", v ?? "status")}
+          onValueChange={(v) => set("sort", v)}
           items={[
             { value: "status", label: "Sort: status" },
             { value: "name", label: "Sort: name" },
@@ -469,7 +469,7 @@ const EXAMPLES = (
     ["DNS example.com", "dns", "example.com A"],
     ["Nightly backup", "heartbeat", "push"],
   ] as const
-).map(([name, type, target]) => ({ id: name, name, type, target, project: "", tags: [], status: "pending", paused: false, inMaintenance: false, beats: [], uptime24h: null, lastResponseMs: null, tlsExpiresAt: null }) as unknown as Monitor);
+).map(([name, type, target]): Partial<Monitor> => ({ id: name, name, type, target, project: "", tags: [], status: "pending", paused: false, inMaintenance: false, beats: [], uptime24h: null, lastResponseMs: null, tlsExpiresAt: null })) as Monitor[];
 
 /** Old /heartbeats links: the list filtered to push monitors. */
 export function HeartbeatsPage() {

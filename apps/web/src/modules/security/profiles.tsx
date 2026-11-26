@@ -34,7 +34,7 @@ export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Rec
 
 /** The user's page in each app that set a user link (Policy), instead of names in Pulseward. */
 export function userLinkItems(p: AccountProfile) {
-  if (!p.userLinks?.length) return [];
+  if (!p.userLinks.length) return [];
   return [
     {
       key: "In your app",

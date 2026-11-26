@@ -8,15 +8,15 @@ import type { SummaryItem } from "@/kernel/module";
  * Lazy-loaded from pages.tsx so Recharts stays out of the shell's initial bundle.
  */
 export default function ProductChart({ items, label }: { items: SummaryItem[]; label: string }) {
-  const series = items.filter((i) => i.trend && i.trend.length > 1);
+  const series = items.filter((i): i is SummaryItem & { trend: number[] } => !!i.trend && i.trend.length > 1);
   const first = series[0]!;
   const start = first.trendStart ? Date.parse(first.trendStart) : NaN;
   const step = (first.trendStep ?? 0) * 1000;
   const timed = !Number.isNaN(start) && step > 0;
   const config: ChartConfig = Object.fromEntries(series.map((s, n) => [`s${n}`, { label: s.label, color: `var(--rax-chart-${n + 1})` }]));
-  const data = first.trend!.map((_, k) => ({
+  const data = first.trend.map((_, k) => ({
     t: timed ? start + k * step : k,
-    ...Object.fromEntries(series.map((s, n) => [`s${n}`, s.trend![k] ?? 0])),
+    ...Object.fromEntries(series.map((s, n) => [`s${n}`, s.trend[k] ?? 0])),
   }));
   const tick = (t: number) => new Date(t).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   const when = (t: number) => new Date(t).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -24,7 +24,7 @@ export default function ProductChart({ items, label }: { items: SummaryItem[]; l
     <ChartContainer
       config={config}
       height={140}
-      label={`${label}: ${series.map((s) => `${s.label} ${s.value.toLocaleString()}, peak ${Math.max(...s.trend!).toLocaleString()}`).join("; ")}`}
+      label={`${label}: ${series.map((s) => `${s.label} ${s.value.toLocaleString()}, peak ${Math.max(...s.trend).toLocaleString()}`).join("; ")}`}
     >
       <AreaChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: -16 }}>
         <CartesianGrid vertical={false} />

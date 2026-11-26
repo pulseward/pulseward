@@ -152,13 +152,17 @@ func geoip(w http.ResponseWriter, r *http.Request) error {
 	if sources == nil {
 		sources = []clientinfo.Source{}
 	}
-	out := map[string]any{"sources": sources}
+	out := struct {
+		Sources  []clientinfo.Source `json:"sources"`
+		Location *clientinfo.Info    `json:"location,omitempty"`
+	}{Sources: sources}
 	if v := r.URL.Query().Get("ip"); v != "" {
 		ip, err := netip.ParseAddr(v)
 		if err != nil {
 			return kernel.Invalid(map[string]string{"ip": "must be an IP address"})
 		}
-		out["location"] = clientinfo.Lookup(ip, "")
+		loc := clientinfo.Lookup(ip, "")
+		out.Location = &loc
 	}
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil

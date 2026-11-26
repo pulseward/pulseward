@@ -1,12 +1,5 @@
 import { Navigate, type RouteObject } from "react-router";
-import { InstanceAdminPage } from "./account/admin";
 import { AccountLayout } from "./account/layout";
-import { LinkedAccountsPage } from "./account/linked";
-import { ProfilePage } from "./account/profile";
-import { SecurityPage } from "./account/security";
-import { SessionsPage } from "./account/sessions";
-import { TokensPage } from "./account/tokens";
-import { ApiReferencePage } from "./account/api";
 import { AuthLayout, LoginPage, RegisterPage, ResetPasswordPage, SetupPage, TwoFactorPage } from "./pages";
 
 // Owned by the auth area. The shell mounts these; it never imports anything else from here.
@@ -30,17 +23,18 @@ export const authRoutes: RouteObject[] = [
 export const accountRoutes: RouteObject[] = [
   {
     element: <AccountLayout />,
+    // Pages load on first visit (the 2FA page's QR code library and the tables stay out of the initial bundle).
     children: [
       { index: true, element: <Navigate to="profile" replace /> },
-      { path: "profile", element: <ProfilePage /> },
-      { path: "security", element: <SecurityPage /> },
-      { path: "linked", element: <LinkedAccountsPage /> },
-      { path: "sessions", element: <SessionsPage /> },
-      { path: "tokens", element: <TokensPage /> },
-      { path: "api", element: <ApiReferencePage /> },
+      { path: "profile", lazy: async () => ({ Component: (await import("./account/profile")).ProfilePage }) },
+      { path: "security", lazy: async () => ({ Component: (await import("./account/security")).SecurityPage }) },
+      { path: "linked", lazy: async () => ({ Component: (await import("./account/linked")).LinkedAccountsPage }) },
+      { path: "sessions", lazy: async () => ({ Component: (await import("./account/sessions")).SessionsPage }) },
+      { path: "tokens", lazy: async () => ({ Component: (await import("./account/tokens")).TokensPage }) },
+      { path: "api", lazy: async () => ({ Component: (await import("./account/api")).ApiReferencePage }) },
       // Scalar is large: loaded only here.
       { path: "api/explorer", lazy: async () => ({ Component: (await import("./account/explorer")).ApiExplorerPage }) },
-      { path: "admin", element: <InstanceAdminPage /> },
+      { path: "admin", lazy: async () => ({ Component: (await import("./account/admin")).InstanceAdminPage }) },
     ],
   },
 ];

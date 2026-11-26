@@ -239,8 +239,10 @@ func (m *Module) createAction(w http.ResponseWriter, r *http.Request) error {
 	if in.FindingID != nil {
 		var found bool
 		if uuidRe.MatchString(*in.FindingID) {
-			_ = m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.findings WHERE id = $1 AND org_id = $2
-				AND (project_id = $3 OR $3 = ANY(projects)))`, *in.FindingID, p.OrgID, p.ID).Scan(&found)
+			if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.findings WHERE id = $1 AND org_id = $2
+				AND (project_id = $3 OR $3 = ANY(projects)))`, *in.FindingID, p.OrgID, p.ID).Scan(&found); err != nil {
+				return fmt.Errorf("action finding: %w", err)
+			}
 		}
 		if !found {
 			bad["findingId"] = "is not a finding of this project"
