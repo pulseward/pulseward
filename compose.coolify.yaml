@@ -1,0 +1,68 @@
+# Coolify (Docker Compose build pack, compose location /compose.coolify.yaml). Coolify's Traefik
+# terminates TLS: set the domain on the pulseward service as https://<domain>:8080 and
+# PULSEWARD_BASE_URL=https://<domain> under Environment Variables. Steps in docs/releasing.md.
+# Unlike compose.yaml: no build, no host port, no Caddy (Traefik owns 80/443).
+services:
+  postgres:
+    # A new major version cannot open an older data volume: upgrade with dump/restore or pg_upgrade.
+    image: postgres:19
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pulseward
+      POSTGRES_DB: pulseward
+      POSTGRES_PASSWORD_FILE: /run/db-auth/password
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -e "$$POSTGRES_PASSWORD_FILE" ]; then
+          (umask 077; openssl rand -hex 32 > /run/db-auth/password.tmp)
+          chmod 444 /run/db-auth/password.tmp
+          mv /run/db-auth/password.tmp "$$POSTGRES_PASSWORD_FILE"
+        fi
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - db-auth:/run/db-auth
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pulseward", "-d", "pulseward"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+
+  pulseward:
+    # The published release line (PULSEWARD_VERSION=0.2 etc. to move on); a redeploy pulls patch releases.
+    image: pulseward/pulseward:${PULSEWARD_VERSION:-0.1}
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://pulseward@postgres:5432/pulseward
+      PGPASSWORD_FILE: /run/db-auth/password
+      PULSEWARD_BASE_URL: ${PULSEWARD_BASE_URL:?set PULSEWARD_BASE_URL to https://<your domain>}
+      # Coolify's Traefik is the one proxy in front: client IPs from X-Forwarded-For.
+      PULSEWARD_TRUST_PROXY: "true"
+      # Optional email (empty = off). See .env.example.
+      PULSEWARD_SMTP_HOST: ${PULSEWARD_SMTP_HOST:-}
+      PULSEWARD_SMTP_PORT: ${PULSEWARD_SMTP_PORT:-}
+      PULSEWARD_SMTP_USERNAME: ${PULSEWARD_SMTP_USERNAME:-}
+      PULSEWARD_SMTP_PASSWORD: ${PULSEWARD_SMTP_PASSWORD:-}
+      PULSEWARD_SMTP_FROM: ${PULSEWARD_SMTP_FROM:-}
+      PULSEWARD_SMTP_TLS: ${PULSEWARD_SMTP_TLS:-}
+    volumes:
+      - app-data:/var/lib/pulseward
+      - db-auth:/run/db-auth:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 60s
+
+volumes:
+  pgdata:
+  db-auth:
+  app-data:

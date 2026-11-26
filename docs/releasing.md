@@ -55,11 +55,15 @@ The SDK's event and policy types mirror the server (`model.go`/`ingest.go`): rel
 
 ## Deploying with Coolify
 
-Use the Docker Compose build pack with `compose.yaml`. It names the published image `pulseward/pulseward:${PULSEWARD_VERSION:-latest}` (set `PULSEWARD_VERSION=X.Y` to pin a release) and the repository as build context; if Coolify builds instead of pulling, remove the `build:` and `pull_policy:` lines to run the published image. Set:
+Use `compose.coolify.yaml`: the published image `pulseward/pulseward:${PULSEWARD_VERSION:-0.1}` (pulled on every deploy, so a redeploy picks up patch releases), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY=true`.
 
-- `PULSEWARD_BASE_URL=https://<your domain>` (links in alerts, DSNs, push URLs)
-- `PULSEWARD_TRUST_PROXY=true` (exactly one proxy in front, Coolify's Traefik)
-- the domain on the `pulseward` service with port 8080
+1. New Resource > Private Repository (GitHub App) > this repository, branch `main`.
+2. Build pack: Docker Compose, Docker Compose location: `/compose.coolify.yaml`.
+3. On the `pulseward` service, set the domain `https://<your domain>:8080` (8080 is the container port; Traefik serves 443).
+4. Environment Variables: `PULSEWARD_BASE_URL=https://<your domain>` (required: links in alerts, DSNs, push URLs), optionally `PULSEWARD_SMTP_*` and `PULSEWARD_VERSION` (e.g. `0.2` to move to the next release line).
+5. Deploy. The first account created becomes the instance admin.
+
+OTLP/gRPC does not pass Traefik in this setup (HTTP/1.1 to the container); OTLP/HTTP does. Status page custom domains need the Caddy part of `compose.yaml`, or each domain added to the service in Coolify.
 
 Keep the volumes: `app-data` holds the generated `PULSEWARD_SECRET_KEY`; without it stored secrets (2FA, channel URLs, monitor credentials) cannot be decrypted. Postgres major upgrades (19 to 20) need a dump and restore; Dependabot never proposes them.
 
