@@ -76,7 +76,7 @@ export const roleHas = (role: Role, minRole: Role | "") => role === "owner" || (
 /** Roles a user with `mine` may hand out (never above their own). */
 export const assignableRoles = (mine: Role) => ROLES.filter((r) => rank(r) <= rank(mine)).map((r) => ({ value: r, label: roleLabel(r) }));
 
-export const slugify = (s: string) =>
+const slugify = (s: string) =>
   s
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")

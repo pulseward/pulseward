@@ -9,11 +9,11 @@ import { IpLink, textLink, useErrors, UserLink } from "./lib";
 import type { ErrorEvent } from "./types";
 
 /** "AT" -> the flag emoji (regional indicator symbols); "" for anything but two letters. */
-export const flag = (code?: string) =>
+const flag = (code?: string) =>
   code && /^[A-Za-z]{2}$/.test(code) ? String.fromCodePoint(...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)) : "";
 
 /** The user's label and the derived `user` tag value (Sentry order: id, email, username, IP). */
-export function userOf(user: Record<string, unknown> | undefined): { label: string; tag: string } | null {
+function userOf(user: Record<string, unknown> | undefined): { label: string; tag: string } | null {
   for (const [k, prefix] of [["id", "id"], ["email", "email"], ["username", "username"], ["ip_address", "ip"]] as const) {
     const v = user?.[k];
     if (typeof v === "string" || typeof v === "number") return { label: String(user?.email ?? user?.username ?? v), tag: `${prefix}:${v}` };

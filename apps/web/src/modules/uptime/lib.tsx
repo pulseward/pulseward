@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
 import { Tracker } from "@a31labs/rax/tracker";
-import { ApiError, orgPath, projectPath, withQuery } from "@/kernel/api";
+import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 export { ProjectField, useDefaultProject } from "@/kernel/project-field";
 import type { Beat, Day, Monitor, MonitorType, PublicStatus, Tag } from "./types";
@@ -117,9 +117,6 @@ export function UptimeBars({ days, label, height = 28 }: { days: Pick<Day, "day"
 
 /** rax button look for router links (navigation must stay a link). */
 export const textLink = "text-accent-text underline underline-offset-2";
-
-/** The message of a failed request, preferring the server's per-field message for `field`. */
-export const errorText = (err: Error | undefined | null, field?: string) => (field && err instanceof ApiError && err.fields[field]) || err?.message;
 
 // URL values go into API paths: accept only their real shape.
 export const validId = (s: string | undefined) => (s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : null);

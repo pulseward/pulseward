@@ -76,8 +76,8 @@ export type TraceSummary = {
 
 export type TracePage = { traces: TraceSummary[]; nextCursor: string | null };
 
-export type SpanEvent = { time: string; name: string; attributes: Attributes };
-export type SpanLink = { traceId: string; spanId: string; attributes: Attributes };
+type SpanEvent = { time: string; name: string; attributes: Attributes };
+type SpanLink = { traceId: string; spanId: string; attributes: Attributes };
 
 export type Span = {
   project: string;
@@ -106,7 +106,7 @@ export type Span = {
 
 export type TraceDetail = { traceId: string; spans: Span[] };
 
-export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
+type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
 
 export type MetricInfo = {
   name: string;
@@ -156,7 +156,7 @@ export type ServiceSummary = {
   logs: number;
 };
 
-export type REDBucket = { t: string; requests: number; errors: number; p95Ms: number | null };
+type REDBucket = { t: string; requests: number; errors: number; p95Ms: number | null };
 export type Operation = { name: string; requests: number; errors: number; p95Ms: number };
 export type ServiceDetail = { name: string; interval: number; buckets: REDBucket[]; operations: Operation[] };
 

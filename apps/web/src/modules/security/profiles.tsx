@@ -8,7 +8,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { DetailFallback } from "@/kernel/data";
+import { DetailFallback, ListSkeleton } from "@/kernel/data";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
@@ -18,7 +18,6 @@ import { EventList } from "./events";
 import { findingColumns } from "./findings";
 import { AccountLink, countryName, FilterLink, fmt, IpLink, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
-import { ListSkeleton } from "@/kernel/data";
 import { EmptyState } from "@a31labs/rax/empty-state";
 
 export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {

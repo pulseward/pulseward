@@ -5,7 +5,7 @@ import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { EntityLink, textLink } from "@/kernel/entity-link";
 import { timeFmt, capitalize } from "@/kernel/format";
-export { fmt, timeFmt, capitalize, personName } from "@/kernel/format";
+export { fmt, capitalize, personName } from "@/kernel/format";
 export { useParam } from "@/kernel/url-state";
 import { TimeRangePicker, useTimeRange } from "@/kernel/time-range";
 import { Copyable } from "@/kernel/copy";
@@ -13,7 +13,7 @@ import type { FindingStatus, Severity } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";
 
 // Time range presets of Security (kernel/time-range keeps the range in the URL).
-export const RANGES = [
+const RANGES = [
   { value: "1h", label: "Last hour", ms: 3600e3 },
   { value: "24h", label: "Last 24 hours", ms: 86400e3 },
   { value: "7d", label: "Last 7 days", ms: 7 * 86400e3 },
@@ -92,7 +92,7 @@ export function OutcomeBadge({ outcome }: { outcome: string }) {
 }
 
 /** Shortens a hash for display: the first 10 characters. */
-export const short = (s: string) => (/^[0-9a-f]{32,}$/.test(s) ? `${s.slice(0, 10)}…` : s);
+const short = (s: string) => (/^[0-9a-f]{32,}$/.test(s) ? `${s.slice(0, 10)}…` : s);
 
 /** An IP linking to the IP page (all products), or its hash (address not stored) to the Security profile, with copy. */
 export function IpLink({ s, ip, hash }: { s: Sec; ip: string; hash: string }) {
@@ -112,7 +112,7 @@ export function IpLink({ s, ip, hash }: { s: Sec; ip: string; hash: string }) {
   );
 }
 
-export const isHash = (s: string) => /^[0-9a-f]{64}$/.test(s);
+const isHash = (s: string) => /^[0-9a-f]{64}$/.test(s);
 
 /** An account linking to the user page (a user ID) or the Security profile (an email hash), with copy. */
 export function AccountLink({ s, account }: { s: Sec; account: string }) {

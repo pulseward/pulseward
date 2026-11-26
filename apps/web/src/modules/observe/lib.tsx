@@ -7,7 +7,6 @@ import type { Column } from "@a31labs/rax/data-table";
 import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { orgPath, withQuery } from "@/kernel/api";
 import { tickFormat, TimeBars } from "@/kernel/time-bars";
-export { tickFormat } from "@/kernel/time-bars";
 import { useTenant } from "@/kernel/context";
 import { withProjectColumn } from "@/kernel/project-column";
 import { fmt, timeFmt, capitalize } from "@/kernel/format";
@@ -24,15 +23,15 @@ import type { Attributes, ClientInfo, VolumeBucket } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";
 
 // Time range presets of Observe (kernel/time-range keeps the range in the URL).
-export const PRESETS = [
+const PRESETS = [
   { value: "15m", label: "Last 15 minutes", ms: 15 * 60e3 },
   { value: "1h", label: "Last hour", ms: 3600e3 },
   { value: "6h", label: "Last 6 hours", ms: 6 * 3600e3 },
   { value: "24h", label: "Last 24 hours", ms: 24 * 3600e3 },
   { value: "7d", label: "Last 7 days", ms: 7 * 24 * 3600e3 },
 ] as const;
-export const useTimeRange = () => useKernelTimeRange(PRESETS, "1h");
-export { TimeRangePicker, type TimeRange } from "@/kernel/time-range";
+const useTimeRange = () => useKernelTimeRange(PRESETS, "1h");
+export { TimeRangePicker } from "@/kernel/time-range";
 /** A filter text box in query parameter `key`. */
 export const useQueryParam = (key: string) => useDebouncedParam(key);
 

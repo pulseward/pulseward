@@ -1,6 +1,6 @@
 // Mirrors apps/server/modules/uptime (api.go, api_more.go, alerts.go, status.go).
 export type MonitorType = "http" | "tcp" | "ping" | "dns" | "tls" | "grpc" | "websocket" | "smtp" | "postgres" | "mysql" | "redis" | "heartbeat" | "group" | "change";
-export type MonitorStatus = "pending" | "up" | "down" | "degraded";
+type MonitorStatus = "pending" | "up" | "down" | "degraded";
 
 export type MonitorConfig = {
   url?: string;
@@ -49,7 +49,7 @@ export type MonitorConfig = {
 export type Day = { day: string; up: number; down: number; degraded: number; uptime: number | null };
 export type Tag = { name: string; color: string };
 export type Beat = { t: string; s: "up" | "down" | "degraded"; ms: number | null; msg?: string };
-export type TLSInfo = { subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string; fingerprint: string; valid: boolean; error?: string };
+type TLSInfo = { subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string; fingerprint: string; valid: boolean; error?: string };
 
 export type Monitor = {
   id: string;
@@ -117,7 +117,7 @@ export type Stats = {
 
 export type CheckResult = { checkedAt: string; status: "up" | "down" | "degraded"; responseMs: number | null; message: string; tlsInfo?: TLSInfo };
 /** A single check (bucketSeconds 0) or a bucket with min/avg/max and the worst status. */
-export type ChartPoint = { t: string; avgMs: number | null; minMs: number | null; maxMs: number | null; up: number; down: number; degraded: number; status: "up" | "down" | "degraded"; message?: string };
+type ChartPoint = { t: string; avgMs: number | null; minMs: number | null; maxMs: number | null; up: number; down: number; degraded: number; status: "up" | "down" | "degraded"; message?: string };
 export type Chart = { from: string; to: string; bucketSeconds: number; points: ChartPoint[] };
 export type Ping = { receivedAt: string; kind: "success" | "start" | "fail" | "log"; exitCode: number | null; durationMs: number | null; message: string; body: string; method: string };
 
@@ -155,7 +155,7 @@ export type MaintenanceWindow = {
 export type AlertRule = { channelIds: string[]; onDegraded: boolean; onRecovery: boolean; remindMinutes: number; updatedAt: string | null };
 
 export type PageMonitor = { monitorId: string; displayName: string; group: string };
-export type PostUpdate = { status: "investigating" | "identified" | "monitoring" | "resolved" | "update"; body: string; createdAt: string };
+type PostUpdate = { status: "investigating" | "identified" | "monitoring" | "resolved" | "update"; body: string; createdAt: string };
 export type Post = { id: string; title: string; impact: "none" | "minor" | "major" | "maintenance"; createdAt: string; resolvedAt: string | null; updates: PostUpdate[] };
 export type StatusPage = {
   id: string;

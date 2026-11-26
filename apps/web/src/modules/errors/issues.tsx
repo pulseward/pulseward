@@ -10,8 +10,8 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
-import { capitalize, errorText, fmt, LevelBadge, LEVELS, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
-import { BulkActions, personName } from "./triage";
+import { capitalize, errorText, fmt, LevelBadge, LEVELS, personName, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { BulkActions } from "./triage";
 import type { Issue } from "./types";
 
 /** Title with short ID (it names the project) and culprit below; both truncate. */

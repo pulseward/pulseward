@@ -9,7 +9,7 @@ import { ProductDisabled } from "./disabled";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
 import { navGroups, TopBar } from "./sidebar";
-import { ScopeCtx } from "./tenant";
+import { ScopeCtx } from "./scope";
 
 
 

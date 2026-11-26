@@ -1,10 +1,9 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import type { Plugin } from "vite";
 
 // The Go server (pnpm run server:dev); follows PULSEWARD_ADDR when the .env is exported.
 const server =

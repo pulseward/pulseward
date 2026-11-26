@@ -9,15 +9,6 @@ export function safeRedirect(path: string | null): string {
   return path;
 }
 
-export type User = {
-  id: string;
-  email: string;
-  name: string;
-  avatarUrl: string | null;
-  instanceAdmin: boolean;
-  twoFactorEnabled: boolean;
-  hasPassword: boolean;
-};
 
 export type Provider = { id: string; label: string };
 
