@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- **AI setup prompts**: a "Standard SDKs only" rule (official Sentry and OpenTelemetry SDKs, own SDK only for Security), Sentry Logs, metrics and Crons named as dropped with their Pulseward replacements, errors linked to Observe traces via Sentry's error-only OpenTelemetry setup, a servers and infrastructure step for Observe (Collector, Docker, PostgreSQL, Traefik, container logs, Kubernetes), PHP, Java and .NET in Observe and Errors, server ping monitors, host jobs and bot protection in Uptime, starter alert rules per product, and Security offered for every backend.
+
 ## [0.1.0] - 2026-11-26
 
 First public release. Pulseward runs as one Go binary on PostgreSQL and bundles:

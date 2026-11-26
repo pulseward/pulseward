@@ -5,10 +5,26 @@ type Scope = { origin: string; org: { slug: string; name: string }; project: { s
 /** What to create in Pulseward per product before the assistant starts (products without an entry need nothing). */
 const KEYS: Record<string, string> = {
   errors: "Errors: an ingest key (its DSN goes into the app) and, for source maps, an upload key (CI only)",
-  observe: "Observe: an ingest key (server side only)",
+  observe: "Observe: an ingest key (server side only; the same key serves the OpenTelemetry Collector on your own servers)",
   security: "Security: an ingest key (server side only)",
   uptime: "Uptime: no key; the assistant writes a monitor file you import",
 };
+
+/** The rule every product part follows; kept in sync with `core/mcp/guide.md`. */
+const STANDARDS = `## Standard SDKs only
+
+- **Errors**: the official Sentry SDK of each platform; only the DSN points to Pulseward. Pulseward stores errors, user feedback and CSP reports: do not enable Sentry tracing, Session Replay, profiling, Sentry Logs, metrics or Crons for it (accepted and silently dropped).
+- **Observe**: the official OpenTelemetry SDKs, auto-instrumentations and the OpenTelemetry Collector (also for servers and infrastructure); only the OTLP exporter points to Pulseward. Traces, logs and metrics go here, never through Sentry.
+- **Uptime**: no SDK; checks come from Pulseward, scheduled jobs call their heartbeat URL (instead of Sentry Crons).
+- **Security** is the only product with its own SDK (\`@pulseward/security\`, Node.js) or, on other backends, its HTTP API.
+- Never write a custom error reporter, telemetry client or exporter, and never vendor or fork an SDK.`;
+
+/** "Where parts meet" of the guide; kept in sync with `core/mcp/guide.md`. */
+const MEET = `   - Errors and Observe in one process: only one OpenTelemetry tracer provider. Sentry runs for errors only on top of the app's OpenTelemetry setup (the part's "Use Sentry for Error Monitoring Only" step), so error events carry the trace ID and link to their trace.
+   - Errors and Observe use the same environment and release: Sentry \`environment\` = \`deployment.environment.name\`, Sentry \`release\` = \`service.version\`.
+   - Scheduled jobs report to Uptime heartbeats, logs to Observe: replace Sentry Crons and Sentry Logs where the app used them.
+   - The health endpoint from Uptime stays reachable without sign-in: exclude it from auth, rate limits, the Security request guard and bot protection.
+   - One commented block per product in \`.env.example\`.`;
 
 /**
  * A user-chosen name as a quoted one-liner, so it cannot add lines or instructions to the prompt:
@@ -38,20 +54,20 @@ You are a coding assistant working inside the user's application. Connect it to 
 
 Below is one part per product, each a complete integration guide. Guide the user through the setup one product at a time.
 
+${STANDARDS}
+
 If the Pulseward MCP server is connected in your client (tools such as \`get_setup_guide\` and \`create_api_key\`), call \`get_setup_guide\` with the organization "${org.slug}"${project ? ` and the project "${project.slug}"` : ""} and follow it instead: it lets you create the keys, monitors and alert rules yourself.
 
 ## How to work
 
-1. **Analyse once** (read only): stack, every runtime and process, deployment and public URLs, auth, logger, scheduled jobs, and any existing Sentry, OpenTelemetry, security or monitoring code. Each part's step 1 lists what it needs; do them together.
-2. **Propose a plan**: per product, what you would change in a few lines, and what you need from the user. Ask which products to set up (default: all; the Security SDK is for Node.js and Next.js apps) and wait for the answer.
+1. **Analyse once** (read only): stack, every runtime and process, deployment and public URLs, servers the repository manages, auth, logger, scheduled jobs (also those on the servers), and any existing Sentry, OpenTelemetry, security or monitoring code. Each part's step 1 lists what it needs; do them together.
+2. **Propose a plan**: per product, what you would change in a few lines, and what you need from the user. Ask which products to set up (default: all; Security works with every backend: the SDK on Node.js, its HTTP API elsewhere) and wait for the answer.
 3. **Tell the user what to create in Pulseward** before you start:
 ${keys}
    Environments in Pulseward (production, staging, ...) should match the environment names the app reports. Keys go into env vars or the deployment's secret store, never into committed files. Do not ask the user to paste secret keys into this chat; use placeholders in \`.env.example\`.
 4. **One product at a time**, in the order below: its steps, its tests, its report. Then pause for the user to review before the next. Keep each product's changes separate so they can be reviewed and committed one by one.
 5. **Where parts meet**:
-   - Errors and Observe in one process: only one OpenTelemetry tracer provider (Sentry's \`skipOpenTelemetrySetup: true\` with the app's own setup).
-   - The health endpoint from Uptime stays reachable without sign-in: exclude it from auth, rate limits and the Security request guard.
-   - One commented block per product in \`.env.example\`.
-6. **Final report**: the reports of all parts, then one checklist of what the user still does in Pulseward and the deployment: set the env vars in each environment, import \`pulseward-monitors.json\` and copy the heartbeat push URLs, add notification channels (${origin}/${org.slug}/settings/notifications) and alert rules, trigger each flow of the Security verification list and check that Security > Connect > Integration coverage shows it, switch Security to enforce mode once its data looks right.`;
+${MEET}
+6. **Final report**: the reports of all parts, then one checklist of what the user still does in Pulseward and the deployment: set the env vars in each environment, deploy the OpenTelemetry Collector on each server (if Observe's step 4 applies), import \`pulseward-monitors.json\` and copy the heartbeat push URLs (also into jobs on the servers), allow the Pulseward server's IP in bot protection or a WAF in front of the app, add notification channels (${origin}/${org.slug}/settings/notifications) and alert rules for each product, review Observe > Privacy and Errors > Inbound filters, trigger each flow of the Security verification list and check that Security > Connect > Integration coverage shows it, switch Security to enforce mode once its data looks right.`;
   return [guide, ...parts.map((p, i) => `---\n\n**Part ${i + 1} of ${parts.length}: ${withPrompt[i]!.label}**\n\n${p.trim()}`)].join("\n\n") + "\n";
 }

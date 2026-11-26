@@ -12,6 +12,8 @@ describe("setupPrompt", () => {
     expect(text).toContain("OTEL_EXPORTER_OTLP_ENDPOINT=https://pw.example.com/ingest/observe");
     expect(text).toContain("PULSEWARD_SECURITY_ENDPOINT=https://pw.example.com/ingest/security");
     expect(text).not.toMatch(/\{\{[A-Z]+\}\}/);
+    expect(text).toContain("## Standard SDKs only");
+    expect(text).toContain("endpoint: https://pw.example.com/ingest/observe\n");
   });
 
   it("leaves out products the user cannot see and names the projects page without a project", async () => {
