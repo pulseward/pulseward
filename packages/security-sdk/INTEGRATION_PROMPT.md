@@ -13,7 +13,7 @@ In `monitor` mode (the default) nothing is blocked by detection; the Pulseward a
 
 ## 0. Choose the path
 
-- The server side is Node.js: follow steps 1 to 7 (steps 2 and 4 show Next.js; in other Node.js frameworks use `security.check()` in a middleware instead of the `/next` helpers, and `isScannerPath(path)` + `security.track("access.scanner", ...)` for scanner paths).
+- The server side is Node.js: follow steps 1 to 7 (steps 2 and 4 show Next.js; in other Node.js frameworks use `security.check()` in a middleware instead of the `/next` helpers, and `isScannerPath(path)` + `security.track("access.scanner", ...)` for scanner paths, skipping requests with `Sec-Fetch-Site: cross-site`).
 - The server side is another language: follow steps 1, 3 (the event catalog and its rules, sent with your own small client) and 8 instead of 2, 4 and 5, then 6 and 7.
 - **A browser-only app** (Angular, React, Vue, Svelte SPA, mobile app): the Security key is a secret and must never ship to a client. Integrate in the backend that serves its API (find it: same repo, a sibling repo, or ask the user), and report from there. If the app has no backend of its own (only a third-party auth/BaaS), stop and tell the user what is possible (that provider's webhooks or logs) instead of exposing the key.
 - Several services (a frontend server and an API, microservices): integrate each one that authenticates users or decides permissions, with the same `service` name per service and one Security key per Pulseward project.

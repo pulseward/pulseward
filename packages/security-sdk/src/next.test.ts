@@ -90,6 +90,8 @@ describe("next adapter: scanners, countries, step-up", () => {
     const got: WireEvent[] = [];
     const s = createSecurity({ mode: "enforce", rules: { scanner: { limit: 2 } }, sink: (e) => void got.push(...e), logger: quiet, clientIp: { trustedProxies: 1 } });
     const proxy = securityProxy(s, { match: (p) => p.startsWith("/api/") });
+    // A cross-site page embedding scanner URLs must not get its visitors blocked.
+    for (let i = 0; i < 3; i++) expect(await proxy(req("/wp-login.php", { "sec-fetch-site": "cross-site" }))).toBeUndefined();
     expect(await proxy(req("/.env"))).toBeUndefined();
     expect((await proxy(req("/.git/config")))!.status).toBe(429);
     expect((await proxy(req("/api/x")))!.status).toBe(429); // the IP is blocked everywhere now

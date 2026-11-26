@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { textLink } from "@/kernel/entity-link";
 import { Link, useSearchParams } from "react-router";
 import { KeyRound, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -67,7 +68,6 @@ export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: st
 ];
 export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
 
-const ALL = "*";
 
 function DeliveryStatus({ d }: { d: Delivery }) {
   if (d.status === "sent") return <Badge tone="ok">Sent</Badge>;
@@ -162,7 +162,7 @@ export function NotificationsPage() {
           <span className="flex flex-wrap gap-x-3" onClick={(ev) => ev.stopPropagation()}>
             {shown.map(([n, label, status]) =>
               canManage ? (
-                <Link key={status} to={logHref(c.id, status)} className={status === "failed" ? "font-semibold text-danger" : undefined}>
+                <Link key={status} to={logHref(c.id, status)} className={status === "failed" ? "font-semibold text-danger underline underline-offset-2" : textLink}>
                   {n} {label}
                 </Link>
               ) : (
@@ -203,7 +203,7 @@ export function NotificationsPage() {
       cell: (d) => (
         <span className="flex max-w-72 min-w-0 flex-col sm:max-w-lg">
           {d.url ? (
-            <a href={d.url} className="truncate" title={d.title}>
+            <a href={d.url} className={`truncate ${textLink}`} title={d.title}>
               {d.title}
             </a>
           ) : (
@@ -223,7 +223,7 @@ export function NotificationsPage() {
       sortValue: (d) => d.channelName,
       hideable: true,
       cell: (d) => (
-        <Link to={logHref(d.channelId)} className="block max-w-48 truncate" title={`${d.channelName} (${channelTypeLabel(d.channelType)})`}>
+        <Link to={logHref(d.channelId)} className={`block max-w-48 truncate ${textLink}`} title={`${d.channelName} (${channelTypeLabel(d.channelType)})`}>
           {d.channelName}
         </Link>
       ),
@@ -232,7 +232,7 @@ export function NotificationsPage() {
     { id: "time", header: "Created", cell: (d) => <RelativeTime date={d.createdAt} />, sortValue: (d) => d.createdAt, firstSort: "desc", hideable: true },
   ];
 
-  const channelItems = [{ value: ALL, label: "All channels" }, ...(channels.data?.channels ?? []).map((c) => ({ value: c.id, label: c.name }))];
+  const channelItems = [{ value: "", label: "All channels" }, ...(channels.data?.channels ?? []).map((c) => ({ value: c.id, label: c.name }))];
 
   return (
     <div className="flex flex-col gap-6">
@@ -281,14 +281,14 @@ export function NotificationsPage() {
             }
             toolbar={
               <div className="flex flex-wrap items-center gap-3">
-                <Select aria-label="Channel" className="w-full sm:w-56" value={fChannel || ALL} onValueChange={(v) => setParam("channel", v === ALL ? null : v)} items={channelItems} />
+                <Select aria-label="Channel" className="w-full sm:w-56" value={fChannel} onValueChange={(v) => setParam("channel", v || null)} items={channelItems} />
                 <Select
                   aria-label="Status"
                   className="w-full sm:w-40"
-                  value={fStatus || ALL}
-                  onValueChange={(v) => setParam("status", v === ALL ? null : v)}
+                  value={fStatus}
+                  onValueChange={(v) => setParam("status", v || null)}
                   items={[
-                    { value: ALL, label: "All statuses" },
+                    { value: "", label: "All statuses" },
                     { value: "sent", label: "Sent" },
                     { value: "failed", label: "Failed" },
                     { value: "pending", label: "Pending" },

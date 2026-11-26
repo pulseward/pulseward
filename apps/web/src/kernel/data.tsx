@@ -59,11 +59,19 @@ export function useCursorList<T>(path: string | null, key: string, cursor = { ne
       setLoading(false);
     }
   };
-  return { ...first, rows, next, loadMore, loadingMore: loading, moreError: error };
+  // A reload starts over from the first page, so rows of later pages never stay stale or show twice.
+  const reload = () => {
+    setMore(null);
+    first.reload();
+  };
+  return { ...first, reload, rows, next, loadMore, loadingMore: loading, moreError: error };
 }
 
-/** "Load more" below a cursor list, with its error. `serverSort`: the table sorts on the server, so no hint that sorting covers only the loaded rows. */
-export function LoadMore({ list, serverSort }: { list: { next: string | null; loadMore: () => Promise<void>; loadingMore: boolean; moreError?: string }; serverSort?: boolean }) {
+/**
+ * "Load more" below a cursor list sorted in the browser, with its error. Server-sorted DataTables
+ * (`manual`) take `{onLoadMore, hasMore, loadingMore}` in `manual` instead and show `moreError` themselves.
+ */
+export function LoadMore({ list }: { list: { next: string | null; loadMore: () => Promise<void>; loadingMore: boolean; moreError?: string } }) {
   return (
     <>
       {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
@@ -72,7 +80,7 @@ export function LoadMore({ list, serverSort }: { list: { next: string | null; lo
           <Button onClick={() => void list.loadMore()} loading={list.loadingMore}>
             Load more
           </Button>
-          {!serverSort && <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>}
+          <span className="text-sm text-ink-2">Column sorting applies to the loaded rows.</span>
         </div>
       )}
     </>

@@ -10,8 +10,6 @@ import { useAction } from "@/kernel/data";
 import { useApi, useErrors } from "./lib";
 import type { Issue, IssueStatus, Person } from "./types";
 
-const NONE = "-";
-
 /** A person's display name; people who lost access show as "Former member". */
 export { personName } from "@/kernel/format";
 
@@ -23,7 +21,7 @@ function useAssignees(current: Person | null) {
   const e = useErrors();
   const res = useApi<{ members: { userId: string; name: string; email: string }[] }>(e.can("tenancy.members.view") ? `${orgPath(e.org.slug)}/members` : null);
   const items = [
-    { value: NONE, label: "Unassigned" },
+    { value: "", label: "Unassigned" },
     { value: "me", label: "Assign to me" },
     ...(res.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
   ];
@@ -39,12 +37,12 @@ export function AssigneeSelect({ issue, issueId, onChanged }: { issue: Issue; is
   if (!e.canIn(issue.project, "errors.issues.manage")) return <span>{issue.assignee ? personName(issue.assignee) : "Unassigned"}</span>;
   const change = (v: string) =>
     act.run(async () => {
-      await api(e.issueApi(issueId), { method: "PATCH", body: { assignee: v === NONE ? "" : v } });
+      await api(e.issueApi(issueId), { method: "PATCH", body: { assignee: v } });
       onChanged();
     });
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <Select aria-label="Assignee" className="w-full" value={issue.assignee?.id ?? NONE} onValueChange={(v) => void change(v)} items={items} disabled={act.busy} />
+      <Select aria-label="Assignee" className="w-full" value={issue.assignee?.id ?? ""} onValueChange={(v) => void change(v)} items={items} disabled={act.busy} />
       {act.error && <Alert tone="danger">{act.error.message}</Alert>}
     </div>
   );

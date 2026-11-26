@@ -13,7 +13,6 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { alertFilters, fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import type { ServiceSummary, TraceSummary } from "./types";
 
-const ALL = "*";
 
 export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[] => withProject(o, [
   {
@@ -34,7 +33,7 @@ export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[
   },
   { id: "status", header: "Status", hideable: true, sortValue: (t) => t.errorCount, firstSort: "desc", cell: (t) => (t.errorCount > 0 ? <Badge tone="danger">{t.errorCount === 1 ? "1 error" : `${t.errorCount} errors`}</Badge> : <Badge tone="ok">OK</Badge>) },
   { id: "duration", header: "Duration", numeric: true, hideable: true, sortValue: (t) => t.durationMs, firstSort: "desc", cell: (t) => fmtDuration(t.durationMs) },
-  { id: "spans", header: "Spans", numeric: true, hideable: true, sortValue: (t) => t.spanCount, firstSort: "desc", cell: (t) => fmt(t.spanCount) },
+  { id: "spans", hideBelow: "sm", header: "Spans", numeric: true, hideable: true, sortValue: (t) => t.spanCount, firstSort: "desc", cell: (t) => fmt(t.spanCount) },
   { id: "start", header: "Start", hideable: true, sortValue: (t) => t.start, firstSort: "desc", cell: (t) => <time dateTime={t.start} className="whitespace-nowrap">{timeFmt.format(new Date(t.start))}</time> },
 ]);
 
@@ -68,14 +67,14 @@ export function TracesPage() {
       />
       <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names">
         <TimeRangePicker range={o.range} />
-        <Select aria-label="Service" className="w-full sm:w-48" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
+        <Select aria-label="Service" className="w-full sm:w-48" value={service} onValueChange={(v) => set({ service: v || null })} items={serviceItems(services.stale?.services, service)} />
         <Select
           aria-label="Status"
           className="w-full sm:w-36"
-          value={status || ALL}
-          onValueChange={(v) => set({ status: v === ALL ? null : v })}
+          value={status}
+          onValueChange={(v) => set({ status: v || null })}
           items={[
-            { value: ALL, label: "All statuses" },
+            { value: "", label: "All statuses" },
             { value: "error", label: "With errors" },
             { value: "ok", label: "Without errors" },
           ]}

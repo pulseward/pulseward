@@ -143,7 +143,7 @@ export function IssuePage() {
         <h2 className="m-0 line-clamp-3 text-lg font-bold break-words" title={issue.title}>
           {issue.title}
         </h2>
-        {issue.culprit && <p className="m-0 truncate font-mono text-sm text-ink-2">{issue.culprit}</p>}
+        {issue.culprit && <p className="m-0 font-mono text-sm break-all text-ink-2">{issue.culprit}</p>}
       </div>
       {actionError && <Alert tone="danger">{actionError}</Alert>}
 
@@ -176,11 +176,11 @@ export function IssuePage() {
             />
           </Panel>
           <Panel icon={<Layers />} title="Environments">
-            {environments.length ? (
-              <BarList label="Events per environment" items={environments.map((env) => ({ label: env.name || "(none)", value: env.eventCount, href: env.name ? e.href(`/issues/${shortId}`, { env: env.name }) : undefined }))} />
-            ) : (
-              <p className="m-0 text-ink-2">No environment reported.</p>
-            )}
+            <BarList
+              label="Events per environment"
+              empty={{ title: "No environment reported" }}
+              items={environments.map((env) => ({ label: env.name || "(none)", value: env.eventCount, href: env.name ? e.href(`/issues/${shortId}`, { env: env.name }) : undefined }))}
+            />
           </Panel>
           <Panel icon={<Tags />} title="Tags" description="Top values over the most recent events.">
             {tags.length ? (
@@ -191,8 +191,6 @@ export function IssuePage() {
                     <BarList
                       label={`Top values of ${t.key}`}
                       showShare
-                      // ponytail: rax BarList rows grow with long labels (grid item min-width: auto); min-w-0 restores the ellipsis.
-                      className="[&_li]:min-w-0"
                       items={t.values.map((v) => ({
                         label: (
                           <Link to={e.href("/issues", { status: "all", q: searchTerm(t.key, v.value) })} title={`Issues with ${t.key} ${v.value}`}>

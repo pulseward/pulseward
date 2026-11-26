@@ -89,7 +89,7 @@ export function ConnectKey({
       {!k.project ? null : secret ? (
         <>
           <Alert tone="warn">Copy it now: the key is shown only once and cannot be recovered.</Alert>
-          <CopyField label={label} value={value(secret)} />
+          <CopyField showLabel label={label} value={value(secret)} />
         </>
       ) : k.canCreate ? (
         <form onSubmit={(ev) => void submit(ev)} className="flex flex-col gap-3 sm:flex-row sm:items-end">

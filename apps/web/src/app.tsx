@@ -14,7 +14,8 @@ import { OrgScope } from "@/core/shell/tenant";
 import { modules } from "@/modules";
 
 // Every rax link (ButtonLink, Menu items, Card, the shell) navigates through the router.
-const routerLink: LinkRender = ({ href, ...p }) => <Link to={href} {...p} />;
+// Downloads (API exports) are plain anchors: the router's Link would navigate inside the SPA instead.
+const routerLink: LinkRender = ({ href, ...p }) => (p.download !== undefined ? <a href={href} {...p} /> : <Link to={href} {...p} />);
 
 function RouterLinks() {
   return (

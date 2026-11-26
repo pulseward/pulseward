@@ -11,7 +11,6 @@ import { activeModule } from "./routing";
 import { navGroups, TopBar } from "./sidebar";
 import { ScopeCtx } from "./tenant";
 
-const ALL = "*"; // Select value for "all environments"; never a valid slug
 
 
 const backLink = "inline-flex max-w-full items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
@@ -75,11 +74,11 @@ function EnvironmentSelect({ environments, current }: { environments: { slug: st
   return (
     <Select
       aria-label="Environment"
-      value={current ?? ALL}
-      items={[{ value: ALL, label: "All environments" }, ...environments.map((e) => ({ value: e.slug, label: e.name }))]}
+      value={current ?? ""}
+      items={[{ value: "", label: "All environments" }, ...environments.map((e) => ({ value: e.slug, label: e.name }))]}
       onValueChange={(v) =>
         setParams((p) => {
-          if (v === ALL) p.delete("env");
+          if (!v) p.delete("env");
           else p.set("env", v);
           return p;
         })

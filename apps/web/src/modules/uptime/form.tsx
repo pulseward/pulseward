@@ -7,7 +7,7 @@ import { NumberInput } from "@a31labs/rax/number-input";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
-import { Field, useBlurValidation } from "@a31labs/rax/field";
+import { Field, FieldGroup, useBlurValidation } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -691,10 +691,9 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     />
                   </Field>
                   {(notifyMode === "add" || notifyMode === "only") && (
-                    <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-                      <legend className="mb-2 text-sm font-semibold">Notification channels</legend>
-                      <ChannelPicker channels={channels} value={channelIds} onChange={setChannelIds} error={sf.channelIds} />
-                    </fieldset>
+                    <FieldGroup label="Notification channels" error={sf.channelIds}>
+                      <ChannelPicker channels={channels} value={channelIds} onChange={setChannelIds} />
+                    </FieldGroup>
                   )}
                   <p className="m-0 text-sm text-ink-2">
                     <Link to={u.href("/alerts")} className={textLink}>

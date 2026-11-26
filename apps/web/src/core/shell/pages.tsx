@@ -10,8 +10,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
-import { StatGrid } from "@a31labs/rax/stat";
-import { StatLink } from "@/kernel/stat-link";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useSession, useTenant } from "@/kernel/context";
@@ -95,12 +94,13 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
               const n = trends.indexOf(i);
               const attention = i.value > 0 && (i.tone === "danger" || i.tone === "warn") ? i.tone : undefined;
               return (
-                <StatLink
+                <Stat
                   key={i.label}
-                  to={summaryHref(org, module.id, i.path, project)}
+                  href={summaryHref(org, module.id, i.path, project)}
                   label={i.label}
                   value={i.value.toLocaleString()}
-                  className={`overview-stat ${attention ? `overview-stat--${attention}` : ""}`}
+                  size="lg"
+                  tone={attention}
                   // The alert icon goes into the hint, next to the number: Stat's `icon` switches to another layout (bold label,
                   // value lower), so stats with and without attention would look different side by side.
                   hint={
@@ -301,8 +301,7 @@ export function ChooseProject({ module }: { module: ModuleDef }) {
   };
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Select a project" />
-      <p className="text-ink-2">This {module.label} page shows one project at a time.</p>
+      <PageHeader title="Select a project" description={`This ${module.label} page shows one project at a time.`} />
       {projects.length === 0 ? (
         <EmptyState title="No projects available" description={`You have access to ${module.label} in none of the projects.`} />
       ) : (

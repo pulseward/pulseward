@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { ChevronDown, ChevronRight, Plus, ScrollText, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, ScrollText } from "lucide-react";
+import { FilterChips } from "@a31labs/rax/chip-group";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -20,9 +21,9 @@ import { logMarkdown, logsMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { AttrList, capitalize, ClientSummary, FilterLink, LoadError, LoadMore, SEVERITIES, SeverityBadge, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, serviceItems, alertFilters, VolumeChart } from "./lib";
+import { clip } from "@/kernel/format";
 import type { FieldList, Histogram, LogPage, LogRecord, ServiceSummary } from "./types";
 
-const ALL = "*";
 
 export function LogsPage() {
   const o = useObserve();
@@ -84,11 +85,11 @@ export function LogsPage() {
         <Select
           aria-label="Minimum severity"
           className="w-full sm:w-36"
-          value={severity || ALL}
-          onValueChange={(v) => set({ severity: v === ALL ? null : v })}
-          items={[{ value: ALL, label: "All severities" }, ...SEVERITIES.map((s) => ({ value: s, label: `${capitalize(s)}+` }))]}
+          value={severity}
+          onValueChange={(v) => set({ severity: v || null })}
+          items={[{ value: "", label: "All severities" }, ...SEVERITIES.map((s) => ({ value: s, label: `${capitalize(s)}+` }))]}
         />
-        <Select aria-label="Service" className="w-full sm:w-36" value={service || ALL} onValueChange={(v) => set({ service: v === ALL ? null : v })} items={serviceItems(services.stale?.services, service)} />
+        <Select aria-label="Service" className="w-full sm:w-36" value={service} onValueChange={(v) => set({ service: v || null })} items={serviceItems(services.stale?.services, service)} />
         <form
           className="flex w-full items-center gap-2 sm:w-auto"
           onSubmit={(e) => {
@@ -99,16 +100,10 @@ export function LogsPage() {
           <Input aria-label="Attribute filter" placeholder="key=value" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={draft} onChange={(e) => setDraft(e.target.value)} mono />
           <IconButton type="submit" label="Add filter" icon={<Plus aria-hidden />} disabled={!/^[^=]+=.*$/.test(draft.trim())} />
         </form>
-        {traceId && (
-          <Button size="sm" variant="outline" onClick={() => set({ traceId: null })} aria-label={`Remove trace filter ${traceId}`}>
-            trace {traceId.slice(0, 8)}… <X aria-hidden className="size-4" />
-          </Button>
-        )}
-        {attrs.map((a) => (
-          <Button key={a} size="sm" variant="outline" onClick={() => setAttrParams(attrs.filter((x) => x !== a))} aria-label={`Remove filter ${a}`}>
-            <span className="max-w-60 truncate font-mono">{a}</span> <X aria-hidden className="size-4" />
-          </Button>
-        ))}
+        <FilterChips
+          items={[...(traceId ? [{ value: "", label: `trace ${traceId.slice(0, 8)}…` }] : []), ...attrs.map((a) => ({ value: a, label: clip(a) }))]}
+          onRemove={(a) => (a ? setAttrParams(attrs.filter((x) => x !== a)) : set({ traceId: null }))}
+        />
       </FilterBar>
       <Panel>
         {hist.error ? (
@@ -152,7 +147,7 @@ export function LogsPage() {
         </Panel>
       ) : (
         <Panel flush title={live ? `Live: ${rows.length.toLocaleString()} newest records` : `${rows.length.toLocaleString()}${list.next ? "+" : ""} log records`}>
-          <ul className="m-0 list-none divide-y divide-line p-0" aria-label="Log records" aria-live={live ? "polite" : undefined}>
+          <ul className="m-0 list-none divide-y divide-line p-0" aria-label="Log records">
             {rows.map((l) => (
               <LogRow key={l.id} log={l} open={open === l.id} onToggle={() => setOpen(open === l.id ? null : l.id)} filterHref={filterHref} />
             ))}

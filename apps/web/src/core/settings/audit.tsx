@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { Download, X } from "lucide-react";
+import { Download } from "lucide-react";
+import { FilterChips } from "@a31labs/rax/chip-group";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
@@ -15,11 +16,11 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { useTenant } from "@/kernel/context";
 import { EntityLink } from "@/kernel/entity-link";
-import { LoadMore, useCursorList } from "@/kernel/data";
+import { useCursorList } from "@/kernel/data";
 import { ErrorAlert, useApi, type AuditEvent, type Member } from "./lib";
+import { clip } from "@/kernel/format";
 
 type Page = { events: AuditEvent[]; next: string | null };
-const ANY = "*";
 
 /** Filter keys kept in the URL; the same names as the API's query parameters (dates as YYYY-MM-DD). */
 const FILTERS = ["action", "actor", "target", "from", "to"] as const;
@@ -158,6 +159,7 @@ export function AuditPage() {
     { id: "action", header: "Action", cell: (e) => <code className="font-mono">{e.action}</code>, sortValue: (e) => e.action, hideable: true },
     {
       id: "details",
+      hideBelow: "sm",
       header: "Details",
       hideable: true,
       wrap: true,
@@ -168,11 +170,11 @@ export function AuditPage() {
         return <span className="text-ink-2">{[e.targetType && `${e.targetType} ${e.targetId}`, meta].filter(Boolean).join(" · ")}</span>;
       },
     },
-    { id: "ip", header: "IP", cell: (e) => e.ip && <EntityLink org={org.slug} kind="ip" value={e.ip} />, sortValue: (e) => e.ip, hideable: true },
+    { id: "ip", hideBelow: "md", header: "IP", cell: (e) => e.ip && <EntityLink org={org.slug} kind="ip" value={e.ip} />, sortValue: (e) => e.ip, hideable: true },
   ];
 
   const actors = [
-    { value: ANY, label: "Anyone" },
+    { value: "", label: "Anyone" },
     ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
   ];
   const exportHref = (format: string) => {
@@ -188,7 +190,7 @@ export function AuditPage() {
       <FilterBar query={action} onQueryChange={setAction} placeholder="Filter by action, e.g. tenancy.member">
         {members.data && (
           <div className="w-full sm:w-48">
-            <Select aria-label="Actor" value={params.get("actor") ?? ANY} onValueChange={(v) => setFilter("actor", v === ANY ? null : v)} items={actors} />
+            <Select aria-label="Actor" value={params.get("actor") ?? ""} onValueChange={(v) => setFilter("actor", v || null)} items={actors} />
           </div>
         )}
         <div className="flex w-full items-center gap-2 sm:w-auto">
@@ -196,11 +198,7 @@ export function AuditPage() {
           <span className="text-ink-3">to</span>
           <Input type="date" aria-label="To" className="min-w-0 flex-1 sm:w-36 sm:flex-none" value={params.get("to") ?? ""} min={params.get("from") ?? undefined} onChange={(e) => setFilter("to", e.target.value || null)} />
         </div>
-        {target && (
-          <Button size="sm" onClick={() => setFilter("target", null)} aria-label="Remove target filter">
-            Target: <span className="max-w-40 truncate font-mono">{target}</span> <X aria-hidden size={14} />
-          </Button>
-        )}
+        <FilterChips items={target ? [{ value: "target", label: `Target: ${clip(target, 24)}` }] : []} onRemove={() => setFilter("target", null)} />
         {hasFilters && (
           <Button size="sm" variant="ghost" onClick={() => setParams({}, { replace: true })}>
             Clear filters
@@ -229,9 +227,9 @@ export function AuditPage() {
               if (s && !s.desc) n.set("order", "asc");
               else n.delete("order");
             }),
-          page: 0,
-          pageCount: 1,
-          onPageChange: () => {},
+          onLoadMore: () => void first.loadMore(),
+          hasMore: !!first.next,
+          loadingMore: first.loadingMore,
           total: events.length,
         }}
         state={first.state}
@@ -242,7 +240,7 @@ export function AuditPage() {
         onRowNavigate={(h) => navigate(h)}
         empty={{ title: "No entries", description: hasFilters ? "No entries match these filters." : "Changes to the organization show up here." }}
       />
-      <LoadMore list={first} serverSort />
+      <ErrorAlert message={first.moreError} />
       <EntryDrawer
         id={params.get("entry")}
         loaded={first.state === "ready" ? events : null}

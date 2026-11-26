@@ -41,8 +41,7 @@ export function useCopy() {
   return async (text: string | Promise<string>, title: string) => {
     try {
       await copyText(text);
-      const id = toast.show({ title, tone: "ok" });
-      setTimeout(() => toast.dismiss(id), 2500);
+      toast.show({ title, tone: "ok", duration: 4000 });
       return true;
     } catch (err) {
       toast.show({ title: "Could not copy", description: (err as Error).message, tone: "danger" });

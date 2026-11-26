@@ -51,7 +51,8 @@ export function SessionsPage() {
     { id: "created", header: "Signed in", cell: (r) => <RelativeTime date={r.createdAt} />, sortValue: (r) => r.createdAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (r) => (
         <Button size="sm" variant="ghost" loading={busy === r.id} onClick={() => revoke(r)}>
           {r.current ? "Sign out" : "Revoke"}

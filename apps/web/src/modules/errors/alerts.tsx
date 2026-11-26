@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { textLink } from "@/kernel/entity-link";
 import { Link, useSearchParams } from "react-router";
 import { BellRing, BellOff, FlaskConical, Plus, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
@@ -11,7 +12,7 @@ import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
 import { EmptyState } from "@a31labs/rax/empty-state";
-import { Field } from "@a31labs/rax/field";
+import { Field, FieldError } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -62,7 +63,6 @@ type DryRunResult = { type: TriggerType; fires: number; note?: string };
 /** The part of core/notify's channel this page needs. */
 
 export const MANAGE = "errors.settings.manage";
-const ANY = "*";
 
 /** Trigger types with their label and parameters, in the server's evaluation order. */
 export const TRIGGERS: { type: TriggerType; label: string; params: ("count" | "minutes" | "factor" | "hours")[]; defaults: Omit<Trigger, "type"> }[] = [
@@ -222,7 +222,7 @@ export function AlertsPage() {
       cell: (r) => (
         <span className="flex max-w-48 flex-col text-sm" onClick={(ev) => ev.stopPropagation()}>
           {r.channels.map((id) => (
-            <Link key={id} to={`${settings}?channel=${id}#deliveries`} className="truncate">
+            <Link key={id} to={`${settings}?channel=${id}#deliveries`} className={`truncate ${textLink}`}>
               {channels.name(id)}
             </Link>
           ))}
@@ -550,7 +550,8 @@ function RuleDrawer({
           </Section>
 
           <Section title="Notify">
-            <ChannelPicker channels={channels} value={picked} onChange={setPicked} error={fields.channels && `${capitalize(fields.channels)}.`} />
+            <ChannelPicker channels={channels} value={picked} onChange={setPicked} />
+            <FieldError>{fields.channels && `${capitalize(fields.channels)}.`}</FieldError>
           </Section>
 
           <Accordion
@@ -569,9 +570,9 @@ function RuleDrawer({
                       </Field>
                       <Field label="Level" error={fields["filters.minLevel"]}>
                         <Select
-                          value={filters.minLevel || ANY}
-                          onValueChange={(v) => setFilter({ minLevel: v === ANY ? "" : (v as Level) })}
-                          items={[{ value: ANY, label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
+                          value={filters.minLevel}
+                          onValueChange={(v) => setFilter({ minLevel: v as Level })}
+                          items={[{ value: "", label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
                         />
                       </Field>
                       <Field label="Release" hint={'A version, or "latest" for each project\'s newest.'} error={fields["filters.release"]}>
@@ -585,10 +586,10 @@ function RuleDrawer({
                       </Field>
                       <Field label="Assignment" error={fields["filters.assigned"]}>
                         <Select
-                          value={filters.assigned || ANY}
-                          onValueChange={(v) => setFilter({ assigned: v === ANY ? "" : (v as AlertFilters["assigned"]) })}
+                          value={filters.assigned}
+                          onValueChange={(v) => setFilter({ assigned: v as AlertFilters["assigned"] })}
                           items={[
-                            { value: ANY, label: "Assigned or not" },
+                            { value: "", label: "Assigned or not" },
                             { value: "unassigned", label: "Unassigned" },
                             { value: "assigned", label: "Assigned" },
                           ]}
@@ -632,10 +633,10 @@ function RuleDrawer({
                   <div className="flex flex-col gap-4">
                     <Field label="Also assign the issue to" hint="Only unassigned issues; issue triggers only." error={fields.assignTo}>
                       <Select
-                        value={assignTo || ANY}
-                        onValueChange={(v) => setAssignTo(v === ANY ? "" : v)}
+                        value={assignTo}
+                        onValueChange={setAssignTo}
                         items={[
-                          { value: ANY, label: "Nobody" },
+                          { value: "", label: "Nobody" },
                           ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
                           ...(assignTo && !members.data?.members.some((m) => m.userId === assignTo) ? [{ value: assignTo, label: "Current assignee" }] : []),
                         ]}

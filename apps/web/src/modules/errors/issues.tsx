@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { CircleAlert } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -9,7 +10,7 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
-import { capitalize, errorText, fmt, LevelBadge, LEVELS, LoadMore, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { capitalize, errorText, fmt, LevelBadge, LEVELS, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
 import { BulkActions, personName } from "./triage";
 import type { Issue } from "./types";
 
@@ -32,11 +33,11 @@ export const issueColumns: Column<Issue>[] = [
   { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} />, sortValue: (i) => i.title },
   // fatal first when sorted descending
   { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} />, sortValue: (i) => LEVELS.length - LEVELS.indexOf(i.level), firstSort: "desc", hideable: true },
-  { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount), sortValue: (i) => i.eventCount, firstSort: "desc", hideable: true },
-  { id: "users", header: "Users", numeric: true, cell: (i) => fmt(i.userCount), sortValue: (i) => i.userCount, firstSort: "desc", hideable: true },
-  { id: "assignee", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span>, sortValue: (i) => (i.assignee ? personName(i.assignee) : null), hideable: true },
+  { id: "events", hideBelow: "sm", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount), sortValue: (i) => i.eventCount, firstSort: "desc", hideable: true },
+  { id: "users", hideBelow: "md", header: "Users", numeric: true, cell: (i) => fmt(i.userCount), sortValue: (i) => i.userCount, firstSort: "desc", hideable: true },
+  { id: "assignee", hideBelow: "lg", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span>, sortValue: (i) => (i.assignee ? personName(i.assignee) : null), hideable: true },
   { id: "lastSeen", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} />, sortValue: (i) => i.lastSeen, firstSort: "desc", hideable: true },
-  { id: "firstSeen", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} />, sortValue: (i) => i.firstSeen, firstSort: "desc", hideable: true },
+  { id: "firstSeen", hideBelow: "md", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} />, sortValue: (i) => i.firstSeen, firstSort: "desc", hideable: true },
 ];
 
 /** Sort keys of the issues API (`sort`, with `order`); the issue list sorts by these columns on the server. */
@@ -45,7 +46,6 @@ const SORTS: Record<string, string> = { lastSeen: "last seen", firstSeen: "first
 const serverColumns = issueColumns.map((c) => (c.id in SORTS ? c : { ...c, sortValue: undefined }));
 
 const STATUSES = ["unresolved", "resolved", "ignored", "all"] as const;
-const ALL = "*";
 
 /** Issue list. Filters live in the URL next to `env`, so a filtered list survives reload and can be shared. */
 export function IssuesPage() {
@@ -66,8 +66,15 @@ export function IssuesPage() {
 
   const [query, setQuery, q] = useUrlSearch();
 
-  const list = useCursorList<Issue>(e.api("/issues", { status, level, q, sort, order: order === "asc" ? order : "" }), "issues");
+  const listPath = e.api("/issues", { status, level, q, sort, order: order === "asc" ? order : "" });
+  const list = useCursorList<Issue>(listPath, "issues");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // A new filter, search or scope clears the selection, so bulk actions never hit hidden issues.
+  const [selectedFor, setSelectedFor] = useState(listPath);
+  if (selectedFor !== listPath) {
+    setSelectedFor(listPath);
+    setSelected(new Set());
+  }
   const canTriage = e.can("errors.issues.manage");
 
   return (
@@ -99,9 +106,9 @@ export function IssuesPage() {
         <Select
           aria-label="Level"
           className="w-full sm:w-40"
-          value={level || ALL}
-          onValueChange={(v) => set("level", v === ALL ? "" : v, "")}
-          items={[{ value: ALL, label: "All levels" }, ...LEVELS.map((l) => ({ value: l, label: capitalize(l) }))]}
+          value={level}
+          onValueChange={(v) => set("level", v, "")}
+          items={[{ value: "", label: "All levels" }, ...LEVELS.map((l) => ({ value: l, label: capitalize(l) }))]}
         />
       </FilterBar>
       <DataTable
@@ -119,9 +126,9 @@ export function IssuesPage() {
               else p.delete("order");
               return p;
             }),
-          page: 0,
-          pageCount: 1,
-          onPageChange: () => {},
+          onLoadMore: () => void list.loadMore(),
+          hasMore: !!list.next,
+          loadingMore: list.loadingMore,
           total: list.rows.length,
         }}
         selectable={canTriage}
@@ -139,7 +146,7 @@ export function IssuesPage() {
             : { title: "No matching issues", description: "Try a different filter." }
         }
       />
-      <LoadMore list={list} serverSort />
+      {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
       <BulkActions selected={selected} onClear={() => setSelected(new Set())} onDone={list.reload} />
     </div>
   );

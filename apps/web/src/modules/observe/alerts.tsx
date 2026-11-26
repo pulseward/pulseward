@@ -9,7 +9,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
-import { Field } from "@a31labs/rax/field";
+import { Field, FieldGroup } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -179,7 +179,8 @@ export function AlertsPage() {
     { id: "fired", header: "Last fired", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (r) =>
         o.canIn(r.project, MANAGE) ? (
           <span className="flex gap-1">
@@ -396,10 +397,9 @@ function RuleDrawer({
               <Input value={draft.windowMinutes} onChange={(e) => set({ windowMinutes: e.target.value })} inputMode="numeric" />
             </Field>
           </div>
-          <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-            <legend className="mb-2 text-sm font-semibold">Notify</legend>
-            <ChannelPicker channels={channels} value={draft.channels} onChange={(ids) => set({ channels: ids })} error={errors.channels} />
-          </fieldset>
+          <FieldGroup label="Notify" error={errors.channels}>
+            <ChannelPicker channels={channels} value={draft.channels} onChange={(ids) => set({ channels: ids })} />
+          </FieldGroup>
           <Checkbox label="Enabled" checked={draft.enabled} onCheckedChange={(v) => set({ enabled: v === true })} />
           <Accordion
             multiple

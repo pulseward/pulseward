@@ -106,6 +106,7 @@ SENTRY_PROJECT=${e.project.slug}`;
     {
       id: "actions",
       header: "Actions",
+      actions: true,
       cell: (b) => <IconButton variant="ghost" size="sm" icon={<Trash2 aria-hidden />} label={`Delete bundle uploaded ${new Date(b.createdAt).toLocaleString()}`} onClick={() => setDeleting(b)} />,
     },
   ];

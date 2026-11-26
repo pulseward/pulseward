@@ -15,9 +15,10 @@ type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined
 /** RED columns; counts link to the traces or logs they count. */
 export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProject(o, [
   { id: "name", header: "Service", sortValue: (s) => s.name, cell: (s) => <span className="block max-w-56 truncate">{s.name}</span> },
-  { id: "rate", header: "Req/s", hideable: true, numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
+  { id: "rate", hideBelow: "md", header: "Req/s", hideable: true, numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
   {
     id: "requests",
+    hideBelow: "sm",
     header: "Requests", hideable: true,
     numeric: true,
     sortValue: (s) => s.requests,
@@ -42,7 +43,7 @@ export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProjec
       ),
   },
   { id: "p95", header: "p95", hideable: true, numeric: true, sortValue: (s) => s.p95Ms, firstSort: "desc", cell: (s) => (s.requests ? fmtDuration(s.p95Ms) : "–") },
-  { id: "logs", header: "Logs", hideable: true, numeric: true, sortValue: (s) => s.logs, firstSort: "desc", cell: (s) => <FilterLink to={o.href("/logs", { service: s.name })}>{fmt(s.logs)}</FilterLink> },
+  { id: "logs", hideBelow: "sm", header: "Logs", hideable: true, numeric: true, sortValue: (s) => s.logs, firstSort: "desc", cell: (s) => <FilterLink to={o.href("/logs", { service: s.name })}>{fmt(s.logs)}</FilterLink> },
 ]);
 
 export function ServicesPage() {
@@ -60,7 +61,7 @@ export function ServicesPage() {
         rows={rows}
         columns={serviceColumns(o)}
         getRowId={(s) => `${s.project}/${s.name}`}
-        state={res.stale ? "ready" : res.state}
+        state={res.state === "loading" && res.stale ? "refreshing" : res.state}
         error={res.error?.message}
         onRetry={res.reload}
         pageSize={100}
@@ -80,7 +81,7 @@ export function ServicePage() {
   const d = res.stale;
   const opColumns: Column<Operation>[] = [
     { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate">{x.name}</span> },
-    { id: "requests", header: "Requests", hideable: true, numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
+    { id: "requests", hideBelow: "sm", header: "Requests", hideable: true, numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
     {
       id: "errors",
       header: "Errors", hideable: true,

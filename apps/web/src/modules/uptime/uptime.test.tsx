@@ -154,7 +154,7 @@ describe("uptime", () => {
     render(<HeartbeatBar beats={monitor.beats!} slots={5} label="API" />);
     const img = screen.getByRole("img");
     expect(img.getAttribute("aria-label")).toBe("API: last 3 checks, 1 down, 1 degraded");
-    const bars = img.querySelectorAll("[data-status]");
+    const bars = img.querySelectorAll("[title]");
     expect(bars).toHaveLength(3);
     expect(bars[2]?.getAttribute("title")).toContain("down");
     expect(bars[2]?.getAttribute("title")).toContain("boom");

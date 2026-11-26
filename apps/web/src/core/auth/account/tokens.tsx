@@ -94,7 +94,8 @@ export function TokensPage() {
     { id: "used", header: "Last used", hideable: true, cell: (t) => (t.lastUsedAt ? <RelativeTime date={t.lastUsedAt} /> : "Never"), sortValue: (t) => t.lastUsedAt, firstSort: "desc" },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (t) => (
         <div className="flex justify-end">
           <Button size="sm" variant="ghost" onClick={() => setRevoking(t)}>
@@ -132,7 +133,7 @@ export function TokensPage() {
         description="With a token, an assistant working in your app can set Pulseward up for it: create the project, API keys, uptime monitors and alert rules, and wire the app with the integration guides. Then ask it to “set up Pulseward for this app”."
       >
         <div className="flex flex-col gap-4">
-          <CopyField label="MCP endpoint (Streamable HTTP)" value={`${window.location.origin}/mcp`} />
+          <CopyField showLabel label="MCP endpoint (Streamable HTTP)" value={`${window.location.origin}/mcp`} />
           <CodeBlock title="Claude Code" language="bash" code={snippets.claude} wrap />
           <CodeBlock title="Other MCP clients" language="json" code={snippets.json} />
         </div>
@@ -223,7 +224,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
       {snippets && secret ? (
         <div className="flex flex-col gap-5">
           <Alert tone="warn">Copy the token now. It is shown only once and cannot be recovered.</Alert>
-          <CopyField label="API token" value={secret} />
+          <CopyField showLabel label="API token" value={secret} />
           <CodeBlock title="Claude Code" language="bash" code={snippets.claude} wrap />
           <CodeBlock title="Other MCP clients" language="json" code={snippets.json} />
         </div>

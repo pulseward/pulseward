@@ -72,7 +72,7 @@ export function OrgGeneralPage() {
       await api(orgPath(org.slug), { method: "PATCH", body: { name: name ?? data.name } });
       setName(null);
       res.reload();
-      toast.show({ title: "Settings saved", tone: "ok" });
+      toast.show({ title: "Settings saved", tone: "ok", duration: 4000 });
       refresh();
     });
   };
@@ -189,7 +189,7 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
       await api(orgPath(tenant.slug), { method: "PATCH", body: v });
       setEdit(null);
       onSaved();
-      toast.show({ title: "Sign-in policy saved", tone: "ok" });
+      toast.show({ title: "Sign-in policy saved", tone: "ok", duration: 4000 });
       refresh();
     });
   };
@@ -289,7 +289,8 @@ export function OrgProjectsPage() {
   if (canManage)
     columns.push({
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (p) => (
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="ghost" onClick={() => setRenaming(p)}>

@@ -615,6 +615,8 @@ func TestExceptKnownIPsAndCountries(t *testing.T) {
 		e.send(p, failedLogin(fmt.Sprintf("203.0.113.%d", 200+i%3), "locked@x"))
 	}
 	e.send(p, ev("admin.action", map[string]any{"actor": map[string]any{"id": "rogue"}, "severity": "critical"}))
+	// A takeover or a reused token: the attacker's IP is known to the account, so no exception.
+	e.send(p, ev("auth.token.reused", map[string]any{"ip": "198.51.100.9", "actor": map[string]any{"id": "copied"}}))
 	_, _, body := e.do("GET", "/ingest/security/v1/policy", map[string]string{"Authorization": "Bearer " + p.key}, nil)
 	var d policyDoc
 	_ = json.Unmarshal(body, &d)
@@ -632,6 +634,9 @@ func TestExceptKnownIPsAndCountries(t *testing.T) {
 	}
 	if except, ok := got["rogue"]; !ok || except {
 		t.Errorf("admin's own block: %s", body)
+	}
+	if except, ok := got["copied"]; !ok || except {
+		t.Errorf("token reuse block: %s", body)
 	}
 }
 

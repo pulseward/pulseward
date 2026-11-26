@@ -131,7 +131,7 @@ function EnableTwoFactor({ onCodes }: { onCodes: (c: string[]) => void }) {
       {a.message && <Alert tone="danger">{a.message}</Alert>}
       <p className="text-ink-2">Scan the QR code with your authenticator app, or enter the key by hand. Then enter the 6-digit code it shows. Enabling it signs out your other sessions.</p>
       <img src={setup.qr} alt="QR code for your authenticator app" width={192} height={192} className="rounded-ctl bg-surface" />
-      <CopyField label="Setup key" value={setup.secret} />
+      <CopyField showLabel label="Setup key" value={setup.secret} />
       <Field label="Code" error={a.fields.code}>
         <Input autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
       </Field>

@@ -6,8 +6,7 @@ import { DataTable } from "@a31labs/rax/data-table";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
-import { StatGrid } from "@a31labs/rax/stat";
-import { StatLink } from "@/kernel/stat-link";
+import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
 import { fmt, LoadError, TimeRangePicker, useApi, useObserve } from "./lib";
@@ -30,7 +29,7 @@ export function OverviewPage() {
   const d = res.stale;
   const noData = res.data && !res.data.setUp;
   const filterHref = (key: string, value: string) => o.href("/logs", { attr: `${key}=${value}` });
-  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), to });
+  const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), href: to });
 
   return (
     <div className="flex flex-col gap-6">
@@ -54,10 +53,10 @@ export function OverviewPage() {
         description="Your app keeps the official OpenTelemetry SDK or Collector, only the exporter points here. Already sending? Widen the time range."
       >
         <StatGrid separate>
-          <StatLink label="Logs" {...stat(d?.logCount, o.href("/logs"))} icon={<ScrollText />} />
-          <StatLink label="Error logs" {...stat(d?.errorLogs, o.href("/logs", { severity: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
-          <StatLink label="Spans" {...stat(d?.spanCount, o.href("/traces"))} icon={<Waypoints />} />
-          <StatLink label="Failed spans" {...stat(d?.errorSpans, o.href("/traces", { status: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
+          <Stat label="Logs" {...stat(d?.logCount, o.href("/logs"))} icon={<ScrollText />} />
+          <Stat label="Error logs" {...stat(d?.errorLogs, o.href("/logs", { severity: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
+          <Stat label="Spans" {...stat(d?.spanCount, o.href("/traces"))} icon={<Waypoints />} />
+          <Stat label="Failed spans" {...stat(d?.errorSpans, o.href("/traces", { status: "error" }))} icon={<TriangleAlert />} iconTone="danger" />
         </StatGrid>
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
           <Panel icon={<ScrollText />} title="Log volume">

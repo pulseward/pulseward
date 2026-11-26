@@ -40,7 +40,8 @@ export function LinkedAccountsPage() {
     { id: "created", header: "Linked", cell: (r) => <RelativeTime date={r.createdAt} />, sortValue: (r) => r.createdAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (r) => (
         <Button size="sm" variant="ghost" onClick={() => setRemoving(r)}>
           Unlink

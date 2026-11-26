@@ -487,7 +487,7 @@ function BadgePanel({ m, canManage, onChange }: { m: Monitor; canManage: boolean
             ].map(([label, path]) => (
               <div key={path} className="flex min-w-0 flex-col gap-2">
                 <img src={`${base}/${path}`} alt={`${label} badge`} className="h-5 self-start" />
-                <CopyField label={`${label} (Markdown)`} value={`![${label}](${base}/${path})`} />
+                <CopyField showLabel label={`${label} (Markdown)`} value={`![${label}](${base}/${path})`} />
               </div>
             ))}
           </div>
@@ -535,8 +535,8 @@ function PushPanel({ m }: { m: Monitor }) {
     <>
       <Panel title="Push URL" description="Call it when the job succeeds. Uptime Kuma and Healthchecks.io style URLs both work; a POST body is kept (first 10 KB).">
         <div className="flex min-w-0 flex-col gap-4">
-          <CopyField label="Push URL" value={url} />
-          <CopyField label="Uptime Kuma push URL (?status=up|down&msg=&ping=)" value={`${kuma}?status=up&msg=OK&ping=`} />
+          <CopyField showLabel label="Push URL" value={url} />
+          <CopyField showLabel label="Uptime Kuma push URL (?status=up|down&msg=&ping=)" value={`${kuma}?status=up&msg=OK&ping=`} />
           <CodeBlock
             title="Shell"
             language="sh"

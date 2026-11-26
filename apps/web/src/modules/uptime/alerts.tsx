@@ -7,7 +7,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { EmptyState } from "@a31labs/rax/empty-state";
-import { Field } from "@a31labs/rax/field";
+import { Field, FieldGroup } from "@a31labs/rax/field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { useToast } from "@a31labs/rax/toast";
@@ -107,8 +107,8 @@ function MetricsToken() {
   return (
     <Panel title="Prometheus metrics" description="A read-only token for this project's monitor metrics (Uptime Kuma metric names). Push and ingest keys cannot read metrics.">
       <div className="flex flex-col gap-4">
-        <CopyField label="Scrape URL" value={url} />
-        {secret && <CopyField label="Token (shown once)" value={secret} />}
+        <CopyField showLabel label="Scrape URL" value={url} />
+        {secret && <CopyField showLabel label="Token (shown once)" value={secret} />}
         <p className="m-0 text-sm text-ink-2">
           {tok.data?.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
           <span className="font-mono">authorization: credentials</span> (Bearer) in the scrape config.
@@ -156,7 +156,7 @@ function RuleForm({ title, description, rule, path, onSaved, canReset }: { title
     ev.preventDefault();
     void act.run(async () => {
       await api(path, { method: "PUT", body: { channelIds: ids, onDegraded, onRecovery, remindMinutes: Number(remind || 0) } });
-      toast.show({ title: "Alerts saved", tone: "ok" });
+      toast.show({ title: "Alerts saved", tone: "ok", duration: 4000 });
       onSaved();
     }, "save");
   };
@@ -191,10 +191,9 @@ function RuleForm({ title, description, rule, path, onSaved, canReset }: { title
       >
         <div className="flex flex-col gap-5">
           {act.message && <Alert tone="danger">{act.message}</Alert>}
-          <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-            <legend className="mb-2 text-sm font-semibold">Notification channels</legend>
-            <ChannelPicker channels={channels} value={ids} onChange={setIds} error={f.channelIds} />
-          </fieldset>
+          <FieldGroup label="Notification channels" error={f.channelIds}>
+            <ChannelPicker channels={channels} value={ids} onChange={setIds} />
+          </FieldGroup>
           <Checkbox label="Also alert when a monitor is degraded (slow, certificate expiring)" checked={onDegraded} onCheckedChange={(v) => setOnDegraded(v)} />
           <Checkbox label="Send a recovery notice when an alerted incident ends" checked={onRecovery} onCheckedChange={(v) => setOnRecovery(v)} />
           <Field label="Remind every" hint="minutes while a monitor stays down; empty = no reminders" error={f.remindMinutes}>

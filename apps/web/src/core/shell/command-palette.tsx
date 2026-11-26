@@ -397,7 +397,8 @@ export function CommandPalette() {
         onOpenChange={setOpen}
         title="Quick menu"
         // The title is for screen readers; the search field says what the dialog does.
-        className="w-[min(640px,calc(100vw-32px))] [&>:first-child]:sr-only"
+        size="lg"
+        className="[&>:first-child]:sr-only"
       >
         <SearchInput
           value={q}

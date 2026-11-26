@@ -1,5 +1,6 @@
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { ChipGroup } from "@a31labs/rax/chip-group";
+import { FilterChips } from "@a31labs/rax/chip-group";
+import { clip } from "@/kernel/format";
 import { List, Tag } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
@@ -31,10 +32,10 @@ export function eventColumns(e: ReturnType<typeof useErrors>): Column<ProjectEve
       ),
     },
     { id: "level", header: "Level", cell: (ev) => <LevelBadge level={ev.level} />, sortValue: (ev) => LEVELS.length - LEVELS.indexOf(ev.level), firstSort: "desc", hideable: true },
-    { id: "environment", header: "Environment", cell: (ev) => ev.environment || null, sortValue: (ev) => ev.environment || null, hideable: true },
-    { id: "release", header: "Release", sortValue: (ev) => ev.release || null, hideable: true, cell: (ev) => (ev.release ? <ReleaseLink e={e} version={ev.release} project={ev.project} /> : null) },
+    { id: "environment", hideBelow: "md", header: "Environment", cell: (ev) => ev.environment || null, sortValue: (ev) => ev.environment || null, hideable: true },
+    { id: "release", hideBelow: "md", header: "Release", sortValue: (ev) => ev.release || null, hideable: true, cell: (ev) => (ev.release ? <ReleaseLink e={e} version={ev.release} project={ev.project} /> : null) },
     // The user label falls back to the IP when the SDK sent no id, email or username.
-    { id: "user", header: "User", sortValue: (ev) => ev.user || null, hideable: true, cell: (ev) => ev.user && (isIp(ev.user) ? <IpLink org={e.org.slug} ip={ev.user} /> : <UserLink org={e.org.slug} user={ev.user} className="max-w-48" />) },
+    { id: "user", hideBelow: "sm", header: "User", sortValue: (ev) => ev.user || null, hideable: true, cell: (ev) => ev.user && (isIp(ev.user) ? <IpLink org={e.org.slug} ip={ev.user} /> : <UserLink org={e.org.slug} user={ev.user} className="max-w-48" />) },
     { id: "time", header: "Time", cell: (ev) => <RelativeTime date={ev.timestamp} />, sortValue: (ev) => ev.timestamp, firstSort: "desc", hideable: true },
   ];
 }
@@ -59,19 +60,15 @@ export function EventsPage() {
         actions={<CopyForAI getText={() => eventsMarkdown(e.scopeName, [q && `search "${q}"`, ...filters.map((f) => `${f.key} ${f.value}`), e.environment ? `environment ${e.environment}` : "all environments"].filter(Boolean).join(", "), list.rows)} />}
       />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events">
-        {filters.length > 0 && (
-          <ChipGroup
-          label="Active filters, press to remove"
-          items={filters.map((f) => ({ value: f.key, label: `${f.key === "tag" ? "" : `${f.key}: `}${f.key === "tag" ? f.value.replace(":", ": ") : f.value}` }))}
-          value={filters.map((f) => f.key)}
-          onValueChange={(keep) =>
+        <FilterChips
+          items={filters.map((f) => ({ value: f.key, label: clip(f.key === "tag" ? f.value.replace(":", ": ") : `${f.key}: ${f.value}`) }))}
+          onRemove={(key) =>
             setParams((p) => {
-              for (const f of filters) if (!keep.includes(f.key)) p.delete(f.key);
+              p.delete(key);
               return p;
             })
           }
-          />
-        )}
+        />
       </FilterBar>
       <DataTable
         label="Events"
@@ -121,7 +118,7 @@ export function ReleasesPage() {
       firstSort: "desc",
       hideable: true,
     },
-    { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc", hideable: true },
+    { id: "firstSeen", hideBelow: "md", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc", hideable: true },
     { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} />, sortValue: (r) => r.lastSeen, firstSort: "desc", hideable: true },
   ];
   return (

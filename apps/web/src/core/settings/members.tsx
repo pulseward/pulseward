@@ -91,7 +91,8 @@ export function MembersPage() {
     { id: "joined", header: "Joined", cell: (m) => <RelativeTime date={m.joinedAt} />, sortValue: (m) => m.joinedAt, firstSort: "desc", hideable: true },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (m) => (
         <div className="flex justify-end gap-2">
           {canManage && m.userId !== user?.id && m.role !== "owner" && (
@@ -188,7 +189,8 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
     { id: "expires", header: "Expires", cell: (i) => <RelativeTime date={i.expiresAt} />, sortValue: (i) => i.expiresAt, hideable: true },
     {
       id: "actions",
-      header: "",
+      header: "Actions",
+      actions: true,
       cell: (i) => (
         <div className="flex justify-end">
           <Button size="sm" variant="ghost" onClick={() => setRevoking(i)}>
@@ -309,7 +311,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
           {results
             .filter((r) => r.link)
             .map((r) => (
-              <CopyField key={r.email} label={r.email} value={r.link!} />
+              <CopyField key={r.email} showLabel label={r.email} value={r.link!} />
             ))}
         </div>
       ) : (
