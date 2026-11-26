@@ -53,6 +53,9 @@ func TestDashboardTemplates(t *testing.T) {
 			for _, c := range s.Metrics {
 				check(d.ID+"/"+s.Label, c, true)
 			}
+			for _, c := range s.Max {
+				check(d.ID+"/"+s.Label+"/max", c, true)
+			}
 		}
 		panels := map[string]bool{}
 		for _, p := range d.Panels {
@@ -124,6 +127,7 @@ func TestDashboards(t *testing.T) {
 		{Resource: hostRes, ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
 			sum("system.memory.usage", 3e9, str("state", "used")),
 			gauge("system.memory.utilization", 0.9, str("state", "used")),
+			sum("system.memory.limit", 8e9),
 			gauge("system.cpu.utilization", 0.75, str("state", "idle"), str("cpu", "cpu0")),
 			gauge("system.cpu.utilization", 0.25, str("state", "user"), str("cpu", "cpu0")),
 			counter("system.network.io", 100, str("direction", "receive"), str("device", "eth0")),
@@ -187,8 +191,11 @@ func TestDashboards(t *testing.T) {
 	if f := fig("CPU"); f.Value == nil || math.Abs(*f.Value-0.25) > 1e-9 || f.Tone != "ok" {
 		t.Errorf("cpu figure %+v", f)
 	}
-	if f := fig("Memory"); f.Value == nil || *f.Value != 0.9 || f.Tone != "warn" {
+	if f := fig("Memory"); f.Value == nil || *f.Value != 0.9 || f.Tone != "warn" || f.Max == nil || *f.Max != 8e9 || len(f.Trend) < 25 || f.Trend[len(f.Trend)-1] == nil {
 		t.Errorf("memory figure %+v", f)
+	}
+	if f := h[1].Summary[1]; f.Max != nil {
+		t.Errorf("vm-2 memory without a limit metric %+v", f)
 	}
 	if f := fig("Disk"); f.Value != nil {
 		t.Errorf("disk figure without data %+v", f)

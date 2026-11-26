@@ -110,6 +110,7 @@ receivers:
       memory:
         metrics:
           system.memory.utilization: { enabled: true }
+          system.memory.limit: { enabled: true } # total memory: the card shows "used of total"
       filesystem:
         metrics:
           system.filesystem.utilization: { enabled: true }

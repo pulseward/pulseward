@@ -4,6 +4,13 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Connect**: "API keys for all products" creates the ingest keys of every product (and the source map upload key for CI) in one step and shows the app's `.env` once.
+- **Uptime**: "Add channels" and "Remove channels" for selected monitors.
+- **Observe dashboards**: cards show shares as bars in the threshold colour and other figures with a sparkline of the last hour; host memory shows "used of total" (Collector `system.memory.limit`, now in the suggested config) and containers their memory limit.
+- **Notifications**: a new channel can be added to Uptime's default alert channels right away, so every monitor on default channels uses it.
+
 ### Changed
 
 - **AI setup prompts**: a "Standard SDKs only" rule (official Sentry and OpenTelemetry SDKs, own SDK only for Security), Sentry Logs, metrics and Crons named as dropped with their Pulseward replacements, errors linked to Observe traces via Sentry's error-only OpenTelemetry setup, a servers and infrastructure step for Observe (Collector, Docker, PostgreSQL, Traefik, container logs, Kubernetes), PHP, Java and .NET in Observe and Errors, server ping monitors, host jobs and bot protection in Uptime, starter alert rules per product, Security offered for every backend, a rule to follow the current Sentry and OpenTelemetry docs instead of remembered APIs, an offer to connect the Pulseward MCP server (token scopes per product), and an Uptime import that checks existing monitors first, reports skipped monitors and lists the secrets to enter, exact steps whenever the user has to do something (links, clicks, what to hand back), and a final review of the whole change before the report.

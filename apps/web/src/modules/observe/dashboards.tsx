@@ -2,15 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ChartLine, LayoutGrid } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
-import { Badge } from "@a31labs/rax/badge";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Card, CardGrid } from "@a31labs/rax/card";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { Field } from "@a31labs/rax/field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { Progress } from "@a31labs/rax/progress";
 import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
+import { Sparkline } from "@a31labs/rax/sparkline";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { dashboardMarkdown } from "./ai";
@@ -55,20 +56,37 @@ export function fmtDash(v: number, unit?: DashUnit) {
   }
 }
 
-const figureText = (f: DashFigure) => `${f.label} ${f.value === null ? "–" : fmtDash(f.value, f.unit)}`;
-
-/** The summary figures of an instance as badges; a threshold breach shows its status glyph. */
+/**
+ * The summary figures of an instance: a share (percent, or an amount with its capacity) as a bar in
+ * the threshold colour ("33.7% of 7.8 GiB"), everything else as label, last-hour sparkline and value.
+ */
 function Figures({ summary }: { summary: DashFigure[] }) {
   const shown = summary.filter((f) => f.value !== null);
   if (shown.length === 0) return <span className="text-sm text-ink-2">No recent values</span>;
   return (
-    <span className="flex flex-wrap gap-1">
-      {shown.map((f) => (
-        <Badge key={f.label} tone={f.tone === "warn" || f.tone === "danger" ? f.tone : "neutral"}>
-          {figureText(f)}
-        </Badge>
-      ))}
-    </span>
+    <div className="flex w-full flex-col gap-3">
+      {shown.map((f) => {
+        const v = f.value!;
+        // Without thresholds a share is neutral (info): the accent would read as a warning.
+        const tone = f.tone === "ok" || f.tone === "warn" || f.tone === "danger" ? f.tone : "info";
+        if (f.unit === "percent")
+          return <Progress key={f.label} label={f.label} value={v * 100} tone={tone} valueLabel={`${fmtDash(v, f.unit)}${f.max ? ` of ${fmtDash(f.max, "bytes")}` : ""}`} />;
+        if (f.max) return <Progress key={f.label} label={f.label} value={v} max={f.max} tone={tone} valueLabel={`${fmtDash(v, f.unit)} of ${fmtDash(f.max, "bytes")}`} />;
+        return <FigureRow key={f.label} label={f.label} value={fmtDash(v, f.unit)} trend={f.trend} tone={f.tone} />;
+      })}
+    </div>
+  );
+}
+
+/** One figure as a row: label, the last hour as a sparkline (when there are at least two points), value. */
+function FigureRow({ label, value, trend, tone }: { label: string; value: string; trend?: (number | null)[]; tone?: string }) {
+  const data = (trend ?? []).filter((x): x is number => x !== null);
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 text-sm">
+      <span className="truncate font-medium">{label}</span>
+      {data.length > 1 ? <Sparkline data={data} width={96} height={20} label={`${label}, last hour`} className="text-info" /> : <span />}
+      <span className={`tabular-nums ${tone === "danger" ? "font-semibold text-danger-ink" : tone === "warn" ? "font-semibold text-warn-ink" : "text-ink-2"}`}>{value}</span>
+    </div>
   );
 }
 
@@ -119,6 +137,8 @@ export function DashboardsPage() {
         description="Built in and set up by themselves: they appear for the hosts and services whose metrics arrive."
       />
       {res.error && <LoadError title="Could not load the dashboards" error={res.error} retry={res.reload} />}
+      {/* Sections side by side on wide screens: most have one or two instances. */}
+      <div className="grid items-start gap-8 lg:grid-cols-2">
       {svc.length > 0 && (
         <section className="flex flex-col gap-3" aria-label="Services">
           <div>
@@ -133,11 +153,11 @@ export function DashboardsPage() {
                 description={o.allProjects ? s.project : undefined}
                 href={o.href(`/services/${encodeURIComponent(s.name)}`)}
                 meta={
-                  <span className="flex flex-wrap gap-1">
-                    <Badge tone="neutral">{`${num(s.rate)}/s`}</Badge>
-                    <Badge tone={s.errorRate >= 0.05 ? "danger" : s.errorRate > 0 ? "warn" : "neutral"}>{`Errors ${fmtPercent(s.errorRate)}`}</Badge>
-                    <Badge tone="neutral">{`p95 ${fmtDuration(s.p95Ms)}`}</Badge>
-                  </span>
+                  <div className="flex w-full flex-col gap-3">
+                    <FigureRow label="Requests" value={`${num(s.rate)}/s`} />
+                    <FigureRow label="Errors" value={fmtPercent(s.errorRate)} tone={s.errorRate >= 0.05 ? "danger" : s.errorRate > 0 ? "warn" : undefined} />
+                    <FigureRow label="Latency p95" value={fmtDuration(s.p95Ms)} />
+                  </div>
                 }
               />
             ))}
@@ -149,6 +169,7 @@ export function DashboardsPage() {
       ) : (
         list && <DashboardSections dashboards={list} />
       )}
+      </div>
       {list && list.length === 0 && svc.length === 0 && !services.error && (
         <Panel>
           <EmptyState

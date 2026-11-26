@@ -189,7 +189,8 @@ export type AlertRule = {
 export type DashUnit = "percent" | "cores" | "bytes" | "bytes/s" | "s" | "ms" | "/s" | "count";
 
 /** A summary figure of an instance over the last 5 minutes; value null without data. */
-export type DashFigure = { label: string; unit: DashUnit; value: number | null; tone?: "ok" | "warn" | "danger" };
+/** A card figure: the newest value, its trend over the last hour (nulls = no data) and the capacity behind it in bytes (e.g. total memory). */
+export type DashFigure = { label: string; unit: DashUnit; value: number | null; tone?: "ok" | "warn" | "danger"; trend?: (number | null)[]; max?: number };
 
 /** One host, service, ... of a built-in dashboard: `key` is the attribute naming it (service.name = the service). */
 export type DashInstance = { project: string; key: string; value: string; summary: DashFigure[] };
