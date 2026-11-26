@@ -59,6 +59,7 @@ Releases: the bundler plugins create and finalize the release themselves. Withou
 ## 5. Verify
 
 - Run the app's lint, typecheck, tests and build; all must pass with no DSN set.
+- **Review before reporting**: read your whole diff once more against this guide and fix what you find: only the official Sentry SDK (no custom reporter), tracing, Logs, metrics and Crons off for Pulseward, the same `release` in the SDK and the source map upload, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 - Tell the user how to check it: with the DSN set, trigger `Sentry.captureException(new Error("Pulseward test"))` once (a temporary script or console, not a route left in the code); it appears in Pulseward → Errors → Issues within seconds, with the environment and release.
 
 ## 6. Report
