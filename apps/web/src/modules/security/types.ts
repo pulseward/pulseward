@@ -3,7 +3,7 @@
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive";
 
-export type ClientInfo = {
+type ClientInfo = {
   country?: string;
   countryCode?: string;
   region?: string;
@@ -40,7 +40,6 @@ export type SecurityEvent = {
 };
 
 import type { Person } from "@/kernel/format";
-export type { Person };
 
 export type Finding = {
   id: string;
@@ -96,7 +95,7 @@ export type Overview = {
   recentFindings: Finding[];
 };
 
-export type CountRow = { key: string; count: number };
+type CountRow = { key: string; count: number };
 
 export type ProfileStats = {
   firstSeen: string | null;
@@ -113,11 +112,11 @@ export type ProfileStats = {
 };
 
 export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[] };
-export type UserLink = { project: string; userId: string; url: string };
+type UserLink = { project: string; userId: string; url: string };
 export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[] };
 
 export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
-export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
+type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
 
 export type PolicyResponse = {
   settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string; blockCountries: string[]; version: number; updatedAt: string | null };

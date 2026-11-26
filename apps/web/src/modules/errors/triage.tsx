@@ -10,9 +10,6 @@ import { useAction } from "@/kernel/data";
 import { useApi, useErrors } from "./lib";
 import type { Issue, IssueStatus, Person } from "./types";
 
-/** A person's display name; people who lost access show as "Former member". */
-export { personName } from "@/kernel/format";
-
 /**
  * The members who can be assigned. The org member list needs tenancy.members.view; without it the
  * choice is "me" and the current assignee. The server checks that the assignee can see the project.

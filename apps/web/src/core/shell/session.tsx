@@ -43,6 +43,6 @@ export function RequireUser() {
   return to ? <Navigate to={to} replace /> : <Outlet />;
 }
 
-export function Centered({ children }: { children: ReactNode }) {
+function Centered({ children }: { children: ReactNode }) {
   return <div className="grid min-h-dvh place-items-center bg-bg p-4">{children}</div>;
 }

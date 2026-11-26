@@ -11,7 +11,7 @@ import { useApi } from "@/kernel/data";
 type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; method: string };
 
 /** "password" / "oauth:google" as shown to people; "" for sessions from before methods were recorded. */
-export const methodLabel = (m: string) => (m === "password" ? "Password" : m.startsWith("oauth:") ? m.slice(6) : "Unknown");
+const methodLabel = (m: string) => (m === "password" ? "Password" : m.startsWith("oauth:") ? m.slice(6) : "Unknown");
 
 export function SessionsPage() {
   const session = useSession();

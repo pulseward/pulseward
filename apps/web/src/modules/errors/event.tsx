@@ -16,7 +16,7 @@ const kv = (o: Record<string, unknown> | [string, string][]) =>
 const frameValue = (i: number) => `frame-${i}`;
 
 /** Frames newest call first; with `inAppOnly`, only in-app frames (unless the stack has none). */
-export function visibleFrames(trace: Stacktrace | undefined, inAppOnly: boolean): Frame[] {
+function visibleFrames(trace: Stacktrace | undefined, inAppOnly: boolean): Frame[] {
   const frames = [...(trace?.frames ?? [])].reverse();
   return inAppOnly && frames.some((f) => f.inApp) ? frames.filter((f) => f.inApp) : frames;
 }
@@ -76,7 +76,7 @@ function FrameBody({ f }: { f: Frame }) {
   );
 }
 
-export function StackFrames({ trace, inAppOnly, showRaw = false }: { trace: Stacktrace | undefined; inAppOnly: boolean; showRaw?: boolean }) {
+function StackFrames({ trace, inAppOnly, showRaw = false }: { trace: Stacktrace | undefined; inAppOnly: boolean; showRaw?: boolean }) {
   const frames = visibleFrames(trace, inAppOnly);
   if (!frames.length) return <p className="m-0 text-ink-2">No stack trace.</p>;
   return (

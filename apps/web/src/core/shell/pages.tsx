@@ -19,7 +19,7 @@ import type { ModuleDef, Summary, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
 import { legacyTarget, moduleEnabled, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
-import { projectsWith, ScopeCtx } from "./tenant";
+import { projectsWith, ScopeCtx } from "./scope";
 
 const ProductChart = lazy(() => import("./product-chart"));
 

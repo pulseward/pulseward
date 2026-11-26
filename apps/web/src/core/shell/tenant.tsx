@@ -1,32 +1,13 @@
-import { createContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Spinner } from "@a31labs/rax/spinner";
 import { api, ApiError, orgPath } from "@/kernel/api";
-import { TenantCtx, type Role, type Tenant, type TenantContext } from "@/kernel/context";
+import { TenantCtx, type Tenant, type TenantContext } from "@/kernel/context";
 import { Frame } from "./frame";
 import { NotFound, TwoFactorRequired } from "./pages";
 import { lastOrgKey, moduleEnabled, store } from "./routing";
-
-type Disabling = { disabledModules?: string[] };
-
-export type Scope = {
-  org: Tenant & Disabling & { role: Role; requireTwoFactor: boolean };
-  projects: (Tenant & Disabling)[];
-  /** Of the selected project, or of all projects merged by slug when unfiltered. */
-  environments: Tenant[];
-  /** Org-wide permissions (role and org-wide grants). */
-  permissions: string[];
-  /** Project-scoped permissions held per project slug (role, org-wide or project grants). */
-  projectPermissions: Record<string, string[]>;
-};
-
-/** The projects in which a permission is held, e.g. the projects a product shows. */
-export const projectsWith = (scope: Scope, permission: string) =>
-  scope.projects.filter((p) => scope.permissions.includes(permission) || scope.projectPermissions[p.slug]?.includes(permission));
-
-/** Shell-internal: the loaded org data the sidebar, header and org overview need beyond TenantCtx. */
-export const ScopeCtx = createContext<Scope | null>(null);
+import { projectsWith, ScopeCtx, type Scope } from "./scope";
 
 async function loadScope(org: string, project: string | undefined, signal: AbortSignal): Promise<Scope> {
   const opts = { signal };

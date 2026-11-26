@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { BookOpen, Building2, ChevronDown, FolderKanban, KeyRound, KeySquare, Layers, LayoutGrid, MonitorSmartphone, Plug, Settings, ShieldCheck, UserRound } from "lucide-react";
+import { Building2, ChevronDown, FolderKanban, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
@@ -9,19 +9,11 @@ import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
+import { accountNav } from "./account-nav";
 import { CommandPalette } from "./command-palette";
 import { LogoMark } from "./logo";
 import { activeModule, visibleModules, visibleNav, withFilters } from "./routing";
-import { projectsWith, ScopeCtx, type Scope } from "./tenant";
-
-export const accountNav = [
-  { label: "Profile", path: "profile", icon: UserRound },
-  { label: "Security", path: "security", icon: ShieldCheck },
-  { label: "Linked accounts", path: "linked", icon: KeyRound },
-  { label: "Sessions", path: "sessions", icon: MonitorSmartphone },
-  { label: "API tokens", path: "tokens", icon: KeySquare },
-  { label: "API reference", path: "api", icon: BookOpen },
-];
+import { projectsWith, ScopeCtx, type Scope } from "./scope";
 
 /** The sidebar of the current level: account, organization (and project settings), or a product. */
 export function navGroups(tenant: TenantContext | null, scope: Scope | null, pathname: string): SidebarGroup[] {

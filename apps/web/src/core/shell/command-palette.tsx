@@ -25,10 +25,10 @@ import { useCopy } from "@/kernel/copy";
 import { entityHref } from "@/kernel/module";
 import { TenantCtx, type Tenant } from "@/kernel/context";
 import { modules } from "@/modules";
+import { accountNav } from "./account-nav";
 import { visibleModules, visibleNav, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
-import { accountNav } from "./sidebar";
-import { ScopeCtx } from "./tenant";
+import { ScopeCtx } from "./scope";
 
 // The quick menu (Ctrl/⌘+K): jump to any page, project or organization, start a create action, or
 // open an IP or user typed in. Entries come from the same permission-filtered lists as the sidebar

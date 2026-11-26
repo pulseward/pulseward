@@ -56,7 +56,7 @@ export type IssueDetail = {
   daily: Bucket[]; // last 30 days
 };
 
-export type EventSummary = {
+type EventSummary = {
   eventId: string;
   timestamp: string;
   level: Level;
@@ -73,8 +73,6 @@ export type Release = { project: string; version: string; firstSeen: string; las
 
 /** GET /releases/{version}: the version in every project in view. */
 export type ReleaseDetail = { releases: Release[]; environments: { name: string; eventCount: number; lastSeen: string }[]; daily: Bucket[] };
-
-export type Page<K extends string, T> = { [key in K]: T[] } & { nextCursor: string | null };
 
 export type Frame = {
   filename?: string;
@@ -124,7 +122,7 @@ export type ErrorEvent = {
   modules?: Record<string, string>;
 };
 
-export type Client = {
+type Client = {
   /** Missing when the server runs with PULSEWARD_ERRORS_STORE_IP=false. */
   ip?: string;
   country?: string;

@@ -568,5 +568,3 @@ export function normalizePolicy(raw: unknown): Policy | null {
       : [],
   };
 }
-
-export type { Severity };

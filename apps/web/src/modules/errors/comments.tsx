@@ -9,8 +9,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Textarea } from "@a31labs/rax/textarea";
 import { api } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
-import { LoadError, useApi, useErrors } from "./lib";
-import { personName } from "./triage";
+import { LoadError, personName, useApi, useErrors } from "./lib";
 import type { Comment } from "./types";
 
 /** A comment form: new comment or an edit. Server field errors show next to the field. */

@@ -29,7 +29,7 @@ const KNOWN_IP_MS = 30 * 86_400_000;
 const KNOWN_IPS_PER_ACCOUNT = 5;
 const LOCAL_RULES = Object.keys(DEFAULT_RULES) as LocalRule[];
 /** Harvest raises one alert-only detection at this share of its limit. */
-export const HARVEST_ALERT_AT = 0.6;
+const HARVEST_ALERT_AT = 0.6;
 
 export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [], blockCountries: [] };
 
@@ -306,7 +306,7 @@ export class Engine {
 }
 
 /** The key a subject is counted and blocked by: accounts as given, IPv4 canonical, IPv6 by its /64. */
-export function subjectKey(s: Subject): string {
+function subjectKey(s: Subject): string {
   if (s.kind !== "ip") return s.id;
   const a = parseIp(s.id);
   if (!a) return s.id;
