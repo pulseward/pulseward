@@ -26,7 +26,7 @@ import { PostView, StatusPageView } from "./public";
 import type { Monitor, PageMonitor, Post, PublicPage, StatusPage } from "./types";
 
 export const MANAGE_PAGES = "uptime.statuspages.manage";
-const publicURL = (slug: string) => `${window.location.origin}/status/${slug}`;
+const publicUrl = (slug: string) => `${window.location.origin}/status/${slug}`;
 
 export function StatusPagesPage() {
   const u = useUptime();
@@ -52,12 +52,12 @@ export function StatusPagesPage() {
     {
       id: "url",
       header: "Public URL",
-      sortValue: (p) => (p.published ? publicURL(p.slug) : undefined),
+      sortValue: (p) => (p.published ? publicUrl(p.slug) : undefined),
       hideable: true,
       cell: (p) =>
         p.published ? (
           <Copyable
-            value={publicURL(p.slug)}
+            value={publicUrl(p.slug)}
             what="public URL"
             display={
               <a href={`/status/${p.slug}`} target="_blank" rel="noreferrer" className={textLink}>
@@ -171,7 +171,7 @@ function Editor({ page, reload }: { page: StatusPage | null; reload: () => void 
       />
       {page && (
         <div className="text-sm">
-          Public URL: <Copyable value={publicURL(page.slug)} what="public URL" mono />
+          Public URL: <Copyable value={publicUrl(page.slug)} what="public URL" mono />
           {!page.published && <span className="text-ink-2"> (not published yet)</span>}
         </div>
       )}
@@ -338,11 +338,11 @@ function Posts({ page, can, onChange }: { page: StatusPage; can: boolean; onChan
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Impact" error={f.impact}>
-                <Select value={impact} onValueChange={(v) => setImpact(v ?? "major")} items={IMPACTS} />
+                <Select value={impact} onValueChange={(v) => setImpact(v)} items={IMPACTS} />
               </Field>
               {impact !== "none" && (
                 <Field label="Status" error={f.status}>
-                  <Select value={status} onValueChange={(v) => setStatus(v ?? "investigating")} items={STATUSES} />
+                  <Select value={status} onValueChange={(v) => setStatus(v)} items={STATUSES} />
                 </Field>
               )}
             </div>
@@ -383,7 +383,7 @@ function PostItem({ page, post, can, onChange }: { page: StatusPage; post: Post;
       {can && (
         <form onSubmit={(ev) => void add(ev)} noValidate className="grid items-end gap-2 sm:grid-cols-[10rem_1fr_auto_auto]">
           <Field label="Status">
-            <Select value={status} onValueChange={(v) => setStatus(v ?? "update")} items={STATUSES} />
+            <Select value={status} onValueChange={(v) => setStatus(v)} items={STATUSES} />
           </Field>
           <Field label="Update" error={f.body ?? f.status}>
             <Input value={body} onChange={(e) => setBody(e.target.value)} placeholder="We deployed a fix." />

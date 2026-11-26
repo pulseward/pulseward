@@ -250,7 +250,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
             <Field label="Repeat">
               <Select
                 value={repeat}
-                onValueChange={(v) => setRepeat((v ?? "daily") as Repeat)}
+                onValueChange={(v) => setRepeat(v as Repeat)}
                 items={[
                   { value: "daily", label: "Every day" },
                   { value: "weekly", label: "Every week" },

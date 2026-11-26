@@ -154,21 +154,21 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
         ),
       ),
     ev && eventMarkdown(ev, 2),
-    ev && rawJSON(ev),
+    ev && rawJson(ev),
   );
 }
 
 // The full stored event last, so the AI has every field; if the text hits the size cap, the
 // truncation cuts this part and keeps the readable summary above.
 // Cookie and authorization headers are dropped (their values are already filtered server-side).
-const rawJSON = (ev: ErrorEvent) => {
+const rawJson = (ev: ErrorEvent) => {
   const request = ev.request && { ...ev.request, headers: ev.request.headers?.filter(([k]) => !/^(cookie|set-cookie|authorization|proxy-authorization)$/i.test(k)) };
   return md.join(md.heading(2, "Raw event JSON"), md.code(JSON.stringify({ ...ev, request }, null, 2), "json"));
 };
 
 /** A single event without its issue (the event panel). */
 export const eventOnlyMarkdown = (project: string, shortId: string, title: string, ev: ErrorEvent) =>
-  md.join(intro(project), md.heading(1, `${shortId}: ${title}`), eventMarkdown(ev, 2), rawJSON(ev));
+  md.join(intro(project), md.heading(1, `${shortId}: ${title}`), eventMarkdown(ev, 2), rawJson(ev));
 
 const issueRows = (issues: Issue[]) =>
   md.table(

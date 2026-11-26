@@ -23,7 +23,7 @@ async function loadScope(org: string, project: string | undefined, signal: Abort
     }),
   ]);
   if (project && !p.projects.some((x) => x.slug === project)) throw new ApiError(404, "not_found", "Not found");
-  return { org: o, projects: p.projects, environments: e.environments, permissions: a.permissions, projectPermissions: a.projects ?? {} };
+  return { org: o, projects: p.projects, environments: e.environments, permissions: a.permissions, projectPermissions: a.projects };
 }
 
 /**
@@ -58,7 +58,7 @@ export function OrgScope() {
 
   const fresh = state?.key === key;
   // While another project of the same org loads, the frame keeps showing the org (no flicker).
-  const scope = fresh || state?.key.startsWith(org + "/") ? state?.scope : undefined;
+  const scope = fresh || state?.key.startsWith(org + "/") ? state.scope : undefined;
   const env = params.get("env");
   const tenant = useMemo<TenantContext | null>(() => {
     if (!scope) return null;

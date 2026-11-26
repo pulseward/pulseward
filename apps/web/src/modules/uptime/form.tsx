@@ -345,7 +345,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                 <>
                   <div className="grid gap-4 sm:grid-cols-[10rem_1fr]">
                     <Field label="Method" error={sf["config.method"]}>
-                      <Select value={c.method ?? "GET"} onValueChange={(v) => set("method", v ?? "GET")} items={METHODS} />
+                      <Select value={c.method ?? "GET"} onValueChange={(v) => set("method", v)} items={METHODS} />
                     </Field>
                     <Field label="Accepted status codes" hint="Codes or ranges such as 200-299 or 301. Empty accepts 200-299." error={sf["config.statusCodes"]}>
                       <TagInput value={c.statusCodes ?? []} onValueChange={(v) => set("statusCodes", v)} placeholder="200-299" mono max={10} />
@@ -370,7 +370,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                       <Input mono value={c.jsonPath ?? ""} onChange={(e) => set("jsonPath", e.target.value)} />
                     </Field>
                     <Field label="Operator" error={sf["config.jsonOp"]}>
-                      <Select value={c.jsonOp || "=="} onValueChange={(v) => set("jsonOp", v ?? "==")} items={OPS} />
+                      <Select value={c.jsonOp || "=="} onValueChange={(v) => set("jsonOp", v)} items={OPS} />
                     </Field>
                     <Field label="Expected value" hint="Empty: the path only has to exist." error={sf["config.jsonExpected"]}>
                       <Input mono value={c.jsonExpected ?? ""} onChange={(e) => set("jsonExpected", e.target.value)} />
@@ -385,7 +385,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   </Field>
                   {type === "dns" && (
                     <Field label="Record type" error={sf["config.recordType"]}>
-                      <Select value={c.recordType ?? "A"} onValueChange={(v) => set("recordType", v ?? "A")} items={RECORDS} />
+                      <Select value={c.recordType ?? "A"} onValueChange={(v) => set("recordType", v)} items={RECORDS} />
                     </Field>
                   )}
                   {fs.hostPort && (
@@ -681,7 +681,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   <Field label="Channels" hint="Default channels are set for the organization or per project on the Alerts page." error={sf.notifyMode}>
                     <Select
                       value={notifyMode}
-                      onValueChange={(v) => setNotifyMode((v ?? "default") as Monitor["notifyMode"])}
+                      onValueChange={(v) => setNotifyMode(v as Monitor["notifyMode"])}
                       items={[
                         { value: "default", label: "Use the default channels" },
                         { value: "add", label: "Default channels plus these" },
@@ -719,7 +719,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     <Field label="Group" hint="The group shows the worst status of its monitors." error={sf.parentId}>
                       <Select
                         value={parentId || "-"}
-                        onValueChange={(v) => setParentId(v === "-" ? "" : (v ?? ""))}
+                        onValueChange={(v) => setParentId(v === "-" ? "" : v)}
                         items={[
                           { value: "-", label: "No group" },
                           ...groups.map((g) => ({

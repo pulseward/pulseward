@@ -62,7 +62,7 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 		m.deps.Log.Error("security notify: load rules", "project", proj.ID, "err", err)
 		return
 	}
-	if len(channels) == 0 || m.deps.Notify == nil {
+	if len(channels) == 0 {
 		return
 	}
 	body := fmt.Sprintf("Rule %s matched %d events for one %s in %s.", f.Rule, f.EventCount, f.SubjectKind, proj.Slug)

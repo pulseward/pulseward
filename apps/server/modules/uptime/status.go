@@ -100,7 +100,7 @@ func (m *Module) loadPages(ctx context.Context, where string, args ...any) ([]pa
 	return list, nil
 }
 
-func (m *Module) findPage(ctx context.Context, id string) (pageJSON, error) {
+func (m *Module) loadPage(ctx context.Context, id string) (pageJSON, error) {
 	if !uuidRe.MatchString(id) {
 		return pageJSON{}, errPageMissing
 	}
@@ -137,7 +137,7 @@ func (m *Module) posts(ctx context.Context, pageID string, where string, args ..
 
 func (m *Module) getPage(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p, err := m.findPage(ctx, r.PathValue("id"))
+	p, err := m.loadPage(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var cur *pageJSON
 	if id := r.PathValue("id"); id != "" {
-		p, err := m.findPage(ctx, id)
+		p, err := m.loadPage(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -270,7 +270,7 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: kernel.OrgFrom(ctx).ID, ProjectID: projectID, TargetType: "uptime_status_page",
 		TargetID: id, Meta: map[string]any{"slug": in.Slug, "title": in.Title, "published": in.Published, "monitors": len(in.Monitors)}})
-	p, err := m.findPage(ctx, id)
+	p, err := m.loadPage(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -289,7 +289,7 @@ func (m *Module) pageProject(ctx context.Context, p pageJSON) string {
 
 func (m *Module) deletePage(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p, err := m.findPage(ctx, r.PathValue("id"))
+	p, err := m.loadPage(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func validUpdate(bad map[string]string, status, body string) {
 
 func (m *Module) createPost(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p, err := m.findPage(ctx, r.PathValue("id"))
+	p, err := m.loadPage(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -374,7 +374,7 @@ func (m *Module) writePost(ctx context.Context, w http.ResponseWriter, pageID, p
 
 func (m *Module) addPostUpdate(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p, err := m.findPage(ctx, r.PathValue("id"))
+	p, err := m.loadPage(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -418,7 +418,7 @@ func (m *Module) addPostUpdate(w http.ResponseWriter, r *http.Request) error {
 
 func (m *Module) deletePost(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	p, err := m.findPage(ctx, r.PathValue("id"))
+	p, err := m.loadPage(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -581,7 +581,7 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 }
 
 func (m *Module) previewPage(w http.ResponseWriter, r *http.Request) error {
-	p, err := m.findPage(r.Context(), r.PathValue("id"))
+	p, err := m.loadPage(r.Context(), r.PathValue("id"))
 	if err != nil {
 		return err
 	}

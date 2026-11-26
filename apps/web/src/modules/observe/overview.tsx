@@ -48,8 +48,8 @@ export function OverviewPage() {
         className="flex flex-col gap-6"
         href={o.href("/connect")}
         prompt={async () => (await import("./connect")).integrationPrompt(window.location.origin)}
-        title="No telemetry in this range"
-        description="Your app keeps the official OpenTelemetry SDK or Collector, only the exporter points here. Already sending? Widen the time range."
+        title="No telemetry yet"
+        description="Your app keeps the official OpenTelemetry SDK or Collector, only the exporter points here."
       >
         <StatGrid separate>
           <Stat label="Logs" {...stat(d?.logCount, o.href("/logs"))} icon={<ScrollText />} />

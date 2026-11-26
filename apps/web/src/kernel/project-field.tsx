@@ -12,7 +12,7 @@ export function ProjectField({ value, onChange, permission, error }: { value: st
   const items = projectsWith(permission).map((p) => ({ value: p.slug, label: p.name }));
   return (
     <Field label="Project" hint="Where it belongs; who can see and manage it follows the project's permissions." error={error}>
-      <Select value={value} onValueChange={(v) => onChange(v ?? "")} items={items} placeholder="Choose a project" />
+      <Select value={value} onValueChange={onChange} items={items} placeholder="Choose a project" />
     </Field>
   );
 }

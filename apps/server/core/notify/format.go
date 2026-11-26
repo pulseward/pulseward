@@ -135,6 +135,14 @@ func project(m *message) *tenant {
 }
 
 // format renders m as the request body for a channel type. id is the delivery ID.
+var (
+	// escapeAngle escapes &, < and > for Slack mrkdwn and Google Chat text.
+	escapeAngle = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+	// escapeMarkdown escapes markdown for Teams TextBlocks.
+	escapeMarkdown = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "*", `\*`, "_", `\_`,
+		"`", "\\`", "#", `\#`, "<", "&lt;", ">", "&gt;").Replace
+)
+
 func format(typ string, m *message, id string) ([]byte, error) {
 	fs := fields(m)
 	var v any
@@ -162,25 +170,24 @@ func format(typ string, m *message, id string) ([]byte, error) {
 			Project: project(m), Org: tenant{m.Org.Slug, m.Org.Name}, Data: m.Data, Timestamp: m.Time}
 	case "slack":
 		// mrkdwn: escape &, < and > so notification text cannot add links or mentions (<!channel>).
-		esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
-		title := "*" + esc(m.Title) + "*"
+		title := "*" + escapeAngle(m.Title) + "*"
 		if m.URL != "" {
-			title = "*<" + m.URL + "|" + esc(m.Title) + ">*"
+			title = "*<" + m.URL + "|" + escapeAngle(m.Title) + ">*"
 		}
 		text := title
 		if m.Body != "" {
-			text += "\n" + esc(m.Body)
+			text += "\n" + escapeAngle(m.Body)
 		}
 		blocks := []any{map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": cut(text, 3000)}}}
 		if len(fs) > 0 {
 			var sf []any
 			for _, f := range fs[:min(len(fs), 10)] {
-				sf = append(sf, map[string]any{"type": "mrkdwn", "text": cut("*"+esc(f.Name)+"*\n"+esc(f.Value), 2000)})
+				sf = append(sf, map[string]any{"type": "mrkdwn", "text": cut("*"+escapeAngle(f.Name)+"*\n"+escapeAngle(f.Value), 2000)})
 			}
 			blocks = append(blocks, map[string]any{"type": "section", "fields": sf})
 		}
-		blocks = append(blocks, map[string]any{"type": "context", "elements": []any{map[string]any{"type": "mrkdwn", "text": esc(footer(m))}}})
-		v = map[string]any{"text": esc(m.Title), "blocks": blocks}
+		blocks = append(blocks, map[string]any{"type": "context", "elements": []any{map[string]any{"type": "mrkdwn", "text": escapeAngle(footer(m))}}})
+		v = map[string]any{"text": escapeAngle(m.Title), "blocks": blocks}
 	case "discord":
 		var df []any
 		for _, f := range fs[:min(len(fs), 25)] {
@@ -196,20 +203,18 @@ func format(typ string, m *message, id string) ([]byte, error) {
 		// An Adaptive Card in a message, the format of Teams Workflows ("Post to a channel when a
 		// webhook request is received"); the retired Office 365 connectors took MessageCards.
 		// TextBlocks render markdown: escape it so notification text cannot add links or formatting.
-		md := strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "*", `\*`, "_", `\_`,
-			"`", "\\`", "#", `\#`, "<", "&lt;", ">", "&gt;").Replace
 		var facts []any
 		for _, f := range fs {
-			facts = append(facts, map[string]any{"title": md(f.Name), "value": md(f.Value)})
+			facts = append(facts, map[string]any{"title": escapeMarkdown(f.Name), "value": escapeMarkdown(f.Value)})
 		}
-		body := []any{map[string]any{"type": "TextBlock", "text": md(m.Title), "weight": "Bolder", "size": "Medium", "wrap": true}}
+		body := []any{map[string]any{"type": "TextBlock", "text": escapeMarkdown(m.Title), "weight": "Bolder", "size": "Medium", "wrap": true}}
 		if m.Body != "" {
-			body = append(body, map[string]any{"type": "TextBlock", "text": md(m.Body), "wrap": true})
+			body = append(body, map[string]any{"type": "TextBlock", "text": escapeMarkdown(m.Body), "wrap": true})
 		}
 		if len(facts) > 0 {
 			body = append(body, map[string]any{"type": "FactSet", "facts": facts})
 		}
-		body = append(body, map[string]any{"type": "TextBlock", "text": md(footer(m)), "isSubtle": true, "size": "Small", "wrap": true})
+		body = append(body, map[string]any{"type": "TextBlock", "text": escapeMarkdown(footer(m)), "isSubtle": true, "size": "Small", "wrap": true})
 		card := map[string]any{"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4", "body": body}
 		if m.URL != "" {
 			card["actions"] = []any{map[string]any{"type": "Action.OpenUrl", "title": "Open in Pulseward", "url": m.URL}}
@@ -220,22 +225,21 @@ func format(typ string, m *message, id string) ([]byte, error) {
 	case "googlechat":
 		// Google Chat incoming webhook: text with *bold* and <url|label> links; escape <, > and & so
 		// notification text cannot add links or mentions (<users/all>).
-		esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
-		lines := []string{"*" + esc(m.Title) + "*"}
+		lines := []string{"*" + escapeAngle(m.Title) + "*"}
 		if m.URL != "" {
-			lines[0] = "<" + m.URL + "|" + esc(m.Title) + ">"
+			lines[0] = "<" + m.URL + "|" + escapeAngle(m.Title) + ">"
 		}
 		if m.Body != "" {
-			lines = append(lines, esc(m.Body))
+			lines = append(lines, escapeAngle(m.Body))
 		}
 		var facts []string
 		for _, f := range fs {
-			facts = append(facts, esc(f.Name)+": "+esc(f.Value))
+			facts = append(facts, escapeAngle(f.Name)+": "+escapeAngle(f.Value))
 		}
 		if len(facts) > 0 {
 			lines = append(lines, strings.Join(facts, " · "))
 		}
-		lines = append(lines, esc(footer(m)))
+		lines = append(lines, escapeAngle(footer(m)))
 		v = map[string]any{"text": cut(strings.Join(lines, "\n"), 4000)}
 	default:
 		return nil, fmt.Errorf("unknown channel type %q", typ)

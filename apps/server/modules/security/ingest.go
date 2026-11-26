@@ -131,9 +131,10 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 		stored = stored[:0]
 		var b pgx.Batch
 		for _, e := range events {
-			var ip any
+			var ip *string // NULL unless raw IPs are stored
 			if m.storeIP && e.IP.IsValid() {
-				ip = e.IP.String()
+				s := e.IP.String()
+				ip = &s
 			}
 			b.Queue(`INSERT INTO security.events (org_id, project_id, id, timestamp, type, outcome, severity, actor_id, email_hash,
 				ip, ip_hash, country, client, method, route, status, service, environment, attributes)

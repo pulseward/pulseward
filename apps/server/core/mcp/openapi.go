@@ -10,6 +10,8 @@ import (
 
 var pathParam = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
+var operationID = strings.NewReplacer("/", "_", "{", "", "}", "", "-", "_")
+
 var scopeText = map[string]string{
 	"user":    "Signed-in user.",
 	"org":     "Organization.",
@@ -40,7 +42,7 @@ func openAPI(routes []kernel.APIRoute, baseURL, reference string) map[string]any
 			desc = "Permission `" + rt.Permission + "`. " + desc
 		}
 		op := map[string]any{
-			"operationId": strings.ToLower(rt.Method) + strings.NewReplacer("/", "_", "{", "", "}", "", "-", "_").Replace(path),
+			"operationId": strings.ToLower(rt.Method) + operationID.Replace(path),
 			"tags":        []string{rt.Module},
 			"description": desc,
 			"parameters":  params,
