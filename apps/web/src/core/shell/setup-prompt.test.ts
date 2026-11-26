@@ -13,6 +13,7 @@ describe("setupPrompt", () => {
     expect(text).toContain("PULSEWARD_SECURITY_ENDPOINT=https://pw.example.com/ingest/security");
     expect(text).not.toMatch(/\{\{[A-Z]+\}\}/);
     expect(text).toContain("## Standard SDKs only");
+    expect(text).toContain("personal API token at https://pw.example.com/account/tokens");
     expect(text).toContain("endpoint: https://pw.example.com/ingest/observe\n");
   });
 
