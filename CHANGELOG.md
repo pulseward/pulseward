@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to the Pulseward server are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). The security SDK (`@pulseward/security`) is versioned separately.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-26
+
+First public release. Pulseward runs as one Go binary on PostgreSQL and bundles:
+
+### Added
+
+- **Errors**: Sentry protocol ingest for the official Sentry SDKs, issues with short IDs, releases, source maps (sentry-cli compatible), regressions, assignees, comments and alert rules.
+- **Observe**: OTLP backend for logs, traces and metrics (HTTP and gRPC), plus Loki, Elasticsearch `_bulk`, Prometheus remote write and JSON logs; explore views, saved views, live tail, service map, built-in dashboards and query alerts.
+- **Security**: attack detection and response with the `@pulseward/security` SDK, cross-project correlation, findings and block policies.
+- **Uptime**: monitors (HTTP, TCP, ping, DNS, TLS, gRPC, WebSocket, SMTP, databases, content change, heartbeats), incidents, maintenance windows, badges, Prometheus metrics, public status pages, Uptime Kuma backup import and Uptime Kuma push URLs.
+- **Platform**: organizations, projects, roles and grants, 2FA, OAuth/OIDC sign-in, org sign-in policies, personal API tokens, MCP endpoint, audit log, shared notification channels (Slack, Discord, Teams, Google Chat, Alphorn, signed webhooks).
+- **Operations**: Docker image and Compose setup, `pulseward version` and `GET /api/v1/version`, optional `/.well-known/security.txt`, [operations guide](docs/operations.md).
+- **Email**: SMTP delivery for any provider (Resend, Brevo, Postmark, SES, own server) with an encrypted outbox; self-service "Forgot password?", invitations by email, Email notification channels, SMTP status and test email for instance admins.
+- **Status pages**: custom domains served at the domain root with on-demand certificates (Caddy "ask" endpoint, optional `caddy` Compose profile) and a "Check domain" action; email subscribers with double opt-in; Atom feed.
+- **Errors**: resolve in next/current release, ignore until N events, N users, a date or escalation, issue activity; real `sentry-cli` release endpoints (create, finalize, set-commits, deploys); `trace:` search and links to Observe traces.
+- **Security**: org-wide block and allow lists, cross-project auto blocks apply org-wide; SDK installable from npm as `@pulseward/security` (publish workflow), request timeout option.
+- **Observe**: 15 s statement timeout on dashboard queries (422 `query_timeout`), "Errors in this trace" link.
+
+### Fixed
+
+- Errors: an issue keeps its first title and its highest level instead of taking the latest event's; a bad item after a stored event no longer fails the envelope.
+- Observe: logs without severity stay visible at the lowest severity filter.
+- Security: scanner hits are always reported (a spoofed `Sec-Fetch-Site` header only skips the local block for genuine cross-site subresources); one failing detection rule no longer skips the others.
+

@@ -51,12 +51,13 @@ const loginErrors: Record<string, string> = {
   unknown_provider: "This sign-in provider is not configured.",
 };
 
-function useProviders() {
-  return useApi<{ providers: Provider[] }>("/api/v1/auth/providers").data?.providers ?? [];
+/** GET /api/v1/auth/providers: sign-in providers, and whether "Forgot password?" works (SMTP configured). */
+function useAuthOptions() {
+  return useApi<{ providers: Provider[]; passwordReset?: boolean }>("/api/v1/auth/providers").data;
 }
 
 function ProviderButtons({ params }: { params: Record<string, string> }) {
-  const providers = useProviders();
+  const providers = useAuthOptions()?.providers ?? [];
   if (providers.length === 0) return null;
   return (
     <>
@@ -81,6 +82,7 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const a = useAction();
   const urlError = params.get("error");
+  const passwordReset = useAuthOptions()?.passwordReset ?? false;
 
   const submit = () =>
     a.run(async () => {
@@ -104,6 +106,13 @@ export function LoginPage() {
         <Field label="Password" error={a.fields.password}>
           <Input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
+        {passwordReset && (
+          <p className="-mt-3 text-sm">
+            <Link to={`/forgot-password${email ? `?${new URLSearchParams({ email })}` : ""}`} className="underline">
+              Forgot password?
+            </Link>
+          </p>
+        )}
         <Button type="submit" variant="primary" loading={a.busy}>
           Sign in
         </Button>
@@ -226,6 +235,50 @@ export function RegisterPage() {
   );
 }
 
+/** /forgot-password: requests a reset link by email. The answer is the same whether or not the account exists. */
+export function ForgotPasswordPage() {
+  const [params] = useSearchParams();
+  const [email, setEmail] = useState(params.get("email") ?? "");
+  const [sent, setSent] = useState(false);
+  const a = useAction();
+  const submit = () =>
+    a.run(async () => {
+      await api("/api/v1/auth/forgot-password", { method: "POST", body: { email } });
+      setSent(true);
+    });
+  if (sent) {
+    return (
+      <Panel title="Check your email">
+        <div className="flex flex-col gap-4">
+          <p className="text-ink-2">
+            If an account exists for {email}, we sent it an email with a link to choose a new password. The link is valid for 30 minutes. Check your spam folder if
+            nothing arrives within a few minutes.
+          </p>
+          <Link to="/login" className="underline">
+            Back to sign-in
+          </Link>
+        </div>
+      </Panel>
+    );
+  }
+  return (
+    <AuthForm title="Reset your password" description="Enter the email address of your account. We send you a link to choose a new password." onSubmit={submit}>
+      {a.message && <Alert tone="danger">{a.message}</Alert>}
+      <Field label="Email" error={a.fields.email}>
+        <Input type="email" autoComplete="username" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} />
+      </Field>
+      <Button type="submit" variant="primary" loading={a.busy}>
+        Send reset link
+      </Button>
+      <p className="text-sm text-ink-2">
+        <Link to="/login" className="underline">
+          Back to sign-in
+        </Link>
+      </p>
+    </AuthForm>
+  );
+}
+
 export function ResetPasswordPage() {
   const { token = "" } = useParams();
   const [password, setPassword] = useState("");
@@ -258,5 +311,44 @@ export function ResetPasswordPage() {
         Change password
       </Button>
     </AuthForm>
+  );
+}
+
+/** /verify-email/:token: the link from the verification email. A button, not an automatic POST, so
+ * link scanners that open the page do not use the link. Works signed out (any browser). */
+export function VerifyEmailPage() {
+  const { token = "" } = useParams();
+  const session = useSession();
+  const [done, setDone] = useState(false);
+  const a = useAction();
+  const verify = () =>
+    a.run(async () => {
+      await api("/api/v1/auth/verify-email", { method: "POST", body: { token } });
+      setDone(true);
+      if (session.user) await session.refresh();
+    });
+  return (
+    <Panel title={done ? "Email address verified" : "Verify your email address"}>
+      <div className="flex flex-col gap-4">
+        {a.message && <Alert tone="danger">{a.message}</Alert>}
+        {done ? (
+          <>
+            <p className="text-ink-2">Thanks. You can now accept invitations to organizations.</p>
+            <Link to={session.user ? "/" : "/login"} className="underline">
+              {session.user ? "Continue to Pulseward" : "Sign in"}
+            </Link>
+          </>
+        ) : (
+          <>
+            <p className="text-ink-2">Confirm that this email address belongs to your Pulseward account.</p>
+            <div>
+              <Button variant="primary" loading={a.busy} onClick={verify}>
+                Verify email address
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </Panel>
   );
 }

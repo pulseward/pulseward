@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,7 +16,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
-// Platform detection: after a batch is stored, every rule a new event matches is evaluated for the
+// Platform detection: after a batch is stored (in the background, see detector), every rule a new event matches is evaluated for the
 // event's subject (IP or account) over the rule's window, across all projects (apps) of the
 // organization. A rule over its limit raises a finding, or updates the open one for the same
 // rule and subject (dedup). A subject whose finding was marked a false positive in the last 24
@@ -107,8 +109,13 @@ var platformRules = []*platformRule{
 	{
 		Name: "scanner", Title: "Vulnerability scanner", Severity: "medium", Subject: "ip", Unit: "scanner requests",
 		Description: "Requests for files no app serves (/.env, /.git/, ...) from one IP, reported as access.scanner or with such a route.",
-		Match:       func(e *event) bool { return e.Type == "access.scanner" || scannerRoute.MatchString(e.Route) },
-		Where:       "(type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "')", Measure: "count(*)",
+		// Embedded hits (a cross-site page loading scanner URLs as subresources) are kept as events
+		// but never counted: a third-party page could otherwise open findings against its visitors.
+		Match: func(e *event) bool {
+			return (e.Type == "access.scanner" || scannerRoute.MatchString(e.Route)) && !e.embedded()
+		},
+		Where:   "(type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "') AND attributes->'embedded' IS DISTINCT FROM 'true'::jsonb",
+		Measure: "count(*)",
 		Default: ruleConfig{true, 3, 600, 3600}, // shared with the SDK: same defaults
 	},
 	{
@@ -207,13 +214,11 @@ func (c *check) victim() bool {
 	return c.kind == "account" && (c.rule.Victim || c.ev.Type == "detection.brute_force_account")
 }
 
-const maxChecks = 100 // rule evaluations per batch
-
 type check struct {
 	rule                  *platformRule
 	kind, subject, column string
-	ev                    *event // the latest matching event of the batch
-	n                     int    // matching events of the batch
+	ev                    *event // the latest matching event
+	n                     int    // matching events since the check was queued
 }
 
 // subjectOf returns the subject a rule tracks for e, or "" when e has none.
@@ -235,50 +240,125 @@ func (r *platformRule) subjectOf(e *event) (kind, subject, column string) {
 	return "account", subject, column
 }
 
-func (m *Module) detect(ctx context.Context, org kernel.Org, proj kernel.Project, events []*event) error {
-	checks := map[string]*check{}
-	var order []string
+// Background detection: ingest answers once its events are committed and queues one check per
+// (project, rule, subject) its new events match; detectWorkers evaluate them. The queue is bounded:
+// a check already waiting absorbs later events of its subject (coalescing, so a flood costs one
+// evaluation), and when maxPendingChecks distinct checks wait, new ones are dropped, counted and
+// logged. Dropped or unfinished checks (shutdown) miss nothing permanently: the events are stored,
+// and the subject's next event evaluates the whole window again.
+const (
+	detectWorkers    = 4
+	maxPendingChecks = 10_000
+	checkTimeout     = 10 * time.Second
+)
+
+type detectJob struct {
+	org  kernel.Org
+	proj kernel.Project
+	c    *check
+}
+
+type detector struct {
+	log     *slog.Logger
+	max     int
+	mu      sync.Mutex
+	pending map[string]*detectJob
+	keys    chan string // FIFO of pending keys; never fuller than pending
+	dropped int64
+	lastLog time.Time
+	busy    sync.WaitGroup // queued and running checks (tests wait for an idle queue)
+}
+
+func newDetector(log *slog.Logger, max int) *detector {
+	return &detector{log: log, max: max, pending: map[string]*detectJob{}, keys: make(chan string, max)}
+}
+
+// add queues a check for e, or folds e into the one already waiting.
+func (d *detector) add(org kernel.Org, proj kernel.Project, r *platformRule, e *event) {
+	kind, subject, column := r.subjectOf(e)
+	if subject == "" {
+		return
+	}
+	key := proj.ID + "|" + r.Name + "|" + kind + "|" + subject
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if j := d.pending[key]; j != nil {
+		j.c.ev, j.c.n = e, j.c.n+1
+		return
+	}
+	if len(d.pending) >= d.max {
+		d.dropped++
+		if time.Since(d.lastLog) > time.Minute {
+			d.lastLog = time.Now()
+			d.log.Warn("security detection queue full, checks dropped", "dropped", d.dropped, "pending", len(d.pending))
+		}
+		return
+	}
+	d.pending[key] = &detectJob{org, proj, &check{rule: r, kind: kind, subject: subject, column: column, ev: e, n: 1}}
+	d.busy.Add(1)
+	d.keys <- key // cannot block: the channel holds at most len(pending) keys
+}
+
+// take removes a queued check; later events of its subject queue a new one.
+func (d *detector) take(key string) *detectJob {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	j := d.pending[key]
+	delete(d.pending, key)
+	return j
+}
+
+// detect queues the checks of newly stored events (called after their commit).
+func (m *Module) detect(org kernel.Org, proj kernel.Project, events []*event) {
 	for _, e := range events {
 		for _, r := range platformRules {
-			if !r.Match(e) {
-				continue
+			if r.Match(e) {
+				m.det.add(org, proj, r, e)
 			}
-			kind, subject, column := r.subjectOf(e)
-			if subject == "" {
-				continue
-			}
-			key := r.Name + "|" + kind + "|" + subject
-			c := checks[key]
-			if c == nil {
-				if len(checks) >= maxChecks {
-					continue // ponytail: later subjects of a huge mixed batch wait for their next event
+		}
+	}
+}
+
+// runDetect evaluates queued checks until ctx is done; a running check finishes first (own timeout).
+func (m *Module) runDetect(ctx context.Context) {
+	var wg sync.WaitGroup
+	for range detectWorkers {
+		wg.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case key := <-m.det.keys:
+					if j := m.det.take(key); j != nil {
+						cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+						m.runCheck(cctx, j)
+						cancel()
+					}
+					m.det.busy.Done()
 				}
-				c = &check{rule: r, kind: kind, subject: subject, column: column}
-				checks[key] = c
-				order = append(order, key)
 			}
-			c.ev, c.n = e, c.n+1
-		}
+		})
 	}
-	if len(checks) == 0 {
-		return nil
+	wg.Wait()
+	if n := len(m.det.keys); n > 0 {
+		m.deps.Log.Info("security detection stopped with checks pending", "pending", n)
 	}
-	s, err := m.settings(ctx, m.deps.Pool, proj.ID)
+}
+
+// runCheck evaluates one check with its project's current settings. Errors are logged.
+func (m *Module) runCheck(ctx context.Context, j *detectJob) {
+	s, err := m.settings(ctx, m.deps.Pool, j.proj.ID)
 	if err != nil {
-		return err
+		m.deps.Log.Error("security detection settings", "project", j.proj.ID, "err", err)
+		return
 	}
-	rules := mergeRules(s.Rules)
-	for _, key := range order {
-		c := checks[key]
-		cfg := rules[c.rule.Name]
-		if !cfg.Enabled || cfg.Limit < 1 || cfg.WindowSeconds < 1 {
-			continue
-		}
-		if err := m.evaluate(ctx, org, proj, s, c, cfg); err != nil {
-			return fmt.Errorf("rule %s: %w", c.rule.Name, err)
-		}
+	cfg := mergeRules(s.Rules)[j.c.rule.Name]
+	if !cfg.Enabled || cfg.Limit < 1 || cfg.WindowSeconds < 1 {
+		return
 	}
-	return nil
+	if err := m.evaluate(ctx, j.org, j.proj, s, j.c, cfg); err != nil {
+		m.deps.Log.Error("security rule", "rule", j.c.rule.Name, "project", j.proj.ID, "err", err)
+	}
 }
 
 // filter is the WHERE clause selecting a check's events in its window ($1 org, $2 subject, $3 since).
@@ -322,7 +402,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		ip = c.ev.IP.String()
 	}
 	details := map[string]any{"measured": measured, "limit": cfg.Limit, "windowSeconds": cfg.WindowSeconds, "unit": c.rule.Unit}
-	var findingID string
+	var findingID, prevSev string
 	var inserted bool
 	var auto *autoBlock
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
@@ -335,6 +415,11 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		}
 		if suppressed {
 			return nil
+		}
+		// The open finding's severity before this update tells an escalation (raised in place).
+		if err := tx.QueryRow(ctx, `SELECT severity FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
+			AND subject = $4 AND status IN ('open', 'acknowledged') FOR UPDATE`, org.ID, c.rule.Name, c.kind, c.subject).Scan(&prevSev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("previous severity: %w", err)
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO security.findings AS f (org_id, project_id, rule, severity, title, subject_kind, subject, ip,
 				country, projects, details, event_count, first_seen, last_seen)
@@ -363,29 +448,43 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			return nil
 		}
 		var err error
-		auto, err = m.autoBlock(ctx, tx, s, proj, findingID, sev, title, c, ip)
+		auto, err = m.autoBlock(ctx, tx, s, org, proj, findingID, sev, title, c, ip, len(projects) > 1)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if inserted {
-		m.notifyFinding(ctx, org, proj, findingID, auto != nil)
+	switch {
+	case inserted:
+		m.notifyFinding(ctx, org, proj, findingID, "finding.opened", auto != nil)
+	case findingID != "" && prevSev != "" && severityRank(sev) > severityRank(prevSev):
+		m.notifyFinding(ctx, org, proj, findingID, "finding.escalated", auto != nil)
 	}
 	if auto != nil {
-		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: org.ID, ProjectID: proj.ID,
+		pid := proj.ID
+		if auto.orgWide {
+			pid = ""
+		}
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: org.ID, ProjectID: pid,
 			TargetType: "action", TargetID: auto.id, Meta: map[string]any{"type": "block", "kind": auto.kind, "automatic": true,
-				"finding": findingID, "minutes": s.AutoBlockMinutes}})
+				"finding": findingID, "minutes": s.AutoBlockMinutes, "orgWide": auto.orgWide}})
 	}
 	return nil
 }
 
-type autoBlock struct{ id, kind string }
+type autoBlock struct {
+	id, kind string
+	orgWide  bool
+}
 
 // autoBlock blocks the subject of a new high or critical finding for autoBlockMinutes when the
-// project opted in (enforce mode and auto block on). Temporary and revocable by design: a
-// detection alone never justifies an irreversible action.
-func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, proj kernel.Project, findingID, sev, title string, c *check, ip string) (*autoBlock, error) {
+// project that raised it opted in (enforce mode and auto block on). Temporary and revocable by
+// design: a detection alone never justifies an irreversible action. A finding whose events span
+// several projects of the org (multi_app always, any rule once the subject hit two apps) blocks
+// org-wide when the org opted in too (auto_block_org_wide), else in the raising project only;
+// each project's own mode still decides whether its SDK enforces the block.
+func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org kernel.Org, proj kernel.Project, findingID, sev, title string,
+	c *check, ip string, orgWide bool) (*autoBlock, error) {
 	if s.Mode != "enforce" || !s.AutoBlock || severityRank(sev) < severityRank("high") {
 		return nil, nil
 	}
@@ -396,23 +495,55 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, pro
 		}
 		kind, value = "ip", ip
 	}
+	// A user ID names a person only within one app ("42" in app A is someone else in app B), so
+	// only IPs and email hashes are blocked org-wide, and only when the org opted in (a project's
+	// settings alone never act on the other projects).
+	if c.column == "actor_id" {
+		orgWide = false
+	}
+	if orgWide {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT auto_block_org_wide FROM security.org_policies WHERE org_id = $1), false)`,
+			org.ID).Scan(&orgWide); err != nil {
+			return nil, fmt.Errorf("org auto block: %w", err)
+		}
+	}
+	projectID, orgID, scope := nullIf(proj.ID), (*string)(nil), "project_id = $1"
+	if orgWide {
+		projectID, orgID, scope = nil, &org.ID, "org_id = $9"
+	}
 	var id string
-	// One active block per subject: another finding on an already blocked subject adds none.
-	err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, finding_id, type, kind, value, reason, automatic, expires_at, except_known_ips)
-		SELECT $1, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6), $7
-		WHERE NOT EXISTS (SELECT 1 FROM security.actions WHERE project_id = $1 AND type = 'block' AND kind = $3 AND value = $4
+	// One active block per subject: another finding on an already blocked subject adds none; an
+	// org-wide block covers every project, so a project block is not added next to it ($8 org, $9 org or NULL).
+	err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, org_id, finding_id, type, kind, value, reason, automatic, expires_at, except_known_ips)
+		SELECT $1::uuid, $9::uuid, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6), $7
+		WHERE NOT EXISTS (SELECT 1 FROM security.actions WHERE (`+scope+` OR org_id = $8) AND type = 'block' AND kind = $3 AND value = $4
 			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-		RETURNING id::text`, proj.ID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes, c.victim()).Scan(&id)
+		RETURNING id::text`, projectID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes, c.victim(), org.ID, orgID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("auto block: %w", err)
 	}
-	if err := bumpPolicy(ctx, tx, proj.ID); err != nil {
+	if orgWide {
+		proj.ID = ""
+	}
+	if err := bumpScope(ctx, tx, org.ID, proj.ID); err != nil {
 		return nil, err
 	}
-	return &autoBlock{id, kind}, nil
+	return &autoBlock{id, kind, orgWide}, nil
+}
+
+// bumpScope increments the policy version of a project, or of the org's org-wide part when projectID is "".
+func bumpScope(ctx context.Context, tx pgx.Tx, orgID, projectID string) error {
+	if projectID != "" {
+		return bumpPolicy(ctx, tx, projectID)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO security.org_policies (org_id, version) VALUES ($1, 1)
+		ON CONFLICT (org_id) DO UPDATE SET version = security.org_policies.version + 1, updated_at = now()`, orgID); err != nil {
+		return fmt.Errorf("bump org policy: %w", err)
+	}
+	return nil
 }
 
 // bumpPolicy increments the project's policy version (creating the row with defaults).

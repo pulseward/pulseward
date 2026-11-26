@@ -3,46 +3,11 @@
  * the web standard Request/Response, so it runs in the Node.js and Edge runtimes and never imports
  * "next" (NextRequest extends Request).
  */
-import { isScannerPath, type CheckOptions, type CountrySource, type IpSource, type Security } from "./client.js";
+import type { CountrySource, IpSource, Security } from "./client.js";
+import { clientCountry, clientIp, denial, guardFields, reportAnswer, trackScanner, type GuardOptions } from "./http.js";
 import type { Decision, LocalRule } from "./types.js";
 
-/**
- * The client IP of a request from an explicitly configured source (see SecurityOptions.clientIp).
- * Proxy headers are client-controlled unless a proxy you run overwrites or appends them, so
- * without a source only `request.ip` (set by some runtimes) is used, never a header.
- *
- *   { trustedProxies: 1 }   X-Forwarded-For, rightmost entry (one proxy appends it: Vercel, Railway, nginx)
- *   { trustedProxies: 2 }   second from the right (e.g. Cloudflare in front of nginx)
- *   { header: "cf-connecting-ip" }  a header your platform sets and overwrites
- */
-export function clientIp(input: Request | Headers, source?: IpSource): string | undefined {
-  try {
-    const h = input instanceof Headers ? input : input.headers;
-    if (typeof source === "function") return source(h)?.trim() || undefined;
-    if (source && "header" in source) return h.get(source.header)?.split(",")[0]?.trim() || undefined;
-    if (source && "trustedProxies" in source) {
-      const n = Math.max(1, Math.floor(source.trustedProxies));
-      const hops = (h.get("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-      return hops[hops.length - n];
-    }
-    const ip = (input as { ip?: unknown }).ip;
-    return typeof ip === "string" && ip ? ip : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The request's country from a configured source (see SecurityOptions.country); never guessed. */
-export function clientCountry(input: Request | Headers, source?: CountrySource): string | undefined {
-  try {
-    if (!source) return undefined;
-    const h = input instanceof Headers ? input : input.headers;
-    const c = (typeof source === "function" ? source(h) : h.get(source.header))?.trim().toUpperCase();
-    return c && /^([A-Z]{2}|T1)$/.test(c) && c !== "XX" ? c : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { clientIp, clientCountry, type GuardOptions } from "./http.js";
 
 /** What the SDK records about a request: never the query string, body or cookies. */
 export function requestInfo(request: Request, source?: IpSource, countrySource?: CountrySource) {
@@ -56,11 +21,6 @@ export function requestInfo(request: Request, source?: IpSource, countrySource?:
   return { ip: clientIp(request, source), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method, ...(country && { country }) };
 }
 
-export type GuardOptions = Pick<CheckOptions, "userId" | "email" | "account" | "rules"> & {
-  /** Overrides the IP taken from the headers. */
-  ip?: string | null;
-};
-
 export type GuardResult = Decision & {
   /** Set when the request is denied: 403 (blocklist) or 429 with Retry-After (rule). Return it. */
   response?: Response;
@@ -68,21 +28,15 @@ export type GuardResult = Decision & {
 
 /** Checks a request (and counts it for the hammering rule). Fails open. */
 export async function guard(security: Security, request: Request, opts: GuardOptions = {}): Promise<GuardResult> {
-  const info = requestInfo(request, security.clientIp, security.country);
-  if (opts.ip === undefined && !info.ip) {
-    security.warnOnce("no-ip", "No client IP: set createSecurity({ clientIp }) for your deployment (see README, Client IP) or pass ip to guard(). Per-IP rules are off.");
-  }
-  const d = await security.check({ ...info, ...opts, ip: opts.ip !== undefined ? opts.ip : info.ip, request: true });
+  const d = await guardFields(security, requestInfo(request, security.clientIp, security.country), opts);
   if (d.allowed) return d;
   return { ...d, response: denied(d) };
 }
 
 /** The response for a denied decision. */
 export function denied(d: Decision): Response {
-  const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
-  if (d.reason === "blocklist" || d.reason === "country") return new Response(JSON.stringify({ error: "Forbidden" }), { status: 403, headers });
-  if (d.retryAfterSeconds) headers["Retry-After"] = String(d.retryAfterSeconds);
-  return new Response(JSON.stringify({ error: "Too many requests. Try again later." }), { status: 429, headers });
+  const a = denial(d);
+  return new Response(a.body, { status: a.status, headers: a.headers });
 }
 
 export type WithSecurityOptions = {
@@ -116,10 +70,7 @@ export function withSecurity<C>(security: Security, handler: (request: Request, 
     if (g.response) return g.response;
     if (g.stepUp && opts.stepUp) return opts.stepUp(request);
     const res = await handler(request, ctx);
-    if (opts.reportDenied !== false) {
-      const type = res.status === 401 ? "access.unauthenticated" : res.status === 403 ? "access.denied" : res.status === 429 ? "rate.limited" : null;
-      if (type) void security.track(type, { ...requestInfo(request, security.clientIp, security.country), status: res.status, userId: user?.userId });
-    }
+    if (opts.reportDenied !== false) reportAnswer(security, requestInfo(request, security.clientIp, security.country), res.status, user);
     return res;
   };
 }
@@ -128,7 +79,11 @@ export type ProxyOptions = {
   /** Paths to guard (default: every path). E.g. (p) => p.startsWith("/api/"). */
   match?: (pathname: string) => boolean;
   rules?: LocalRule[];
-  /** Report requests for scanner paths (/.env, /.git/, /wp-login.php, ...) on every path, matched or not, except cross-site browser requests (default true). */
+  /**
+   * Report requests for scanner paths (/.env, /.git/, /wp-login.php, ...) on every path, matched or
+   * not, and block IPs that keep asking (default true). Cross-site subresource loads are reported
+   * but never counted (see trackScanner in http.ts).
+   */
   scanners?: boolean;
 };
 
@@ -142,10 +97,9 @@ export type ProxyOptions = {
 export function securityProxy(security: Security, opts: ProxyOptions = {}) {
   return async (request: Request): Promise<Response | undefined> => {
     const info = requestInfo(request, security.clientIp, security.country);
-    // Not cross-site browser requests: another site could embed scanner URLs and get its visitors blocked.
-    if (opts.scanners !== false && isScannerPath(info.route) && request.headers.get("sec-fetch-site") !== "cross-site") {
-      await security.track("access.scanner", { ...info, status: 404 }); // counted before the guard, so the request that trips the rule is refused
-      return (await guard(security, request, { rules: opts.rules })).response;
+    if (opts.scanners !== false) {
+      const d = await trackScanner(security, info, request.headers, opts.rules);
+      if (d && !d.allowed) return denied(d);
     }
     if (opts.match && !opts.match(info.route)) return undefined;
     return (await guard(security, request, { rules: opts.rules })).response;

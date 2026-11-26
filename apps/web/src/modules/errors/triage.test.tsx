@@ -67,6 +67,7 @@ const issue: Issue = {
   lastRelease: "",
   userCount: 2,
   assignee: { id: "u1", name: "Ann" },
+  statusDetails: {},
 };
 
 describe("bulk actions", () => {
@@ -78,7 +79,18 @@ describe("bulk actions", () => {
     expect(screen.getByText(/2 issues selected/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull(); // needs errors.settings.manage
     await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Resolve(?! in)/ }));
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ issues: ["WEB-42", "WEB-43"], status: "resolved" }));
+  });
+
+  it("ignores the selected issues until more events", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null }, [`PATCH ${API}/issues`]: { updated: 1 } });
+    openPage("/acme/errors/issues", ["errors.issues.manage"]);
+    await screen.findByText("Ann");
+    await userEvent.click(screen.getAllByRole("checkbox")[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Ignore" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Ignore until 100 more events" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ issues: ["WEB-42"], status: "ignored", statusDetails: { ignoreCount: 100 } }));
     await waitFor(() => expect(screen.queryByText(/issues selected/)).toBeNull());
     expect(calls.filter((c) => c.method === "GET" && c.url.startsWith(`${API}/issues?`)).length).toBe(2);
   });
@@ -91,6 +103,13 @@ describe("bulk actions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Merge" }));
     await userEvent.click(await screen.findByRole("button", { name: "Merge issues" }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ issues: ["WEB-42", "WEB-43"] }));
+  });
+
+  it("lists every status for a trace search (the Observe trace page links here)", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
+    openPage(`/acme/errors/issues?q=trace:${"ab".repeat(16)}`);
+    expect(await screen.findByText("TypeError: boom")).toBeTruthy();
+    expect(calls.some((c) => c.url.startsWith(`${API}/issues?`) && c.url.includes("status=all"))).toBe(true);
   });
 
   it("offers no selection without errors.issues.manage", async () => {
@@ -108,7 +127,7 @@ describe("bulk actions", () => {
 });
 
 describe("comments", () => {
-  const detail = { issue, environments: [], tags: [], hourly: [], daily: [] };
+  const detail = { issue, environments: [], tags: [], hourly: [], daily: [], activity: [] };
   const comment = { id: "c1", author: { id: "u1", name: "Ann" }, body: "Cache again?", createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z", mine: false };
 
   it("lists comments and posts a new one", async () => {
@@ -148,7 +167,7 @@ describe("feedback", () => {
   });
 
   it("shows feedback on the issue", async () => {
-    mockApi({ [`${API}/issues/WEB-42`]: { issue, environments: [], tags: [], hourly: [], daily: [] }, [`${API}/issues/WEB-42/comments`]: { comments: [] }, [`${API}/issues/WEB-42/feedback`]: { feedback: [fb] } });
+    mockApi({ [`${API}/issues/WEB-42`]: { issue, environments: [], tags: [], hourly: [], daily: [], activity: [] }, [`${API}/issues/WEB-42/comments`]: { comments: [] }, [`${API}/issues/WEB-42/feedback`]: { feedback: [fb] } });
     openPage("/acme/errors/issues/WEB-42");
     expect(await screen.findByText("Checkout broke")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Show the event" })).toBeTruthy();

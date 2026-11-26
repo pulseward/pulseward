@@ -9,6 +9,7 @@ import { SessionCtx, TenantCtx, type Role, type TenantContext } from "@/kernel/c
 import { AuditPage, auditEntryText, auditQuery } from "./audit";
 import type { AuditEvent, Member, Org } from "./lib";
 import { MembersPage, parseEmails } from "./members";
+import { InvitePage } from "./onboarding";
 import { OrgGeneralPage } from "./org";
 import { ProjectGeneralPage } from "./project";
 
@@ -229,5 +230,25 @@ describe("members", () => {
     expect(await screen.findByText(/1 not invited/)).toBeTruthy();
     expect(screen.getByText(/x@other.org: must be an address at example.com/)).toBeTruthy();
     expect(screen.getByDisplayValue(/\/invite\/tok2$/)).toBeTruthy();
+  });
+});
+
+describe("invitation acceptance", () => {
+  it("asks an unverified account to verify first and sends the link again", async () => {
+    const calls = mockApi({
+      "/api/v1/invitations/tok": [200, { orgName: "Acme", email: "ada@example.com", role: "member" }],
+      "/api/v1/invitations/tok/accept": [403, { error: { code: "email_unverified", message: "Verify your email address first." } }],
+      "/api/v1/account/verify-email": [200, { status: "ok" }],
+    });
+    const router = createMemoryRouter([{ path: "/invite/:token", element: <InvitePage /> }], { initialEntries: ["/invite/tok"] });
+    render(
+      <SessionCtx value={{ user: { ...me, emailVerified: false }, needsSetup: false, refresh: async () => {} }}>
+        <RouterProvider router={router} />
+      </SessionCtx>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Send the link again" }));
+    expect(await screen.findByText(/A new link is on its way/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST" && c.url === "/api/v1/account/verify-email")).toBe(true);
   });
 });

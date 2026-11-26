@@ -114,7 +114,7 @@ describe("alerts", () => {
     const dialog = await screen.findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("radio", { name: /Custom/ }));
     await userEvent.type(within(dialog).getByLabelText("Name"), "Prod");
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: "A resolved issue comes back (regression)" })); // off
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "A resolved or ignored issue comes back (regression)" })); // off
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "An issue affects many users" }));
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops (slack)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Filters: all events" }));

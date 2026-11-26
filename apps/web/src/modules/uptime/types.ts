@@ -167,6 +167,12 @@ export type StatusPage = {
   footer: string;
   showCertExpiry: boolean;
   published: boolean;
+  /** Custom domain serving the page at its root; "" = none. */
+  domain: string;
+  /** Visitors may subscribe by email. */
+  subscriptions: boolean;
+  /** Confirmed email subscribers. */
+  subscribers: number;
   createdAt: string;
   updatedAt: string;
   monitors: PageMonitor[];
@@ -183,5 +189,12 @@ export type PublicPage = {
   groups: { name: string; monitors: { name: string; status: PublicStatus; uptime90: number | null; days: { day: string; uptime: number | null }[]; certDays?: number }[] }[];
   posts: Post[];
   maintenance: { title: string; startsAt: string; endsAt: string | null; monitors: string[] }[];
+  /** The page offers email subscriptions (mail is set up and the page allows it). */
+  subscribe: boolean;
   generatedAt: string;
 };
+
+/** One page of a status page's incident history (public) or of its posts (editor), newest first. */
+export type PostPage = { posts: Post[]; nextCursor: string | null; title?: string; logoUrl?: string };
+
+export type Subscriber = { id: string; email: string; confirmed: boolean; createdAt: string };

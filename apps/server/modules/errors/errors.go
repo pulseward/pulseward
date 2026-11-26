@@ -69,12 +69,16 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerAlertAPI(r)
 	m.registerUpload(r)
 	m.registerSourcemapAPI(r)
+	m.registerFilters(r)
 	return nil
 }
 
-// Run deletes events and source maps past the retention period and evaluates periodic alerts.
+// Run deletes events and source maps past the retention period, evaluates periodic alerts,
+// unignores issues whose ignore time is up and writes the inbound filter counts.
 func (m *Module) Run(ctx context.Context) error {
 	go m.runAlerts(ctx)
+	go m.runUnignore(ctx)
 	go m.runSourcemapRetention(ctx)
+	go m.runFilterStats(ctx)
 	return m.runRetention(ctx)
 }

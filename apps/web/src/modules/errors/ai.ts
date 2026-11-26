@@ -1,6 +1,7 @@
 // "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
 import { md, truncate } from "@/kernel/copy-for-ai";
-import type { ErrorEvent, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace } from "./types";
+import { fmt } from "@/kernel/format";
+import type { ErrorEvent, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails } from "./types";
 
 const MAX_FRAMES = 40; // per stack, newest first
 const MAX_CRUMBS = 30;
@@ -125,6 +126,18 @@ export function eventMarkdown(ev: ErrorEvent, level = 2): string {
   );
 }
 
+/** The condition of a resolved or ignored issue as words ("in the next release", "until 10 more events"), "" without one. */
+export function detailsText(d: StatusDetails | undefined): string {
+  if (!d) return "";
+  if (d.inNextRelease) return "in the next release";
+  if (d.inRelease) return `in release ${d.inRelease}`;
+  if (d.ignoreUntilEscalating) return "until it escalates";
+  if (d.ignoreUntil) return `until ${new Date(d.ignoreUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+  if (d.ignoreCount) return `until ${fmt(d.ignoreCount)} more ${d.ignoreCount === 1 ? "event" : "events"}`;
+  if (d.ignoreUserCount) return `until ${fmt(d.ignoreUserCount)} more ${d.ignoreUserCount === 1 ? "user" : "users"}`;
+  return "";
+}
+
 /** One issue and, if given, the event shown with it. */
 export function issueMarkdown(project: string, shortId: string, d: IssueDetail, ev?: ErrorEvent): string {
   const i = d.issue;
@@ -133,11 +146,13 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
     md.heading(1, `Issue ${shortId}: ${i.title}`),
     md.kv([
       ["Status", i.status],
+      ["Status condition", detailsText(i.statusDetails) || (i.status === "ignored" ? "forever" : undefined)],
       ["Level", i.level],
       ["Type", i.type],
       ["Platform", i.platform],
       ["Culprit", i.culprit],
       ["Events", i.eventCount],
+      ["Events counted but not stored (hourly cap per issue)", i.sampledEvents || undefined],
       ["Affected users", i.userCount],
       ["First seen", i.firstSeen],
       ["Last seen", i.lastSeen],

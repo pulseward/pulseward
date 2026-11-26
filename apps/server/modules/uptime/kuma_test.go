@@ -600,3 +600,66 @@ func TestNotificationRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestKumaImportNotificationsAndTypes(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	// A Kuma 1.23 backup: notifications (config as a JSON string), monitors linked through
+	// notificationIDList, an SMTP and a gRPC keyword monitor, and types Pulseward lacks.
+	kuma := `{"version":"1.23.16","notificationList":[
+		{"id":1,"name":"Ops Slack","active":true,"isDefault":false,"config":"{\"name\":\"Ops Slack\",\"type\":\"slack\",\"slackwebhookURL\":\"https://hooks.slack.com/services/T/B/x\"}"},
+		{"id":2,"name":"Mail","active":true,"config":"{\"type\":\"smtp\",\"smtpHost\":\"mail.example\",\"smtpTo\":\"ops@example.com\"}"},
+		{"id":3,"name":"Hook","active":1,"config":{"type":"webhook","webhookURL":"https://hooks.example.com/k","webhookContentType":"form-data"}},
+		{"id":4,"name":"Pager","active":true,"config":"{\"type\":\"pagerduty\",\"pagerdutyIntegrationKey\":\"k\"}"},
+		{"id":5,"name":"Unused","active":true,"config":"{\"type\":\"discord\",\"discordWebhookUrl\":\"https://discord.com/api/webhooks/1/x\"}"}],
+	"monitorList":[
+		{"id":1,"name":"Site","type":"http","url":"https://example.com","method":"GET","interval":60,"active":true,"notificationIDList":{"1":true,"3":true}},
+		{"id":2,"name":"Mailer","type":"smtp","hostname":"mail.example","port":465,"smtpSecurity":"secure","interval":60,"active":true,"notificationIDList":{"2":true,"4":true}},
+		{"id":3,"name":"RPC","type":"grpc-keyword","grpcUrl":"rpc.example:50051","grpcEnableTls":true,"grpcServiceName":"Health","grpcMethod":"Check","keyword":"SERVING","interval":60,"active":true},
+		{"id":4,"name":"Broker","type":"mqtt","hostname":"mq.example","interval":60},
+		{"id":5,"name":"Bad RPC","type":"grpc-keyword","grpcUrl":"no-port","interval":60}]}`
+	imp := func(user string) map[string]any {
+		return e.must(200, "POST", p.api("/monitors/import"), user, map[string]any{"project": "web", "data": json.RawMessage(kuma)})
+	}
+
+	// A member may import monitors but not create notification channels.
+	member := e.member(p, "member")
+	res := imp(member)
+	if res["created"] != 3.0 || res["channels"] != 0.0 || len(e.notes.imported) != 0 || !strings.Contains(fmt.Sprint(res["notes"]), "permission to manage them") {
+		t.Fatalf("member import: %v %v", res, e.notes.imported)
+	}
+	if _, err := e.pool.Exec(t.Context(), `DELETE FROM uptime.monitors WHERE project_id = $1`, p.id); err != nil {
+		t.Fatal(err)
+	}
+
+	res = imp(p.owner)
+	skipped, notes := fmt.Sprint(res["skipped"]), fmt.Sprint(res["notes"])
+	if res["created"] != 3.0 || res["channels"] != 2.0 || !strings.Contains(skipped, "Broker") || !strings.Contains(skipped, `"mqtt"`) ||
+		!strings.Contains(skipped, "Bad RPC") {
+		t.Fatalf("import: %v", res)
+	}
+	for _, want := range []string{`Notification "Mail"`, "Email channel", `Notification "Pager"`, `"pagerduty"`, "form-data", "RPC", `keyword "SERVING"`,
+		"Mailer"} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes lack %q: %s", want, notes)
+		}
+	}
+	// Only notifications a monitor uses become channels.
+	if got := strings.Join(e.notes.imported, "|"); got != "slack Ops Slack https://hooks.slack.com/services/T/B/x|webhook Hook https://hooks.example.com/k" {
+		t.Fatalf("channels: %s", got)
+	}
+	byName := map[string]map[string]any{}
+	for _, x := range e.must(200, "GET", p.api("/monitors"), p.owner, nil)["monitors"].([]any) {
+		byName[x.(map[string]any)["name"].(string)] = x.(map[string]any)
+	}
+	site, mailer, rpc := byName["Site"], byName["Mailer"], byName["RPC"]
+	if site["notifyMode"] != "only" || len(site["channelIds"].([]any)) != 2 {
+		t.Fatalf("site channels: %v %v", site["notifyMode"], site["channelIds"])
+	}
+	if mailer["type"] != "smtp" || mailer["config"].(map[string]any)["security"] != "tls" || mailer["config"].(map[string]any)["port"] != 465.0 || mailer["notifyMode"] != "default" {
+		t.Fatalf("smtp: %v", mailer)
+	}
+	if c := rpc["config"].(map[string]any); rpc["type"] != "grpc" || c["host"] != "rpc.example" || c["port"] != 50051.0 || c["tls"] != true {
+		t.Fatalf("grpc: %v", rpc)
+	}
+}

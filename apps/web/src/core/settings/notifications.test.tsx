@@ -81,7 +81,7 @@ const delivery = (status: Delivery["status"], extra: Partial<Delivery> = {}): De
 describe("notification channels", () => {
   it("always names the generic type Generic webhook, offers it first and the rest by label", () => {
     expect(channelTypeLabel("webhook")).toBe("Generic webhook");
-    expect(CHANNEL_TYPES.map((t) => t.label)).toEqual(["Generic webhook", "Alphorn", "Discord", "Google Chat", "Microsoft Teams", "Slack"]);
+    expect(CHANNEL_TYPES.map((t) => t.label)).toEqual(["Generic webhook", "Alphorn", "Discord", "Email", "Google Chat", "Microsoft Teams", "Slack"]);
   });
 
   it("lists channels with counts linking to the filtered delivery log", async () => {
@@ -144,5 +144,36 @@ describe("notification channels", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ name: "Ops hook", type: "webhook", enabled: true });
+  });
+
+  it("offers Email only with SMTP and saves its recipients", async () => {
+    const mail: Channel = { ...channel, id: "c2", name: "On-call mail", type: "email", host: "", hasSecret: false, recipients: ["ops@example.com", "oncall@example.com"] };
+    mockApi({ [`GET ${BASE}/channels/details`]: [200, { channels: [], mailEnabled: false }], [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }] });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=new", [VIEW, MANAGE]);
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Email channels need an SMTP server/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByLabelText("Type"));
+    expect(screen.queryByRole("option", { name: "Email" })).toBeNull();
+    cleanup();
+
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [mail], mailEnabled: true }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`PUT ${BASE}/channels/c2`]: [200, { channel: mail }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=c2", [VIEW, MANAGE]);
+    dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByLabelText("Webhook URL")).toBeNull();
+    const input = within(dialog).getByLabelText("Recipients");
+    await userEvent.type(input, "team@example.com{Enter}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(calls.find((c) => c.method === "PUT")!.body).toEqual({
+      name: "On-call mail",
+      type: "email",
+      enabled: true,
+      recipients: ["ops@example.com", "oncall@example.com", "team@example.com"],
+    });
+    expect(screen.getByText("Email · 2 recipients")).toBeTruthy();
   });
 });

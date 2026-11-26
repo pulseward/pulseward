@@ -81,7 +81,7 @@ export function auditEntryText(e: AuditEvent, orgName: string): string {
 
 /** Org audit log: filters in the URL, keyset pagination, export, and a detail drawer (?entry=<id>). */
 export function AuditPage() {
-  const { org, can } = useTenant();
+  const { org, can, projects } = useTenant();
   const navigate = useNavigate();
   const base = orgPath(org.slug);
   const [params, setParams] = useSearchParams();
@@ -140,6 +140,10 @@ export function AuditPage() {
     return `?${n}`;
   };
 
+  const names = new Map<string, string>([
+    ...(members.data?.members ?? []).map((m): [string, string] => [m.userId, m.name || m.email]),
+    ...(projects ?? []).map((p): [string, string] => [p.id, p.name]),
+  ]);
   const sort = params.get("sort") ?? "time";
   const columns: Column<AuditEvent>[] = [
     { id: "time", header: "Time", cell: (e) => <RelativeTime date={e.createdAt} />, sortValue: (e) => e.createdAt, firstSort: "desc" },
@@ -164,10 +168,16 @@ export function AuditPage() {
       hideable: true,
       wrap: true,
       cell: (e) => {
+        // The target by name where known (members, projects, a `name` in meta); the full ID is in the drawer.
+        const nameKey = typeof e.meta?.name === "string" ? "name" : typeof e.meta?.title === "string" ? "title" : null;
+        const metaName = nameKey ? String(e.meta[nameKey]) : undefined;
+        const id = e.targetId ?? "";
+        const target = e.targetType && `${e.targetType} ${names.get(id) ?? metaName ?? (id.length > 12 ? `${id.slice(0, 8)}…` : id)}`;
         const meta = Object.entries(e.meta ?? {})
+          .filter(([k]) => !(k === nameKey && !names.has(id)))
           .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
           .join(", ");
-        return <span className="text-ink-2">{[e.targetType && `${e.targetType} ${e.targetId}`, meta].filter(Boolean).join(" · ")}</span>;
+        return <span className="text-ink-2">{[target, meta].filter(Boolean).join(" · ")}</span>;
       },
     },
     { id: "ip", hideBelow: "md", header: "IP", cell: (e) => e.ip && <EntityLink org={org.slug} kind="ip" value={e.ip} />, sortValue: (e) => e.ip, hideable: true },

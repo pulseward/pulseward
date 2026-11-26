@@ -75,53 +75,8 @@ func (m *Module) registerUpload(r *kernel.Router) {
 		at("GET", "/chunk-upload/{$}", m.chunkOptions)
 		at("POST", "/chunk-upload/{$}", m.uploadChunks)
 		at("POST", "/artifactbundle/assemble/{$}", m.assemble)
-		// The bundler plugins create and finalize a release around the upload. Releases here come
-		// from events, so these only answer what the clients expect; nothing is stored.
-		at("POST", "/releases/{$}", m.releaseStub)
-		at("PUT", "/releases/{version}/{$}", m.releaseStub)
-		// sentry-cli releases deploys VERSION new -e ENV: acknowledged so CI steps pass; not stored.
-		at("POST", "/releases/{version}/deploys/{$}", m.deployStub)
+		m.registerReleases(at) // releases.go
 	}
-}
-
-func (m *Module) releaseStub(w http.ResponseWriter, r *http.Request) error {
-	if err := orgMatches(r); err != nil {
-		return err
-	}
-	var in struct {
-		Version string `json:"version"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, kernel.MaxBody)).Decode(&in)
-	version, status := r.PathValue("version"), http.StatusOK
-	if version == "" {
-		version, status = in.Version, http.StatusCreated
-	}
-	if version == "" {
-		return kernel.Invalid(map[string]string{"version": "is required"})
-	}
-	p := kernel.ProjectFrom(r.Context())
-	kernel.WriteJSON(w, status, map[string]any{"version": version, "shortVersion": version, "dateCreated": time.Now().UTC(),
-		"dateReleased": nil, "projects": []map[string]string{{"slug": p.Slug, "name": p.Name}}})
-	return nil
-}
-
-func (m *Module) deployStub(w http.ResponseWriter, r *http.Request) error {
-	if err := orgMatches(r); err != nil {
-		return err
-	}
-	var in struct {
-		Environment string `json:"environment"`
-		Name        string `json:"name"`
-		URL         string `json:"url"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, kernel.MaxBody)).Decode(&in)
-	if in.Environment == "" {
-		return kernel.Invalid(map[string]string{"environment": "is required"})
-	}
-	now := time.Now().UTC()
-	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"id": "1", "environment": in.Environment, "name": in.Name, "url": in.URL,
-		"dateStarted": now, "dateFinished": now})
-	return nil
 }
 
 // orgMatches: the URL's org must be the key's org; anything else looks like a missing org.

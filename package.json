@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter web dev",
     "dev:all": "set -a; . ./.env; set +a; go run ./apps/server/cmd/pulseward & pnpm --filter web dev",
-    "build": "pnpm -r build && go build -o dist/pulseward ./apps/server/cmd/pulseward",
+    "build": "pnpm -r build && go build -ldflags \"-X github.com/pulseward/pulseward/apps/server/internal/config.Version=$(git describe --tags --always --dirty 2>/dev/null || echo dev)\" -o dist/pulseward ./apps/server/cmd/pulseward",
     "start": "./dist/pulseward",
     "clean": "rm -rf dist apps/web/node_modules/.vite && find apps/server/internal/webui/dist -mindepth 1 ! -name .gitkeep -delete",
     "lint": "pnpm -r lint && go vet ./...",

@@ -40,7 +40,7 @@ func (m *Module) listViews(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	page := r.URL.Query().Get("page")
 	pr, _ := kernel.PrincipalFrom(ctx)
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT id::text, created_by IS NOT DISTINCT FROM $4::uuid, page, name, query, created_at FROM observe.saved_views
+	rows, _ := m.db(ctx).Query(ctx, `SELECT id::text, created_by IS NOT DISTINCT FROM $4::uuid, page, name, query, created_at FROM observe.saved_views
 		WHERE org_id = $1 AND ($2 = '' OR page = $2) AND projects <@ $5::uuid[] ORDER BY page, lower(name), id LIMIT $3`,
 		kernel.OrgFrom(ctx).ID, page, maxViewsPerOrg, pr.UserID, kernel.ProjectIDs(ctx))
 	views, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SavedView])

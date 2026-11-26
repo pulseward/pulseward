@@ -10,6 +10,8 @@ export type SessionUser = {
   twoFactorEnabled: boolean;
   /** False for accounts that only sign in with linked accounts so far. */
   hasPassword?: boolean;
+  /** Whether the user proved access to the address; accepting invitations needs it while email is configured. */
+  emailVerified?: boolean;
 };
 
 export type Session = {

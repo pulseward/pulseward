@@ -67,7 +67,7 @@ export const MANAGE = "errors.settings.manage";
 /** Trigger types with their label and parameters, in the server's evaluation order. */
 export const TRIGGERS: { type: TriggerType; label: string; params: ("count" | "minutes" | "factor" | "hours")[]; defaults: Omit<Trigger, "type"> }[] = [
   { type: "new_issue", label: "A new issue is created", params: [], defaults: {} },
-  { type: "regression", label: "A resolved issue comes back (regression)", params: [], defaults: {} },
+  { type: "regression", label: "A resolved or ignored issue comes back (regression)", params: [], defaults: {} },
   { type: "escalating", label: "An ignored or regressed issue escalates", params: ["count", "minutes"], defaults: { count: 100, minutes: 60 } },
   { type: "new_release", label: "An issue appears in a release for the first time", params: [], defaults: {} },
   { type: "frequency", label: "An issue gets many events", params: ["count", "minutes"], defaults: { count: 100, minutes: 60 } },
@@ -80,7 +80,7 @@ export const TRIGGERS: { type: TriggerType; label: string; params: ("count" | "m
 /** Starting points for a new rule: triggers plus the few settings that belong to them. */
 export const TEMPLATES: { value: string; label: string; description: string; name: string; triggers: Trigger[]; minLevel?: Level; cooldownMinutes?: number }[] = [
   { value: "new_issues", label: "New issues", description: "When an issue is seen for the first time.", name: "New issues", triggers: [{ type: "new_issue" }] },
-  { value: "regressions", label: "Regressions", description: "When a resolved issue comes back.", name: "Regressions", triggers: [{ type: "regression" }] },
+  { value: "regressions", label: "Regressions", description: "When a resolved or ignored issue comes back.", name: "Regressions", triggers: [{ type: "regression" }] },
   {
     value: "spike",
     label: "Error spike",

@@ -22,7 +22,7 @@ SENTRY_ENVIRONMENT=production
 # The git SHA or version of the deploy; source maps are uploaded for the same value
 SENTRY_RELEASE=`;
 
-/** CI only (the upload key is a secret): sentry-cli and the Sentry bundler plugins read these. */
+/** CI only (the upload key is a secret): sentry-cli and the Sentry bundler plugins read these (source maps, releases, deploys). */
 export const uploadEnv = (origin: string, key: string, org: string, project: string) => `SENTRY_URL=${origin}
 SENTRY_AUTH_TOKEN=${key}
 SENTRY_ORG=${org}
@@ -30,7 +30,14 @@ SENTRY_PROJECT=${project}
 
 # Without a bundler plugin (withSentryConfig, @sentry/vite-plugin) upload after the build:
 npx @sentry/cli sourcemaps inject ./dist
-npx @sentry/cli sourcemaps upload --release "$SENTRY_RELEASE" ./dist`;
+npx @sentry/cli sourcemaps upload --release "$SENTRY_RELEASE" ./dist
+
+# Release with its commits (the bundler plugins create and finalize it themselves):
+npx @sentry/cli releases new "$SENTRY_RELEASE"
+npx @sentry/cli releases set-commits "$SENTRY_RELEASE" --local
+npx @sentry/cli releases finalize "$SENTRY_RELEASE"
+# After each deploy:
+npx @sentry/cli releases deploys "$SENTRY_RELEASE" new -e production`;
 
 // Minimal setups reading the env vars above. No tracesSampleRate: Pulseward keeps errors, not traces.
 const SNIPPETS = [
@@ -161,8 +168,8 @@ export function ConnectPage() {
       </Panel>
       <Panel
         icon={<FileCode />}
-        title="4. Upload source maps (optional)"
-        description="For readable stack traces of minified code. An upload key is a secret: set it in CI only, never in the app or the repo."
+        title="4. Source maps and releases (optional)"
+        description="Source maps give readable stack traces of minified code; releases add commits and deploys to the release page and make 'Resolve in next release' work before the first event. An upload key is a secret: set it in CI only, never in the app or the repo."
       >
         <div className="flex flex-col gap-4">
           {k.project && <ConnectKey k={k} kind="upload" picker={false} label="upload key" defaultName="Source maps (CI)" value={(key) => key} />}

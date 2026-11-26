@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -22,8 +23,10 @@ import (
 //	GET  /tags                                  -> {tags: [{name, color, count}]}          uptime.monitors.view
 //	POST /monitors/bulk {ids, action}           -> {affected}  pause|resume|delete|check   uptime.monitors.manage
 //	GET  /monitors/export                       -> pulseward-uptime JSON (no secrets)      uptime.monitors.view
-//	POST /monitors/import {project, data}       -> {created, skipped: [{name, reason}]}    uptime.monitors.manage
-//	     data: a Pulseward export or an Uptime Kuma backup (monitorList); at most 5 MB, 500 monitors.
+//	POST /monitors/import {project, data}       -> {created, skipped, notes, channels}      uptime.monitors.manage
+//	     data: a Pulseward export or an Uptime Kuma backup (monitorList, notificationList); at most
+//	     5 MB, 500 monitors. skipped: monitors not created, notes: what was imported only in part
+//	     (both [{name, reason}]), channels: notification channels created from Kuma notifications.
 func (m *Module) registerOrgAPI(r *kernel.Router) {
 	const view, manage = "uptime.monitors.view", "uptime.monitors.manage"
 	r.OrgWide("GET", "/tags", view, m.listTags)
@@ -228,6 +231,10 @@ type kumaMonitor struct {
 	ConnString         string          `json:"databaseConnectionString"`
 	GRPCURL            string          `json:"grpcUrl"`
 	GRPCService        string          `json:"grpcServiceName"`
+	GRPCMethod         string          `json:"grpcMethod"`
+	GRPCTLS            bool            `json:"grpcEnableTls"`
+	SMTPSecurity       string          `json:"smtpSecurity"`
+	Notifications      map[string]any  `json:"notificationIDList"` // {"<notification id>": true}
 	Tags               []struct {
 		Name  string `json:"name"`
 		Color string `json:"color"`
@@ -242,6 +249,108 @@ type importItem struct {
 	key       string // Kuma ID or our name, for parents
 	parentKey string
 	skip      string
+	notes     []string // parts of the source monitor that were not imported
+	kumaNotes []string // Kuma notification IDs the monitor alerted
+}
+
+// kumaNotification is an entry of an Uptime Kuma backup's notificationList; config is the
+// notification's settings as a JSON string (an object is accepted too).
+type kumaNotification struct {
+	ID     int             `json:"id"`
+	Name   string          `json:"name"`
+	Active json.RawMessage `json:"active"`
+	Config json.RawMessage `json:"config"`
+}
+
+// kumaChannelTypes maps Kuma notification types to notify channel types and the config field
+// holding the webhook URL. Kuma "smtp" has no counterpart here: email channels hold recipients,
+// which core/notify does not import.
+var kumaChannelTypes = map[string][2]string{
+	"webhook":    {"webhook", "webhookURL"},
+	"slack":      {"slack", "slackwebhookURL"},
+	"discord":    {"discord", "discordWebhookUrl"},
+	"teams":      {"teams", "webhookUrl"},
+	"GoogleChat": {"googlechat", "googleChatWebhookURL"},
+}
+
+type importNote struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// importKumaChannels creates a notification channel for each Kuma notification that a monitor
+// in items alerts and whose type maps, and returns Kuma ID -> channel ID. Needs
+// notify.channels.manage org-wide (else nothing is created and a note says why). Channels are
+// created again on every import (no matching against existing ones).
+func (m *Module) importKumaChannels(ctx context.Context, list []kumaNotification, items []importItem) (map[string]string, []importNote, error) {
+	used := map[string]bool{}
+	for _, it := range items {
+		if it.skip == "" {
+			for _, id := range it.kumaNotes {
+				used[id] = true
+			}
+		}
+	}
+	out, notes := map[string]string{}, []importNote{}
+	var todo []kumaNotification
+	for _, n := range list {
+		if used[strconv.Itoa(n.ID)] {
+			todo = append(todo, n)
+		}
+	}
+	if len(todo) == 0 {
+		return out, notes, nil
+	}
+	imp, ok := m.deps.Notify.(kernel.ChannelImporter)
+	allowed := false
+	if pr, _ := kernel.PrincipalFrom(ctx); ok && m.tenancy != nil {
+		var err error
+		if allowed, err = m.tenancy.Can(ctx, pr, "notify.channels.manage", kernel.OrgFrom(ctx), nil); err != nil {
+			return nil, nil, fmt.Errorf("check channel permission: %w", err)
+		}
+	}
+	for _, n := range todo {
+		name := "Notification " + strconv.Quote(n.Name)
+		var cfg map[string]any
+		raw := n.Config
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			raw = []byte(str)
+		}
+		_ = json.Unmarshal(raw, &cfg)
+		typ, _ := cfg["type"].(string)
+		active := strings.TrimSpace(string(n.Active))
+		target, maps := kumaChannelTypes[typ]
+		url, _ := cfg[target[1]].(string)
+		switch {
+		case !maps && typ == "smtp":
+			notes = append(notes, importNote{name, "email notifications are not imported; add an Email channel in Organization settings > Notifications"})
+		case !maps:
+			notes = append(notes, importNote{name, fmt.Sprintf("type %q has no Pulseward notification channel", typ)})
+		case active == "false" || active == "0":
+			notes = append(notes, importNote{name, "disabled in Uptime Kuma, not imported"})
+		case !allowed:
+			notes = append(notes, importNote{name, "not imported: creating notification channels needs the permission to manage them"})
+		case strings.TrimSpace(url) == "":
+			notes = append(notes, importNote{name, "has no webhook URL"})
+		default:
+			chName := cmp(strings.TrimSpace(n.Name), typ)
+			id, err := imp.ImportWebhook(ctx, kernel.OrgFrom(ctx), chName, target[0], strings.TrimSpace(url))
+			if err != nil {
+				notes = append(notes, importNote{name, "not imported: " + cut(err.Error(), 200)})
+				continue
+			}
+			out[strconv.Itoa(n.ID)] = id
+			if typ == "webhook" {
+				if ct, _ := cfg["webhookContentType"].(string); ct != "" && ct != "json" {
+					notes = append(notes, importNote{name, "imported as a Generic webhook: Pulseward sends its own JSON body, not Kuma's " + ct + " body"})
+				}
+			}
+			m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.notify_channel.imported", OrgID: kernel.OrgFrom(ctx).ID,
+				TargetType: "notify_channel", TargetID: id, Meta: map[string]any{"name": chName, "type": target[0], "source": "uptime-kuma"}})
+		}
+	}
+	return out, notes, nil
 }
 
 const maxImport = 500
@@ -257,9 +366,10 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Errorf(http.StatusBadRequest, "bad_json", "Request body is not valid JSON (at most 5 MB): %v", err)
 	}
 	var data struct {
-		Format      string          `json:"format"`
-		Monitors    []exportMonitor `json:"monitors"`
-		MonitorList []kumaMonitor   `json:"monitorList"`
+		Format           string             `json:"format"`
+		Monitors         []exportMonitor    `json:"monitors"`
+		MonitorList      []kumaMonitor      `json:"monitorList"`
+		NotificationList []kumaNotification `json:"notificationList"`
 	}
 	if err := json.Unmarshal(in.Data, &data); err != nil {
 		return kernel.Invalid(map[string]string{"data": "is not a Pulseward export or an Uptime Kuma backup"})
@@ -286,10 +396,11 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 	if len(items) > maxImport {
 		return kernel.Invalid(map[string]string{"data": fmt.Sprintf("at most %d monitors per import", maxImport)})
 	}
-	type skipped struct {
-		Name   string `json:"name"`
-		Reason string `json:"reason"`
+	channels, notes, err := m.importKumaChannels(ctx, data.NotificationList, items)
+	if err != nil {
+		return err
 	}
+	type skipped = importNote
 	skips := []skipped{}
 	created := 0
 	ids := map[string]string{} // key -> new monitor ID
@@ -304,6 +415,18 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 			if id, ok := ids[it.parentKey]; ok {
 				it.in.ParentID = &id
 			}
+		}
+		// Kuma alerts exactly the monitor's notifications: the imported ones become its only channels.
+		for _, k := range it.kumaNotes {
+			if id, ok := channels[k]; ok {
+				it.in.ChannelIDs = append(it.in.ChannelIDs, id)
+			}
+		}
+		switch {
+		case len(it.in.ChannelIDs) > 0 && len(it.kumaNotes) > 0:
+			it.in.NotifyMode = "only"
+		case len(it.kumaNotes) > 0:
+			it.notes = append(it.notes, "its Uptime Kuma notifications were not imported; it uses the default alert channels")
 		}
 		if err := m.keepKnownChannels(ctx, &it.in); err != nil {
 			return err
@@ -334,6 +457,9 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		}
 		created++
 		ids[it.key] = mo.ID
+		for _, n := range it.notes {
+			notes = append(notes, importNote{it.in.Name, n})
+		}
 		if it.paused {
 			cur, err := m.storedMonitor(ctx, mo.ID)
 			if err != nil {
@@ -344,7 +470,7 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"created": created, "skipped": skips})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"created": created, "skipped": skips, "notes": notes, "channels": len(channels)})
 	return nil
 }
 
@@ -363,6 +489,12 @@ func fromKuma(k kumaMonitor, project string) importItem {
 	}
 	active := strings.TrimSpace(string(k.Active))
 	it.paused = active == "false" || active == "0"
+	for id, on := range k.Notifications {
+		if on == true || on == 1.0 || on == "1" || on == "true" {
+			it.kumaNotes = append(it.kumaNotes, id)
+		}
+	}
+	slices.Sort(it.kumaNotes)
 	in := monitorInput{Project: project, Name: k.Name, Description: k.Description, Interval: max(k.Interval, 20), Retries: min(k.MaxRetries, 10),
 		ResendEvery: k.ResendInterval, UpsideDown: k.UpsideDown}
 	if k.RetryInterval >= 20 && k.RetryInterval != k.Interval {
@@ -420,6 +552,29 @@ func fromKuma(k kumaMonitor, project string) importItem {
 		c.GraceS = 0
 	case "group":
 		in.Type = "group"
+	case "smtp":
+		in.Type, c.Host, c.Port = "smtp", k.Hostname, k.Port
+		switch strings.ToLower(k.SMTPSecurity) {
+		case "secure", "smtps", "tls", "ssl":
+			c.Security = "tls"
+		case "nostarttls", "none", "plain":
+			c.Security = "none"
+		}
+	case "grpc-keyword":
+		in.Type, c.UseTLS = "grpc", k.GRPCTLS
+		host, port, err := net.SplitHostPort(strings.TrimPrefix(strings.TrimPrefix(k.GRPCURL, "https://"), "http://"))
+		if err != nil {
+			it.skip = fmt.Sprintf("gRPC URL %q is not host:port", k.GRPCURL)
+			break
+		}
+		c.Host = host
+		c.Port, _ = strconv.Atoi(port) // invalid: 0, refused by validation
+		note := fmt.Sprintf("imported as a gRPC health check of the server (grpc.health.v1.Health/Check); Uptime Kuma's call %s/%s is not made",
+			cmp(k.GRPCService, "?"), cmp(k.GRPCMethod, "?"))
+		if k.Keyword != "" {
+			note += fmt.Sprintf(" and its keyword %q is not checked", k.Keyword)
+		}
+		it.notes = append(it.notes, note)
 	case "postgres", "mysql", "redis":
 		in.Type, c.ConnectionString = k.Type, k.ConnString
 		if strings.HasPrefix(k.ConnString, "postgresql://") || strings.HasPrefix(k.ConnString, "postgres://") {

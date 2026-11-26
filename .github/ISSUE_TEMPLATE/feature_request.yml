@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest a concrete improvement. Open-ended ideas fit better in Discussions.
+labels: [enhancement]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: Area
+      options:
+        - Errors
+        - Observe
+        - Security
+        - Uptime
+        - Notifications and alerts
+        - Platform (accounts, organizations, API, MCP)
+        - Installation and operations
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How it could work. Note any new dependency or infrastructure it would need (Pulseward runs on one binary and PostgreSQL only).
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to work on this myself (see CONTRIBUTING.md).

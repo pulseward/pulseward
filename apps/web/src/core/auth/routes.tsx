@@ -1,6 +1,6 @@
 import { Navigate, type RouteObject } from "react-router";
 import { AccountLayout } from "./account/layout";
-import { AuthLayout, LoginPage, RegisterPage, ResetPasswordPage, SetupPage, TwoFactorPage } from "./pages";
+import { AuthLayout, ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage, SetupPage, TwoFactorPage, VerifyEmailPage } from "./pages";
 
 // Owned by the auth area. The shell mounts these; it never imports anything else from here.
 
@@ -13,7 +13,9 @@ export const authRoutes: RouteObject[] = [
       { path: "/login/2fa", element: <TwoFactorPage /> },
       { path: "/setup", element: <SetupPage /> },
       { path: "/register", element: <RegisterPage /> },
+      { path: "/forgot-password", element: <ForgotPasswordPage /> },
       { path: "/reset-password/:token", element: <ResetPasswordPage /> },
+      { path: "/verify-email/:token", element: <VerifyEmailPage /> },
     ],
   },
 ];

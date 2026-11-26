@@ -36,6 +36,11 @@ export type SecurityOptions = {
   policySync?: boolean;
   logger?: Logger;
   fetch?: typeof fetch;
+  /**
+   * Time limit of each request to the platform (events, policy) in ms, default 10000. A timed-out
+   * batch stays queued and is retried with backoff; flush() then never hangs on a stuck platform.
+   */
+  timeoutMs?: number;
   /** Batching and memory bounds (defaults: 100 events, 2000 ms, 1000 queued). */
   batchSize?: number;
   flushIntervalMs?: number;
@@ -78,6 +83,7 @@ const MAX_BATCH = 500;
 const MAX_BODY = 900_000; // under the server's 1 MB
 const MAX_ATTRS = 8192;
 const MAX_BACKOFF_MS = 60_000;
+const TIMEOUT_MS = 10_000;
 
 /** Outcome derived from the type when the app gives none (the platform's deriveOutcome in model.go: change both together). */
 export function deriveOutcome(type: string): Outcome | undefined {
@@ -124,7 +130,7 @@ export const consoleSink: Sink = (events) => {
 /** Posts each batch as {"events": [...]} to a URL of yours (failures are ignored). */
 export function webhookSink(url: string, headers: Record<string, string> = {}): Sink {
   return async (events) => {
-    await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ events }) });
+    await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify({ events }), signal: AbortSignal.timeout(TIMEOUT_MS) });
   };
 }
 
@@ -143,6 +149,7 @@ export function createSecurity(options: SecurityOptions = {}) {
   const batchSize = Math.min(options.batchSize ?? 100, MAX_BATCH);
   const flushMs = options.flushIntervalMs ?? 2000;
   const maxQueue = options.maxQueue ?? 1000;
+  const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
   const engine = new Engine(options.rules, options.mode ?? "monitor");
 
   let queue: WireEvent[] = [];
@@ -240,6 +247,7 @@ export function createSecurity(options: SecurityOptions = {}) {
         method: "POST",
         headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json" },
         body: JSON.stringify({ events: batch }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       return backoff(undefined, String(err));
@@ -275,7 +283,10 @@ export function createSecurity(options: SecurityOptions = {}) {
     if (!policyOn) return Promise.resolve();
     refreshing ??= run(async () => {
       try {
-        const res = await doFetch(`${endpoint}/v1/policy`, { headers: { Authorization: `Bearer ${options.key}`, ...(etag && { "If-None-Match": etag }) } });
+        const res = await doFetch(`${endpoint}/v1/policy`, {
+          headers: { Authorization: `Bearer ${options.key}`, ...(etag && { "If-None-Match": etag }) },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
         policyAt = Date.now();
         if (res.status === 200) {
           const p = normalizePolicy(await res.json());
@@ -370,7 +381,7 @@ export function createSecurity(options: SecurityOptions = {}) {
         if (d) report(d, ctx, actor);
       }
       if (isProbing(type, outcome)) ipHit("probing");
-      if (type === "access.scanner") ipHit("scanner");
+      if (type === "access.scanner" && fields.attributes?.embedded !== true) ipHit("scanner"); // embedded: see trackScanner (http.ts)
       if (type.startsWith("auth.") && fields.attributes?.reason === "unknown_user") ipHit("enumeration");
       if (type === "auth.signup") ipHit("signup_flood");
       if (RESET_TYPES.has(type)) {

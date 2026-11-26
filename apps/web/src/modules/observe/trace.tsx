@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { useParams } from "react-router";
-import { Clock, Layers, ScrollText, TriangleAlert, Waypoints } from "lucide-react";
+import { Bug, Clock, Layers, ScrollText, TriangleAlert, Waypoints } from "lucide-react";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -9,7 +9,8 @@ import { Panel } from "@a31labs/rax/panel";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Timeline } from "@a31labs/rax/timeline";
-import { ApiError } from "@/kernel/api";
+import { ApiError, withQuery } from "@/kernel/api";
+import { useTenant } from "@/kernel/context";
 import { spanTree, traceMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
@@ -22,6 +23,7 @@ const validTrace = (s: string | undefined) => (s && /^[0-9a-f]{32}$/.test(s) ? s
 /** Trace detail: waterfall, the selected span (`?span=` in the URL) and the trace's logs. */
 export function TracePage() {
   const o = useObserve();
+  const { can, moduleEnabled, environment } = useTenant();
   const traceId = validTrace(useParams().traceId);
   const { params, set } = useParam();
   const res = useApi<TraceDetail>(traceId && o.api(`/traces/${traceId}`, { from: null, to: null }));
@@ -75,7 +77,17 @@ export function TracePage() {
         icon={<Waypoints />}
         title={root?.name ?? "Trace"}
         breadcrumbs={crumbs}
-        actions={<CopyForAI getText={() => traceMarkdown(traceId, spans, logRows, o.aiContext({ trace: traceId }))} />}
+        description={<Copyable value={traceId} what="trace ID" mono />}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {can("errors.overview.view") && (moduleEnabled?.("errors") ?? true) && (
+              <ButtonLink href={withQuery(`/${o.org.slug}/errors/issues`, { q: `trace:${traceId}`, project: o.project?.slug, env: environment })}>
+                <Bug aria-hidden className="size-4" /> Errors in this trace
+              </ButtonLink>
+            )}
+            <CopyForAI getText={() => traceMarkdown(traceId, spans, logRows, o.aiContext({ trace: traceId }))} />
+          </div>
+        }
       />
       <StatGrid separate>
         <Stat label="Duration" value={fmtDuration((t1 - t0) || (root?.durationMs ?? 0))} hint={timeFmt.format(new Date(t0))} icon={<Clock />} />
@@ -173,7 +185,8 @@ function SpanDetails({ span: s, filterHref }: { span: Span; filterHref: (k: stri
             <Timeline
               items={s.events.map((e, i) => ({
                 id: String(i),
-                title: e.name,
+                // Exception events (OTel semantic conventions) name their type; message and stack are in the attributes.
+                title: e.name === "exception" && e.attributes["exception.type"] ? `Exception: ${String(e.attributes["exception.type"])}` : e.name,
                 time: timeFmt.format(new Date(e.time)),
                 tone: e.name === "exception" ? ("danger" as const) : ("neutral" as const),
                 description: Object.keys(e.attributes).length ? <AttrList attrs={e.attributes} /> : undefined,

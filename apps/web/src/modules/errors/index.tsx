@@ -1,6 +1,6 @@
 import { lazy } from "react";
 import { Navigate } from "react-router";
-import { BellRing, Bug, CircleAlert, FileCode, LayoutDashboard, List, MessageSquareText, Plug, Tag } from "lucide-react";
+import { BellRing, Bug, CircleAlert, FileCode, Filter, LayoutDashboard, List, MessageSquareText, Plug, Tag } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview } from "./types";
@@ -26,6 +26,7 @@ export const errors: ModuleDef = {
     { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
     // Per-project configuration (Project API routes).
     { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true },
+    { label: "Inbound filters", path: "filters", icon: Filter, permission: "errors.settings.manage", project: true },
   ],
   summary: async (org, signal, project) => {
     const o = await api<Overview>(`${orgPath(org)}/errors/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });
@@ -73,6 +74,7 @@ export const errors: ModuleDef = {
     { path: "feedback", lazy: async () => ({ Component: (await import("./feedback")).FeedbackPage }) },
     { path: "alerts", lazy: async () => ({ Component: (await import("./alerts")).AlertsPage }) },
     { path: "sourcemaps", lazy: async () => ({ Component: (await import("./sourcemaps")).SourceMapsPage }) },
+    { path: "filters", lazy: async () => ({ Component: (await import("./filters")).FiltersPage }) },
     // The former per-project settings page only held what Connect shows (DSN, SDK setup).
     { path: "settings", element: <Navigate to="../connect" replace /> },
   ],

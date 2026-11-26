@@ -17,7 +17,7 @@ import type { Issue } from "./types";
 /** Title with short ID (it names the project) and culprit below; both truncate. */
 export function IssueTitle({ issue }: { issue: Issue }) {
   return (
-    <span className="flex max-w-64 min-w-0 flex-col sm:max-w-sm 2xl:max-w-xl">
+    <span className="flex max-w-64 min-w-0 flex-col sm:max-w-sm lg:max-w-md xl:max-w-xl 2xl:max-w-2xl">
       <span className="truncate" title={issue.title}>
         {issue.title}
       </span>
@@ -52,7 +52,9 @@ export function IssuesPage() {
   const e = useErrors();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const status = params.get("status") ?? "unresolved";
+  // A trace: search (the Observe trace page links here) shows every status unless one is picked.
+  const defaultStatus = /(^|\s)trace:/i.test(params.get("q") ?? "") ? "all" : "unresolved";
+  const status = params.get("status") ?? defaultStatus;
   const level = params.get("level") ?? "";
   const sort = params.get("sort") ?? "lastSeen";
   const order = params.get("order") === "asc" ? "asc" : "desc";
@@ -100,7 +102,7 @@ export function IssuesPage() {
         <SegmentedControl
           label="Status"
           value={status}
-          onValueChange={(v) => set("status", v, "unresolved")}
+          onValueChange={(v) => set("status", v, defaultStatus)}
           items={STATUSES.map((s) => ({ value: s, label: capitalize(s) }))}
         />
         <Select

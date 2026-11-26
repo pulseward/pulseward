@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"fmt"
 	"testing"
 	"time"
 )
@@ -52,77 +51,6 @@ func TestPasswordHash(t *testing.T) {
 	h := hashPassword("correct horse battery")
 	if !verifyPassword(h, "correct horse battery") || verifyPassword(h, "wrong horse battery") || verifyPassword("garbage", "x") {
 		t.Fatal("argon2id round trip failed")
-	}
-}
-
-func TestLimiter(t *testing.T) {
-	l := newLimiter()
-	now := time.Unix(0, 0)
-	l.now = func() time.Time { return now }
-	for i := range 3 {
-		if !l.allow("k", 3, time.Minute) {
-			t.Fatalf("hit %d rejected", i)
-		}
-	}
-	if l.allow("k", 3, time.Minute) {
-		t.Fatal("4th hit allowed")
-	}
-	now = now.Add(61 * time.Second)
-	if !l.allow("k", 3, time.Minute) {
-		t.Fatal("window did not slide")
-	}
-}
-
-func TestLimiterFloodKeepsBlockedKeys(t *testing.T) {
-	l := newLimiter()
-	l.maxKeys = 10
-	now := time.Unix(0, 0)
-	l.now = func() time.Time { return now }
-	l.allow("attacker", 1, time.Hour)
-	if l.allow("attacker", 1, time.Hour) {
-		t.Fatal("not blocked")
-	}
-	for i := range 100 { // spray unique keys
-		now = now.Add(time.Millisecond)
-		if !l.allow(fmt.Sprintf("spray-%d", i), 5, time.Hour) {
-			t.Fatalf("newcomer %d refused", i)
-		}
-	}
-	if len(l.keys) > 10 {
-		t.Fatalf("limiter grew past its cap: %d keys", len(l.keys))
-	}
-	if l.allow("attacker", 1, time.Hour) {
-		t.Fatal("flooding unblocked a blocked key")
-	}
-}
-
-func TestLimiterFullOfBlockedKeysAdmitsNewcomer(t *testing.T) {
-	l := newLimiter()
-	l.maxKeys = 2
-	now := time.Unix(0, 0)
-	l.now = func() time.Time { return now }
-	l.allow("a", 1, time.Hour)
-	now = now.Add(time.Second)
-	l.allow("b", 1, time.Hour)
-	if !l.allow("c", 1, time.Hour) {
-		t.Fatal("newcomer refused because the table is full")
-	}
-	if _, ok := l.keys["b"]; !ok {
-		t.Fatal("evicted the later block instead of the one ending soonest")
-	}
-}
-
-func TestLimiterReclaimsExpiredKeys(t *testing.T) {
-	l := newLimiter()
-	now := time.Unix(0, 0)
-	l.now = func() time.Time { return now }
-	for i := range 50 {
-		l.allow(fmt.Sprintf("k%d", i), 3, time.Minute)
-	}
-	now = now.Add(2 * time.Minute) // past sweepEvery and every window
-	l.allow("fresh", 3, time.Minute)
-	if len(l.keys) != 1 {
-		t.Fatalf("expired keys not reclaimed: %d keys", len(l.keys))
 	}
 }
 

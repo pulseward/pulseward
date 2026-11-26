@@ -86,6 +86,22 @@ type env struct {
 	ten  *Module
 	pool *pgxpool.Pool
 	aud  *recorder
+	mail *recMail
+}
+
+// recMail records queued mail; enabled toggles kernel.Mailer.Enabled.
+type recMail struct {
+	mu      sync.Mutex
+	enabled bool
+	sent    []kernel.Mail
+}
+
+func (f *recMail) Enabled() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.enabled }
+func (f *recMail) Send(_ context.Context, m kernel.Mail) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, m)
+	return nil
 }
 
 func setup(t *testing.T) *env {
@@ -98,7 +114,8 @@ func setup(t *testing.T) *env {
 	}
 	t.Cleanup(pool.Close)
 	aud := &recorder{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud}
+	ml := &recMail{}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud, Mail: ml}
 	mux := http.NewServeMux()
 	p := kernel.NewPlatform(deps, mux)
 	ten := New(deps, p.Perms)
@@ -115,7 +132,7 @@ func setup(t *testing.T) *env {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, h: mux, ten: ten, pool: pool, aud: aud}
+	return &env{t: t, h: mux, ten: ten, pool: pool, aud: aud, mail: ml}
 }
 
 func uniq() string { return strings.ToLower(rand.Text()[:10]) }
@@ -636,6 +653,44 @@ func TestInvitations(t *testing.T) {
 	id3 := r.body["invitation"].(map[string]any)["id"].(string)
 	e.want(e.do("DELETE", inv+"/"+id3, admin), 204)
 	e.want(e.do("GET", "/api/v1/invitations/"+r.body["token"].(string), ""), 404)
+
+	// Email: without SMTP nothing is sent; with it the link goes out, names quoted.
+	if r.body["emailed"] != false || len(e.mail.sent) != 0 {
+		t.Errorf("emailed without SMTP: %s", r.raw)
+	}
+	e.mail.enabled = true
+	if _, err := e.pool.Exec(ctx, `UPDATE auth.users SET name = 'Ann
+"Evil" http://x' WHERE id = $1`, admin); err != nil {
+		t.Fatal(err)
+	}
+	email4 := uniq() + "@example.com"
+	r = e.want(e.do("POST", inv, admin, map[string]string{"email": email4, "role": "viewer"}), 201)
+	token4, id4 := r.body["token"].(string), r.body["invitation"].(map[string]any)["id"].(string)
+	if r.body["emailed"] != true || len(e.mail.sent) != 1 {
+		t.Fatalf("not emailed: %s", r.raw)
+	}
+	m := e.mail.sent[0]
+	if m.To[0] != email4 || m.Tag != "tenancy.invitation" || !strings.Contains(m.Text, "/invite/"+token4) ||
+		!strings.HasPrefix(m.Text, `"Ann "Evil" http://x" invited you to join the organization "Org `+slug+`"`) || m.Subject != `Invitation to join "Org `+slug+`" on Pulseward` {
+		t.Errorf("mail %+v", m)
+	}
+	if r = e.want(e.do("GET", inv, admin), 200); r.body["mailEnabled"] != true {
+		t.Errorf("list: %s", r.raw)
+	}
+	// Resend: a new link, the old one stops working, emailed again; not above the caller's role.
+	r = e.want(e.do("POST", inv+"/"+id4+"/resend", admin), 200)
+	token5 := r.body["token"].(string)
+	if token5 == token4 || r.body["emailed"] != true || len(e.mail.sent) != 2 || !strings.Contains(e.mail.sent[1].Text, "/invite/"+token5) {
+		t.Errorf("resend: %s", r.raw)
+	}
+	e.want(e.do("GET", "/api/v1/invitations/"+token4, ""), 404)
+	e.want(e.do("GET", "/api/v1/invitations/"+token5, ""), 200)
+	if e.aud.find("tenancy.invitation.resent", id4) == nil {
+		t.Error("resend not audited")
+	}
+	r = e.want(e.do("POST", inv, owner, map[string]string{"email": uniq() + "@example.com", "role": "owner"}), 201)
+	e.want(e.do("POST", inv+"/"+r.body["invitation"].(map[string]any)["id"].(string)+"/resend", admin), 403)
+	e.want(e.do("POST", inv+"/"+id3+"/resend", admin), 404) // revoked
 }
 
 func TestAPIKeys(t *testing.T) {
@@ -740,7 +795,7 @@ func TestCrossTenant(t *testing.T) {
 		{"DELETE", ob + "/membership"}, {"GET", ob + "/projects"}, {"POST", ob + "/projects"},
 		{"PATCH", ob + "/projects/web"}, {"DELETE", ob + "/projects/web"},
 		{"GET", ob + "/members"}, {"PATCH", ob + "/members/" + bobFriend}, {"DELETE", ob + "/members/" + bobFriend},
-		{"GET", ob + "/invitations"}, {"POST", ob + "/invitations"}, {"DELETE", ob + "/invitations/" + bInv},
+		{"GET", ob + "/invitations"}, {"POST", ob + "/invitations"}, {"DELETE", ob + "/invitations/" + bInv}, {"POST", ob + "/invitations/" + bInv + "/resend"},
 		{"GET", ob + "/grants"}, {"POST", ob + "/grants"}, {"DELETE", ob + "/grants/" + bGrant},
 		{"GET", ob + "/projects/web/environments"}, {"POST", ob + "/projects/web/environments"},
 		{"PATCH", ob + "/projects/web/environments/" + bEnv}, {"DELETE", ob + "/projects/web/environments/" + bEnv},
@@ -760,6 +815,7 @@ func TestCrossTenant(t *testing.T) {
 	}{
 		{"DELETE", oa + "/grants/" + bGrant, nil, 404},
 		{"DELETE", oa + "/invitations/" + bInv, nil, 404},
+		{"POST", oa + "/invitations/" + bInv + "/resend", nil, 404},
 		{"DELETE", oa + "/projects/web/keys/" + bKey, nil, 404},
 		{"PATCH", oa + "/projects/web/environments/" + bEnv, map[string]string{"name": "x"}, 404},
 		{"DELETE", oa + "/projects/web/environments/" + bEnv, nil, 404},
@@ -1062,4 +1118,65 @@ func TestDisabledModules(t *testing.T) {
 	if _, ok := r.body["project"].(map[string]any)["disabledModules"]; ok {
 		t.Errorf("cleared project = %s", r.raw)
 	}
+}
+
+// TestInvitationNeedsVerifiedEmail: with email on, someone who registered the invited address
+// without proving it (open sign-up) cannot take the invitation, also not past the domain policy.
+func TestInvitationNeedsVerifiedEmail(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	if _, err := e.pool.Exec(ctx, `UPDATE tenancy.organizations SET allowed_email_domains = '{corp.example}' WHERE id = $1`, orgID); err != nil {
+		t.Fatal(err)
+	}
+	e.mail.mu.Lock()
+	e.mail.enabled = true
+	e.mail.mu.Unlock()
+	victim := uniq() + "@corp.example"
+	r := e.want(e.do("POST", "/api/v1/orgs/"+slug+"/invitations", owner, map[string]string{"email": victim, "role": "admin"}), 201)
+	token := r.body["token"].(string)
+
+	attacker := e.user(victim) // registered the victim's address, never verified it
+	r = e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", attacker), 403)
+	if !strings.Contains(r.raw, `"code":"email_unverified"`) {
+		t.Errorf("unverified accept: %s", r.raw)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE auth.users SET email_verified_at = now() WHERE id = $1`, attacker); err != nil {
+		t.Fatal(err)
+	}
+	e.want(e.do("POST", "/api/v1/invitations/"+token+"/accept", attacker), 200) // the owner of the address
+
+	// Without email nothing can verify: unverified accounts accept as before.
+	e.mail.mu.Lock()
+	e.mail.enabled = false
+	e.mail.mu.Unlock()
+	other := uniq() + "@corp.example"
+	r = e.want(e.do("POST", "/api/v1/orgs/"+slug+"/invitations", owner, map[string]string{"email": other, "role": "viewer"}), 201)
+	e.want(e.do("POST", "/api/v1/invitations/"+r.body["token"].(string)+"/accept", e.user(other)), 200)
+}
+
+// TestInvitationAddressesAndLimits: invitations take only addresses core/mail can send to, and are
+// limited per org and per user.
+func TestInvitationAddressesAndLimits(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, _ := e.org(owner)
+	inv := "/api/v1/orgs/" + slug + "/invitations"
+	for _, bad := range []string{"a@b@example.com", "Bob <bob@example.com>", "a@example.com,b@example.com", "a@", `"a b"@example.com x`} {
+		r := e.want(e.do("POST", inv, owner, map[string]string{"email": bad, "role": "viewer"}), 422)
+		if !strings.Contains(r.raw, `"email"`) {
+			t.Errorf("%q: %s", bad, r.raw)
+		}
+	}
+	var id string
+	for i := range 50 {
+		r := e.want(e.do("POST", inv, owner, map[string]string{"email": fmt.Sprintf("u%d-%s@example.com", i, uniq()), "role": "viewer"}), 201)
+		id = r.body["invitation"].(map[string]any)["id"].(string)
+	}
+	e.want(e.do("POST", inv, owner, map[string]string{"email": uniq() + "@example.com", "role": "viewer"}), 429)
+	e.want(e.do("POST", inv+"/"+id+"/resend", owner), 429)
+	// The per-user limit follows the user into a new org.
+	slug2, _ := e.org(owner)
+	e.want(e.do("POST", "/api/v1/orgs/"+slug2+"/invitations", owner, map[string]string{"email": uniq() + "@example.com", "role": "viewer"}), 429)
 }

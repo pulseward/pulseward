@@ -36,6 +36,7 @@ func (m *Module) adminListUsers(w http.ResponseWriter, r *http.Request) error {
 		InstanceAdmin bool       `json:"instanceAdmin"`
 		TwoFactor     bool       `json:"twoFactorEnabled"`
 		HasPassword   bool       `json:"hasPassword"`
+		EmailVerified bool       `json:"emailVerified"`
 		CreatedAt     time.Time  `json:"createdAt"`
 		LastSeenAt    *time.Time `json:"lastSeenAt"`
 		DisabledAt    *time.Time `json:"disabledAt"`

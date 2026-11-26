@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,16 +21,18 @@ import (
 // notifications.tsx; product alert pages read the plain list). URLs and secrets are write-only.
 //
 //	GET    /notify/channels                -> {channels: [{id, name, type, enabled}]}  notify.channels.view (viewer: for alert rule pickers)
-//	GET    /notify/channels/details        -> {channels: Channel[]} (+ host, hasSecret, stats)  manage
+//	GET    /notify/channels/details        -> {channels: Channel[], mailEnabled} (+ host, hasSecret, recipients, stats)  manage
 //	POST   /notify/channels  Input         -> 201 {channel}               manage, audit notify.channel.created
 //	PUT    /notify/channels/{id} Input     -> {channel}                   manage, audit notify.channel.updated
 //	DELETE /notify/channels/{id}           -> 204                         manage, audit notify.channel.deleted
 //	POST   /notify/channels/{id}/test      -> {ok, error?, deliveryId}    manage, audit notify.channel.tested
 //	GET    /notify/deliveries?channel=&status=&source=  -> {deliveries} (newest 100) manage
 //
-// Input is {name, type, enabled?, url?, secret?}: url is required on create and kept when empty on
-// update; secret (Generic webhook signing secret, Alphorn API key) is kept when absent, removed
-// when "", and must be sent again (or cleared) when the URL changes.
+// Input is {name, type, enabled?, url?, secret?, recipients?}: url is required on create and kept when
+// empty on update; secret (Generic webhook signing secret, Alphorn API key) is kept when absent,
+// removed when "", and must be sent again (or cleared) when the URL changes. Email channels take
+// recipients (1-20 addresses, kept when absent on update) instead of url, and only while SMTP is
+// configured; recipients are personal data: only in the manage routes, counted in audit meta.
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, manage = "notify.channels.view", "notify.channels.manage"
 	r.Org("GET", "/notify/channels", view, m.listChannelNames)
@@ -66,17 +70,19 @@ type stats struct {
 }
 
 type channelJSON struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Type      string    `json:"type"`
-	Enabled   bool      `json:"enabled"`
-	Host      string    `json:"host"`
-	HasSecret bool      `json:"hasSecret"`
-	CreatedBy *string   `json:"createdBy"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	Stats     stats     `json:"stats"` // deliveries of the last 7 days
-	sealed    string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Enabled   bool   `json:"enabled"`
+	Host      string `json:"host"`
+	HasSecret bool   `json:"hasSecret"`
+	// Recipients of an Email channel (personal data: manage routes only).
+	Recipients []string  `json:"recipients,omitempty"`
+	CreatedBy  *string   `json:"createdBy"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
+	Stats      stats     `json:"stats"` // deliveries of the last 7 days
+	sealed     string
 }
 
 const channelCols = `c.id::text, c.name, c.type, c.enabled, c.host, c.has_secret, c.created_by::text, c.created_at, c.updated_at,
@@ -105,7 +111,18 @@ func (m *Module) loadChannel(ctx context.Context, id string) (channelJSON, error
 	if err != nil {
 		return c, fmt.Errorf("load channel: %w", err)
 	}
+	m.addRecipients(&c)
 	return c, nil
+}
+
+// addRecipients fills an Email channel's recipients from its sealed settings.
+func (m *Module) addRecipients(c *channelJSON) {
+	if c.Type != "email" {
+		return
+	}
+	if sec, err := m.open(c.sealed); err == nil {
+		c.Recipients = sec.Recipients
+	}
 }
 
 func (m *Module) listChannels(w http.ResponseWriter, r *http.Request) error {
@@ -115,21 +132,56 @@ func (m *Module) listChannels(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("list channels: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"channels": list})
+	for i := range list {
+		m.addRecipients(&list[i])
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"channels": list, "mailEnabled": m.mailEnabled()})
 	return nil
 }
 
 type channelInput struct {
-	Name    string  `json:"name"`
-	Type    string  `json:"type"`
-	Enabled *bool   `json:"enabled"`
-	URL     string  `json:"url"`
-	Secret  *string `json:"secret"`
+	Name       string    `json:"name"`
+	Type       string    `json:"type"`
+	Enabled    *bool     `json:"enabled"`
+	URL        string    `json:"url"`
+	Secret     *string   `json:"secret"`
+	Recipients *[]string `json:"recipients"`
 }
 
-// meta is the audit meta of a channel: never the URL or the secret.
+const maxRecipients = 20
+
+// meta is the audit meta of a channel: never the URL, the secret or recipient addresses.
 func meta(c *channelJSON) map[string]any {
-	return map[string]any{"name": c.Name, "type": c.Type, "host": c.Host, "enabled": c.Enabled, "hasSecret": c.HasSecret}
+	am := map[string]any{"name": c.Name, "type": c.Type, "host": c.Host, "enabled": c.Enabled, "hasSecret": c.HasSecret}
+	if c.Type == "email" {
+		am["recipients"] = len(c.Recipients)
+	}
+	return am
+}
+
+// cleanRecipients trims and dedupes addresses (case-insensitively) and returns a validation
+// message, or "".
+func cleanRecipients(list []string) ([]string, string) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, a := range list {
+		a = strings.TrimSpace(a)
+		if a == "" || seen[strings.ToLower(a)] {
+			continue
+		}
+		if p, err := mail.ParseAddress(a); err != nil || p.Address != a || len(a) > 254 {
+			return nil, fmt.Sprintf("%q is not a valid email address", cut(a, 60))
+		}
+		seen[strings.ToLower(a)] = true
+		out = append(out, a)
+	}
+	switch {
+	case len(out) == 0:
+		return nil, "add at least one address"
+	case len(out) > maxRecipients:
+		return nil, fmt.Sprintf("at most %d addresses", maxRecipients)
+	}
+	return out, ""
 }
 
 // saveChannel creates a channel (POST) or replaces channel {id} (PUT).
@@ -153,12 +205,26 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	} else if utf8.RuneCountInString(in.Name) > 100 {
 		bad["name"] = "must be at most 100 characters"
 	}
+	email := in.Type == "email"
 	if !validType(in.Type) {
-		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook) or alphorn"
+		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn or email"
+	} else if email && !m.mailEnabled() && cur.Type != "email" {
+		bad["type"] = "email needs an SMTP server: set PULSEWARD_SMTP_HOST (see .env.example)"
 	}
 	in.URL = strings.TrimSpace(in.URL)
+	var recipients []string
 	switch {
-	case in.URL == "" && cur.ID == "":
+	case email && in.URL != "":
+		bad["url"] = "is not used by Email channels"
+	case email && in.Recipients == nil && cur.Type != "email":
+		bad["recipients"] = "add at least one address"
+	case email && in.Recipients != nil:
+		var msg string
+		if recipients, msg = cleanRecipients(*in.Recipients); msg != "" {
+			bad["recipients"] = msg
+		}
+	case email:
+	case in.URL == "" && (cur.ID == "" || cur.Type == "email"):
 		bad["url"] = "is required"
 	case len(in.URL) > 2048:
 		bad["url"] = "is too long"
@@ -185,13 +251,15 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	var sec secrets
 	if cur.ID != "" {
 		var err error
-		if sec, err = m.open(cur.sealed); err != nil && (in.URL == "" || in.Secret == nil && cur.HasSecret) {
+		if sec, err = m.open(cur.sealed); err != nil && email && recipients == nil {
+			return kernel.Invalid(map[string]string{"recipients": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): enter the addresses again"})
+		} else if err != nil && !email && (in.URL == "" || in.Secret == nil && cur.HasSecret) {
 			return kernel.Invalid(map[string]string{"url": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): enter the URL and secret again"})
 		}
 	}
 	// A secret proves deliveries to the destination it was set for: moving the channel to another
 	// URL must not carry it along (it would sign or authenticate requests to whoever runs the new one).
-	urlChanged := cur.ID != "" && in.URL != "" && in.URL != sec.URL
+	urlChanged := cur.ID != "" && !email && in.URL != "" && in.URL != sec.URL
 	if urlChanged && cur.HasSecret && in.Secret == nil && (in.Type == "webhook" || in.Type == "alphorn") {
 		return kernel.Invalid(map[string]string{"secret": "enter the secret again (or clear it): the URL changed"})
 	}
@@ -203,6 +271,14 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	}
 	if in.Type != "webhook" && in.Type != "alphorn" {
 		sec.Secret = ""
+	}
+	if email {
+		sec.URL = ""
+		if recipients != nil {
+			sec.Recipients = recipients
+		}
+	} else {
+		sec.Recipients = nil
 	}
 	sealed, err := m.seal(sec)
 	if err != nil {
@@ -234,6 +310,9 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	am := meta(&c)
+	if email && cur.Type == "email" && recipients != nil && !slices.Equal(recipients, cur.Recipients) {
+		am["recipientsChanged"] = true
+	}
 	if urlChanged {
 		am["urlChanged"], am["previousHost"] = true, cur.Host
 	}
@@ -261,12 +340,24 @@ func (m *Module) deleteChannel(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// testsPerHour bounds channel tests per channel and per user.
+const testsPerHour = 10
+
+var errTestLimited = kernel.Errorf(http.StatusTooManyRequests, "rate_limited",
+	"Too many test notifications: at most 10 per hour per channel and per person. Try again later.")
+
 // testChannel sends a sample notification right away and records the delivery.
 func (m *Module) testChannel(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	c, err := m.loadChannel(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
+	}
+	// Tests send to whatever the channel points at (email addresses, webhooks): bounded per channel
+	// and per user, so the button cannot be used to relay spam.
+	p, _ := kernel.PrincipalFrom(ctx)
+	if !m.tests.Allow("channel:"+c.ID, testsPerHour, time.Hour) || !m.tests.Allow("user:"+p.UserID, testsPerHour, time.Hour) {
+		return errTestLimited
 	}
 	org := kernel.OrgFrom(ctx)
 	msg := message{Org: org, Time: time.Now().UTC(), Notification: kernel.Notification{
@@ -285,11 +376,16 @@ func (m *Module) testChannel(w http.ResponseWriter, r *http.Request) error {
 	}
 	sendErr := m.send(ctx, channel{ID: c.ID, Type: c.Type, Sealed: c.sealed}, &msg, id)
 	res := map[string]any{"ok": sendErr == nil, "deliveryId": id}
-	if sendErr != nil {
+	var partial *partialError
+	switch {
+	case sendErr == nil:
+		_, err = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now() WHERE id = $1`, id)
+	case errors.As(sendErr, &partial): // some recipients got it
+		res["error"] = errText(sendErr)
+		_, err = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now(), last_error = $2 WHERE id = $1`, id, errText(sendErr))
+	default:
 		res["error"] = errText(sendErr)
 		_, err = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET last_error = $2 WHERE id = $1`, id, errText(sendErr))
-	} else {
-		_, err = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now() WHERE id = $1`, id)
 	}
 	if err != nil {
 		return fmt.Errorf("record test delivery: %w", err)

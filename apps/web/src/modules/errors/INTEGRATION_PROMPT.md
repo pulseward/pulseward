@@ -6,8 +6,8 @@ What Pulseward needs to know:
 
 - **DSN**: `https://<ingest key>@<pulseward host>/ingest/errors/1`, here `{{ORIGIN}}`. The ingest key is created in Pulseward (project settings → API keys, product Errors). A DSN may ship in a browser bundle: it can only send events.
 - **Stored**: error events, user feedback (`feedbackIntegration`, `captureFeedback`, the crash report dialog) and CSP reports. Transactions, sessions, replays, profiles and attachments are accepted and dropped: do not enable tracing, Session Replay or profiling for Pulseward. Traces and logs belong in Pulseward Observe (OpenTelemetry).
-- **Environment**: the SDK's `environment` is the Pulseward environment slug (`production`, `staging`, ...). **Release**: the SDK's `release` links issues to releases and to uploaded source maps; both must use the same value.
-- **Source maps**: sentry-cli and the Sentry bundler plugins upload to Pulseward with a secret **upload** key (project settings → API keys, product Errors, kind upload): `SENTRY_URL={{ORIGIN}}`, `SENTRY_AUTH_TOKEN=<upload key>`, `SENTRY_ORG=<Pulseward org slug>`, `SENTRY_PROJECT=<Pulseward project slug>`. The upload key is a secret: CI only, never in the app or the repo.
+- **Environment**: the SDK's `environment` is the Pulseward environment slug (`production`, `staging`, ...). **Release**: the SDK's `release` links issues to releases and to uploaded source maps; both must use the same value. Preview deployments get their own environment (e.g. `preview`), so their releases never reopen an issue resolved in a production release.
+- **Source maps and releases**: sentry-cli and the Sentry bundler plugins upload source maps and create releases (with commits and deploys) in Pulseward with a secret **upload** key (project settings → API keys, product Errors, kind upload): `SENTRY_URL={{ORIGIN}}`, `SENTRY_AUTH_TOKEN=<upload key>`, `SENTRY_ORG=<Pulseward org slug>`, `SENTRY_PROJECT=<Pulseward project slug>`. The upload key is a secret: CI only, never in the app or the repo.
 
 **Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the Errors ingest key for the DSN (`create_api_key`, product `errors`) and, if the build uploads source maps, an upload key (kind `upload`) for CI, and do it only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
 
@@ -46,9 +46,11 @@ Write down (you need it for the report):
 - Add a few useful tags (`Sentry.setTag`): tenant or feature area. Never tokens, passwords, API keys, session IDs or payment data: check `beforeSend` scrubbing if URLs or extras can carry them.
 - Optional, ask first: the feedback widget (`Sentry.feedbackIntegration()`), and CSP violation reports with `report-uri {{ORIGIN}}/ingest/errors/api/1/security/?sentry_key=<ingest key>`.
 
-## 4. Source maps
+## 4. Source maps and releases
 
 For minified browser or bundled server code, upload source maps in the build: `withSentryConfig` (Next.js), `@sentry/vite-plugin`, `@sentry/webpack-plugin`, or `sentry-cli sourcemaps inject` + `sentry-cli sourcemaps upload --release <release>`. Use the same release value as the SDK. If the build serves its files publicly, delete the maps after upload (`sourcemaps.filesToDeleteAfterUpload`). Without `SENTRY_AUTH_TOKEN` the build must still succeed (skip the upload).
+
+Releases: the bundler plugins create and finalize the release themselves. Without a plugin, the CI step runs `sentry-cli releases new <release>`, `sentry-cli releases set-commits <release> --local` (Pulseward has no repository integrations, so not `--auto`) and `sentry-cli releases finalize <release>`; after each deploy `sentry-cli releases deploys <release> new -e <environment>`. Pulseward shows the commits and deploys on the release page, and "Resolve in next release" counts a release from its creation.
 
 ## 5. Verify
 
@@ -63,5 +65,5 @@ Finish with:
 2. Each runtime and how it is initialized.
 3. Places where capture was added, and catch blocks deliberately left alone.
 4. Env vars added and where to set them (app vs. CI only).
-5. Release and source map setup.
+5. Release, deploy and source map setup.
 6. Open questions and risks (other reporters, OpenTelemetry conflicts, runtimes you could not cover).

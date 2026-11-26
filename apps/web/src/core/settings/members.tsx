@@ -182,8 +182,16 @@ export function MembersPage() {
 function Invitations({ onInvite }: { onInvite: () => void }) {
   const { org } = useTenant();
   const base = orgPath(org.slug);
-  const res = useApi<{ invitations: Invitation[] }>(`${base}/invitations`);
+  const res = useApi<{ invitations: Invitation[]; mailEnabled?: boolean }>(`${base}/invitations`);
   const [revoking, setRevoking] = useState<Invitation | null>(null);
+  const [resent, setResent] = useState<InviteResult | null>(null);
+  const resender = useAction();
+  const resend = (i: Invitation) =>
+    void resender.run(async () => {
+      const r = await api<{ token: string; emailed: boolean }>(`${base}/invitations/${i.id}/resend`, { method: "POST" });
+      setResent({ email: i.email, link: `${window.location.origin}/invite/${r.token}`, emailed: r.emailed });
+      res.reload();
+    }, i.id);
   const columns: Column<Invitation>[] = [
     { id: "email", header: "Email", cell: (i) => <Copyable value={i.email} what="email" />, sortValue: (i) => i.email },
     { id: "role", header: "Role", cell: (i) => <Badge>{roleLabel(i.role)}</Badge>, sortValue: (i) => ROLES.indexOf(i.role), hideable: true },
@@ -193,7 +201,12 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
       header: "Actions",
       actions: true,
       cell: (i) => (
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {res.data?.mailEnabled && (
+            <Button size="sm" variant="ghost" onClick={() => resend(i)} loading={resender.running === i.id} disabled={resender.busy}>
+              Resend
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={() => setRevoking(i)}>
             Revoke
           </Button>
@@ -203,6 +216,7 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
   ];
   return (
     <>
+      <ErrorAlert message={resender.message} />
       <DataTable
         label="Pending invitations"
         title="Pending invitations"
@@ -227,6 +241,19 @@ function Invitations({ onInvite }: { onInvite: () => void }) {
           res.reload();
         }}
       />
+      <Dialog
+        open={resent !== null}
+        onOpenChange={(o) => !o && setResent(null)}
+        title={`Invitation for ${resent?.email ?? ""} renewed`}
+        description="The new link is valid for 7 days. The previous link no longer works."
+        footer={
+          <Button variant="primary" onClick={() => setResent(null)}>
+            Done
+          </Button>
+        }
+      >
+        {resent && <InviteResults results={[resent]} />}
+      </Dialog>
     </>
   );
 }
@@ -241,9 +268,43 @@ export function parseEmails(text: string): string[] {
 }
 
 const MAX_INVITES = 50;
-type InviteResult = { email: string; link?: string; error?: string };
+type InviteResult = { email: string; link?: string; emailed?: boolean; error?: string };
 
-/** Invites one or many addresses with one role; shows each link once (there is no mailer yet). */
+/** The outcome per address: emailed or not, failures, and each link (shown only once). */
+function InviteResults({ results }: { results: InviteResult[] }) {
+  const ok = results.filter((r) => r.link);
+  const failed = results.filter((r) => r.error);
+  const emailed = ok.filter((r) => r.emailed);
+  return (
+    <div className="flex flex-col gap-5">
+      {ok.length > 0 && emailed.length === ok.length && (
+        <Alert tone="ok">{ok.length === 1 ? "Invitation email sent." : `${ok.length} invitation emails sent.`} You can also pass on the links below; they are shown only once.</Alert>
+      )}
+      {ok.length > 0 && emailed.length < ok.length && (
+        <Alert tone="ok">
+          {emailed.length > 0 ? `${emailed.length} of ${ok.length} invitations were emailed. ` : ""}Send {emailed.length > 0 ? "the others" : "each person"} their link. Links are
+          shown only once.
+        </Alert>
+      )}
+      {failed.length > 0 && (
+        <Alert tone="danger" title={`${failed.length} not invited`}>
+          <ul>
+            {failed.map((r) => (
+              <li key={r.email}>
+                {r.email}: {r.error}
+              </li>
+            ))}
+          </ul>
+        </Alert>
+      )}
+      {ok.map((r) => (
+        <CopyField key={r.email} showLabel label={r.emailed ? `${r.email} (emailed)` : r.email} value={r.link!} />
+      ))}
+    </div>
+  );
+}
+
+/** Invites one or many addresses with one role; emails each link when the instance has email, and shows each link once. */
 function InviteDialog({ onClose }: { onClose: () => void }) {
   const { org } = useTenant();
   const [emails, setEmails] = useState("");
@@ -259,8 +320,8 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
       const out: InviteResult[] = [];
       for (const email of list) {
         try {
-          const res = await api<{ token: string }>(`${orgPath(org.slug)}/invitations`, { method: "POST", body: { email, role } });
-          out.push({ email, link: `${window.location.origin}/invite/${res.token}` });
+          const res = await api<{ token: string; emailed?: boolean }>(`${orgPath(org.slug)}/invitations`, { method: "POST", body: { email, role } });
+          out.push({ email, link: `${window.location.origin}/invite/${res.token}`, emailed: res.emailed });
         } catch (err) {
           const f = err instanceof ApiError ? Object.values(err.fields)[0] : undefined;
           out.push({ email, error: f ?? (err as Error).message });
@@ -271,7 +332,6 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
       setResults(out);
     });
   };
-  const failed = results?.filter((r) => r.error) ?? [];
   return (
     <Dialog
       open
@@ -294,27 +354,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
       }
     >
       {results ? (
-        <div className="flex flex-col gap-5">
-          {results.length > failed.length && (
-            <Alert tone="ok">Send each person their link. Links are shown only once.</Alert>
-          )}
-          {failed.length > 0 && (
-            <Alert tone="danger" title={`${failed.length} not invited`}>
-              <ul>
-                {failed.map((r) => (
-                  <li key={r.email}>
-                    {r.email}: {r.error}
-                  </li>
-                ))}
-              </ul>
-            </Alert>
-          )}
-          {results
-            .filter((r) => r.link)
-            .map((r) => (
-              <CopyField key={r.email} showLabel label={r.email} value={r.link!} />
-            ))}
-        </div>
+        <InviteResults results={results} />
       ) : (
         <form id="invite-form" onSubmit={submit} className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />

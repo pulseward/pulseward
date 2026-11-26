@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -69,12 +68,49 @@ func (a *recAuditor) has(action string) bool {
 	return false
 }
 
+// fakeMailer records mail; disabled unless enabled is set.
+type fakeMailer struct {
+	mu      sync.Mutex
+	enabled bool
+	sent    []kernel.Mail
+	sendErr error // returned by SendNow
+}
+
+func (f *fakeMailer) Enabled() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.enabled }
+func (f *fakeMailer) Send(_ context.Context, m kernel.Mail) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enabled {
+		f.sent = append(f.sent, m)
+	}
+	return nil
+}
+func (f *fakeMailer) SendNow(_ context.Context, m kernel.Mail) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		return f.sendErr
+	}
+	f.sent = append(f.sent, m)
+	return nil
+}
+func (f *fakeMailer) Status() (string, string) {
+	return "smtp.example.com:587", "Pulseward <pw@example.com>"
+}
+
+func (f *fakeMailer) all() []kernel.Mail {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]kernel.Mail(nil), f.sent...)
+}
+
 type env struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
 	srv   *httptest.Server
 	mod   *Module
 	audit *recAuditor
+	mail  *fakeMailer
 }
 
 // newEnv resets the auth schema in the test database and serves the module through a real
@@ -88,27 +124,21 @@ func newEnv(t *testing.T, invites map[string]string, tweak func(*Config)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool, "auth_reset", fstest.MapFS{}); err != nil { // creates schema_migrations
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS auth CASCADE`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM public.schema_migrations WHERE scope = 'auth'`); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Reset(t, pool)
 
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	aud := &recAuditor{}
-	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud}
+	fm := &fakeMailer{}
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler), Audit: aud, Mail: fm}
 	cfg := Config{SecretKey: bytes.Repeat([]byte{7}, 32), BaseURL: srv.URL}
 	if tweak != nil {
 		tweak(&cfg)
 	}
 	ten := fakeTenancy{invites}
 	m := New(deps, ten, cfg)
+	m.SetMail(fm)
 	p := kernel.NewPlatform(deps, mux)
 	p.SetCore(m, ten, ten)
 	if err := p.Add(m); err != nil {
@@ -120,7 +150,7 @@ func newEnv(t *testing.T, invites map[string]string, tweak func(*Config)) *env {
 	if err := p.Register(); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, pool: pool, srv: srv, mod: m, audit: aud}
+	return &env{t: t, pool: pool, srv: srv, mod: m, audit: aud, mail: fm}
 }
 
 type client struct {

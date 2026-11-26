@@ -19,6 +19,8 @@ jobs:
         working-directory: packages/security-sdk
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0; pnpm version from package.json packageManager
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
@@ -28,7 +30,8 @@ jobs:
         run: |
           want="sdk-v$(node -p 'require("./package.json").version')"
           [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, package.json says $want"; exit 1; }
-      - run: pnpm install --frozen-lockfile
+      # Only the SDK's dependencies: no other package's install scripts run in a job that can publish.
+      - run: pnpm install --frozen-lockfile --filter @pulseward/security
       - run: pnpm run typecheck
       - run: pnpm test
       - run: npm publish --provenance # prepack builds dist/

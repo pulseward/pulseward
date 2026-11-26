@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,17 +21,158 @@ import (
 //	PATCH  /issues {issues, ...IssueUpdate}      -> {updated: n}          errors.issues.manage
 //	DELETE /issues?issues=WEB-1,API-2            -> {deleted: n}          errors.settings.manage
 //
-// IssueUpdate is {status?, assignee?}: assignee is a user ID or "me", "" unassigns, absent keeps it. The
-// assignee must be able to see the issue's project (errors.overview.view). A bulk call takes 1 to
-// 100 short IDs, possibly of several projects; unknown ones and those in projects where the user
-// lacks the route's permission are skipped. Deletes are audited (errors.issue.deleted per issue);
-// triage is not.
+// IssueUpdate is {status?, statusDetails?, assignee?}: assignee is a user ID or "me", "" unassigns,
+// absent keeps it. The assignee must be able to see the issue's project (errors.overview.view).
+// statusDetails (Sentry's names) qualifies the status, at most one condition:
+//
+//	resolved: {inNextRelease: true}       only events of a release first seen after now reopen it
+//	          {inRelease: "<version>"|"latest"}  only events of a release first seen after that one
+//	          (latest: the project's newest release, "resolve in current release"); without details
+//	          any new event reopens it
+//	ignored:  {ignoreCount: n}            until n more events
+//	          {ignoreUserCount: n}        until n more affected users
+//	          {ignoreDuration: minutes} or {ignoreUntil: RFC 3339 time}
+//	          {ignoreUntilEscalating: true}  until more events in an hour than twice the busiest
+//	          hour of the week before (at least 10); without details ignored forever
+//
+// Each status change is recorded in the issue's activity (IssueDetail.activity). A bulk call takes
+// 1 to 100 short IDs, possibly of several projects; unknown ones and those in projects where the
+// user lacks the route's permission are skipped. Deletes are audited (errors.issue.deleted per
+// issue); triage is not.
 
 const maxBulk = 100
 
 type issueUpdate struct {
-	Status   *string `json:"status"`
-	Assignee *string `json:"assignee"`
+	Status        *string        `json:"status"`
+	StatusDetails *statusDetails `json:"statusDetails"`
+	Assignee      *string        `json:"assignee"`
+}
+
+// statusDetails is the request's status qualifier and, in Issue responses, the active condition
+// (ignoreCount and ignoreUserCount then count what is left; ignoreDuration becomes ignoreUntil).
+type statusDetails struct {
+	InNextRelease         bool       `json:"inNextRelease,omitempty"`
+	InRelease             string     `json:"inRelease,omitempty"`
+	IgnoreCount           *int64     `json:"ignoreCount,omitempty"`
+	IgnoreUserCount       *int64     `json:"ignoreUserCount,omitempty"`
+	IgnoreDuration        *int64     `json:"ignoreDuration,omitempty"`
+	IgnoreUntil           *time.Time `json:"ignoreUntil,omitempty"`
+	IgnoreUntilEscalating bool       `json:"ignoreUntilEscalating,omitempty"`
+}
+
+// details is the response form of the issue's condition.
+func (i *Issue) details() statusDetails {
+	var d statusDetails
+	switch i.Resolution {
+	case "next_release":
+		d.InNextRelease = true
+	case "release":
+		d.InRelease = i.ResolutionRelease
+	}
+	d.IgnoreCount, d.IgnoreUserCount, d.IgnoreUntil, d.IgnoreUntilEscalating = i.IgnoreEventsLeft, i.IgnoreUsersLeft, i.IgnoreUntil, i.IgnoreEscalating
+	return d
+}
+
+// statusSet is an update's status columns for one project.
+type statusSet struct {
+	resolution, release string
+	after, until        *time.Time
+	events, users       *int64
+	escalating          bool
+	data                statusDetails // the activity entry's details
+}
+
+const maxIgnore = 1_000_000_000
+
+// checkDetails validates the shape of d for status (project independent).
+func checkDetails(status *string, d *statusDetails) string {
+	if d == nil {
+		return ""
+	}
+	resolve := d.InNextRelease || d.InRelease != ""
+	n := 0
+	for _, set := range []bool{d.InNextRelease, d.InRelease != "", d.IgnoreCount != nil, d.IgnoreUserCount != nil, d.IgnoreDuration != nil,
+		d.IgnoreUntil != nil, d.IgnoreUntilEscalating} {
+		if set {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return ""
+	case status == nil:
+		return "needs a status"
+	case n > 1:
+		return "may hold one condition only"
+	case resolve && *status != "resolved":
+		return "inNextRelease and inRelease need status resolved"
+	case !resolve && *status != "ignored":
+		return "ignore conditions need status ignored"
+	case len(d.InRelease) > 200:
+		return "inRelease is too long"
+	case d.IgnoreCount != nil && (*d.IgnoreCount < 1 || *d.IgnoreCount > maxIgnore),
+		d.IgnoreUserCount != nil && (*d.IgnoreUserCount < 1 || *d.IgnoreUserCount > maxIgnore):
+		return "counts must be between 1 and 1000000000"
+	case d.IgnoreDuration != nil && (*d.IgnoreDuration < 1 || *d.IgnoreDuration > 366*24*60):
+		return "ignoreDuration must be 1 to 527040 minutes"
+	case d.IgnoreUntil != nil && !d.IgnoreUntil.After(time.Now()):
+		return "ignoreUntil must be in the future"
+	}
+	return ""
+}
+
+// statusFor turns u's status details into project p's columns; a missing release is a message.
+func (m *Module) statusFor(ctx context.Context, p kernel.Project, u issueUpdate) (statusSet, string, error) {
+	var s statusSet
+	d := u.StatusDetails
+	if u.Status == nil || d == nil {
+		return s, "", nil
+	}
+	now := time.Now().UTC()
+	switch {
+	case d.InNextRelease:
+		// Only events with a release reopen it: without any, the issue would stay resolved forever.
+		var any bool
+		if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM errors.releases WHERE project_id = $1)`, p.ID).Scan(&any); err != nil {
+			return s, "", fmt.Errorf("find release: %w", err)
+		}
+		if !any {
+			return s, "project " + p.Slug + " has no release yet: send a release with your events first", nil
+		}
+		s.resolution, s.after = "next_release", &now
+		s.data.InNextRelease = true
+	case d.InRelease != "":
+		q, a := `SELECT version, first_seen FROM errors.releases WHERE project_id = $1`, []any{p.ID}
+		if d.InRelease != "latest" {
+			q, a = q+" AND version = $2", append(a, d.InRelease)
+		}
+		var seen time.Time
+		err := m.deps.Pool.QueryRow(ctx, q+" ORDER BY first_seen DESC, version DESC LIMIT 1", a...).Scan(&s.release, &seen)
+		if stderrors.Is(err, pgx.ErrNoRows) {
+			if d.InRelease == "latest" {
+				return s, "project " + p.Slug + " has no release yet", nil
+			}
+			return s, "release " + d.InRelease + " does not exist in project " + p.Slug, nil
+		}
+		if err != nil {
+			return s, "", fmt.Errorf("find release: %w", err)
+		}
+		s.resolution, s.after = "release", &seen
+		s.data.InRelease = s.release
+	case d.IgnoreCount != nil:
+		s.events, s.data.IgnoreCount = d.IgnoreCount, d.IgnoreCount
+	case d.IgnoreUserCount != nil:
+		s.users, s.data.IgnoreUserCount = d.IgnoreUserCount, d.IgnoreUserCount
+	case d.IgnoreDuration != nil:
+		t := now.Add(time.Duration(*d.IgnoreDuration) * time.Minute)
+		s.until, s.data.IgnoreUntil = &t, &t
+	case d.IgnoreUntil != nil:
+		t := d.IgnoreUntil.UTC()
+		s.until, s.data.IgnoreUntil = &t, &t
+	case d.IgnoreUntilEscalating:
+		s.escalating, s.data.IgnoreUntilEscalating = true, true
+	}
+	return s, "", nil
 }
 
 func (m *Module) registerIssueActions(r *kernel.Router) {
@@ -90,16 +232,31 @@ func (m *Module) canSeeIn(ctx context.Context, org kernel.Org, p kernel.Project,
 	return ok, nil
 }
 
-// validate checks u for issues of project p (resolving assignee "me") and adds per-field messages to bad.
-func (m *Module) validate(ctx context.Context, p kernel.Project, u issueUpdate, bad map[string]string) error {
+// validate checks u for issues of project p (resolving assignee "me"), adds per-field messages to
+// bad and returns the project's status columns.
+func (m *Module) validate(ctx context.Context, p kernel.Project, u issueUpdate, bad map[string]string) (statusSet, error) {
 	if u.Status == nil && u.Assignee == nil {
 		bad["status"] = "set status or assignee"
 	}
 	if u.Status != nil && !slices.Contains(statuses, *u.Status) {
 		bad["status"] = "must be unresolved, resolved or ignored"
 	}
+	if msg := checkDetails(u.Status, u.StatusDetails); msg != "" {
+		bad["statusDetails"] = msg
+	}
+	var set statusSet
+	if len(bad) == 0 && p.ID != "" {
+		var msg string
+		var err error
+		if set, msg, err = m.statusFor(ctx, p, u); err != nil {
+			return set, err
+		}
+		if msg != "" {
+			bad["statusDetails"] = msg
+		}
+	}
 	if u.Assignee == nil || *u.Assignee == "" {
-		return nil
+		return set, nil
 	}
 	if *u.Assignee == "me" {
 		pr, _ := kernel.PrincipalFrom(ctx)
@@ -107,31 +264,52 @@ func (m *Module) validate(ctx context.Context, p kernel.Project, u issueUpdate, 
 	}
 	ok, err := m.canSee(ctx, p, *u.Assignee)
 	if err != nil {
-		return err
+		return set, err
 	}
 	if !ok {
 		bad["assignee"] = "must be a member who can see the project " + p.Slug
 	}
-	return nil
+	return set, nil
 }
 
 // apply updates project p's issues with the given numbers and returns how many exist.
-// Triage (status, assignee) is not audited, like status changes before it: the issue row records
-// who changed the status last.
-func (m *Module) apply(ctx context.Context, p kernel.Project, numbers []int64, u issueUpdate) (int64, error) {
+// Triage (status, assignee) is not audited: the issue row records who changed the status last and
+// its activity lists every status change.
+func (m *Module) apply(ctx context.Context, p kernel.Project, numbers []int64, u issueUpdate, s statusSet) (int64, error) {
 	pr, _ := kernel.PrincipalFrom(ctx)
-	// The same status is a no-op: status_changed_* stay.
-	tag, err := m.deps.Pool.Exec(ctx, `UPDATE errors.issues SET
+	// The same status without conditions, before and after, is a no-op: status_changed_* stay and
+	// no activity is recorded. ignore_events/users count from the issue's current totals.
+	// ponytail: until escalating scans the issue's last week of events once per issue; bounded by maxBulk.
+	var n int64
+	err := m.deps.Pool.QueryRow(ctx, `WITH u AS (UPDATE errors.issues i SET
 			status = COALESCE($3::text, status),
-			status_changed_at = CASE WHEN $3::text IS NOT NULL AND status <> $3::text THEN now() ELSE status_changed_at END,
-			status_changed_by = CASE WHEN $3::text IS NOT NULL AND status <> $3::text THEN $4::uuid ELSE status_changed_by END,
+			resolution = CASE WHEN $3::text IS NULL THEN resolution ELSE $6 END,
+			resolution_release = CASE WHEN $3::text IS NULL THEN resolution_release ELSE $7 END,
+			resolved_after = CASE WHEN $3::text IS NULL THEN resolved_after ELSE $8::timestamptz END,
+			ignore_until = CASE WHEN $3::text IS NULL THEN ignore_until ELSE $9::timestamptz END,
+			ignore_events = CASE WHEN $3::text IS NULL THEN ignore_events ELSE event_count + $10::bigint END,
+			ignore_users = CASE WHEN $3::text IS NULL THEN ignore_users ELSE user_count + $11::bigint END,
+			ignore_rate = CASE WHEN $3::text IS NULL THEN ignore_rate WHEN $12::bool THEN GREATEST(10, 2 * COALESCE((
+				SELECT max(c) FROM (SELECT count(*) AS c FROM errors.events e WHERE e.issue_id = i.id
+					AND e.timestamp > now() - interval '7 days' GROUP BY date_trunc('hour', e.timestamp)) h), 0)) END,
+			status_changed_at = CASE WHEN $3::text IS NOT NULL AND (status <> $3::text OR $13::bool OR resolution <> ''
+				OR num_nonnulls(ignore_until, ignore_events, ignore_users, ignore_rate) > 0) THEN now() ELSE status_changed_at END,
+			status_changed_by = CASE WHEN $3::text IS NOT NULL AND (status <> $3::text OR $13::bool OR resolution <> ''
+				OR num_nonnulls(ignore_until, ignore_events, ignore_users, ignore_rate) > 0) THEN $4::uuid ELSE status_changed_by END,
+			auto_reopened = auto_reopened AND NOT ($3::text IS NOT NULL AND (status <> $3::text OR $13::bool OR resolution <> ''
+				OR num_nonnulls(ignore_until, ignore_events, ignore_users, ignore_rate) > 0)),
 			assignee_id = CASE WHEN $5::text IS NULL THEN assignee_id ELSE NULLIF($5::text, '')::uuid END
-		WHERE project_id = $1 AND number = ANY($2)`,
-		p.ID, numbers, u.Status, pr.UserID, u.Assignee)
+		WHERE project_id = $1 AND number = ANY($2)
+		RETURNING i.id, i.status, old.status_changed_at IS DISTINCT FROM i.status_changed_at AS changed),
+		a AS (INSERT INTO errors.issue_activity (issue_id, user_id, kind, data)
+			SELECT id, $4::uuid, status, $14::jsonb FROM u WHERE changed)
+		SELECT count(*) FROM u`,
+		p.ID, numbers, u.Status, pr.UserID, u.Assignee,
+		s.resolution, s.release, s.after, s.until, s.events, s.users, s.escalating, s.data != (statusDetails{}), s.data).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("update issues: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
 }
 
 func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
@@ -145,13 +323,14 @@ func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
 	}
 	bad := map[string]string{}
 	p := project(r.Context())
-	if err := m.validate(r.Context(), p, u, bad); err != nil {
+	set, err := m.validate(r.Context(), p, u, bad)
+	if err != nil {
 		return err
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-	if _, err := m.apply(r.Context(), p, []int64{n}, u); err != nil {
+	if _, err := m.apply(r.Context(), p, []int64{n}, u, set); err != nil {
 		return err
 	}
 	iss, err := m.loadIssue(r)
@@ -184,21 +363,24 @@ func (m *Module) bulkUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 	byProject := resolveShortIDs(ctx, body.Issues)
 	if len(byProject) == 0 && body.Status != nil { // nothing to update, still answer a bad status
-		if err := m.validate(ctx, kernel.Project{}, issueUpdate{Status: body.Status}, bad); err != nil {
+		if _, err := m.validate(ctx, kernel.Project{}, issueUpdate{Status: body.Status, StatusDetails: body.StatusDetails}, bad); err != nil {
 			return err
 		}
 	}
+	sets := map[kernel.Project]statusSet{}
 	for p := range byProject { // resolves assignee "me" in place
-		if err := m.validate(ctx, p, body.issueUpdate, bad); err != nil {
+		set, err := m.validate(ctx, p, body.issueUpdate, bad)
+		if err != nil {
 			return err
 		}
+		sets[p] = set
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
 	var n int64
 	for p, numbers := range byProject {
-		c, err := m.apply(ctx, p, numbers, body.issueUpdate)
+		c, err := m.apply(ctx, p, numbers, body.issueUpdate, sets[p])
 		if err != nil {
 			return err
 		}
@@ -239,4 +421,34 @@ func (m *Module) bulkDelete(w http.ResponseWriter, r *http.Request) error {
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"deleted": len(deleted)})
 	return nil
+}
+
+// runUnignore returns issues ignored until a time that has passed to unresolved, every minute
+// (an event after that time does it at ingest too). No alert: nothing happened to the issue.
+func (m *Module) runUnignore(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if _, err := m.unignoreExpired(ctx); err != nil && ctx.Err() == nil {
+			m.deps.Log.Error("unignore issues", "err", err)
+		}
+	}
+}
+
+func (m *Module) unignoreExpired(ctx context.Context) (int64, error) {
+	var n int64
+	err := m.deps.Pool.QueryRow(ctx, `WITH u AS (UPDATE errors.issues SET status = 'unresolved', status_changed_at = now(),
+			status_changed_by = NULL, auto_reopened = true, `+clearStatusDetails+`
+		WHERE status = 'ignored' AND ignore_until <= now() RETURNING id),
+		a AS (INSERT INTO errors.issue_activity (issue_id, kind, data) SELECT id, 'unignored', '{"reason":"until"}' FROM u)
+		SELECT count(*) FROM u`).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("unignore expired: %w", err)
+	}
+	return n, nil
 }

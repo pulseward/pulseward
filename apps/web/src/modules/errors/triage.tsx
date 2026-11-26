@@ -1,14 +1,65 @@
 import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { Menu } from "@a31labs/rax/menu";
 import { Select } from "@a31labs/rax/select";
 import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { api, orgPath } from "@/kernel/api";
 import { personName } from "@/kernel/format";
 import { useAction } from "@/kernel/data";
 import { useApi, useErrors } from "./lib";
-import type { Issue, IssueStatus, Person } from "./types";
+import type { Issue, IssueStatus, Person, StatusDetails } from "./types";
+
+/** A status with its optional Sentry qualifier (PATCH body). */
+export type StatusChange = { status: IssueStatus; statusDetails?: StatusDetails };
+
+type Option = [label: string, details?: StatusDetails, description?: string];
+// Release resolutions reopen only on a newer release's events from an environment the issue had
+// been seen in, so a preview deployment's release does not reopen a production issue.
+const releaseHint = "Reopens on events of a newer release, only from environments the issue was seen in";
+const resolveOptions: Option[] = [
+  ["Resolve", undefined, "Reopens on its next event"],
+  ["Resolve in next release", { inNextRelease: true }, releaseHint],
+  ["Resolve in current release", { inRelease: "latest" }, releaseHint],
+];
+const ignoreOptions: Option[] = [
+  ["Ignore forever"],
+  ["Ignore until escalating", { ignoreUntilEscalating: true }],
+  ["Ignore for 30 minutes", { ignoreDuration: 30 }],
+  ["Ignore for 2 hours", { ignoreDuration: 120 }],
+  ["Ignore for 24 hours", { ignoreDuration: 1440 }],
+  ["Ignore for 1 week", { ignoreDuration: 10080 }],
+  ["Ignore until 10 more events", { ignoreCount: 10 }],
+  ["Ignore until 100 more events", { ignoreCount: 100 }],
+  ["Ignore until 1,000 more events", { ignoreCount: 1000 }],
+  ["Ignore until 10 more users", { ignoreUserCount: 10 }],
+  ["Ignore until 100 more users", { ignoreUserCount: 100 }],
+];
+
+/** The Resolve and Ignore menus with Sentry's variants; `busy` is the status being set. */
+export function StatusMenus({ onChange, busy, size }: { onChange: (c: StatusChange) => void; busy: string | null; size?: "sm" }) {
+  const menu = (status: IssueStatus, label: string, options: Option[]) => (
+    <Menu
+      items={options.map(([l, d, description]) => ({ label: l, description, onSelect: () => onChange(d ? { status, statusDetails: d } : { status }) }))}
+      trigger={
+        <Button size={size} loading={busy === status} disabled={busy !== null && busy !== status}>
+          {label}
+          <ChevronDown aria-hidden size={16} />
+        </Button>
+      }
+    />
+  );
+  return (
+    <>
+      {menu("resolved", "Resolve", resolveOptions)}
+      {menu("ignored", "Ignore", ignoreOptions)}
+    </>
+  );
+}
+
+export { detailsText } from "./ai";
 
 /**
  * The members who can be assigned. The org member list needs tenancy.members.view; without it the
@@ -61,7 +112,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
       onClear();
       onDone();
     }, key);
-  const patch = (key: string, body: { status?: IssueStatus; assignee?: string }) =>
+  const patch = (key: string, body: Partial<StatusChange> & { assignee?: string }) =>
     run(key, () => api(e.api("/issues"), { method: "PATCH", body: { issues, ...body } }));
   const button = (key: string, label: string, body: { status?: IssueStatus; assignee?: string }) => (
     <Button size="sm" onClick={() => void patch(key, body)} loading={busy === key} disabled={busy !== null && busy !== key}>
@@ -72,8 +123,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
   return (
     <>
       <SelectionBar count={selected.size} onClear={onClear} label="issues selected" sticky>
-        {button("resolve", "Resolve", { status: "resolved" })}
-        {button("ignore", "Ignore", { status: "ignored" })}
+        <StatusMenus size="sm" busy={busy} onChange={(c) => void patch(c.status, c)} />
         {button("reopen", "Reopen", { status: "unresolved" })}
         {button("me", "Assign to me", { assignee: "me" })}
         {button("unassign", "Unassign", { assignee: "" })}

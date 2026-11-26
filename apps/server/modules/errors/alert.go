@@ -35,7 +35,9 @@ import (
 // Throttling: cooldown_minutes is per issue ("at most once per issue per N minutes", default 30,
 // errors.alert_state); rule_cooldown_minutes limits the whole rule (0 = no limit; volume and spike
 // wait at least their window, reminders their hours). muted_until snoozes a rule. Ignored issues
-// only alert through the escalating trigger. Dashboard links use PULSEWARD_BASE_URL.
+// (and resolved ones an event did not reopen) only alert through the escalating trigger; an issue an
+// event reopens, or that comes back from ignored because its ignore condition held, alerts through
+// the regression trigger. Dashboard links use PULSEWARD_BASE_URL.
 
 type trigger struct {
 	Type    string  `json:"type"`
@@ -174,13 +176,14 @@ type issueInfo struct {
 }
 
 const issueInfoCols = `i.id::text, i.title, i.culprit, i.type, i.level, i.status, i.number,
-	CASE WHEN i.status = 'unresolved' AND i.status_changed_by IS NULL THEN i.status_changed_at END,
+	CASE WHEN i.auto_reopened THEN i.status_changed_at END,
 	i.first_seen, i.last_seen, i.event_count, i.user_count, i.last_release, i.assignee_id::text, i.project_id::text`
 
 // ingestAlert is the stored event as alert evaluation sees it.
 type ingestAlert struct {
 	issueID, eventRowID string
 	prev, prevRelease   string // issue status and last release before the event ("" for a new issue)
+	reopen              string // why the event returned the issue to unresolved, "" if it did not (ingest_store.go)
 	ev                  *Event
 }
 
@@ -314,21 +317,24 @@ func (m *Module) eval(ctx context.Context, tx pgx.Tx, in ingestAlert) ([]firing,
 
 // cheapMatch rules a trigger out without a query where possible.
 func (t trigger) cheapMatch(in ingestAlert, iss *issueInfo) bool {
-	ignored := in.prev == "ignored"
+	// Still ignored, or still resolved (resolved in a release the event predates): quiet except escalating.
+	ignored := in.prev == "ignored" && in.reopen == ""
+	quiet := ignored || in.prev == "resolved" && in.reopen == ""
 	switch t.Type {
 	case trigNew:
 		return in.prev == ""
 	case trigRegression:
-		return in.prev == "resolved"
+		// Reopened by the event, or back from ignored because its ignore condition held.
+		return in.reopen != ""
 	case trigEscalating:
 		recent := iss.RegressedAt != nil && time.Since(*iss.RegressedAt) < time.Duration(t.Minutes)*time.Minute
 		return (ignored || recent) && iss.EventCount > int64(t.Count)
 	case trigNewRelease:
-		return !ignored && in.ev.Release != "" && in.ev.Release != in.prevRelease
+		return !quiet && in.ev.Release != "" && in.ev.Release != in.prevRelease
 	case trigFrequency:
-		return !ignored && iss.EventCount > int64(t.Count)
+		return !quiet && iss.EventCount > int64(t.Count)
 	case trigUsers:
-		return !ignored && iss.UserCount > int64(t.Count)
+		return !quiet && iss.UserCount > int64(t.Count)
 	}
 	return false
 }
@@ -415,7 +421,7 @@ func (t trigger) describe() string {
 	case trigNew:
 		return "A new issue is created"
 	case trigRegression:
-		return "A resolved issue gets a new event"
+		return "A resolved issue gets a new event, or an ignored issue comes back"
 	case trigEscalating:
 		return fmt.Sprintf("An ignored or regressed issue gets more than %d events in %d min", t.Count, t.Minutes)
 	case trigNewRelease:

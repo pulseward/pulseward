@@ -142,8 +142,14 @@ func TestAlerts(t *testing.T) {
 	if err := e.mod.evaluateDue(ctx, now.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := n.take(); len(got) != 2 || got[0].Event != "alert.resolved" || got[0].Severity != kernel.SeverityResolved {
+	// The log count resolves; the p95 rule has no data now and keeps firing (noData defaults to keep).
+	if got := n.take(); len(got) != 1 || got[0].Event != "alert.resolved" || got[0].Severity != kernel.SeverityResolved {
 		t.Errorf("resolved %+v", got)
+	}
+	var spanState, spanNoData string
+	if err := e.pool.QueryRow(ctx, `SELECT state, no_data FROM observe.alert_rules WHERE project_id = $1 AND name = 'Slow checkout'`, p.id).Scan(&spanState, &spanNoData); err != nil ||
+		spanState != "firing" || spanNoData != "keep" {
+		t.Errorf("p95 rule without data: %s %s %v", spanState, spanNoData, err)
 	}
 	// Listing is org-wide; another org sees nothing.
 	code, b = send("GET", "/api/v1/orgs/"+p.org+"/observe/alerts", viewer, nil)
@@ -168,5 +174,45 @@ func TestAlerts(t *testing.T) {
 	}
 	if code, _ := send("DELETE", rules+"/"+created.Rule.ID, p.owner, nil); code != 204 {
 		t.Errorf("delete: %d", code)
+	}
+}
+
+func TestAlertTransition(t *testing.T) {
+	now := time.Now()
+	long, recent := now.Add(-time.Hour), now.Add(-time.Minute)
+	one, ten := 1.0, 10.0
+	for _, c := range []struct {
+		noData, state string
+		fired         *time.Time
+		v             *float64
+		want, event   string
+	}{
+		{"ok", "firing", &recent, nil, "ok", "alert.resolved"},
+		{"keep", "firing", &recent, nil, "firing", ""},
+		{"keep", "ok", nil, nil, "ok", ""},
+		{"keep", "error", nil, nil, "ok", ""},
+		{"alert", "ok", nil, nil, "no_data", "alert.no_data"},
+		{"alert", "no_data", &recent, nil, "no_data", ""},
+		{"alert", "no_data", &long, nil, "no_data", "alert.no_data"},
+		{"alert", "firing", &recent, nil, "no_data", "alert.no_data"},
+		{"alert", "no_data", &recent, &one, "ok", "alert.resolved"},
+		{"alert", "no_data", &recent, &ten, "firing", "alert.firing"},
+		{"keep", "firing", &recent, &ten, "firing", ""},
+		{"keep", "firing", &long, &ten, "firing", "alert.firing"},
+		{"ok", "ok", nil, &one, "ok", ""},
+	} {
+		r := AlertRule{NoData: c.noData, State: c.state, LastFiredAt: c.fired, Op: ">", Threshold: 5, CooldownMinutes: 30}
+		if state, event := transition(r, c.v, now); state != c.want || event != c.event {
+			t.Errorf("%+v: %s %q", c, state, event)
+		}
+	}
+	m := &Module{}
+	n := &notes{}
+	m.deps.Notify = n
+	if err := m.notify(context.Background(), AlertRule{Name: "CPU", Signal: "metrics", Metric: "cpu", Agg: "avg", WindowMinutes: 5, NoData: "alert"}, "alert.no_data", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.take(); len(got) != 1 || got[0].Title != "No data: CPU" || got[0].Severity != kernel.SeverityWarning || got[0].Body != "cpu avg reported no data over the last 5 min" {
+		t.Errorf("no data notification %+v", got)
 	}
 }

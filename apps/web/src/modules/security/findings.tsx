@@ -29,7 +29,7 @@ export function findingColumns(s: Sec): Column<Finding>[] {
       id: "title",
       header: "Finding",
       cell: (f) => (
-        <span className="flex max-w-72 min-w-0 flex-col sm:max-w-md">
+        <span className="flex max-w-44 min-w-0 flex-col sm:max-w-md">
           <span className="truncate" title={f.title}>
             {f.title}
           </span>
@@ -44,7 +44,7 @@ export function findingColumns(s: Sec): Column<Finding>[] {
     { id: "subject", hideBelow: "md", header: "Subject", cell: (f) => subject(s, f), sortValue: (f) => (f.subjectKind === "ip" ? f.ip || f.subject : f.subject), hideable: true },
     { id: "status", hideBelow: "sm", header: "Status", cell: (f) => <StatusBadge status={f.status} />, sortValue: (f) => STATUS_LABEL[f.status], hideable: true },
     { id: "events", hideBelow: "sm", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount), sortValue: (f) => f.eventCount, firstSort: "desc", hideable: true },
-    { id: "last", header: "Last seen", cell: (f) => <RelativeTime date={f.lastSeen} />, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
+    { id: "last", hideBelow: "sm", header: "Last seen", cell: (f) => <RelativeTime date={f.lastSeen} />, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
   ];
 }
 
@@ -68,6 +68,7 @@ export function FindingsPage() {
         title="Findings"
         actions={<CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />}
       />
+      {/* On phones the filters pair up: half the row minus half of FilterBar's 12px gap. */}
       <FilterBar
         query={params.get("ip") ?? params.get("account") ?? ""}
         onQueryChange={(v) => {
@@ -79,7 +80,7 @@ export function FindingsPage() {
       >
         <MultiSelect
           aria-label="Status"
-          className="w-full sm:w-48"
+          className="w-[calc(50%-6px)] sm:w-48"
           value={statuses}
           onValueChange={(v) => set({ status: v.length ? v.join(",") : "all" })}
           placeholder="All statuses"
@@ -87,15 +88,15 @@ export function FindingsPage() {
         />
         <Select
           aria-label="Severity"
-          className="w-full sm:w-40"
+          className="w-[calc(50%-6px)] sm:w-40"
           value={severity}
           onValueChange={(v) => set({ severity: v || null })}
           items={[{ value: "", label: "All severities" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: capitalize(v) }))]}
         />
-        <Select aria-label="Rule" className="w-full sm:w-48" value={rule} onValueChange={(v) => set({ rule: v || null })} items={[{ value: "", label: "All rules" }, ...RULES.map((r) => ({ value: r, label: capitalize(r) }))]} />
+        <Select aria-label="Rule" className="w-[calc(50%-6px)] sm:w-48" value={rule} onValueChange={(v) => set({ rule: v || null })} items={[{ value: "", label: "All rules" }, ...RULES.map((r) => ({ value: r, label: capitalize(r) }))]} />
         <Select
           aria-label="Assignee"
-          className="w-full sm:w-40"
+          className="w-[calc(50%-6px)] sm:w-40"
           value={assignee}
           onValueChange={(v) => set({ assignee: v || null })}
           items={[

@@ -44,9 +44,12 @@ const KIND_LABEL: Record<Kind, string> = { ip: "IP address", cidr: "IP range (CI
 
 export type ActionDraft = { type?: ActionType; kind?: Kind; value?: string; findingId?: string; reason?: string };
 
+const ALL = "*"; // the project select's value for an org-wide action
+
 /**
- * Creates a response action in one project (blocks reach the SDKs on their next policy poll,
- * within a minute). `projects` lists the project slugs to choose from.
+ * Creates a response action in one project, or org-wide for every project (blocks reach the SDKs
+ * on their next policy poll, within a minute). `projects` lists the project slugs to choose from;
+ * "All projects" is offered to users who may act org-wide.
  */
 export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; projects: string[]; draft: ActionDraft | null; onClose: () => void; onDone: (a: Action) => void }) {
   const toast = useToast();
@@ -55,13 +58,14 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
   const [value, setValue] = useState(draft?.value ?? "");
   const [minutes, setMinutes] = useState(draft?.type === "allow" ? "never" : "60");
   const [reason, setReason] = useState(draft?.reason ?? "");
-  const [project, setProject] = useState(projects[0] ?? "");
+  const orgWide = s.canAll("security.actions.manage");
+  const [project, setProject] = useState(projects[0] ?? (orgWide ? ALL : ""));
   const act = useAction();
   const { busy, error: err } = act;
   const kinds = TYPES.find((t) => t.value === type)!.kinds;
   const submit = () =>
     act.run(async () => {
-    const res = await api<{ action: Action }>(s.projectApi(project, "/actions"), {
+    const res = await api<{ action: Action }>(project === ALL ? s.entityApi("/actions") : s.projectApi(project, "/actions"), {
       method: "POST",
       body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || type === "clear" || minutes === "never" ? null : Number(minutes) },
     });
@@ -87,9 +91,13 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
     >
       <div className="flex flex-col gap-4">
         {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
-        {projects.length > 1 && (
-          <Field label="Project">
-            <Select value={project} onValueChange={setProject} items={projects.map((p) => ({ value: p, label: p }))} />
+        {(projects.length > 1 || orgWide) && (
+          <Field label="Project" hint={project === ALL ? "Applies to every project of the organization, including projects created later." : undefined}>
+            <Select
+              value={project}
+              onValueChange={setProject}
+              items={[...(orgWide ? [{ value: ALL, label: "All projects" }] : []), ...projects.map((p) => ({ value: p, label: p }))]}
+            />
           </Field>
         )}
         <Field label="Action" error={err?.fields.type}>
@@ -139,7 +147,8 @@ export function actionStatus(a: Action) {
 export function RevokeButton({ s, a, onDone }: { s: Sec; a: Action; onDone: () => void }) {
   const [open, setOpen] = useState(false);
   const toast = useToast();
-  if (!a.active || a.type === "lock_suggested" || a.type === "clear" || !s.canIn(a.project, "security.actions.manage")) return null;
+  const allowed = a.orgWide ? s.canAll("security.actions.manage") : s.canIn(a.project, "security.actions.manage");
+  if (!a.active || a.type === "lock_suggested" || a.type === "clear" || !allowed) return null;
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)}>
@@ -153,7 +162,7 @@ export function RevokeButton({ s, a, onDone }: { s: Sec; a: Action; onDone: () =
         confirmLabel="Revoke"
         onConfirm={async () => {
           try {
-            await api(s.projectApi(a.project, `/actions/${a.id}/revoke`), { method: "POST" });
+            await api(a.orgWide ? s.entityApi(`/actions/${a.id}/revoke`) : s.projectApi(a.project, `/actions/${a.id}/revoke`), { method: "POST" });
             onDone();
           } catch (e) {
             toast.show({ title: "Could not revoke", description: (e as Error).message, tone: "danger" });
@@ -173,7 +182,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
         <span className="flex min-w-0 flex-col">
           <span>{describeAction(a)}</span>
           <span className="text-sm text-ink-2">
-            {a.project}
+            {a.orgWide ? "All projects" : a.project}
             {a.automatic && " · automatic"}
           </span>
         </span>
@@ -252,7 +261,7 @@ export function ActionsPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <CopyForAI getText={() => actionsMarkdown(list.rows, s.scopeName)} />
-            {actIn.length > 0 && (
+            {(actIn.length > 0 || s.canAll("security.actions.manage")) && (
               <Button variant="primary" onClick={() => setDraft({})}>
                 <Plus aria-hidden /> New action
               </Button>

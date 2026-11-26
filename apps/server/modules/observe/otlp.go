@@ -60,6 +60,7 @@ type signal struct {
 	rejectedName string
 	// other is set for the non-OTLP protocols (ingest_other.go): they decode and answer themselves.
 	other *protocol
+	kind  sigKind // row layout, for redaction (redact.go)
 }
 
 // protocol is a non-OTLP ingestion format sharing export()'s admission, limits and storage.
@@ -73,9 +74,9 @@ type protocol struct {
 
 func (m *Module) registerIngest(r *kernel.Router) {
 	signals := []signal{
-		{"/v1/logs", decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows), (*Module).storeLogs, "rejectedLogRecords", nil},
-		{"/v1/traces", decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows), (*Module).storeSpans, "rejectedSpans", nil},
-		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints", nil},
+		{"/v1/logs", decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows), (*Module).storeLogs, "rejectedLogRecords", nil, sigLogs},
+		{"/v1/traces", decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows), (*Module).storeSpans, "rejectedSpans", nil, sigSpans},
+		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints", nil, sigMetrics},
 	}
 	for _, s := range signals {
 		h := func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) }
@@ -169,6 +170,11 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		return status(w, enc, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
 	}
 	if len(b.rows) > 0 {
+		red, rerr := m.redactorFor(r.Context(), proj.ID)
+		if rerr != nil {
+			return rerr
+		}
+		red.batch(s.kind, b)
 		if ok, wait := m.limits.Allow(proj.ID, len(b.rows), time.Now()); !ok {
 			return status(w, enc, http.StatusTooManyRequests, "Rate limit exceeded, retry later.", wait)
 		}

@@ -54,17 +54,7 @@ func setup(t *testing.T) (*httptest.Server, *http.Client, func(string, string, .
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	if err := db.Migrate(ctx, pool, "mcp_reset", fstest.MapFS{}); err != nil { // creates schema_migrations
-		t.Fatal(err)
-	}
-	for _, s := range []string{"audit", "tenancy", "auth"} {
-		if _, err := pool.Exec(ctx, `DROP SCHEMA IF EXISTS `+s+` CASCADE`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `DELETE FROM public.schema_migrations WHERE scope = $1`, s); err != nil {
-			t.Fatal(err)
-		}
-	}
+	dbtest.Reset(t, pool)
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -249,6 +239,11 @@ func TestMCP(t *testing.T) {
 		t.Errorf("guide for an unknown project: %.200s", text)
 	}
 	mustDo(session, "PATCH", "/api/v1/orgs/acme", xrw, map[string]any{"disabledModules": []string{}}, 200)
+
+	if v := mustDo(session, "GET", "/api/v1/version", nil, nil, 200); v["version"] != "dev" {
+		t.Errorf("version: %v", v)
+	}
+	mustDo(plain, "GET", "/api/v1/version", nil, nil, 401) // not public
 
 	// The dashboard's API reference: every route for a session, the covered ones for a token.
 	ref := mustDo(session, "GET", "/api/v1/reference", nil, nil, 200)

@@ -29,14 +29,14 @@ Paths are below `/api/v1` (pass them to `api_request` as shown). `{org}` and `{p
 ## Notification channels
 
 - `GET /orgs/{org}/notify/channels` - `{channels: [{id, name, type, enabled}]}`; use the IDs in alert rules.
-- `POST /orgs/{org}/notify/channels` `{name, type: slack|discord|teams|googlechat|webhook|alphorn, url, secret?, enabled?}` (admin). Only with a webhook URL the user gave you; never invent one.
+- `POST /orgs/{org}/notify/channels` `{name, type: slack|discord|teams|googlechat|webhook|alphorn, url, secret?, enabled?}` or `{name, type: email, recipients: [1-20 addresses]}` (email only when the instance has SMTP) (admin). Only with a webhook URL or addresses the user gave you; never invent one.
 - `POST /orgs/{org}/notify/channels/{id}/test` sends a test message.
 
 ## Errors alert rules (org-wide)
 
 - `GET|POST /orgs/{org}/errors/alerts/rules`, `PUT|DELETE .../rules/{id}`.
 - Body: `{name, enabled, projects: [slug] (empty = all), triggers: [{type, count?, minutes?, factor?, hours?}], filters: {environment?, minLevel?, release? ("latest"), tags?: [{key, value}], contains?, issueType?, assigned?: assigned|unassigned}, channels: [channel ID], assignTo?, cooldownMinutes?, issueCooldownMinutes?}`.
-- Trigger types: `new_issue`, `regression`, `escalating`, `new_release`, `frequency` (more than `count` events in `minutes`), `users` (more than `count` users in `minutes`), `volume`, `spike` (`factor` x the previous window, at least `count`), `reminder` (unresolved longer than `hours`).
+- Trigger types: `new_issue`, `regression` (a new event reopens a resolved issue, or an ignored issue's ignore condition is met), `escalating`, `new_release`, `frequency` (more than `count` events in `minutes`), `users` (more than `count` users in `minutes`), `volume`, `spike` (`factor` x the previous window, at least `count`), `reminder` (unresolved longer than `hours`).
 - `POST /orgs/{org}/errors/alerts/dry-run` (same body) shows what the rule would have sent in the last 24 h.
 
 ## Observe alert rules (per project)
@@ -47,5 +47,5 @@ Paths are below `/api/v1` (pass them to `api_request` as shown). `{org}` and `{p
 ## Security
 
 - `GET|PUT /orgs/{org}/projects/{project}/security/policy` - `{mode: monitor|enforce, rules, autoBlock, autoBlockMinutes, userLink}`. Read it first and send it back changed; start in `monitor` mode.
-- Alert rules: `GET|POST /orgs/{org}/projects/{project}/security/alerts/rules`, `PUT|DELETE .../rules/{id}`: `{name, enabled, minSeverity: info|low|medium|high|critical, channels: [channel ID]}`.
+- Alert rules: `GET|POST /orgs/{org}/projects/{project}/security/alerts/rules`, `PUT|DELETE .../rules/{id}`: `{name, enabled, minSeverity: info|low|medium|high|critical, events?: [finding.opened|finding.escalated|finding.resolved] (default opened, escalated), channels: [channel ID]}`.
 - `GET /orgs/{org}/security/coverage?project=<slug>` - which event classes arrived in the last 7 days (verify the integration).

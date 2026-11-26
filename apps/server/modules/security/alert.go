@@ -19,13 +19,21 @@ import (
 )
 
 // Alerts: a rule per project notifies its channels (the org's notification channels, delivered by
-// core/notify through Deps.Notify) of every new finding at or above its minimum severity, noting
-// automatic blocks. Notifications never carry the IP or account of the subject, only the link.
+// core/notify through Deps.Notify) of the finding events it selects (alertEvents) at or above its
+// minimum severity, noting automatic blocks. A finding spanning several projects notifies the
+// matching rules of every project involved, each channel once. Notifications never carry the IP or
+// account of the subject, only the link.
 
 var notifySeverity = map[string]kernel.Severity{
 	"critical": kernel.SeverityCritical, "high": kernel.SeverityError, "medium": kernel.SeverityWarning,
 	"low": kernel.SeverityInfo, "info": kernel.SeverityInfo,
 }
+
+// alertEvents are the finding events a rule can select; a new rule gets defaultAlertEvents.
+var (
+	alertEvents        = []string{"finding.opened", "finding.escalated", "finding.resolved"}
+	defaultAlertEvents = []string{"finding.opened", "finding.escalated"}
+)
 
 func findingURL(org, project, id string) string {
 	if b := config.BaseURL(); b != "" {
@@ -34,49 +42,62 @@ func findingURL(org, project, id string) string {
 	return ""
 }
 
-// notifyFinding notifies the channels of the project's matching rules about a new finding (after
-// commit). Failures are logged.
-func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.Project, findingID string, autoBlocked bool) {
+// notifyFinding notifies the channels of the matching rules of every project of the finding about
+// event (after commit). proj is the finding's project (the one that raised it). Failures are logged.
+func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.Project, findingID, event string, autoBlocked bool) {
 	var f struct {
 		Title, Rule, Severity, SubjectKind, Country string
 		EventCount                                  int
+		Projects                                    []string
 	}
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, rule, severity, subject_kind, country, event_count FROM security.findings WHERE id = $1`,
-		findingID).Scan(&f.Title, &f.Rule, &f.Severity, &f.SubjectKind, &f.Country, &f.EventCount); err != nil {
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, rule, severity, subject_kind, country, event_count, projects::text[] FROM security.findings
+		WHERE id = $1 AND org_id = $2`, findingID, org.ID).Scan(&f.Title, &f.Rule, &f.Severity, &f.SubjectKind, &f.Country, &f.EventCount, &f.Projects); err != nil {
 		m.deps.Log.Error("security notify: load finding", "finding", findingID, "err", err)
 		return
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT min_severity, channels FROM security.alert_rules WHERE project_id = $1 AND enabled`, proj.ID)
-	var channels, ids []string
-	var minSev string
-	if _, err := pgx.ForEachRow(rows, []any{&minSev, &ids}, func() error {
-		if severityRank(f.Severity) >= severityRank(minSev) {
-			for _, id := range ids {
-				if !slices.Contains(channels, id) {
-					channels = append(channels, id)
-				}
-			}
-		}
-		return nil
-	}); err != nil {
-		m.deps.Log.Error("security notify: load rules", "project", proj.ID, "err", err)
+	if !slices.Contains(f.Projects, proj.ID) {
+		f.Projects = append(f.Projects, proj.ID)
+	}
+	// The finding's projects all belong to org (events are stored per org), so these rules do too.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT DISTINCT unnest(channels) FROM security.alert_rules
+		WHERE project_id = ANY($1::uuid[]) AND enabled AND $2 = ANY(events)
+			AND array_position($3::text[], $4) >= array_position($3::text[], min_severity)`, f.Projects, event, severities, f.Severity)
+	channels, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		m.deps.Log.Error("security notify: load rules", "finding", findingID, "err", err)
 		return
 	}
 	if len(channels) == 0 {
 		return
 	}
-	body := fmt.Sprintf("Rule %s matched %d events for one %s in %s.", f.Rule, f.EventCount, f.SubjectKind, proj.Slug)
+	slices.Sort(channels)
+	var title, body string
+	sev := notifySeverity[f.Severity]
+	switch event {
+	case "finding.escalated":
+		title = f.Title + " escalated to " + f.Severity + " in " + proj.Slug
+		body = fmt.Sprintf("The open finding's severity was raised to %s: rule %s matched %d events for one %s.", f.Severity, f.Rule, f.EventCount, f.SubjectKind)
+	case "finding.resolved":
+		title, sev = f.Title+" resolved in "+proj.Slug, kernel.SeverityResolved
+		body = fmt.Sprintf("The finding of rule %s (%d events for one %s) was resolved.", f.Rule, f.EventCount, f.SubjectKind)
+	default:
+		title = f.Title + " in " + proj.Slug
+		body = fmt.Sprintf("Rule %s matched %d events for one %s in %s.", f.Rule, f.EventCount, f.SubjectKind, proj.Slug)
+	}
 	if autoBlocked {
 		body += " The subject was blocked automatically (temporary, revocable)."
 	}
 	fields := [][2]string{{"Severity", f.Severity}, {"Rule", f.Rule}, {"Subject", f.SubjectKind}, {"Events", strconv.Itoa(f.EventCount)}}
+	if len(f.Projects) > 1 {
+		fields = append(fields, [2]string{"Projects", strconv.Itoa(len(f.Projects))})
+	}
 	if f.Country != "" {
 		fields = append(fields, [2]string{"Country", f.Country})
 	}
-	n := kernel.Notification{Source: "security", Event: "finding.opened", Severity: notifySeverity[f.Severity],
-		Title: f.Title + " in " + proj.Slug, Body: body, URL: findingURL(org.Slug, proj.Slug, findingID), Fields: fields, Project: &proj,
+	n := kernel.Notification{Source: "security", Event: event, Severity: sev,
+		Title: title, Body: body, URL: findingURL(org.Slug, proj.Slug, findingID), Fields: fields, Project: &proj,
 		Data: map[string]any{"finding": map[string]any{"id": findingID, "title": f.Title, "rule": f.Rule, "severity": f.Severity,
-			"subjectKind": f.SubjectKind, "country": f.Country, "eventCount": f.EventCount, "autoBlocked": autoBlocked}},
+			"subjectKind": f.SubjectKind, "country": f.Country, "eventCount": f.EventCount, "projects": len(f.Projects), "autoBlocked": autoBlocked}},
 		DedupKey: "security:finding:" + findingID}
 	if err := m.deps.Notify.Notify(ctx, org, channels, n); err != nil {
 		m.deps.Log.Error("security notify", "finding", findingID, "err", err)
@@ -91,7 +112,8 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 //	DELETE /alerts/rules/{id}             -> 204            audit security.alert_rule.deleted
 //	POST   /alerts/test {channels}        -> 204            sends a test notification
 //
-// RuleInput is {name, enabled, minSeverity, channels: [channel ID]}.
+// RuleInput is {name, enabled, minSeverity, events?: [finding.opened | finding.escalated |
+// finding.resolved] (default opened and escalated), channels: [channel ID]}.
 func (m *Module) registerAlertAPI(r *kernel.Router) {
 	const perm = "security.settings.manage"
 	r.Project("GET", "/alerts/rules", perm, m.listRules)
@@ -106,15 +128,16 @@ type alertRule struct {
 	Name        string    `json:"name"`
 	Enabled     bool      `json:"enabled"`
 	MinSeverity string    `json:"minSeverity"`
+	Events      []string  `json:"events"`
 	Channels    []string  `json:"channels"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
-const ruleCols = `id::text, name, enabled, min_severity, channels, created_at, updated_at`
+const ruleCols = `id::text, name, enabled, min_severity, events, channels, created_at, updated_at`
 
 func (r *alertRule) meta() map[string]any {
-	return map[string]any{"name": r.Name, "enabled": r.Enabled, "minSeverity": r.MinSeverity, "channels": r.Channels}
+	return map[string]any{"name": r.Name, "enabled": r.Enabled, "minSeverity": r.MinSeverity, "events": r.Events, "channels": r.Channels}
 }
 
 var errRuleNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Alert rule not found.")
@@ -179,6 +202,7 @@ func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 		Name        string   `json:"name"`
 		Enabled     bool     `json:"enabled"`
 		MinSeverity string   `json:"minSeverity"`
+		Events      []string `json:"events"`
 		Channels    []string `json:"channels"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
@@ -194,6 +218,18 @@ func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 	if !slices.Contains(severities, in.MinSeverity) {
 		bad["minSeverity"] = "must be info, low, medium, high or critical"
 	}
+	if in.Events == nil {
+		in.Events = defaultAlertEvents
+	}
+	in.Events = slices.Compact(slices.Sorted(slices.Values(in.Events)))
+	if len(in.Events) == 0 {
+		bad["events"] = "choose at least one event"
+	}
+	for _, e := range in.Events {
+		if !slices.Contains(alertEvents, e) {
+			bad["events"] = "must be finding.opened, finding.escalated or finding.resolved"
+		}
+	}
 	in.Channels = slices.Compact(slices.Sorted(slices.Values(in.Channels)))
 	if err := m.checkChannels(ctx, in.Channels, bad); err != nil {
 		return err
@@ -204,12 +240,12 @@ func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 	var rows pgx.Rows
 	action, status := "security.alert_rule.created", http.StatusCreated
 	if cur.ID == "" {
-		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO security.alert_rules (project_id, name, enabled, min_severity, channels)
-			VALUES ($1, $2, $3, $4, $5) RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels)
+		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO security.alert_rules (project_id, name, enabled, min_severity, channels, events)
+			VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, in.Events)
 	} else {
 		action, status = "security.alert_rule.updated", http.StatusOK
 		rows, _ = m.deps.Pool.Query(ctx, `UPDATE security.alert_rules SET name = $2, enabled = $3, min_severity = $4, channels = $5,
-			updated_at = now() WHERE project_id = $1 AND id = $6 RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, cur.ID)
+			events = $7, updated_at = now() WHERE project_id = $1 AND id = $6 RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, cur.ID, in.Events)
 	}
 	rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[alertRule])
 	if errors.Is(err, pgx.ErrNoRows) {

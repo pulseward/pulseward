@@ -15,6 +15,7 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/audit"
 	"github.com/pulseward/pulseward/apps/server/core/auth"
+	"github.com/pulseward/pulseward/apps/server/core/mail"
 	"github.com/pulseward/pulseward/apps/server/core/mcp"
 	"github.com/pulseward/pulseward/apps/server/core/notify"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
@@ -38,16 +39,24 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(config.Version)
+		return nil
+	}
 	// "pulseward migrate" creates the database if missing, applies all migrations and exits.
 	migrateOnly := len(os.Args) > 1 && os.Args[1] == "migrate"
 	if len(os.Args) > 1 && !migrateOnly {
-		return fmt.Errorf("unknown command %q (usage: pulseward [migrate])", os.Args[1])
+		return fmt.Errorf("unknown command %q (usage: pulseward [migrate|version])", os.Args[1])
 	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 	authCfg, err := auth.LoadConfig()
+	if err != nil {
+		return err
+	}
+	mailCfg, err := mail.LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -72,15 +81,19 @@ func run(log *slog.Logger) error {
 
 	mux := http.NewServeMux()
 	deps := kernel.Deps{Pool: pool, Log: log}
+	ml := mail.New(deps, mailCfg)
+	deps.Mail = ml
 	aud := audit.New(deps)
 	deps.Audit = aud
 	ntf := notify.New(deps)
+	ntf.SetMail(ml)
 	deps.Notify = ntf
 	p := kernel.NewPlatform(deps, mux)
 	p.TrustProxy = cfg.TrustProxy
 
 	ten := tenancy.New(deps, p.Perms)
 	au := auth.New(deps, ten, authCfg)
+	au.SetMail(ml)
 	ten.SetDirectory(au)
 	aud.SetDirectory(au)
 	aud.SetMembers(ten.MembersSince)
@@ -90,17 +103,19 @@ func run(log *slog.Logger) error {
 	sec := security.New(deps)
 	sec.SetCore(au, ten)
 	errs.SetProjects(ten)
+	upt := uptime.New(deps)
+	upt.SetTenancy(ten)
 	// MCP calls the API routes on this mux with the caller's API token.
 	mc := mcp.New(deps, mcp.Config{BaseURL: authCfg.BaseURL, Handler: mux, Auth: au, Routes: p.Routes, Modules: p.Modules, Prompts: webui.FS})
 
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
-		au, ten, aud, ntf, mc,
+		au, ten, aud, ml, ntf, mc,
 		errs,
 		observe.New(deps),
 		sec,
-		uptime.New(deps),
+		upt,
 	); err != nil {
 		return err
 	}
@@ -117,7 +132,11 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
-	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux))
+	// Custom domains (Uptime status pages) answer only their page; see kernel.CustomHost.
+	hosts := func(h http.Handler) http.Handler {
+		return webui.CustomHosts(h, webui.FS, p.ClaimHost, cfg.TrustProxy, log)
+	}
+	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux, cfg, hosts))
 	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() {
@@ -125,7 +144,7 @@ func run(log *slog.Logger) error {
 			errc <- err
 		}
 	}()
-	log.Info("listening", "addr", cfg.Addr)
+	log.Info("listening", "addr", cfg.Addr, "version", config.Version)
 
 	select {
 	case err := <-errc:

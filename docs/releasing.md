@@ -14,14 +14,16 @@ Three automated paths, all in `.github/`:
 1. **GitHub repository.** The SDK's `package.json` names `https://github.com/pulseward/pulseward` as its repository, and npm provenance must match the repository that publishes. If the repository lives elsewhere, change `repository.url` in `packages/security-sdk/package.json` first.
 2. **Docker Hub** (server image):
    - In Docker Hub, create the repository `pulseward/pulseward` (public).
-   - Create an access token (Account settings > Personal access tokens, or an organization access token) with *Read & Write* on `pulseward/pulseward` only.
+   - Create an access token. On the free plan that is a personal access token (Account settings > Personal access tokens, scope *Read & Write*) of a user who may push to the `pulseward` org; it covers all of that user's repositories. With Docker Team or Business, prefer an organization access token limited to `pulseward/pulseward`.
    - In GitHub, Settings > Secrets and variables > Actions:
-     - Variables: `DOCKERHUB_USERNAME` = the Docker Hub user (or org) the token belongs to.
+     - Variables: `DOCKERHUB_USERNAME` = the Docker Hub user the token belongs to (for an organization access token, the org name).
      - Secrets: `DOCKERHUB_TOKEN` = the token.
-3. **npm** (security SDK). Trusted publishing needs the package to exist, so the first version goes up by hand:
+3. **npm** (security SDK). The npm organization `pulseward` must exist (npmjs.com > Add organization, free for public packages) with your account as owner. Trusted publishing needs the package to exist, so the first version goes up by hand:
    ```sh
-   npm login                         # an account that can publish to the pulseward org
+   npm login                         # an account that can publish to the pulseward org (2FA on)
+   pnpm install
    cd packages/security-sdk
+   pnpm pack --dry-run               # check the file list: dist/, README.md, INTEGRATION_PROMPT.md, LICENSE
    npm publish                       # prepack builds dist/; publishConfig makes it public
    ```
    Then on npmjs.com, package `@pulseward/security` > Settings > Trusted publishing > GitHub Actions:
@@ -31,10 +33,11 @@ Three automated paths, all in `.github/`:
 
 ## Releasing the server
 
-1. Make sure `main` is green in CI.
+1. Move the `Unreleased` entries of `CHANGELOG.md` under `## [X.Y.Z] - <date>`, commit, and make sure `main` is green in CI.
 2. GitHub > Releases > Draft a new release, tag `vX.Y.Z` (new tag on `main`), notes, Publish.
    (CLI: `gh release create vX.Y.Z --generate-notes`.)
 3. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest`. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
+   The image is built with `VERSION=X.Y.Z` (`pulseward version`, `GET /api/v1/version`).
 
 The server applies its migrations on start, so updating an installation is pulling the new image and restarting.
 
@@ -52,7 +55,7 @@ The SDK's event and policy types mirror the server (`model.go`/`ingest.go`): rel
 
 ## Deploying with Coolify
 
-Either build from the repository (Docker Compose build pack, `compose.yaml`) or use the published image: in `compose.yaml` replace `build: ${PULSEWARD_BUILD_CONTEXT:-.}` with `image: pulseward/pulseward:X.Y` (or `:latest`). Set:
+Use the Docker Compose build pack with `compose.yaml`. It names the published image `pulseward/pulseward:${PULSEWARD_VERSION:-latest}` (set `PULSEWARD_VERSION=X.Y` to pin a release) and the repository as build context; if Coolify builds instead of pulling, remove the `build:` and `pull_policy:` lines to run the published image. Set:
 
 - `PULSEWARD_BASE_URL=https://<your domain>` (links in alerts, DSNs, push URLs)
 - `PULSEWARD_TRUST_PROXY=true` (exactly one proxy in front, Coolify's Traefik)

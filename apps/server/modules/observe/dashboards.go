@@ -173,7 +173,7 @@ func (m *Module) hasData(ctx context.Context, q *query, c dashMetric, key, value
 		cond += " AND t.attributes ? " + a.add(k)
 	}
 	var ok bool
-	if err := m.deps.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM observe.metric_points t WHERE "+cond+")", a...).Scan(&ok); err != nil {
+	if err := m.db(ctx).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM observe.metric_points t WHERE "+cond+")", a...).Scan(&ok); err != nil {
 		return false, fmt.Errorf("query dashboard candidate: %w", err)
 	}
 	return ok, nil
@@ -279,7 +279,7 @@ func (m *Module) instances(ctx context.Context, q *query, metrics, keys []string
 	}
 	sql := "SELECT DISTINCT t.project_id::text, s.attr, " + val + " FROM observe.metric_points t JOIN unnest(" + a.add(metrics) + "::text[], " +
 		a.add(keys) + "::text[]) s(metric, attr) ON t.name = s.metric WHERE " + cond + " AND " + val + " <> '' ORDER BY 3, 1 LIMIT " + a.add(maxDashInstances)
-	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
+	rows, _ := m.db(ctx).Query(ctx, sql, a...)
 	var out []DashInstance
 	var d DashInstance
 	if _, err := pgx.ForEachRow(rows, []any{&d.pid, &d.Key, &d.Value}, func() error {

@@ -10,7 +10,7 @@ import (
 
 // Retention: events older than PULSEWARD_ERRORS_RETENTION_DAYS (default 90, minimum 1) are deleted
 // hourly, then issues and releases not seen since the cutoff (issues only once no events are left)
-// and user feedback received before it.
+// and user feedback received before it, and inbound filter counts of older days.
 
 const (
 	retentionEvery   = time.Hour
@@ -57,8 +57,13 @@ func (m *Module) retain(ctx context.Context, cutoff time.Time) (events, issues, 
 		SELECT ctid FROM errors.releases WHERE last_seen < $1 LIMIT $2))`, cutoff); err != nil {
 		return
 	}
-	_, err = m.deleteBatches(ctx, `DELETE FROM errors.user_reports WHERE ctid = ANY(ARRAY(
-		SELECT ctid FROM errors.user_reports WHERE created_at < $1 LIMIT $2))`, cutoff)
+	if _, err = m.deleteBatches(ctx, `DELETE FROM errors.user_reports WHERE ctid = ANY(ARRAY(
+		SELECT ctid FROM errors.user_reports WHERE created_at < $1 LIMIT $2))`, cutoff); err != nil {
+		return
+	}
+	if _, err = m.deps.Pool.Exec(ctx, `DELETE FROM errors.filter_stats WHERE day < $1::date`, cutoff); err != nil {
+		err = fmt.Errorf("retention delete filter stats: %w", err)
+	}
 	return
 }
 

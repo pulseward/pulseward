@@ -35,8 +35,9 @@ import (
 //	GET    /overview                      -> Overview
 //	GET    /issues?status=&level=&q=&sort=&order=asc|desc -> {issues: Issue[], nextCursor}
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
-//	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, <tag>:, free
-//	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status
+//	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, trace:, <tag>:, free
+//	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status;
+//	       trace:<id> without is: and status lists every status (the Observe trace page links here)
 //	GET    /issues/{issue}                -> IssueDetail (tags over the 1000 most recent events)
 //	PATCH  /issues/{issue}, PATCH/DELETE /issues: issue_actions.go
 //	DELETE /issues/{issue}                -> 204, audit errors.issue.deleted  errors.settings.manage
@@ -48,7 +49,8 @@ import (
 //	       tag=key:value (repeatable), ip=, release=, user= (user id, email or username): exact
 //	       matches (also on /issues/{issue}/events)
 //	GET    /releases                      -> {releases: Release[]} (per project, the 100 most recently seen)
-//	GET    /releases/{version}            -> ReleaseDetail (the version in every project in view, 404 if none)
+//	GET    /releases/{version}            -> ReleaseDetail (the version in every project in view, 404 if none;
+//	       incl. releases created by sentry-cli without events, with their deploys and commits)
 //	       Issues new in a release: /issues?status=all&q=firstRelease:<version>
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, settings = "errors.overview.view", "errors.settings.manage"
@@ -102,6 +104,17 @@ type IssueDetail struct {
 	Tags         []Tag              `json:"tags"`
 	Hourly       []Bucket           `json:"hourly"`
 	Daily        []Bucket           `json:"daily"`
+	Activity     []Activity         `json:"activity"` // newest first, at most 50
+}
+
+// Activity is one status change of an issue: resolved, ignored or unresolved by a user, or
+// automatic: regression (an event reopened it) and unignored (its ignore condition held).
+type Activity struct {
+	Kind string         `json:"kind"`
+	User *kernel.Person `json:"user"` // null for automatic entries and deleted users
+	// resolved, ignored: their statusDetails; regression: {release}; unignored: {reason: until | events | users | escalating}
+	Data      json.RawMessage `json:"data"`
+	CreatedAt time.Time       `json:"createdAt"`
 }
 
 type EventSummary struct {
@@ -122,20 +135,24 @@ type ProjectEvent struct {
 }
 
 type Release struct {
-	Project    string    `json:"project"`
-	Version    string    `json:"version"`
-	FirstSeen  time.Time `json:"firstSeen"`
-	LastSeen   time.Time `json:"lastSeen"`
-	EventCount int64     `json:"eventCount"`
-	NewIssues  int64     `json:"newIssues"`
+	Project      string     `json:"project"`
+	Version      string     `json:"version"`
+	FirstSeen    time.Time  `json:"firstSeen"` // first event, or creation through the release API (releases.go)
+	LastSeen     time.Time  `json:"lastSeen"`
+	EventCount   int64      `json:"eventCount"`
+	NewIssues    int64      `json:"newIssues"`
+	DateReleased *time.Time `json:"dateReleased"` // set by sentry-cli releases finalize
 }
 
 // ReleaseDetail is one version across the projects in view: its per-project rows (all
-// environments), its events per environment and per UTC day (last 30 days; env applies).
+// environments), its events per environment and per UTC day (last 30 days; env applies), its
+// deploys (newest first, at most 50) and commits (as sent by set-commits, at most 200).
 type ReleaseDetail struct {
 	Releases     []Release          `json:"releases"`
 	Environments []IssueEnvironment `json:"environments"`
 	Daily        []Bucket           `json:"daily"`
+	Deploys      []Deploy           `json:"deploys"`
+	Commits      []Commit           `json:"commits"`
 }
 
 var (
@@ -245,7 +262,11 @@ func issueSQL(a *args, env string, inner bool) string {
 		from += envJoin(a, env, inner)
 	}
 	return "SELECT i.id::text, i.number, i.title, i.culprit, i.type, i.level, i.platform, i.status, " +
-		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.user_count, i.assignee_id::text, i.project_id::text FROM " + from
+		fs + ", " + ls + ", " + n + ", i.first_release, i.last_release, i.user_count, i.assignee_id::text, i.project_id::text, " +
+		"i.resolution, i.resolution_release, i.ignore_until, " +
+		"CASE WHEN i.ignore_events IS NOT NULL THEN GREATEST(i.ignore_events - i.event_count, 1) END, " +
+		"CASE WHEN i.ignore_users IS NOT NULL THEN GREATEST(i.ignore_users - i.user_count, 1) END, " +
+		"i.ignore_rate IS NOT NULL, i.sampled_events FROM " + from
 }
 
 func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error) {
@@ -258,6 +279,7 @@ func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error
 	ids := map[string][]string{}
 	for i := range out {
 		out[i].Project = projectByID(ctx, out[i].ProjectID).Slug
+		out[i].StatusDetails = out[i].details()
 		if a := out[i].AssigneeID; a != nil {
 			ids[out[i].ProjectID] = append(ids[out[i].ProjectID], *a)
 		}
@@ -424,6 +446,8 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	}
 	if sq.status != "" {
 		status = sq.status
+	} else if sq.trace && qs.Get("status") == "" {
+		status = "all" // the trace page links here: every issue of the trace
 	}
 
 	var a args
@@ -504,6 +528,9 @@ func (m *Module) issueDetail(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("query tags: %w", err)
 	}
 
+	if d.Activity, err = m.activity(ctx, iss.ID); err != nil {
+		return err
+	}
 	now := time.Now()
 	if d.Hourly, _, err = m.buckets(ctx, cond, a, "hour", 24, now); err != nil {
 		return err
@@ -513,6 +540,41 @@ func (m *Module) issueDetail(w http.ResponseWriter, r *http.Request) error {
 	}
 	kernel.WriteJSON(w, http.StatusOK, d)
 	return nil
+}
+
+// activity returns the issue's newest 50 status changes with their users (as project(ctx) sees them).
+func (m *Module) activity(ctx context.Context, issueID string) ([]Activity, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT kind, user_id::text, data, created_at FROM errors.issue_activity
+		WHERE issue_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50`, issueID)
+	out := []Activity{}
+	var users []string
+	var a Activity
+	var user *string
+	if _, err := pgx.ForEachRow(rows, []any{&a.Kind, &user, &a.Data, &a.CreatedAt}, func() error {
+		a.User = nil
+		if user != nil {
+			a.User = &kernel.Person{ID: *user}
+			users = append(users, *user)
+		}
+		out = append(out, a)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("query activity: %w", err)
+	}
+	if len(users) == 0 {
+		return out, nil
+	}
+	people, err := m.people(ctx, project(ctx), users)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].User != nil {
+			p := people[out[i].User.ID]
+			out[i].User = &p
+		}
+	}
+	return out, nil
 }
 
 func (m *Module) deleteIssue(w http.ResponseWriter, r *http.Request) error {
@@ -711,7 +773,7 @@ func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
 	p := a.add(kernel.ProjectIDs(ctx))
 	v := a.add(version)
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count,
-			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version)
+			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version), r.date_released
 		FROM errors.releases r WHERE r.project_id = ANY(`+p+`) AND r.version = `+v+` ORDER BY r.last_seen DESC`, a...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Release])
 	if err != nil {
@@ -737,6 +799,19 @@ func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
 	if d.Daily, _, err = m.buckets(ctx, cond, a, "day", 30, time.Now()); err != nil {
 		return err
 	}
+	ids := kernel.ProjectIDs(ctx)
+	if d.Deploys, err = m.deploys(ctx, ids, version, 50); err != nil {
+		return err
+	}
+	for i := range d.Deploys {
+		d.Deploys[i].Project = projectByID(ctx, d.Deploys[i].Project).Slug
+	}
+	if d.Commits, err = m.commits(ctx, ids, version); err != nil {
+		return err
+	}
+	for i := range d.Commits {
+		d.Commits[i].Project = projectByID(ctx, d.Commits[i].Project).Slug
+	}
 	kernel.WriteJSON(w, http.StatusOK, d)
 	return nil
 }
@@ -747,7 +822,7 @@ func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
 	p := a.add(kernel.ProjectIDs(ctx))
 	var sql string
 	if env == "" {
-		sql = `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0)
+		sql = `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0), r.date_released
 			FROM errors.releases r
 			LEFT JOIN (SELECT project_id, first_release, count(*) AS count FROM errors.issues WHERE project_id = ANY(` + p + `)
 				GROUP BY project_id, first_release) n ON n.project_id = r.project_id AND n.first_release = r.version
@@ -756,7 +831,8 @@ func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
 		// ponytail: groups the projects' events in env; add an events (project_id, environment, release)
 		// index if this gets slow on large projects.
 		e := a.add(env)
-		sql = `SELECT e.project_id::text, e.release, min(e.timestamp), max(e.timestamp), count(*), COALESCE(max(n.count), 0)
+		sql = `SELECT e.project_id::text, e.release, min(e.timestamp), max(e.timestamp), count(*), COALESCE(max(n.count), 0),
+				(SELECT r.date_released FROM errors.releases r WHERE r.project_id = e.project_id AND r.version = e.release)
 			FROM errors.events e
 			LEFT JOIN (SELECT i.project_id, i.first_release, count(*) AS count FROM errors.issues i` + envJoin(&a, env, true) + `
 				WHERE i.project_id = ANY(` + p + `) GROUP BY i.project_id, i.first_release) n

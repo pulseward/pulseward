@@ -16,19 +16,22 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
+import { TagInput } from "@a31labs/rax/tag-input";
 import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import type { Channel as ChannelItem } from "@/kernel/channels";
 import { ErrorAlert, useAction, useApi } from "./lib";
 
 // Mirrors apps/server/core/notify/api.go.
-export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn";
+export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email";
 export type Channel = ChannelItem & {
   type: ChannelType;
   // Only in /channels/details (notify.channels.manage). URLs and secrets are write-only: the API
   // returns the host and whether a secret is set.
   host?: string;
   hasSecret?: boolean;
+  /** Email channels: the recipient addresses (personal data, managers only). */
+  recipients?: string[];
   createdBy?: string | null;
   createdAt?: string;
   updatedAt?: string;
@@ -61,11 +64,21 @@ export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: st
   { value: "webhook", label: "Generic webhook", placeholder: "https://example.com/hooks/pulseward" },
   { value: "alphorn", label: "Alphorn", placeholder: "https://alphorn.example.com/n/…" },
   { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
+  { value: "email", label: "Email", placeholder: "" },
   { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
   { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
   { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
 ];
 export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
+
+const MAX_RECIPIENTS = 20;
+const looksLikeEmail = (v: string) => (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v) ? undefined : "Enter an email address");
+
+/** Where a channel points, for the list: the webhook host or the number of email recipients. */
+function destination(c: Channel) {
+  if (c.type === "email") return c.recipients ? `${c.recipients.length} ${c.recipients.length === 1 ? "recipient" : "recipients"}` : "";
+  return c.host ?? "";
+}
 
 
 function DeliveryStatus({ d }: { d: Delivery }) {
@@ -103,7 +116,7 @@ export function NotificationsPage() {
   const canManage = can(MANAGE);
   const base = `${orgPath(org.slug)}/notify`;
   // Members get names and types only; managers the details (host, secret set, delivery counts).
-  const channels = useApi<{ channels: Channel[] }>(`${base}/channels${canManage ? "/details" : ""}`);
+  const channels = useApi<{ channels: Channel[]; mailEnabled?: boolean }>(`${base}/channels${canManage ? "/details" : ""}`);
   const fChannel = params.get("channel") ?? "";
   const fStatus = params.get("status") ?? "";
   const q = new URLSearchParams({ ...(fChannel && { channel: fChannel }), ...(fStatus && { status: fStatus }) }).toString();
@@ -124,7 +137,7 @@ export function NotificationsPage() {
           </span>
           <span className="truncate text-sm font-normal text-ink-2">
             {channelTypeLabel(c.type)}
-            {c.host && ` · ${c.host}`}
+            {destination(c) && ` · ${destination(c)}`}
           </span>
         </span>
       ),
@@ -232,7 +245,7 @@ export function NotificationsPage() {
     <div className="flex flex-col gap-6">
       <DataTable
         title="Notification channels"
-        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook or Alphorn. Alert rules pick channels by name."
+        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn or Email. Alert rules pick channels by name."
         actions={
           canManage && (
             <Button variant="primary" onClick={() => setParam("edit", "new")}>
@@ -307,6 +320,7 @@ export function NotificationsPage() {
           key={edit}
           base={base}
           channel={editing ?? null}
+          mailEnabled={channels.data?.mailEnabled ?? false}
           onClose={() => setParam("edit", null)}
           onSaved={(id) => {
             channels.reload();
@@ -337,6 +351,7 @@ function newSecret() {
 function ChannelDrawer({
   base,
   channel,
+  mailEnabled,
   onClose,
   onSaved,
   onDeleted,
@@ -344,6 +359,7 @@ function ChannelDrawer({
 }: {
   base: string;
   channel: Channel | null;
+  mailEnabled: boolean;
   onClose: () => void;
   onSaved: (id: string) => void;
   onDeleted: () => void;
@@ -353,6 +369,7 @@ function ChannelDrawer({
   const [type, setType] = useState<ChannelType>(channel?.type ?? "webhook");
   const [enabled, setEnabled] = useState(channel?.enabled ?? true);
   const [url, setUrl] = useState("");
+  const [recipients, setRecipients] = useState<string[]>(channel?.recipients ?? []);
   // undefined = keep the stored secret, "" = remove it.
   const [secret, setSecret] = useState<string | undefined>(undefined);
   const [test, setTest] = useState<{ ok: boolean; error?: string } | null>(null);
@@ -361,12 +378,17 @@ function ChannelDrawer({
   const tester = useAction();
   const meta = CHANNEL_TYPES.find((t) => t.value === type)!;
   const usesSecret = type === "webhook" || type === "alphorn";
+  const email = type === "email";
+  // Email needs SMTP on the instance; an existing Email channel keeps its type either way.
+  const types = CHANNEL_TYPES.filter((t) => t.value !== "email" || mailEnabled || channel?.type === "email");
 
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     setTest(null);
     void save.run(async () => {
-      const body = { name, type, enabled, ...(url.trim() && { url: url.trim() }), ...(usesSecret && secret !== undefined && { secret }) };
+      const body = email
+        ? { name, type, enabled, recipients }
+        : { name, type, enabled, ...(url.trim() && { url: url.trim() }), ...(usesSecret && secret !== undefined && { secret }) };
       const res = await api<{ channel: Channel }>(`${base}/channels${channel ? `/${channel.id}` : ""}`, { method: channel ? "PUT" : "POST", body });
       onSaved(res.channel.id);
     });
@@ -410,21 +432,40 @@ function ChannelDrawer({
           <Input value={name} onChange={(ev) => setName(ev.target.value)} maxLength={100} placeholder="#ops-alerts" autoFocus />
         </Field>
         <Field label="Type" error={save.field("type")}>
-          <Select value={type} onValueChange={(v) => setType(v)} items={CHANNEL_TYPES.map(({ value, label }) => ({ value, label }))} />
+          <Select value={type} onValueChange={(v) => setType(v)} items={types.map(({ value, label }) => ({ value, label }))} />
         </Field>
-        <Field
-          label={type === "alphorn" ? "Alphorn webhook URL" : "Webhook URL"}
-          hint={
-            channel
-              ? `Saved for ${channel.host}. Leave empty to keep it.`
-              : type === "alphorn"
-                ? "The URL of an Alphorn webhook (…/n/<public ID>). Stored encrypted, never shown again."
-                : "Stored encrypted and never shown again."
-          }
-          error={save.field("url")}
-        >
-          <Input type="url" mono value={url} onChange={(ev) => setUrl(ev.target.value)} placeholder={channel ? "Saved URL" : meta.placeholder} autoComplete="off" />
-        </Field>
+        {!mailEnabled && !channel && (
+          <p className="-mt-3 text-sm text-ink-2">
+            Email channels need an SMTP server: the instance administrator sets PULSEWARD_SMTP_HOST and PULSEWARD_SMTP_FROM (see .env.example).
+          </p>
+        )}
+        {email && (
+          <Field
+            label="Recipients"
+            hint={`Up to ${MAX_RECIPIENTS} addresses. Press Enter or a comma after each. Each recipient gets their own email.`}
+            error={save.field("recipients")}
+          >
+            <TagInput value={recipients} onValueChange={setRecipients} max={MAX_RECIPIENTS} validate={looksLikeEmail} placeholder="oncall@example.com" />
+          </Field>
+        )}
+        {email && !mailEnabled && channel?.type === "email" && (
+          <Alert tone="warn">Email is not configured on this instance any more: notifications to this channel fail until PULSEWARD_SMTP_HOST is set.</Alert>
+        )}
+        {!email && (
+          <Field
+            label={type === "alphorn" ? "Alphorn webhook URL" : "Webhook URL"}
+            hint={
+              channel?.host
+                ? `Saved for ${channel.host}. Leave empty to keep it.`
+                : type === "alphorn"
+                  ? "The URL of an Alphorn webhook (…/n/<public ID>). Stored encrypted, never shown again."
+                  : "Stored encrypted and never shown again."
+            }
+            error={save.field("url")}
+          >
+            <Input type="url" mono value={url} onChange={(ev) => setUrl(ev.target.value)} placeholder={channel?.host ? "Saved URL" : meta.placeholder} autoComplete="off" />
+          </Field>
+        )}
         {usesSecret && (
           <Field label={type === "webhook" ? "Signing secret" : "API key"} hint={secretHint} error={save.field("secret")}>
             <div className="flex gap-2">

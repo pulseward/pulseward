@@ -2,6 +2,7 @@ import { useState } from "react";
 import { BellRing, Plus } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
+import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
@@ -15,11 +16,17 @@ import { api } from "@/kernel/api";
 import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { capitalize, severityRank, useApi, useSecurity } from "./lib";
-import type { AlertRule, Severity } from "./types";
+import type { AlertEvent, AlertRule, Severity } from "./types";
 
 const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
+const EVENTS: { value: AlertEvent; label: string; short: string }[] = [
+  { value: "finding.opened", label: "A finding is opened", short: "Opened" },
+  { value: "finding.escalated", label: "An open finding's severity is raised", short: "Escalated" },
+  { value: "finding.resolved", label: "A finding is resolved", short: "Resolved" },
+];
+const eventsText = (events: AlertEvent[]) => EVENTS.filter((e) => events.includes(e.value)).map((e) => e.short).join(", ");
 
-/** Alert rules of the project: which new findings notify which of the org's channels. */
+/** Alert rules of the project: which finding events notify which of the org's channels. */
 export function AlertsPage() {
   const s = useSecurity();
   const project = s.project!; // nav `project`
@@ -49,10 +56,11 @@ export function AlertsPage() {
         onRetry={rules.reload}
         getRowId={(r) => r.id}
         pageSize={1000}
-        empty={{ title: "No alert rules", description: "Get notified of new findings at or above a severity." }}
+        empty={{ title: "No alert rules", description: "Get notified when findings at or above a severity open, escalate or resolve." }}
         columns={[
           { id: "name", header: "Rule", cell: (r) => r.name, sortValue: (r) => r.name },
           { id: "severity", header: "From severity", cell: (r) => capitalize(r.minSeverity), sortValue: (r) => severityRank(r.minSeverity), firstSort: "desc", hideable: true },
+          { id: "events", header: "Events", cell: (r) => eventsText(r.events), sortValue: (r) => eventsText(r.events), hideable: true },
           { id: "channels", header: "Channels", cell: (r) => r.channels.map(name).join(", "), sortValue: (r) => r.channels.map(name).join(", "), hideable: true },
           { id: "state", header: "State", cell: (r) => (r.enabled ? <Badge tone="ok">Active</Badge> : <Badge tone="idle">Disabled</Badge>), sortValue: (r) => (r.enabled ? "Active" : "Disabled"), hideable: true },
           {
@@ -102,7 +110,7 @@ export function AlertsPage() {
         open={del !== null}
         onOpenChange={(o) => !o && setDel(null)}
         title={`Delete "${del?.name}"?`}
-        description="New findings no longer notify its channels."
+        description="Findings no longer notify its channels."
         confirmLabel="Delete rule"
         onConfirm={async () => {
           await api(s.projectApi(project.slug, `/alerts/rules/${del!.id}`), { method: "DELETE" });
@@ -119,11 +127,12 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
   const [minSeverity, setMin] = useState<Severity>(rule?.minSeverity ?? "high");
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [picked, setPicked] = useState<string[]>(rule?.channels ?? []);
+  const [events, setEvents] = useState<AlertEvent[]>(rule?.events ?? ["finding.opened", "finding.escalated"]);
   const act = useAction();
   const { busy, error: err } = act;
   const save = () =>
     act.run(async () => {
-    await api(rule ? `${path}/${rule.id}` : path, { method: rule ? "PUT" : "POST", body: { name, minSeverity, enabled, channels: picked } });
+    await api(rule ? `${path}/${rule.id}` : path, { method: rule ? "PUT" : "POST", body: { name, minSeverity, enabled, events, channels: picked } });
     onSaved();
     });
   return (
@@ -145,7 +154,17 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
         <Field label="Name" error={err?.fields.name}>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field label="New findings from severity" error={err?.fields.minSeverity}>
+        <FieldGroup label="Notify when" error={err?.fields.events}>
+          {EVENTS.map((e) => (
+            <Checkbox
+              key={e.value}
+              label={e.label}
+              checked={events.includes(e.value)}
+              onCheckedChange={(c) => setEvents((cur) => (c ? [...cur, e.value] : cur.filter((v) => v !== e.value)))}
+            />
+          ))}
+        </FieldGroup>
+        <Field label="Findings from severity" error={err?.fields.minSeverity}>
           <Select value={minSeverity} onValueChange={setMin} items={SEVERITIES.map((v) => ({ value: v, label: capitalize(v) }))} />
         </Field>
         <FieldGroup label="Channels" error={err?.fields.channels}>

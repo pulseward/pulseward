@@ -1,0 +1,12 @@
+New issue WEB-42: TypeError: a < b & c
+
+app.js in run
+
+Level: error
+Environment: production
+Events: 3
+
+Open in Pulseward: https://pw.example/acme/errors/issues/WEB-42
+
+-- 
+Pulseward · Acme · web

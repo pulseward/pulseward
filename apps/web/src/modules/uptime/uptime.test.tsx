@@ -262,6 +262,7 @@ describe("uptime", () => {
       groups: [{ name: "API", monitors: [{ name: "Public API", status: "down", uptime90: 99.1, certDays: 30, days: days.map((d) => ({ day: d.day, uptime: d.uptime })) }] }],
       posts: [{ id: "p", title: "Errors on the API", impact: "major", createdAt: "2026-11-22T10:00:00Z", resolvedAt: null, updates: [{ status: "investigating", body: "Looking into it.", createdAt: "2026-11-22T10:00:00Z" }] }],
       maintenance: [],
+      subscribe: true,
       generatedAt: "2026-11-22T10:06:00Z",
     };
     mockApi({ "GET /api/v1/uptime/public/status-pages/acme": { body: page } });
@@ -272,6 +273,43 @@ describe("uptime", () => {
     expect(screen.getByText("99.10% uptime")).toBeTruthy();
     expect(screen.getByText("certificate 30 days")).toBeTruthy();
     expect(screen.getByText("Questions? support@acme.example")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Subscribe" })).toBeTruthy();
+    expect(screen.getByText("Atom feed of incidents")).toBeTruthy();
+  });
+
+  it("serves only the status page at / on a custom domain, with subscription links", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "pulseward-page";
+    meta.content = "/status/acme";
+    document.head.append(meta);
+    vi.resetModules();
+    const { routes } = await import("@/app");
+    meta.remove();
+    const page: PublicPage = { title: "Acme status", description: "", logoUrl: "", footer: "", status: "operational", groups: [], posts: [], maintenance: [], subscribe: false, generatedAt: "2026-11-22T10:06:00Z" };
+    const old = { id: "o", title: "Old outage", impact: "major", createdAt: "2026-01-02T10:00:00Z", resolvedAt: "2026-01-02T12:00:00Z", updates: [{ status: "resolved", body: "Fixed long ago.", createdAt: "2026-01-02T12:00:00Z" }] };
+    const calls = mockApi({
+      "GET /api/v1/uptime/public/status-pages/acme": { body: page },
+      "POST /api/v1/uptime/public/status-subscriptions/confirm": { body: { title: "Acme status" } },
+      "GET /api/v1/uptime/public/status-pages/acme/history": { body: { title: "Acme status", logoUrl: "", posts: [old], nextCursor: "c1" } },
+    });
+    const router = createMemoryRouter(routes, { initialEntries: ["/login"] });
+    render(
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText("All systems operational")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/");
+    await router.navigate("/?confirm=tok");
+    expect(await screen.findByText(/Subscription confirmed/)).toBeTruthy();
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ token: "tok" });
+    // The incident history keeps its pretty URL on the domain.
+    await userEvent.click(screen.getByRole("link", { name: "Past incidents" }));
+    expect(await screen.findByText("Fixed long ago.")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/history");
+    expect(screen.getByRole("button", { name: "Show older incidents" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("link", { name: "Back to the current status" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
   });
 
   it("builds Copy for AI text without header values", () => {

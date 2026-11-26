@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
-import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, Tag, Tags, UserRound, Users } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, ListChecks, Tag, Tags, UserRound, Users } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button, ButtonLink } from "@a31labs/rax/button";
@@ -13,7 +13,9 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
-import { api, ApiError } from "@/kernel/api";
+import { Timeline } from "@a31labs/rax/timeline";
+import { api, ApiError, withQuery } from "@/kernel/api";
+import { useTenant } from "@/kernel/context";
 import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -22,9 +24,9 @@ import { ClientPanel } from "./client";
 import { CommentsPanel } from "./comments";
 import { EventSections } from "./event";
 import { IssueFeedbackPanel } from "./feedback";
-import { AssigneeSelect } from "./triage";
-import { EventsChart, fmt, LevelBadge, LoadError, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors, useParam } from "./lib";
-import type { EventDetail, IssueDetail, IssueStatus } from "./types";
+import { AssigneeSelect, detailsText, StatusMenus, type StatusChange } from "./triage";
+import { EventsChart, fmt, LevelBadge, LoadError, personName, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors, useParam } from "./lib";
+import type { Activity as ActivityEntry, ErrorEvent, EventDetail, IssueDetail } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
 // crafted link (e.g. an encoded "../") can never point a request at another endpoint.
@@ -83,16 +85,12 @@ export function IssuePage() {
     return issueMarkdown(issue.project, shortId, detail, ev);
   };
   const releaseLink = (v: string) => <ReleaseLink e={e} version={v} project={issue.project} />;
-  const setStatus = (status: IssueStatus) =>
+  const setStatus = (change: StatusChange) =>
     act.run(async () => {
-      await api(e.issueApi(number), { method: "PATCH", body: { status } });
+      await api(e.issueApi(number), { method: "PATCH", body: change });
       res.reload();
-    }, status);
-  const statusButton = (status: IssueStatus, label: string) => (
-    <Button onClick={() => void setStatus(status)} loading={act.running === status} disabled={act.busy && act.running !== status}>
-      {label}
-    </Button>
-  );
+    }, change.status);
+  const condition = detailsText(issue.statusDetails) || (issue.status === "ignored" ? "forever" : "");
 
   return (
     <div className="flex flex-col gap-6">
@@ -105,12 +103,11 @@ export function IssuePage() {
             <CopyForAI getText={copyIssue} />
             {e.canIn(issue.project, "errors.issues.manage") &&
               (issue.status === "unresolved" ? (
-                <>
-                  {statusButton("resolved", "Resolve")}
-                  {statusButton("ignored", "Ignore")}
-                </>
+                <StatusMenus busy={act.running} onChange={(c) => void setStatus(c)} />
               ) : (
-                statusButton("unresolved", "Reopen")
+                <Button onClick={() => void setStatus({ status: "unresolved" })} loading={act.running === "unresolved"} disabled={act.busy}>
+                  Reopen
+                </Button>
               ))}
             {e.canIn(issue.project, "errors.settings.manage") && (
               <Button variant="danger" onClick={() => setConfirmDelete(true)}>
@@ -125,6 +122,7 @@ export function IssuePage() {
           <Link to={e.href("/issues", { status: issue.status })} title={`${issue.status} issues`}>
             <StatusBadge status={issue.status} />
           </Link>
+          {condition && <span className="text-sm text-ink-2">{condition}</span>}
           <Link to={e.href("/issues", { status: "all", level: issue.level })} title={`${issue.level} issues`}>
             <LevelBadge level={issue.level} />
           </Link>
@@ -137,6 +135,12 @@ export function IssuePage() {
           {issue.title}
         </h2>
         {issue.culprit && <p className="m-0 font-mono text-sm break-all text-ink-2">{issue.culprit}</p>}
+        {!!issue.sampledEvents && (
+          <p className="m-0 text-sm text-ink-2">
+            Sampled: {fmt(issue.sampledEvents)} {issue.sampledEvents === 1 ? "event was" : "events were"} counted but not stored, because the issue exceeded the
+            hourly cap of stored events.
+          </p>
+        )}
       </div>
       {act.error && <Alert tone="danger">{act.error.message}</Alert>}
 
@@ -157,6 +161,9 @@ export function IssuePage() {
         <div className="flex min-w-0 flex-col gap-6">
           <Panel icon={<UserRound />} title="Assignee">
             <AssigneeSelect issue={issue} issueId={number} onChanged={res.reload} />
+          </Panel>
+          <Panel icon={<ListChecks />} title="Activity">
+            {detail.activity.length ? <Timeline items={detail.activity.map(activityItem)} /> : <p className="m-0 text-ink-2">No status changes yet.</p>}
           </Panel>
           <CommentsPanel issueId={number} project={issue.project} />
           <IssueFeedbackPanel issueId={number} />
@@ -261,6 +268,7 @@ export function EventViewer({ issueId: number, shortId, title }: { issueId: stri
                 { key: "Event ID", value: <Copyable value={ev.eventId} what="event ID" mono /> },
                 { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
                 ...(ev.environment ? [{ key: "Environment", value: <Link to={e.href("/issues", { env: ev.environment })} className={textLink} title="Issues in this environment">{ev.environment}</Link> }] : []),
+                ...(traceId(ev) ? [{ key: "Trace", value: <TraceLink traceId={traceId(ev)!} project={shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase()} /> }] : []),
                 ...(ev.release ? [{ key: "Release", value: <ReleaseLink e={e} version={ev.release} project={shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase()} /> }] : []),
                 ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
                 ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
@@ -272,5 +280,64 @@ export function EventViewer({ issueId: number, shortId, title }: { issueId: stri
       {ev && <ClientPanel event={ev} />}
       {ev && <EventSections key={ev.eventId} event={ev} />}
     </>
+  );
+}
+
+const unignoredBy: Record<string, string> = {
+  until: "its ignore time ran out",
+  events: "it got the events it was ignored for",
+  users: "it affected the users it was ignored for",
+  escalating: "it escalated",
+};
+
+/** One status change as a Timeline item. */
+function activityItem(a: ActivityEntry, i: number) {
+  const by = a.user ? `by ${personName(a.user)}` : "";
+  const item = (title: string, description: string, tone: "ok" | "neutral" | "danger" | "warn") => ({
+    id: `${a.createdAt}-${i}`,
+    title,
+    time: <RelativeTime date={a.createdAt} />,
+    description,
+    tone,
+  });
+  switch (a.kind) {
+    case "resolved":
+      return item(`Resolved ${detailsText(a.data)}`.trim(), by, "ok");
+    case "ignored":
+      return item(`Ignored ${detailsText(a.data) || "forever"}`, by, "neutral");
+    case "unresolved":
+      return item("Reopened", by, "neutral");
+    case "regression":
+      return item("Regression", a.data.release ? `A new event in release ${a.data.release} reopened it.` : "A new event reopened it.", "danger");
+    default:
+      return item("Back from ignored", `Unresolved again: ${unignoredBy[a.data.reason ?? ""] ?? "its ignore condition was met"}.`, "warn");
+  }
+}
+
+/** The event's trace ID (contexts.trace.trace_id), if it carries one. */
+const traceId = (ev: ErrorEvent) => {
+  const id = (ev.contexts?.trace as { trace_id?: unknown } | undefined)?.trace_id;
+  return typeof id === "string" && /^[0-9a-f]{32}$/i.test(id) ? id.toLowerCase() : null;
+};
+
+/** The trace ID with copy, linking to the Observe trace where the user may see Observe, else to the issues of the trace. */
+function TraceLink({ traceId, project }: { traceId: string; project: string }) {
+  const e = useErrors();
+  const t = useTenant();
+  const observe = (t.moduleEnabled?.("observe") ?? true) && e.canIn(project, "observe.overview.view");
+  const href = observe
+    ? withQuery(`/${e.org.slug}/observe/traces/${traceId}`, { project: e.project?.slug, env: e.environment })
+    : e.href("/issues", { q: `trace:${traceId}` });
+  return (
+    <Copyable
+      value={traceId}
+      what="trace ID"
+      mono
+      display={
+        <Link to={href} className={`break-all ${textLink}`} title={observe ? "Open the trace in Observe" : "Issues of this trace"}>
+          {traceId}
+        </Link>
+      }
+    />
   );
 }

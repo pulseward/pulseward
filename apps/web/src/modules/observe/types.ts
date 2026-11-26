@@ -172,9 +172,11 @@ export type AlertRule = {
   threshold: number;
   windowMinutes: number;
   cooldownMinutes: number;
+  /** Without data (an aggregation over no rows): resolve, alert (state no_data) or keep the state. */
+  noData: "ok" | "alert" | "keep";
   /** Notification channel IDs. */
   channels: string[];
-  state: "ok" | "firing" | "error";
+  state: "ok" | "firing" | "no_data" | "error";
   lastValue: number | null;
   lastError: string;
   lastEvalAt: string | null;
@@ -211,3 +213,14 @@ export type DashPanel = {
 
 /** GET /dashboards/{id}?key=&value= */
 export type DashDetail = { id: string; title: string; description: string; instance: string; setup: string; panels: DashPanel[] };
+
+/** A project's redaction at ingest (GET/PUT /projects/{project}/observe/redaction). */
+export type Redaction = {
+  /** Attribute keys dropped before storage: exact, or globs with `*`. */
+  dropKeys: string[];
+  /** Built-in masks for log bodies and string attribute values. */
+  mask: ("email" | "card" | "iban" | "token" | "ip")[];
+  /** Instance setting PULSEWARD_OBSERVE_STORE_IP; when false, `ipKeys` are dropped everywhere. */
+  storeIp: boolean;
+  ipKeys: string[];
+};

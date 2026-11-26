@@ -113,7 +113,7 @@ func TestOIDC(t *testing.T) {
 	e := newEnv(t, map[string]string{"inv1": "new@example.com"}, func(c *Config) {
 		c.Providers = []ProviderConfig{{ID: "okta", Label: "Okta", Issuer: idp.issuer(), ClientID: idp.clientID, ClientSecret: "s"}}
 	})
-	e.client().must(200, `{"providers":[{"id":"okta","label":"Okta"}]}`, "GET", "/api/v1/auth/providers", nil)
+	e.client().must(200, `"providers":[{"id":"okta","label":"Okta"}]`, "GET", "/api/v1/auth/providers", nil)
 	if s, loc := e.client().do("GET", "/api/v1/auth/oauth/nope/start", nil); s != 302 || loc != "/login?error=unknown_provider" {
 		t.Fatalf("unknown provider: %d %s", s, loc)
 	}
@@ -134,6 +134,7 @@ func TestOIDC(t *testing.T) {
 		t.Fatalf("invited sign-up: %s", loc)
 	}
 	c.must(200, `"email":"new@example.com"`, "GET", "/api/v1/account", nil)
+	c.must(200, `"emailVerified":true`, "GET", "/api/v1/account", nil) // the provider verified it
 	c.must(200, `"provider":"okta"`, "GET", "/api/v1/account/identities", nil)
 
 	// Known identity signs in.
@@ -185,6 +186,31 @@ func TestOIDC(t *testing.T) {
 	if s != 302 || loc != "/login?error=oauth_failed" {
 		t.Fatalf("forged state: %d %s", s, loc)
 	}
+}
+
+// TestOAuthVerifiesEmail: a provider asserting the account's own address as verified verifies it;
+// another address or an unverified one does not.
+func TestOAuthVerifiesEmail(t *testing.T) {
+	idp := newFakeIdP(t, "")
+	e := newEnv(t, nil, func(c *Config) {
+		c.OpenSignup = true
+		c.Providers = []ProviderConfig{{ID: "okta", Label: "Okta", Issuer: idp.issuer(), ClientID: idp.clientID, ClientSecret: "s"}}
+	})
+	e.setupAdmin()
+	u := e.client()
+	u.must(200, `"ok"`, "POST", "/api/v1/auth/register", map[string]string{"name": "U", "email": "u@example.com", "password": pw})
+	if loc := idp.signIn(t, u, "okta", "link=1&redirect=/account/linked", map[string]any{"sub": "v-1", "email": "other@example.com", "email_verified": true}); loc != "/account/linked" {
+		t.Fatalf("link: %s", loc)
+	}
+	u.must(200, `"emailVerified":false`, "GET", "/api/v1/account", nil)
+	if loc := idp.signIn(t, e.client(), "okta", "", map[string]any{"sub": "v-1", "email": "u@example.com"}); loc != "/" {
+		t.Fatalf("sign-in: %s", loc)
+	}
+	u.must(200, `"emailVerified":false`, "GET", "/api/v1/account", nil) // not asserted as verified
+	if loc := idp.signIn(t, e.client(), "okta", "", map[string]any{"sub": "v-1", "email": "U@example.com", "email_verified": true}); loc != "/" {
+		t.Fatalf("sign-in: %s", loc)
+	}
+	u.must(200, `"emailVerified":true`, "GET", "/api/v1/account", nil)
 }
 
 func TestMicrosoftIssuer(t *testing.T) {

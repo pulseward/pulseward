@@ -30,6 +30,10 @@ services:
       start_interval: 1s
 
   pulseward:
+    # The published image (pin a release, e.g. PULSEWARD_VERSION=0.1). `up` pulls it when missing; if
+    # the pull fails (no release yet) or with --build, Compose builds from the build context instead.
+    image: pulseward/pulseward:${PULSEWARD_VERSION:-latest}
+    pull_policy: missing
     build: ${PULSEWARD_BUILD_CONTEXT:-.}
     restart: unless-stopped
     depends_on:
@@ -41,6 +45,15 @@ services:
       DATABASE_URL: postgres://pulseward@postgres:5432/pulseward
       PGPASSWORD_FILE: /run/db-auth/password
       PULSEWARD_BASE_URL: ${PULSEWARD_BASE_URL:-http://localhost:${PULSEWARD_PORT:-8080}}
+      # true behind exactly one proxy (the caddy profile, Coolify's Traefik): client IPs from X-Forwarded-For.
+      PULSEWARD_TRUST_PROXY: ${PULSEWARD_TRUST_PROXY:-false}
+      # Optional email (set them in a .env next to this file; empty = off). See .env.example.
+      PULSEWARD_SMTP_HOST: ${PULSEWARD_SMTP_HOST:-}
+      PULSEWARD_SMTP_PORT: ${PULSEWARD_SMTP_PORT:-}
+      PULSEWARD_SMTP_USERNAME: ${PULSEWARD_SMTP_USERNAME:-}
+      PULSEWARD_SMTP_PASSWORD: ${PULSEWARD_SMTP_PASSWORD:-}
+      PULSEWARD_SMTP_FROM: ${PULSEWARD_SMTP_FROM:-}
+      PULSEWARD_SMTP_TLS: ${PULSEWARD_SMTP_TLS:-}
     volumes:
       - app-data:/var/lib/pulseward
       - db-auth:/run/db-auth:ro
@@ -52,7 +65,47 @@ services:
       start_period: 60s
       start_interval: 1s
 
+  # Opt-in TLS proxy (docker compose --profile caddy up -d; set PULSEWARD_TRUST_PROXY=true with it): HTTPS for PULSEWARD_BASE_URL (an
+  # https:// URL whose DNS points here) and on-demand certificates for status page domains, issued
+  # only for domains Pulseward confirms (the "ask" endpoint).
+  caddy:
+    image: caddy:2
+    profiles: [caddy]
+    restart: unless-stopped
+    depends_on:
+      pulseward:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      PULSEWARD_BASE_URL: ${PULSEWARD_BASE_URL:-http://localhost:8080}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy-data:/data
+
+configs:
+  caddyfile:
+    content: |
+      {
+        on_demand_tls {
+          ask http://pulseward:8080/api/v1/uptime/public/domains/check
+        }
+      }
+      {$$PULSEWARD_BASE_URL} {
+        reverse_proxy pulseward:8080
+      }
+      https:// {
+        tls {
+          on_demand
+        }
+        reverse_proxy pulseward:8080
+      }
+
 volumes:
   pgdata:
   db-auth:
   app-data:
+  caddy-data:

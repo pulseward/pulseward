@@ -218,7 +218,8 @@ func TestIngestPersistence(t *testing.T) {
 	want(e.send(envelopePath, webKey, envelopeOf(ev("TypeError", "b is undefined", map[string]any{"release": "1.1"}))), 200)
 	is := e.issues(webID)
 	if len(is) != 2 || is[0].Number != 1 || is[1].Number != 2 || is[1].Count != 2 || is[1].FirstRelease != "1.0" || is[1].LastRelease != "1.1" ||
-		is[1].Level != "error" || is[1].Title != "TypeError: b is undefined" {
+		is[1].Level != "error" || is[1].Title != "TypeError: a is undefined" { // first event's title, highest level
+
 		t.Fatalf("issues %+v", is)
 	}
 	if n := e.count(`SELECT count(*) FROM errors.issue_environments WHERE issue_id = $1`, is[1].ID); n != 2 {

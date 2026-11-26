@@ -90,13 +90,25 @@ describe("next adapter: scanners, countries, step-up", () => {
     const got: WireEvent[] = [];
     const s = createSecurity({ mode: "enforce", rules: { scanner: { limit: 2 } }, sink: (e) => void got.push(...e), logger: quiet, clientIp: { trustedProxies: 1 } });
     const proxy = securityProxy(s, { match: (p) => p.startsWith("/api/") });
-    // A cross-site page embedding scanner URLs must not get its visitors blocked.
-    for (let i = 0; i < 3; i++) expect(await proxy(req("/wp-login.php", { "sec-fetch-site": "cross-site" }))).toBeUndefined();
+    // A cross-site page embedding scanner URLs must not get its visitors blocked: reported, not counted.
+    const embed = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" };
+    for (let i = 0; i < 3; i++) expect(await proxy(req("/wp-login.php", embed))).toBeUndefined();
     expect(await proxy(req("/.env"))).toBeUndefined();
     expect((await proxy(req("/.git/config")))!.status).toBe(429);
     expect((await proxy(req("/api/x")))!.status).toBe(429); // the IP is blocked everywhere now
     await s.flush();
-    expect(got.filter((e) => e.type === "access.scanner").map((e) => e.route)).toEqual(["/.env", "/.git/config"]);
+    const scans = got.filter((e) => e.type === "access.scanner");
+    expect(scans.map((e) => e.route)).toEqual(["/wp-login.php", "/wp-login.php", "/wp-login.php", "/.env", "/.git/config"]);
+    expect(scans.map((e) => e.attributes?.embedded ?? false)).toEqual([true, true, true, false, false]);
+    await s.shutdown();
+  });
+
+  it("securityProxy: sec-fetch-site alone (or on a navigation) does not skip scanner blocking", async () => {
+    const s = createSecurity({ mode: "enforce", rules: { scanner: { limit: 2 } }, logger: quiet, clientIp: { trustedProxies: 1 } });
+    const proxy = securityProxy(s);
+    expect(await proxy(req("/.env", { "sec-fetch-site": "cross-site" }))).toBeUndefined();
+    expect((await proxy(req("/.git/config", { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate" })))!.status).toBe(429);
+    await s.shutdown();
     await s.shutdown();
   });
 

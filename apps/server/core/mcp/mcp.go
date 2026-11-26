@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -78,6 +79,11 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.UserOrToken("GET", "/reference", m.getReference)
 	// The same catalog as OpenAPI for the API explorer (Scalar) on that page.
 	r.UserOrToken("GET", "/openapi.json", m.getOpenAPI)
+	// The server version, for signed-in users only (not advertised to scanners).
+	r.UserOrToken("GET", "/version", func(w http.ResponseWriter, _ *http.Request) error {
+		kernel.WriteJSON(w, http.StatusOK, map[string]string{"version": config.Version})
+		return nil
+	})
 	return nil
 }
 

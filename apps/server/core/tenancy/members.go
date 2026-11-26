@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/core/mail"
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -335,7 +337,8 @@ func (m *Module) listInvitations(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("list invitations: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"invitations": list})
+	// mailEnabled: invitations are emailed (and can be resent by email).
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"invitations": list, "mailEnabled": m.deps.Mail.Enabled()})
 	return nil
 }
 
@@ -349,8 +352,8 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 	}
 	in.Email = strings.TrimSpace(in.Email)
 	fields := map[string]string{}
-	if at := strings.IndexByte(in.Email, '@'); at < 1 || at == len(in.Email)-1 || len(in.Email) > 254 || strings.ContainsAny(in.Email, " \t\r\n") {
-		fields["email"] = "must be a valid email address"
+	if !mail.ValidAddress(in.Email) { // what core/mail sends to: never an invitation that cannot be emailed
+		fields["email"] = "must be a valid email address (name@example.com)"
 	}
 	if !validRole(in.Role) {
 		fields["role"] = "must be viewer, member, admin or owner"
@@ -397,12 +400,16 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return fmt.Errorf("invite: directory: %w", err)
 	}
+	inviter := users[uid].Name
 	for _, u := range users {
 		if strings.EqualFold(u.Email, in.Email) {
 			return kernel.Invalid(map[string]string{"email": "is already a member"})
 		}
 	}
 
+	if err := m.allowInvite(org.ID, uid); err != nil {
+		return err
+	}
 	token := rand.Text() + rand.Text() // 52 base32 characters, 260 bits
 	var inv invitationJSON
 	var replaced []string
@@ -433,10 +440,100 @@ func (m *Module) createInvitation(w http.ResponseWriter, r *http.Request) error 
 		return fmt.Errorf("invite: %w", err)
 	}
 	m.auditDropped(ctx, org.ID, replaced, "replaced")
+	emailed := m.mailInvitation(ctx, inviter, org, inv, token)
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.invited", OrgID: org.ID, TargetType: "invitation", TargetID: inv.ID,
-		Meta: map[string]any{"role": in.Role}})
-	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"invitation": inv, "token": token})
+		Meta: map[string]any{"role": in.Role, "emailed": emailed}})
+	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"invitation": inv, "token": token, "emailed": emailed})
 	return nil
+}
+
+// resendInvitation gives a pending invitation a new link (the old one stops working), valid for 7
+// days from now with the caller as inviter, and emails it when email is configured. Same role
+// rule as revoking.
+func (m *Module) resendInvitation(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	org := kernel.OrgFrom(ctx)
+	id := r.PathValue("id")
+	if !isUUID(id) {
+		return errNotFound
+	}
+	uid := principal(r).UserID
+	var role, actor kernel.Role
+	err := m.deps.Pool.QueryRow(ctx, `SELECT i.role, ms.role FROM tenancy.invitations i
+		JOIN tenancy.memberships ms ON ms.org_id = i.org_id AND ms.user_id = $3
+		WHERE i.id = $1 AND i.org_id = $2 AND i.accepted_at IS NULL`, id, org.ID, uid).Scan(&role, &actor)
+	if err != nil {
+		return notFound(err)
+	}
+	if role.Rank() > actor.Rank() || !m.tokenCovers(principal(r), org.ID, role) {
+		return errInvitationAbove
+	}
+	if err := m.allowInvite(org.ID, uid); err != nil {
+		return err
+	}
+	token := rand.Text() + rand.Text()
+	rows, _ := m.deps.Pool.Query(ctx, `UPDATE tenancy.invitations SET token_hash = $3, invited_by = $4, expires_at = now() + interval '7 days'
+		WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL RETURNING `+invitationColumns, id, org.ID, hash(token), uid)
+	inv, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[invitationJSON])
+	if err != nil {
+		return notFound(err)
+	}
+	users, err := m.users.Users(ctx, []string{uid})
+	if err != nil {
+		return fmt.Errorf("resend invitation: directory: %w", err)
+	}
+	emailed := m.mailInvitation(ctx, users[uid].Name, org, inv, token)
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.invitation.resent", OrgID: org.ID, TargetType: "invitation", TargetID: id,
+		Meta: map[string]any{"role": role, "emailed": emailed}})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"invitation": inv, "token": token, "emailed": emailed})
+	return nil
+}
+
+// invitesPerHour bounds invitations created or resent per org and per acting user (across orgs, so
+// creating organizations does not lift it): every one may send an email with user-chosen names.
+const invitesPerHour = 50
+
+var errInviteLimited = kernel.Errorf(http.StatusTooManyRequests, "rate_limited",
+	"Too many invitations: at most 50 per hour per organization and per person. Try again later.")
+
+func (m *Module) allowInvite(orgID, userID string) error {
+	if !m.invites.Allow("org:"+orgID, invitesPerHour, time.Hour) || !m.invites.Allow("user:"+userID, invitesPerHour, time.Hour) {
+		return errInviteLimited
+	}
+	return nil
+}
+
+// mailInvitation emails the invitation link when email is configured and reports whether the mail
+// was queued. Names are user-chosen: they go in quoted, on one line, shortened.
+func (m *Module) mailInvitation(ctx context.Context, inviter string, org kernel.Org, inv invitationJSON, token string) bool {
+	if !m.deps.Mail.Enabled() {
+		return false
+	}
+	base := config.BaseURL()
+	who := "Someone"
+	if inviter != "" {
+		who = quoteName(inviter)
+	}
+	text := who + " invited you to join the organization " + quoteName(org.Name) + " on Pulseward (" + base + ") as " + string(inv.Role) + ".\n\n" +
+		"Accept the invitation with this link. It is valid for 7 days and only for this email address:\n" +
+		base + "/invite/" + token + "\n\n" +
+		"If you did not expect this invitation, ignore this email.\n"
+	err := m.deps.Mail.Send(ctx, kernel.Mail{To: []string{inv.Email}, Subject: "Invitation to join " + quoteName(org.Name) + " on Pulseward",
+		Text: text, Tag: "tenancy.invitation"})
+	if err != nil {
+		m.deps.Log.Error("invitation email", "invitation", inv.ID, "err", err)
+		return false
+	}
+	return true
+}
+
+// quoteName puts a user-chosen name in quotes on one line, at most 80 characters.
+func quoteName(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > 80 {
+		r = append(r[:79], '…')
+	}
+	return `"` + string(r) + `"`
 }
 
 func (m *Module) revokeInvitation(w http.ResponseWriter, r *http.Request) error {
@@ -483,6 +580,9 @@ func (m *Module) pending(ctx context.Context, token string) (pendingInvitation, 
 		Scan(&p.id, &p.orgID, &p.orgSlug, &p.orgName, &p.email, &p.role, &p.invitedBy)
 	return p, notFound(err)
 }
+
+var errEmailUnverified = kernel.Errorf(http.StatusForbidden, "email_unverified",
+	"Verify your email address first: open the link we emailed you, or send a new one from your account page.")
 
 var errInvitationInvalid = kernel.Errorf(http.StatusGone, "invitation_invalid",
 	"This invitation is no longer valid because the person who sent it lost the right to. Ask for a new one.")
@@ -598,6 +698,20 @@ func (m *Module) acceptInvitation(w http.ResponseWriter, r *http.Request) error 
 	}
 	if u, ok := users[uid]; !ok || !strings.EqualFold(u.Email, p.email) {
 		return forbidden("This invitation was sent to a different email address.")
+	}
+	// With email on, the account must have proved it owns the address: otherwise anyone could
+	// register someone else's address (open sign-up) and take their invitations, also past
+	// allowed_email_domains. Without email nothing can verify, so it stays as before.
+	if m.deps.Mail.Enabled() {
+		verified := false
+		if v, ok := m.users.(emailVerifier); ok {
+			if verified, err = v.EmailVerified(ctx, uid); err != nil {
+				return fmt.Errorf("accept invitation: %w", err)
+			}
+		}
+		if !verified {
+			return errEmailUnverified
+		}
 	}
 	joined := false
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {

@@ -144,8 +144,9 @@ func (m *Module) setup(w http.ResponseWriter, r *http.Request) error {
 		if exists {
 			return kernel.Errorf(http.StatusConflict, "already_set_up", "Pulseward is already set up.")
 		}
-		return tx.QueryRow(ctx, `INSERT INTO auth.users (email, name, password_hash, instance_admin)
-			VALUES ($1, $2, $3, true) RETURNING id::text`, strings.TrimSpace(in.Email), strings.TrimSpace(in.Name), hash).Scan(&id)
+		// The first user is verified: whoever runs the instance chose the address.
+		return tx.QueryRow(ctx, `INSERT INTO auth.users (email, name, password_hash, instance_admin, email_verified_at)
+			VALUES ($1, $2, $3, true, now()) RETURNING id::text`, strings.TrimSpace(in.Email), strings.TrimSpace(in.Name), hash).Scan(&id)
 	})
 	if err != nil {
 		return err
@@ -219,6 +220,11 @@ func (m *Module) register(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.audit(ctx, id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: id,
 		Meta: map[string]any{"method": "password", "invited": in.Invite != ""}})
+	// The address is unverified (an invitation link does not prove it: the inviter sees the link
+	// too); with email on, a verification link goes out. A failure only means using "send again".
+	if err := m.sendVerification(ctx, id); err != nil {
+		m.deps.Log.Error("verification email", "user_id", id, "err", err)
+	}
 	if err := m.startSession(w, r, id, "password", false); err != nil {
 		return err
 	}
@@ -241,7 +247,7 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 	// Only failures count per account, and mostly per (account, source): someone else's wrong
 	// passwords cannot lock the owner out, while the account-wide cap still bounds guessing.
 	pair, account := "login:email-ip:"+email+"|"+ipKey(kernel.MetaFrom(ctx).IP), "login:email:"+email
-	if !m.allowIP(r, "login", limitPerIP) || m.byAccount.blocked(pair) || m.byAccount.blocked(account) {
+	if !m.allowIP(r, "login", limitPerIP) || m.byAccount.Blocked(pair) || m.byAccount.Blocked(account) {
 		return errRateLimited
 	}
 	var id string
@@ -395,9 +401,11 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	hash := hashPassword(in.Password)
 	var userID string
 	var unlinked int64
+	var emailed bool // a self-service link (created_by NULL) was mailed to the account's address
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `UPDATE auth.password_resets SET used_at = now()
-			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id::text`, hashToken(in.Token)).Scan(&userID)
+			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id::text, created_by IS NULL`,
+			hashToken(in.Token)).Scan(&userID, &emailed)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return kernel.Errorf(http.StatusBadRequest, "invalid_token", "The reset link is invalid or expired.")
 		}
@@ -421,5 +429,10 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.audit(ctx, userID, kernel.AuditEvent{Action: "auth.password.changed", TargetType: "user", TargetID: userID,
 		Meta: map[string]any{"method": "reset_link", "identitiesUnlinked": unlinked}})
+	if emailed {
+		if err := m.markVerified(ctx, userID, "reset_link", ""); err != nil {
+			return err
+		}
+	}
 	return ok(w, "ok")
 }

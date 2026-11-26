@@ -80,7 +80,7 @@ func (m *Module) registerOther(r *kernel.Router) {
 		"/es/_bulk":                logs(decodeBulk, alwaysJSON, okBulk),
 		"/es/{index}/_bulk":        logs(decodeBulk, alwaysJSON, okBulk),
 		"/loki/api/v1/push":        logs(decodeLoki, isJSONType, noContent),
-		"/prometheus/api/v1/write": {store: (*Module).storeMetrics, other: &protocol{isJSON: neverJSON, decode: decodeRemoteWrite, ok: noContent}},
+		"/prometheus/api/v1/write": {store: (*Module).storeMetrics, kind: sigMetrics, other: &protocol{isJSON: neverJSON, decode: decodeRemoteWrite, ok: noContent}},
 	}
 	for path, s := range routes {
 		r.IngestWith("POST", path, otherKey, func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) })
