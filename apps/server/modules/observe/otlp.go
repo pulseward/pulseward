@@ -475,7 +475,9 @@ type charged struct {
 
 func (c *charged) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	if n > 0 {
+	// The read crossing the size limit is not charged: an oversized body answers 413, which
+	// senders drop, not 429 (it would hold the whole project budget and be retried forever).
+	if n > 0 && !errors.Is(err, errTooLarge) {
 		if cerr := c.c.take(n); cerr != nil {
 			return n, cerr
 		}

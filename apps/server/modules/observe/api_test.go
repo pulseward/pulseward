@@ -578,6 +578,9 @@ func TestMetrics(t *testing.T) {
 			{Name: "http.duration", Unit: "ms", Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{
 				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
 				DataPoints:             []*metricspb.HistogramDataPoint{hist(t1, 10, 0, 0, 0), hist(t1, 0, 10, 0, 0), hist(t2, 5, 5, 0, 0)}}}},
+			{Name: "rpc.time", Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
+				DataPoints:             []*metricspb.HistogramDataPoint{hist(t1, 0, 10, 0, 0)}}}},
 		}}},
 	}}})
 	// The same metric from a second service in staging updates the catalog.
@@ -585,11 +588,15 @@ func TestMetrics(t *testing.T) {
 		Resource: testResource("worker", "staging"),
 		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{
 			{Name: "cpu.usage", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{gauge(t1, 0.9, "7")}}}},
+			// Another bucket layout for the same metric: each sender's percentiles use its own bounds.
+			{Name: "rpc.time", Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{
+				AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA,
+				DataPoints:             []*metricspb.HistogramDataPoint{{TimeUnixNano: ns(t1), Count: 10, BucketCounts: []uint64{10, 0}, ExplicitBounds: []float64{1000}}}}}},
 		}}},
 	}}})
 
 	cat := get[struct{ Metrics []MetricInfo }](e, p, "/metrics").Metrics
-	if len(cat) != 2 || cat[0].Name != "cpu.usage" || cat[0].Type != "gauge" || strings.Join(cat[0].Services, ",") != "api,worker" ||
+	if len(cat) != 3 || cat[0].Name != "cpu.usage" || cat[0].Type != "gauge" || strings.Join(cat[0].Services, ",") != "api,worker" ||
 		strings.Join(cat[0].AttributeKeys, ",") != "core" || cat[0].Description != "CPU" || cat[1].Temporality != "delta" {
 		t.Fatalf("catalog %+v", cat)
 	}
@@ -631,6 +638,9 @@ func TestMetrics(t *testing.T) {
 	s = get[MetricSeries](e, p, "/metrics/query?name=http.duration&agg=p50")
 	if !near(value(s, "", t1), 10) {
 		t.Errorf("p50 %v", value(s, "", t1))
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=rpc.time&agg=p50&groupBy=service.name"); !near(value(s, "api", t1), 15) || !near(value(s, "worker", t1), 500) {
+		t.Errorf("p50 per bucket layout %v %v", value(s, "api", t1), value(s, "worker", t1))
 	}
 	if s = get[MetricSeries](e, p, "/metrics/query?name=http.duration&agg=count"); !near(value(s, "", t1), 20) {
 		t.Errorf("count %v", value(s, "", t1))

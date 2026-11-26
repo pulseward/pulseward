@@ -3,6 +3,7 @@ package observe
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/hex"
 	"math"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pulseward/pulseward/apps/server/kernel"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -248,6 +250,26 @@ func TestDecodeMetrics(t *testing.T) {
 	}
 }
 
+// Identity resource attributes (host, container, instance) reach every metric point and the
+// catalog's attribute keys; a point attribute of the same name wins, other resource attributes stay out.
+func TestMetricIdentity(t *testing.T) {
+	res := testResource("api", "prod")
+	res.Attributes = append(res.Attributes, str("host.name", "web-1"), str("service.instance.id", "i-1"), str("os.type", "linux"), str("postgresql.database.name", "shop"))
+	gauge := func(attrs ...*commonpb.KeyValue) *metricspb.Metric {
+		return &metricspb.Metric{Name: "m", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{
+			{TimeUnixNano: ns(testNow), Value: &metricspb.NumberDataPoint_AsDouble{AsDouble: 1}, Attributes: attrs}}}}}
+	}
+	b := metricRows(&metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{{Resource: res,
+		ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{gauge(), gauge(str("host.name", "own"))}}}}}}, testWindow())
+	a0, a1 := b.rows[0][5].(map[string]any), b.rows[1][5].(map[string]any)
+	if a0["host.name"] != "web-1" || a0["service.instance.id"] != "i-1" || a0["os.type"] != nil || a0["postgresql.database.name"] != "shop" || a1["host.name"] != "own" {
+		t.Errorf("attributes %v %v", a0, a1)
+	}
+	if k := b.metrics["m"].keys; !k["host.name"] || !k["service.instance.id"] || k["os.type"] {
+		t.Errorf("catalog keys %v", k)
+	}
+}
+
 func equalF(a, b []float64) bool {
 	if len(a) != len(b) {
 		return false
@@ -258,6 +280,26 @@ func equalF(a, b []float64) bool {
 		}
 	}
 	return true
+}
+
+func TestMergeBuckets(t *testing.T) {
+	// Traefik's Prometheus layout and a finer OTLP one, ten observations each in the first bucket.
+	prom := &bucketSet{bounds: []float64{0.1, 0.3, 1.2, 5}, counts: []float64{10, 0, 0, 0, 0}}
+	otlp := &bucketSet{bounds: []float64{0.005, 0.05}, counts: []float64{10}} // counts may stop early
+	if c, b := mergeBuckets([]*bucketSet{otlp}); !equalF(c, otlp.counts) || !equalF(b, otlp.bounds) {
+		t.Errorf("one layout changed: %v %v", c, b)
+	}
+	c, b := mergeBuckets([]*bucketSet{prom, otlp})
+	if !equalF(b, []float64{0.005, 0.05, 0.1, 0.3, 1.2, 5}) || !equalF(c, []float64{10.5, 4.5, 5, 0, 0, 0, 0}) {
+		t.Fatalf("merged %v %v", c, b)
+	}
+	// p95 (rank 19) lies in (0.05, 0.1], where only the coarse layout's spread-out counts are.
+	if p, _ := percentile(c, b, 0.95); math.Abs(p-0.09) > 1e-9 {
+		t.Errorf("p95 %v", p)
+	}
+	if p, _ := percentile(c, b, 0.5); math.Abs(p-0.005*10/10.5) > 1e-9 {
+		t.Errorf("p50 %v", p)
+	}
 }
 
 func TestPercentile(t *testing.T) {
@@ -310,6 +352,15 @@ func TestReadBody(t *testing.T) {
 	r.Header.Set("Content-Encoding", "gzip")
 	if _, err := readBody(r, maxBody, nil); err != errTooLarge {
 		t.Errorf("bomb: %v", err)
+	}
+	// Charged, it is still too large (413, dropped by senders), not over the project's memory
+	// budget (429, retried forever): the largest allowed body fills that budget exactly.
+	mem := New(kernel.Deps{}).charge(context.Background(), "p", protoFactor)
+	defer mem.release()
+	r = httptest.NewRequest("POST", "/", bytes.NewReader(gz.Bytes()))
+	r.Header.Set("Content-Encoding", "gzip")
+	if _, err := readBody(r, maxBody, mem); err != errTooLarge {
+		t.Errorf("charged bomb: %v", err)
 	}
 }
 

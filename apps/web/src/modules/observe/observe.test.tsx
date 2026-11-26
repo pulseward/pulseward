@@ -5,13 +5,14 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
+import { dashboardMarkdown, logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
+import { fmtDash } from "./dashboards";
 import { clientFields } from "./client";
 import { observe, otlpConnection } from "./index";
 import { fmtDuration, severityName } from "./lib";
 import { aggsFor } from "./metrics";
 import { layout } from "./servicemap";
-import type { LogRecord, MetricInfo, Span } from "./types";
+import type { DashDetail, LogRecord, MetricInfo, Span } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -266,6 +267,87 @@ describe("metrics page", () => {
     const link = await screen.findByRole("link", { name: /trace 5b8efff7/ });
     expect(link.getAttribute("href")).toContain(`/observe/traces/${log.traceId}?`);
     expect(link.getAttribute("href")).toContain("span=eee19b7ec3c1b174");
+  });
+});
+
+describe("dashboards", () => {
+  const detail: DashDetail = {
+    id: "host",
+    title: "Hosts",
+    description: "",
+    instance: "Host",
+    setup: "Run the Collector.",
+    panels: [
+      { id: "cpu", title: "CPU", kind: "stacked", unit: "percent", metric: "system.cpu.utilization", agg: "avg", groupBy: "state", attr: ["host.name=vm-1", "state!=idle"] },
+      { id: "disk", title: "Disk used", kind: "line", attr: [], hint: "Enable system.filesystem.utilization." },
+    ],
+  };
+  const cpuMetric: MetricInfo = { name: "system.cpu.utilization", type: "gauge", unit: "1", description: "", temporality: "", monotonic: false, services: [], attributeKeys: ["state"], lastSeen: "2026-11-22T10:00:00Z", projects: ["web"] };
+  const cpuSeries = {
+    metric: cpuMetric,
+    agg: "avg" as const,
+    aggs: ["avg" as const],
+    groupBy: "state",
+    interval: 60,
+    series: [{ group: "user", points: [{ t: "2026-11-22T10:00:00Z", value: 0.25 }] }],
+    exemplars: [],
+  };
+
+  it("formats values in their display unit", () => {
+    expect(fmtDash(0.256, "percent")).toBe("25.6%");
+    expect(fmtDash(3 * 1024 ** 3, "bytes")).toBe("3.0 GiB");
+    expect(fmtDash(0.012, "s")).toBe("12.0 ms");
+    expect(fmtDash(1.5, "cores")).toBe("1.5 cores");
+    expect(fmtDash(0.00031, "cores")).toBe("0.00031 cores");
+  });
+
+  it("lists instances with their figures and links each to its dashboard", async () => {
+    const calls = mockApi({
+      [`${API}/dashboards`]: {
+        dashboards: [
+          {
+            id: "host",
+            title: "Hosts",
+            description: "Servers",
+            instance: "Host",
+            instances: [{ project: "web", key: "host.name", value: "vm-1", summary: [{ label: "Memory", unit: "percent", value: 0.9, tone: "warn" }, { label: "Disk", unit: "percent", value: null }] }],
+          },
+        ],
+      },
+      [`${API}/services`]: { services: [] },
+    });
+    open("/acme/observe/dashboards", null);
+    const card = await screen.findByRole("link", { name: "vm-1" });
+    expect(card.getAttribute("href")).toMatch(/\/acme\/observe\/dashboards\/host\?.*key=host.name.*value=vm-1.*in=web/);
+    expect(screen.getByText("Memory 90.0%")).toBeTruthy();
+    expect(screen.queryByText(/Disk/)).toBeNull();
+    expect(calls.some((c) => c.startsWith(`${API}/dashboards?`) && !c.includes("project="))).toBe(true);
+  });
+
+  it("queries each resolved panel, links it to the metric explorer and explains missing sources", async () => {
+    const calls = mockApi({ [`${API}/dashboards/host`]: detail, [`${API}/dashboards`]: { dashboards: [] }, [`${API}/metrics/query`]: cpuSeries });
+    open("/acme/observe/dashboards/host?key=host.name&value=vm-1&in=web", null);
+    await screen.findByRole("figure", { name: /CPU: system.cpu.utilization/ });
+    const q = calls.find((c) => c.startsWith(`${API}/metrics/query?`))!;
+    const params = new URL(q, "http://x").searchParams;
+    expect(params.get("project")).toBe("web");
+    expect(params.getAll("attr")).toEqual(["host.name=vm-1", "state!=idle"]);
+    expect(calls.some((c) => c.startsWith(`${API}/dashboards/host?`) && c.includes("key=host.name") && c.includes("project=web"))).toBe(true);
+    const explore = screen.getByRole("link", { name: "Open in Metrics" });
+    expect(explore.getAttribute("href")).toContain("name=system.cpu.utilization");
+    expect(explore.getAttribute("href")).toContain("attr=state%21%3Didle");
+    expect(screen.getByText("No data for Disk used. Enable system.filesystem.utilization.")).toBeTruthy();
+  });
+
+  it("puts every panel's data into Copy for AI", () => {
+    const text = dashboardMarkdown(detail, "vm-1", [{ panel: detail.panels[0]!, series: cpuSeries }, { panel: detail.panels[1]! }], {
+      project: "acme/web",
+      from: "a",
+      to: "b",
+    });
+    expect(text).toMatch(/^Dashboard "Hosts" of host `vm-1`/);
+    expect(text).toContain("| 2026-11-22T10:00:00Z | 0.25 |");
+    expect(text).toContain("No data source: Enable system.filesystem.utilization.");
   });
 });
 

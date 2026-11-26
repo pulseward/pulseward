@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useState } from "react";
+import { useParams, useSearchParams } from "react-router";
+import { ChartLine, LayoutGrid } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
+import { Badge } from "@a31labs/rax/badge";
+import { ButtonLink } from "@a31labs/rax/button";
+import { Card, CardGrid } from "@a31labs/rax/card";
+import { EmptyState } from "@a31labs/rax/empty-state";
+import { Field } from "@a31labs/rax/field";
+import { PageHeader } from "@a31labs/rax/page-header";
+import { Panel } from "@a31labs/rax/panel";
+import { Select } from "@a31labs/rax/select";
+import { Skeleton } from "@a31labs/rax/skeleton";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { Copyable } from "@/kernel/copy";
+import { dashboardMarkdown } from "./ai";
+import { fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve } from "./lib";
+import type { DashboardSummary, DashDetail, DashFigure, DashInstance, DashPanel, DashUnit, MetricSeries, ServiceSummary } from "./types";
+
+// Built-in dashboards (GET /dashboards): templates the server ships, shown for the hosts and services
+// whose metrics arrive. Each panel is one GET /metrics/query; nothing here is configurable.
+
+const bytes = (n: number) => {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (Math.abs(n) >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(i === 0 || n >= 100 ? 0 : 1)} ${units[i]}`;
+};
+// Small non-zero values keep two significant digits (0.0003 cores, not 0 cores).
+const num = (n: number) =>
+  n !== 0 && Math.abs(n) < 0.01 ? n.toLocaleString(undefined, { maximumSignificantDigits: 2 }) : n.toLocaleString(undefined, { maximumFractionDigits: n < 10 ? 2 : 0 });
+
+/** A dashboard value in its display unit. */
+export function fmtDash(v: number, unit?: DashUnit) {
+  switch (unit) {
+    case "percent":
+      return fmtPercent(v);
+    case "bytes":
+      return bytes(v);
+    case "bytes/s":
+      return `${bytes(v)}/s`;
+    case "s":
+      return fmtDuration(v * 1000);
+    case "ms":
+      return fmtDuration(v);
+    case "cores":
+      return `${num(v)} cores`;
+    case "/s":
+      return `${num(v)}/s`;
+    default:
+      return num(v);
+  }
+}
+
+const figureText = (f: DashFigure) => `${f.label} ${f.value === null ? "–" : fmtDash(f.value, f.unit)}`;
+
+/** The summary figures of an instance as badges; a threshold breach shows its status glyph. */
+function Figures({ summary }: { summary: DashFigure[] }) {
+  const shown = summary.filter((f) => f.value !== null);
+  if (shown.length === 0) return <span className="text-sm text-ink-2">No recent values</span>;
+  return (
+    <span className="flex flex-wrap gap-1">
+      {shown.map((f) => (
+        <Badge key={f.label} tone={f.tone === "warn" || f.tone === "danger" ? f.tone : "neutral"}>
+          {figureText(f)}
+        </Badge>
+      ))}
+    </span>
+  );
+}
+
+/** Link to one instance's dashboard; `in` is the instance's project (the project filter stays as it is). */
+const instanceHref = (o: ReturnType<typeof useObserve>, id: string, d: DashInstance) => o.href(`/dashboards/${id}`, { key: d.key, value: d.value, in: d.project });
+
+/** One section per template with a card per instance. */
+export function DashboardSections({ dashboards, headingLevel = 2 }: { dashboards: DashboardSummary[]; headingLevel?: 2 | 3 }) {
+  const o = useObserve();
+  const H = headingLevel === 2 ? "h2" : "h3";
+  return (
+    <>
+      {dashboards.map((d) => (
+        <section key={d.id} className="flex flex-col gap-3" aria-label={d.title}>
+          <div>
+            <H className="m-0 text-base font-semibold">{d.title}</H>
+            <p className="m-0 text-sm text-ink-2">{d.description}</p>
+          </div>
+          <CardGrid>
+            {d.instances.map((i) => (
+              <Card
+                key={`${i.project}/${i.key}/${i.value}`}
+                title={i.value}
+                description={o.allProjects ? i.project : undefined}
+                href={instanceHref(o, d.id, i)}
+                meta={<Figures summary={i.summary} />}
+              />
+            ))}
+          </CardGrid>
+        </section>
+      ))}
+    </>
+  );
+}
+
+export function DashboardsPage() {
+  const o = useObserve();
+  const res = useApi<{ dashboards: DashboardSummary[] }>(o.api("/dashboards"));
+  const services = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
+  const list = res.stale?.dashboards;
+  const svc = (services.stale?.services ?? []).filter((s) => s.requests > 0);
+  const loading = !list && !res.error;
+  return (
+    <div className="flex flex-col gap-8">
+      <PageHeader
+        icon={<LayoutGrid />}
+        title="Dashboards"
+        description="Built in and set up by themselves: they appear for the hosts and services whose metrics arrive."
+      />
+      {res.error && <LoadError title="Could not load the dashboards" error={res.error} retry={res.reload} />}
+      {svc.length > 0 && (
+        <section className="flex flex-col gap-3" aria-label="Services">
+          <div>
+            <h2 className="m-0 text-base font-semibold">Services</h2>
+            <p className="m-0 text-sm text-ink-2">Requests, errors and latency from spans, over the selected range.</p>
+          </div>
+          <CardGrid>
+            {svc.map((s) => (
+              <Card
+                key={`${s.project}/${s.name}`}
+                title={s.name}
+                description={o.allProjects ? s.project : undefined}
+                href={o.href(`/services/${encodeURIComponent(s.name)}`)}
+                meta={
+                  <span className="flex flex-wrap gap-1">
+                    <Badge tone="neutral">{`${num(s.rate)}/s`}</Badge>
+                    <Badge tone={s.errorRate >= 0.05 ? "danger" : s.errorRate > 0 ? "warn" : "neutral"}>{`Errors ${fmtPercent(s.errorRate)}`}</Badge>
+                    <Badge tone="neutral">{`p95 ${fmtDuration(s.p95Ms)}`}</Badge>
+                  </span>
+                }
+              />
+            ))}
+          </CardGrid>
+        </section>
+      )}
+      {loading ? (
+        <Skeleton width="100%" className="h-40" />
+      ) : (
+        list && <DashboardSections dashboards={list} />
+      )}
+      {list && list.length === 0 && svc.length === 0 && !services.error && (
+        <Panel>
+          <EmptyState
+            title="No dashboards yet"
+            description="Dashboards appear by themselves once metrics of hosts, Docker containers, PostgreSQL, Traefik, the Node.js runtime or HTTP servers arrive."
+            action={<ButtonLink href={o.href("/connect")}>Connect</ButtonLink>}
+          />
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+/** One instance's dashboard: its panels over the selected range, the instance switchable. */
+export function DashboardPage() {
+  const o = useObserve();
+  const id = useParams().id ?? "";
+  const [params, setParams] = useSearchParams();
+  const key = params.get("key") ?? "";
+  const value = params.get("value") ?? "";
+  const project = params.get("in") ?? o.project?.slug ?? null;
+  const detail = useApi<DashDetail>(key && value ? o.api(`/dashboards/${id}`, { key, value, project }) : null);
+  const list = useApi<{ dashboards: DashboardSummary[] }>(o.api("/dashboards"));
+  const d = detail.stale;
+  const instances = [...(list.data?.dashboards.find((x) => x.id === id)?.instances ?? [])];
+  const sel = (i: Pick<DashInstance, "project" | "key" | "value">) => JSON.stringify([i.project, i.key, i.value]);
+  const current = { project: project ?? "", key, value };
+  if (!instances.some((i) => sel(i) === sel(current))) instances.push({ ...current, summary: [] });
+  const [data, setData] = useState<Record<string, MetricSeries>>({});
+  const report = useCallback((panel: string, s: MetricSeries) => setData((m) => (m[panel] === s ? m : { ...m, [panel]: s })), []);
+  const title = d?.title ?? "Dashboard";
+  const missing = d?.panels.filter((p) => !p.metric) ?? [];
+  return (
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        icon={<LayoutGrid />}
+        title={value || title}
+        description={d ? `${d.instance} · ${d.title}${o.allProjects && project ? ` · ${project}` : ""}` : undefined}
+        breadcrumbs={[{ label: "Dashboards", href: o.href("/dashboards") }, { label: title }, { label: value }]}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {value && <Copyable value={value} what={d?.instance.toLowerCase() ?? "name"} display={<span className="sr-only">{value}</span>} />}
+            {d && (
+              <CopyForAI
+                getText={() => dashboardMarkdown(d, value, d.panels.map((p) => ({ panel: p, series: data[p.id] })), o.aiContext({ [key]: value }))}
+              />
+            )}
+          </div>
+        }
+      />
+      <div className="flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-end">
+        <Field label={d?.instance ?? "Instance"} className="min-w-0 lg:w-80">
+          <Select
+            value={sel(current)}
+            onValueChange={(v) => {
+              const [p, k, val] = JSON.parse(v) as string[];
+              setParams((prev) => {
+                const n = new URLSearchParams(prev);
+                n.set("key", k!);
+                n.set("value", val!);
+                if (p) n.set("in", p);
+                return n;
+              });
+            }}
+            items={instances.map((i) => ({ value: sel(i), label: o.allProjects && i.project ? `${i.value} (${i.project})` : i.value }))}
+          />
+        </Field>
+        <TimeRangePicker range={o.range} />
+      </div>
+      {detail.error && <LoadError title="Could not load the dashboard" error={detail.error} retry={detail.reload} />}
+      {d && missing.length > 0 && missing.length < d.panels.length && (
+        <Alert tone="info">
+          No data for {missing.map((p) => p.title).join(", ")}. {[...new Set(missing.map((p) => p.hint).filter(Boolean))].join(" ") || d.setup}
+        </Alert>
+      )}
+      {d && missing.length === d.panels.length && (
+        <Panel>
+          <EmptyState title={`No ${d.title.toLowerCase()} metrics for ${value}`} description={d.setup} action={<ButtonLink href={o.href("/connect")}>Connect</ButtonLink>} />
+        </Panel>
+      )}
+      {!d && !detail.error ? (
+        <Skeleton width="100%" className="h-72" />
+      ) : (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          {d?.panels.filter((p) => p.metric).map((p) => <DashChart key={`${id}/${key}/${value}/${p.id}`} panel={p} project={project} onData={report} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The query string of an alert rule's filters for a panel (service and attribute filters, env). */
+const alertFilters = (p: DashPanel, env: string | null) => {
+  const f = new URLSearchParams();
+  if (p.service) f.set("service", p.service);
+  for (const a of p.attr) f.append("attr", a);
+  if (env) f.set("env", env);
+  return f.toString();
+};
+
+function DashChart({ panel: p, project, onData }: { panel: DashPanel; project: string | null; onData: (panel: string, s: MetricSeries) => void }) {
+  const o = useObserve();
+  const [params] = useSearchParams();
+  const q = { name: p.metric, agg: p.agg, groupBy: p.groupBy, service: p.service, attr: p.attr };
+  const res = useApi<MetricSeries>(o.api("/metrics/query", { ...q, project }));
+  const s = res.stale;
+  useEffect(() => {
+    if (res.data) onData(p.id, res.data);
+  }, [res.data, onData, p.id]);
+  const keys = s?.series.map((_, i) => `s${i}`) ?? [];
+  const config = Object.fromEntries((s?.series ?? []).map((x, i) => [`s${i}`, { label: x.group ?? (p.groupBy ? "(none)" : p.title) }]));
+  const rows = s?.series[0]?.points.map((pt, j) => ({ t: pt.t, ...Object.fromEntries(keys.map((k, i) => [k, s.series[i]!.points[j]?.value ?? null])) })) ?? [];
+  const fmt = (v: number) => fmtDash(v, p.unit);
+  return (
+    <Panel
+      icon={<ChartLine />}
+      title={p.title}
+      description={`${p.metric}, ${p.agg}${p.groupBy ? ` by ${p.groupBy}` : ""}`}
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          <ButtonLink size="sm" variant="ghost" href={o.href("/metrics", q)}>
+            Open in Metrics
+          </ButtonLink>
+          {project && o.canIn(project, "observe.alerts.manage") && (
+            <ButtonLink
+              size="sm"
+              variant="ghost"
+              href={o.href("/alerts", { signal: "metrics", metric: p.metric, agg: p.agg, filters: alertFilters(p, params.get("env")), project })}
+            >
+              Create alert
+            </ButtonLink>
+          )}
+        </div>
+      }
+    >
+      {res.error ? (
+        <LoadError title="Could not query the metric" error={res.error} retry={res.reload} />
+      ) : !s ? (
+        <Skeleton width="100%" className="h-[200px]" />
+      ) : s.series.length === 0 ? (
+        <EmptyState title="No data points in this range" description="Widen the time range." />
+      ) : (
+        <LinesChart rows={rows} config={config} interval={s.interval} label={`${p.title}: ${p.metric}, ${p.agg}`} format={fmt} height={200} stacked={p.kind === "stacked"} yWidth={p.unit === "bytes" || p.unit === "bytes/s" ? 96 : 72} />
+      )}
+    </Panel>
+  );
+}

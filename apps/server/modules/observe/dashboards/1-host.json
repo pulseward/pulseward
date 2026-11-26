@@ -1,0 +1,104 @@
+{
+  "id": "host",
+  "title": "Hosts",
+  "description": "CPU, memory, disk and network of servers and VMs, from the OpenTelemetry Collector's host_metrics receiver or Prometheus node_exporter.",
+  "instance": "Host",
+  "setup": "Run the OpenTelemetry Collector with the host_metrics receiver and the resource_detection processor (it sets host.name), or send node_exporter metrics (remote write, or scraped by the Collector). The Connect page has a ready configuration.",
+  "sources": [
+    { "metric": "system.memory.usage", "attribute": "host.name" },
+    { "metric": "system.cpu.time", "attribute": "host.name" },
+    { "metric": "node_memory_MemTotal_bytes", "attribute": "instance" },
+    { "metric": "node_cpu_seconds_total", "attribute": "instance" },
+    { "metric": "node_memory_MemTotal_bytes", "attribute": "service.instance.id" },
+    { "metric": "node_cpu_seconds_total", "attribute": "service.instance.id" }
+  ],
+  "summary": [
+    {
+      "label": "CPU", "unit": "percent", "warn": 0.8, "danger": 0.95,
+      "metrics": [
+        { "name": "system.cpu.utilization", "agg": "avg", "where": ["state=idle"], "invert": true },
+        { "name": "system.cpu.utilization", "agg": "avg", "where": ["cpu.mode=idle"], "invert": true },
+        { "name": "system.cpu.utilization", "agg": "avg", "where": ["system.cpu.state=idle"], "invert": true }
+      ]
+    },
+    {
+      "label": "Memory", "unit": "percent", "warn": 0.85, "danger": 0.95,
+      "metrics": [
+        { "name": "system.memory.utilization", "agg": "avg", "where": ["state=used"] },
+        { "name": "system.memory.utilization", "agg": "avg", "where": ["system.memory.state=used"] }
+      ]
+    },
+    {
+      "label": "Disk", "unit": "percent", "warn": 0.85, "danger": 0.95,
+      "metrics": [{ "name": "system.filesystem.utilization", "agg": "max" }]
+    },
+    {
+      "label": "Load (1m)", "unit": "count",
+      "metrics": [
+        { "name": "system.cpu.load_average.1m", "agg": "avg" },
+        { "name": "node_load1", "agg": "avg" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "cpu", "title": "CPU", "kind": "stacked",
+      "hint": "Enable system.cpu.utilization in the host_metrics cpu scraper.",
+      "metrics": [
+        { "name": "system.cpu.utilization", "agg": "avg", "groupBy": "state", "where": ["state!=idle"], "unit": "percent", "label": "CPU utilization (per core)" },
+        { "name": "system.cpu.utilization", "agg": "avg", "groupBy": "cpu.mode", "where": ["cpu.mode!=idle"], "unit": "percent", "label": "CPU utilization (per core)" },
+        { "name": "system.cpu.utilization", "agg": "avg", "groupBy": "system.cpu.state", "where": ["system.cpu.state!=idle"], "unit": "percent", "label": "CPU utilization (per core)" },
+        { "name": "system.cpu.time", "agg": "rate", "groupBy": "state", "where": ["state!=idle"], "unit": "cores", "label": "CPU busy (cores)" },
+        { "name": "system.cpu.time", "agg": "rate", "groupBy": "cpu.mode", "where": ["cpu.mode!=idle"], "unit": "cores", "label": "CPU busy (cores)" },
+        { "name": "system.cpu.time", "agg": "rate", "groupBy": "system.cpu.state", "where": ["system.cpu.state!=idle"], "unit": "cores", "label": "CPU busy (cores)" },
+        { "name": "node_cpu_seconds_total", "agg": "rate", "groupBy": "mode", "where": ["mode!=idle"], "unit": "cores", "label": "CPU busy (cores)" }
+      ]
+    },
+    {
+      "id": "load", "title": "Load average (1 min)", "kind": "line",
+      "hint": "Enable the load scraper of the host_metrics receiver.",
+      "metrics": [
+        { "name": "system.cpu.load_average.1m", "agg": "avg", "unit": "count" },
+        { "name": "node_load1", "agg": "avg", "unit": "count" }
+      ]
+    },
+    {
+      "id": "memory", "title": "Memory by state", "kind": "stacked",
+      "hint": "Enable the memory scraper of the host_metrics receiver.",
+      "metrics": [
+        { "name": "system.memory.usage", "agg": "avg", "groupBy": "state", "where": ["state!=free"], "unit": "bytes", "label": "Memory by state (without free)" },
+        { "name": "system.memory.usage", "agg": "avg", "groupBy": "system.memory.state", "where": ["system.memory.state!=free"], "unit": "bytes", "label": "Memory by state (without free)" },
+        { "name": "node_memory_MemAvailable_bytes", "agg": "avg", "unit": "bytes", "label": "Memory available" }
+      ]
+    },
+    {
+      "id": "disk", "title": "Disk used", "kind": "line",
+      "hint": "Enable system.filesystem.utilization in the host_metrics filesystem scraper.",
+      "metrics": [
+        { "name": "system.filesystem.utilization", "agg": "max", "groupBy": "mountpoint", "unit": "percent" },
+        { "name": "system.filesystem.utilization", "agg": "max", "groupBy": "system.filesystem.mountpoint", "unit": "percent" },
+        { "name": "system.filesystem.usage", "agg": "avg", "groupBy": "mountpoint", "where": ["state=used"], "unit": "bytes" },
+        { "name": "system.filesystem.usage", "agg": "avg", "groupBy": "system.filesystem.mountpoint", "where": ["system.filesystem.state=used"], "unit": "bytes" },
+        { "name": "node_filesystem_avail_bytes", "agg": "avg", "groupBy": "mountpoint", "unit": "bytes", "label": "Disk free" }
+      ]
+    },
+    {
+      "id": "disk_io", "title": "Disk I/O", "kind": "line",
+      "hint": "Enable the disk scraper of the host_metrics receiver.",
+      "metrics": [
+        { "name": "system.disk.io", "agg": "rate", "groupBy": "direction", "unit": "bytes/s" },
+        { "name": "system.disk.io", "agg": "rate", "groupBy": "disk.io.direction", "unit": "bytes/s" },
+        { "name": "node_disk_read_bytes_total", "agg": "rate", "groupBy": "device", "unit": "bytes/s", "label": "Disk reads" }
+      ]
+    },
+    {
+      "id": "network", "title": "Network I/O", "kind": "line",
+      "hint": "Enable the network scraper of the host_metrics receiver.",
+      "metrics": [
+        { "name": "system.network.io", "agg": "rate", "groupBy": "direction", "unit": "bytes/s" },
+        { "name": "system.network.io", "agg": "rate", "groupBy": "network.io.direction", "unit": "bytes/s" },
+        { "name": "node_network_receive_bytes_total", "agg": "rate", "groupBy": "device", "unit": "bytes/s", "label": "Network received" }
+      ]
+    }
+  ]
+}

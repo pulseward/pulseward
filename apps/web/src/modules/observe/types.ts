@@ -196,3 +196,32 @@ export type AlertRule = {
   createdAt: string;
   updatedAt: string;
 };
+
+/** Display unit of a built-in dashboard value (percent: a 0..1 value). */
+export type DashUnit = "percent" | "cores" | "bytes" | "bytes/s" | "s" | "ms" | "/s" | "count";
+
+/** A summary figure of an instance over the last 5 minutes; value null without data. */
+export type DashFigure = { label: string; unit: DashUnit; value: number | null; tone?: "ok" | "warn" | "danger" };
+
+/** One host, service, ... of a built-in dashboard: `key` is the attribute naming it (service.name = the service). */
+export type DashInstance = { project: string; key: string; value: string; summary: DashFigure[] };
+
+/** GET /dashboards: the templates whose metrics arrive, with their instances (last hour of the range). */
+export type DashboardSummary = { id: string; title: string; description: string; instance: string; instances: DashInstance[] };
+
+/** A panel resolved for one instance: the GET /metrics/query parameters, or only a hint when its metrics are missing. */
+export type DashPanel = {
+  id: string;
+  title: string;
+  kind: "line" | "stacked";
+  unit?: DashUnit;
+  metric?: string;
+  agg?: Agg;
+  groupBy?: string;
+  service?: string;
+  attr: string[];
+  hint?: string;
+};
+
+/** GET /dashboards/{id}?key=&value= */
+export type DashDetail = { id: string; title: string; description: string; instance: string; setup: string; panels: DashPanel[] };

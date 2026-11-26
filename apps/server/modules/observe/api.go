@@ -6,8 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/netip"
@@ -54,6 +54,7 @@ import (
 //	    (a new start time or a falling value is a reset), delta points are summed. Summary
 //	    percentiles average the reported quantiles. groupBy: one attribute key (or service.name);
 //	    the 10 groups with most points are returned. Exemplars of the range link to traces.
+//	    attr also takes key!=value (the attribute differs or is missing), for metrics only.
 //	GET /services                     -> {services: ServiceSummary[]} (RED from server and consumer spans)
 //	GET /services/{name}              -> ServiceDetail (RED per bucket, top 20 operations)
 func (m *Module) registerAPI(r *kernel.Router) {
@@ -70,6 +71,8 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/logs/fields", view, m.logFields)
 	r.OrgWide("GET", "/spans/fields", view, m.spanFields)
 	r.OrgWide("GET", "/servicemap", view, m.serviceMap)
+	r.OrgWide("GET", "/dashboards", view, m.listDashboards)
+	r.OrgWide("GET", "/dashboards/{id}", view, m.dashboard)
 	r.OrgWide("GET", "/views", view, m.listViews)
 	r.OrgWide("POST", "/views", "observe.views.manage", m.createView)
 	r.OrgWide("DELETE", "/views/{id}", "observe.views.manage", m.deleteView)
@@ -257,6 +260,7 @@ type query struct {
 	from, to time.Time
 	step     time.Duration
 	origin   time.Time // bucket origin; zero = the Unix epoch (alerts use one bucket starting at from)
+	groups   int       // most series metricSeries returns, 0 = maxGroups
 	bad      map[string]string
 }
 
@@ -806,12 +810,16 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		cond += " AND t.service = " + a.add(service)
 	}
 	for _, f := range attrFilters {
+		op := " = "
 		k, v, ok := strings.Cut(f, "=")
+		if strings.HasSuffix(k, "!") {
+			k, op = k[:len(k)-1], " IS DISTINCT FROM "
+		}
 		if !ok || k == "" {
-			q.bad["attr"] = "must be key=value"
+			q.bad["attr"] = "must be key=value or key!=value"
 			continue
 		}
-		cond += " AND t.attributes->>" + a.add(k) + " = " + a.add(v)
+		cond += " AND t.attributes->>" + a.add(k) + op + a.add(v)
 	}
 	group := "NULL::text"
 	switch groupBy {
@@ -833,7 +841,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	}
 	dv, dc, ds := delta("r.value", "r.pv", "r.value < r.pv"), delta("r.count", "r.pc", "r.count < r.pc"), delta("r.sum", "r.ps", "r.count < r.pc")
 	perSec := strconv.FormatFloat(q.step.Seconds(), 'f', -1, 64)
-	inner := `SELECT t.time, ` + group + ` AS g, t.value, t.count, t.sum, t.min, t.max, t.bucket_counts, t.quantiles,
+	inner := `SELECT t.time, ` + group + ` AS g, t.value, t.count, t.sum, t.min, t.max, t.bucket_counts, t.explicit_bounds, t.quantiles,
 			lag(t.value) OVER w AS pv, lag(t.count) OVER w AS pc, lag(t.sum) OVER w AS ps, lag(t.bucket_counts) OVER w AS pb,
 			lag(t.start_time) OVER w IS DISTINCT FROM t.start_time AS restart
 		FROM observe.metric_points t WHERE ` + cond + ` WINDOW w AS (PARTITION BY t.project_id, t.service, t.environment, t.attributes ORDER BY t.time)`
@@ -848,8 +856,9 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		if cum {
 			bucket = "CASE WHEN r.pc IS NULL THEN NULL WHEN r.restart OR r.count < r.pc THEN u.c ELSE u.c - COALESCE(r.pb[u.i], 0) END"
 		}
-		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8 FROM (" + inner + ") r, unnest(r.bucket_counts) WITH ORDINALITY u(c, i)" +
-			inRange + " GROUP BY 1, 2, 3"
+		// Per bucket layout: senders of one metric may use different bounds (merged in mergeBuckets).
+		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8, r.explicit_bounds FROM (" + inner + ") r, unnest(r.bucket_counts) WITH ORDINALITY u(c, i)" +
+			inRange + " GROUP BY 1, 2, 3, 5"
 	default:
 		expr := map[string]string{
 			"avg": "avg(r.value)", "sum": "sum(r.value)", "min": "min(r.value)", "max": "max(r.value)",
@@ -862,7 +871,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 				"p50": "avg((r.quantiles->>'0.5')::float8)", "p95": "avg((r.quantiles->>'0.95')::float8)", "p99": "avg((r.quantiles->>'0.99')::float8)",
 			}[agg]
 		}
-		sql = "SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8 FROM (" + inner + ") r" + inRange + " GROUP BY 1, 2"
+		sql = "SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8, NULL::float8[] FROM (" + inner + ") r" + inRange + " GROUP BY 1, 2"
 	}
 	sql += " LIMIT 200000" // ponytail: bounded result; 60 buckets x groups x buckets stays far below
 	type key struct {
@@ -870,15 +879,16 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		g string
 	}
 	vals := map[key]float64{}
-	hists := map[key][]float64{}
+	hists := map[key]map[string]*bucketSet{} // per bucket layout
 	weight := map[string]int{}
 	isNull := map[string]bool{}
 	var t time.Time
 	var g *string
 	var i int64
 	var v *float64
+	var bounds []float64
 	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
-	if _, err := pgx.ForEachRow(rows, []any{&t, &g, &i, &v}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&t, &g, &i, &v, &bounds}, func() error {
 		gs := ""
 		if g != nil {
 			gs = *g
@@ -888,14 +898,21 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		weight[gs]++
 		k := key{t.Unix(), gs}
 		if i > 0 { // histogram bucket i (1-based) count
-			h := hists[k]
-			for int64(len(h)) < i {
-				h = append(h, 0)
+			if hists[k] == nil {
+				hists[k] = map[string]*bucketSet{}
+			}
+			bk := fmt.Sprint(bounds)
+			h := hists[k][bk]
+			if h == nil {
+				h = &bucketSet{bounds: bounds}
+				hists[k][bk] = h
+			}
+			for int64(len(h.counts)) < i {
+				h.counts = append(h.counts, 0)
 			}
 			if v != nil {
-				h[i-1] = *v
+				h.counts[i-1] = *v
 			}
-			hists[k] = h
 			return nil
 		}
 		if v != nil {
@@ -905,17 +922,10 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	}); err != nil {
 		return nil, fmt.Errorf("query metric points: %w", err)
 	}
-	if pct > 0 && hist {
-		var bounds []float64
-		err := m.deps.Pool.QueryRow(ctx, `SELECT explicit_bounds FROM observe.metric_points WHERE project_id = ANY($1::uuid[]) AND name = $2
-			AND time >= $3 AND time < $4 AND explicit_bounds IS NOT NULL ORDER BY time DESC LIMIT 1`, q.projects, info.Name, q.from, q.to).Scan(&bounds)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("query bounds: %w", err)
-		}
-		for k, h := range hists {
-			if p, ok := percentile(h, bounds, pct); ok {
-				vals[k] = p
-			}
+	for k, sets := range hists {
+		counts, bounds := mergeBuckets(slices.Collect(maps.Values(sets)))
+		if p, ok := percentile(counts, bounds, pct); ok {
+			vals[k] = p
 		}
 	}
 	groups := make([]string, 0, len(weight))
@@ -928,7 +938,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		}
 		return strings.Compare(x, y)
 	})
-	groups = groups[:min(len(groups), maxGroups)]
+	groups = groups[:min(len(groups), cmp.Or(q.groups, maxGroups))]
 	bs := q.buckets()
 	out := &MetricSeries{Metric: info, Agg: agg, Aggs: aggs, GroupBy: groupBy, Interval: int64(q.step.Seconds()), Series: []Series{}, Exemplars: []Exemplar{}}
 	for _, g := range groups {
@@ -994,6 +1004,66 @@ func percentile(counts, bounds []float64, p float64) (float64, bool) {
 		cum += c
 	}
 	return bounds[len(bounds)-1], true
+}
+
+// bucketSet is the bucket counts of one histogram layout (bounds); counts may stop early.
+type bucketSet struct{ bounds, counts []float64 }
+
+// mergeBuckets combines histograms of different layouts into one over the union of their bounds.
+// Each one's cumulative count is read at every union bound by interpolating linearly inside its
+// buckets, as percentile does, so one layout comes back unchanged; its overflow (above its top
+// bound) counts at its top bound.
+func mergeBuckets(sets []*bucketSet) (counts, bounds []float64) {
+	if len(sets) == 1 {
+		return sets[0].counts, sets[0].bounds
+	}
+	for _, s := range sets {
+		bounds = append(bounds, s.bounds...)
+	}
+	slices.Sort(bounds)
+	bounds = slices.Compact(bounds)
+	cum := make([]float64, len(bounds)+1) // cumulative count at each union bound, then the total
+	for _, s := range sets {
+		total := 0.0
+		for _, c := range s.counts {
+			total += c
+		}
+		cum[len(bounds)] += total
+		for j, b := range bounds {
+			cum[j] += s.below(b, total)
+		}
+	}
+	counts = make([]float64, len(cum))
+	prev := 0.0
+	for j, c := range cum {
+		counts[j], prev = c-prev, c
+	}
+	return counts, bounds
+}
+
+// below is the interpolated count of observations up to x (percentile's bucket model).
+func (s *bucketSet) below(x, total float64) float64 {
+	acc := 0.0
+	for i, b := range s.bounds {
+		c := 0.0
+		if i < len(s.counts) {
+			c = s.counts[i]
+		}
+		if x < b {
+			lo := 0.0
+			if i > 0 {
+				lo = s.bounds[i-1]
+			} else if b < 0 {
+				lo = b
+			}
+			if x > lo {
+				acc += c * (x - lo) / (b - lo)
+			}
+			return acc
+		}
+		acc += c
+	}
+	return total
 }
 
 // redSpans is the request condition: server and consumer spans (OTLP kinds 2 and 5).

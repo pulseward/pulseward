@@ -1,0 +1,46 @@
+{
+  "id": "traefik",
+  "title": "Traefik",
+  "description": "Requests, status codes, latency and connections per entry point and service, from Traefik's OTLP or Prometheus metrics.",
+  "instance": "Proxy",
+  "setup": "Turn on Traefik's metrics: metrics.otlp pointing at Pulseward, or metrics.prometheus scraped by the Collector. addServicesLabels adds the per-service panels.",
+  "sources": [
+    { "metric": "traefik_entrypoint_requests_total", "attribute": "service.name" }
+  ],
+  "summary": [
+    { "label": "Requests", "unit": "/s", "metrics": [{ "name": "traefik_entrypoint_requests_total", "agg": "rate" }] },
+    { "label": "p95", "unit": "s", "metrics": [{ "name": "traefik_entrypoint_request_duration_seconds", "agg": "p95" }] }
+  ],
+  "panels": [
+    {
+      "id": "requests", "title": "Requests by status code", "kind": "stacked",
+      "hint": "Turn on Traefik's metrics.",
+      "metrics": [{ "name": "traefik_entrypoint_requests_total", "agg": "rate", "groupBy": "code", "unit": "/s" }]
+    },
+    {
+      "id": "latency", "title": "Latency p95 by entry point", "kind": "line",
+      "hint": "Turn on Traefik's metrics.",
+      "metrics": [{ "name": "traefik_entrypoint_request_duration_seconds", "agg": "p95", "groupBy": "entrypoint", "unit": "s" }]
+    },
+    {
+      "id": "services", "title": "Requests by service", "kind": "stacked",
+      "hint": "Set addServicesLabels: true in Traefik's metrics configuration.",
+      "metrics": [{ "name": "traefik_service_requests_total", "agg": "rate", "groupBy": "service", "unit": "/s" }]
+    },
+    {
+      "id": "service_latency", "title": "Latency p95 by service", "kind": "line",
+      "hint": "Set addServicesLabels: true in Traefik's metrics configuration.",
+      "metrics": [{ "name": "traefik_service_request_duration_seconds", "agg": "p95", "groupBy": "service", "unit": "s" }]
+    },
+    {
+      "id": "connections", "title": "Open connections", "kind": "line",
+      "hint": "Turn on Traefik's metrics.",
+      "metrics": [{ "name": "traefik_open_connections", "agg": "avg", "groupBy": "entrypoint", "unit": "count" }]
+    },
+    {
+      "id": "traffic", "title": "Response traffic", "kind": "line",
+      "hint": "Turn on Traefik's metrics.",
+      "metrics": [{ "name": "traefik_entrypoint_responses_bytes_total", "agg": "rate", "groupBy": "entrypoint", "unit": "bytes/s" }]
+    }
+  ]
+}

@@ -4,7 +4,7 @@ import { Badge } from "@a31labs/rax/badge";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, chartVar, type ChartConfig } from "@a31labs/rax/chart";
 import type { Column } from "@a31labs/rax/data-table";
-import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { orgPath, withQuery } from "@/kernel/api";
 import { tickFormat, TimeBars } from "@/kernel/time-bars";
 export { tickFormat } from "@/kernel/time-bars";
@@ -72,7 +72,7 @@ export function useObserve() {
     api: (path: string, p: Record<string, string | string[] | null | undefined> = {}) =>
       build(`${apiBase}${path}`, { project: project?.slug, from: range.from, to: range.to, ...p }),
     /** Dashboard link inside the module ("" = module home), keeping the time range. */
-    href: (path: string, p: Record<string, string | null | undefined> = {}) => build(`${linkBase}/observe${path}`, { ...keep, ...p }),
+    href: (path: string, p: Record<string, string | string[] | null | undefined> = {}) => build(`${linkBase}/observe${path}`, { ...keep, ...p }),
     /** Link into the selected project's pages (e.g. its settings), null without a selected project. */
     projectHref: (path: string) => (project ? build(`/${org.slug}/${project.slug}${path}`, {}) : null),
     aiContext,
@@ -180,7 +180,7 @@ export function VolumeChart({
   );
 }
 
-/** Lines over time, one per series key (rows: {t, [key]: number | null}). */
+/** Lines over time, one per series key (rows: {t, [key]: number | null}); `stacked` stacks them as areas (parts of a whole). */
 export function LinesChart({
   rows,
   config,
@@ -188,6 +188,8 @@ export function LinesChart({
   label,
   format = (v) => v.toLocaleString(undefined, { maximumFractionDigits: 3 }),
   height = 220,
+  stacked = false,
+  yWidth = 64,
 }: {
   rows: Record<string, string | number | null>[];
   config: ChartConfig;
@@ -195,21 +197,38 @@ export function LinesChart({
   label: string;
   format?: (v: number) => string;
   height?: number;
+  stacked?: boolean;
+  /** Width of the value axis in px, for long labels such as "11.4 MiB/s". */
+  yWidth?: number;
 }) {
   const tick = tickFormat(interval);
   const keys = Object.keys(config);
+  const parts = (
+    <>
+      <CartesianGrid vertical={false} />
+      <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={24} />
+      <YAxis tickLine={false} axisLine={false} width={yWidth} tickFormatter={(v: number) => format(v)} />
+      <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? timeFmt.format(new Date(String(p.label))) : undefined} formatter={(v) => (typeof v === "number" ? format(v) : String(v))} />} />
+      {keys.length > 1 && <ChartLegend content={<ChartLegendContent />} />}
+    </>
+  );
   return (
     <ChartContainer config={config} height={height} label={label}>
-      <LineChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
-        <CartesianGrid vertical={false} />
-        <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={24} />
-        <YAxis tickLine={false} axisLine={false} width={64} tickFormatter={(v: number) => format(v)} />
-        <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? timeFmt.format(new Date(String(p.label))) : undefined} formatter={(v) => (typeof v === "number" ? format(v) : String(v))} />} />
-        {keys.length > 1 && <ChartLegend content={<ChartLegendContent />} />}
-        {keys.map((k) => (
-          <Line key={k} dataKey={k} stroke={chartVar(k)} strokeWidth={2} dot={{ r: 2, strokeWidth: 0, fill: chartVar(k) }} connectNulls={false} isAnimationActive={false} />
-        ))}
-      </LineChart>
+      {stacked ? (
+        <AreaChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+          {parts}
+          {keys.map((k) => (
+            <Area key={k} dataKey={k} stackId="1" stroke={chartVar(k)} strokeWidth={2} fill={chartVar(k)} fillOpacity={0.25} isAnimationActive={false} />
+          ))}
+        </AreaChart>
+      ) : (
+        <LineChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+          {parts}
+          {keys.map((k) => (
+            <Line key={k} dataKey={k} stroke={chartVar(k)} strokeWidth={2} dot={{ r: 2, strokeWidth: 0, fill: chartVar(k) }} connectNulls={false} isAnimationActive={false} />
+          ))}
+        </LineChart>
+      )}
     </ChartContainer>
   );
 }

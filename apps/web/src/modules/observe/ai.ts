@@ -1,6 +1,6 @@
 import { md } from "@/kernel/copy-for-ai";
 import { clientFields } from "./client";
-import type { Attributes, ClientInfo, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
+import type { Attributes, ClientInfo, DashDetail, DashPanel, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
 
 // Markdown for "Copy for AI": self-contained texts to paste into an AI assistant. Each starts with
 // one line saying what it is and asking for analysis; the kernel CopyForAI caps the length.
@@ -133,6 +133,24 @@ export function metricMarkdown(m: MetricSeries, c: Context) {
     header(`Metric \`${m.metric.name}\` (${what}), ${m.agg} per ${m.interval}s${m.groupBy ? ` grouped by ${m.groupBy}` : ""},`, "Please describe the trend and any anomalies.", c),
     m.metric.description && `Description: ${m.metric.description}`,
     md.table(["Time", ...groups], rows),
+  );
+}
+
+/** A built-in dashboard of one instance: each panel's series as a table (panels still loading or without data say so). */
+export function dashboardMarkdown(d: DashDetail, instance: string, panels: { panel: DashPanel; series?: MetricSeries }[], c: Context) {
+  return md.join(
+    header(`Dashboard "${d.title}" of ${d.instance.toLowerCase()} \`${instance}\``, "Please assess its health: saturation, anomalies, trends, and what to look at first.", c),
+    ...panels.map(({ panel: p, series: s }) => {
+      const title = md.heading(2, p.title);
+      if (!p.metric) return md.join(title, `No data source: ${p.hint || "metric not reported"}.`);
+      const what = `\`${p.metric}\`, ${p.agg}${p.groupBy ? ` by ${p.groupBy}` : ""}${p.unit ? `, unit ${p.unit === "percent" ? "ratio 0..1" : p.unit}` : ""}`;
+      if (!s) return md.join(title, `${what}: not loaded.`);
+      const times = s.series[0]?.points.map((x) => x.t) ?? [];
+      const rows = times
+        .map((t, i) => [t, ...s.series.map((x) => (x.points[i]?.value == null ? "" : Number(x.points[i]!.value!.toPrecision(6))))])
+        .filter((r) => r.slice(1).some((v) => v !== ""));
+      return md.join(title, `${what}, per ${s.interval}s.`, rows.length ? md.table(["Time", ...s.series.map((x) => x.group ?? "(all)")], rows) : "No data points.");
+    }),
   );
 }
 

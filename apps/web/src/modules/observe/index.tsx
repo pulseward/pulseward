@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Activity, BellRing, Boxes, ChartLine, LayoutDashboard, Network, Plug, ScrollText, Waypoints } from "lucide-react";
+import { Activity, BellRing, Boxes, ChartLine, LayoutDashboard, LayoutGrid, Network, Plug, ScrollText, Waypoints } from "lucide-react";
 import { api, orgPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
 import type { Overview as OverviewData } from "./types";
@@ -28,6 +28,7 @@ export const observe: ModuleDef = {
   orgWide: true,
   nav: [
     { label: "Overview", path: "", icon: LayoutDashboard },
+    { label: "Dashboards", path: "dashboards", icon: LayoutGrid },
     { label: "Logs", path: "logs", icon: ScrollText },
     { label: "Traces", path: "traces", icon: Waypoints },
     { label: "Metrics", path: "metrics", icon: ChartLine },
@@ -65,6 +66,8 @@ export const observe: ModuleDef = {
         </Suspense>
       ),
     },
+    { path: "dashboards", lazy: async () => ({ Component: (await import("./dashboards")).DashboardsPage }) },
+    { path: "dashboards/:id", lazy: async () => ({ Component: (await import("./dashboards")).DashboardPage }) },
     { path: "logs", lazy: async () => ({ Component: (await import("./logs")).LogsPage }) },
     { path: "traces", lazy: async () => ({ Component: (await import("./traces")).TracesPage }) },
     { path: "traces/:traceId", lazy: async () => ({ Component: (await import("./trace")).TracePage }) },

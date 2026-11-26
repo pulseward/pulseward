@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -33,4 +34,9 @@ export default defineConfig({
   build: { outDir: "../server/internal/webui/dist", emptyOutDir: true },
   // host: true listens on IPv4 and IPv6 like the Go server; plain "localhost" binds only ::1 on some systems.
   server: { host: true, port: Number(process.env.PULSEWARD_DEV_PORT) || 5173, strictPort: true, proxy: { "/api": server, "/ingest": server, "/healthz": server, "/readyz": server } },
+  // Above the tests' asyncUtilTimeout (5 s): a page test waits for its lazy route and data, which under
+  // the full parallel run took longer than vitest's default 5 s test timeout and failed at random.
+  // Half the cores: one worker per core starved the page tests' waits (asyncUtilTimeout) as soon as
+  // anything else ran on the machine.
+  test: { testTimeout: 15_000, maxWorkers: "50%" },
 });

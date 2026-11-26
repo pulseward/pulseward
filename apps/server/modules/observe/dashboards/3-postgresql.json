@@ -1,0 +1,91 @@
+{
+  "id": "postgresql",
+  "title": "PostgreSQL",
+  "description": "Connections, transactions, sizes and row activity of PostgreSQL servers, from the OpenTelemetry Collector's postgresql receiver or postgres_exporter.",
+  "instance": "Server",
+  "setup": "Run the OpenTelemetry Collector with the postgresql receiver and a user holding pg_monitor, or scrape postgres_exporter. The Connect page has a ready configuration.",
+  "sources": [
+    { "metric": "postgresql.backends", "attribute": "service.instance.id" },
+    { "metric": "pg_up", "attribute": "service.instance.id" },
+    { "metric": "pg_up", "attribute": "instance" }
+  ],
+  "summary": [
+    {
+      "label": "Commits", "unit": "/s",
+      "metrics": [
+        { "name": "postgresql.commits", "agg": "rate" },
+        { "name": "pg_stat_database_xact_commit", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "Rollbacks", "unit": "/s",
+      "metrics": [
+        { "name": "postgresql.rollbacks", "agg": "rate" },
+        { "name": "pg_stat_database_xact_rollback", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "Connections (busiest database)", "unit": "count",
+      "metrics": [
+        { "name": "postgresql.backends", "agg": "max" },
+        { "name": "pg_stat_database_numbackends", "agg": "max" }
+      ]
+    },
+    {
+      "label": "Largest database", "unit": "bytes",
+      "metrics": [
+        { "name": "postgresql.db_size", "agg": "max" },
+        { "name": "pg_database_size_bytes", "agg": "max" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "connections", "title": "Connections by database", "kind": "line",
+      "hint": "Enable the postgresql receiver.",
+      "metrics": [
+        { "name": "postgresql.backends", "agg": "avg", "groupBy": "postgresql.database.name", "unit": "count" },
+        { "name": "pg_stat_database_numbackends", "agg": "avg", "groupBy": "datname", "unit": "count" }
+      ]
+    },
+    {
+      "id": "commits", "title": "Commits by database", "kind": "line",
+      "hint": "Enable the postgresql receiver.",
+      "metrics": [
+        { "name": "postgresql.commits", "agg": "rate", "groupBy": "postgresql.database.name", "unit": "/s" },
+        { "name": "pg_stat_database_xact_commit", "agg": "rate", "groupBy": "datname", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "rollbacks", "title": "Rollbacks by database", "kind": "line",
+      "hint": "Enable the postgresql receiver.",
+      "metrics": [
+        { "name": "postgresql.rollbacks", "agg": "rate", "groupBy": "postgresql.database.name", "unit": "/s" },
+        { "name": "pg_stat_database_xact_rollback", "agg": "rate", "groupBy": "datname", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "size", "title": "Database size", "kind": "line",
+      "hint": "Enable the postgresql receiver.",
+      "metrics": [
+        { "name": "postgresql.db_size", "agg": "avg", "groupBy": "postgresql.database.name", "unit": "bytes" },
+        { "name": "pg_database_size_bytes", "agg": "avg", "groupBy": "datname", "unit": "bytes" }
+      ]
+    },
+    {
+      "id": "rows", "title": "Rows changed", "kind": "stacked",
+      "hint": "Row counts come from the postgresql receiver's table metrics.",
+      "metrics": [
+        { "name": "postgresql.operations", "agg": "rate", "groupBy": "operation", "unit": "/s" },
+        { "name": "pg_stat_database_tup_inserted", "agg": "rate", "groupBy": "datname", "unit": "/s", "label": "Rows inserted" }
+      ]
+    },
+    {
+      "id": "tables", "title": "Largest tables", "kind": "line",
+      "hint": "Table sizes come from the postgresql receiver.",
+      "metrics": [
+        { "name": "postgresql.table.size", "agg": "avg", "groupBy": "postgresql.table.name", "unit": "bytes" }
+      ]
+    }
+  ]
+}

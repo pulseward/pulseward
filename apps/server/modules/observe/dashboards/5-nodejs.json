@@ -1,0 +1,60 @@
+{
+  "id": "nodejs",
+  "title": "Node.js runtime",
+  "description": "Event loop, V8 heap and garbage collection of Node.js services, from @opentelemetry/instrumentation-runtime-node.",
+  "instance": "Service",
+  "setup": "Add @opentelemetry/instrumentation-runtime-node to the app's OpenTelemetry setup (Node.js 22.15 or later); process memory and CPU come from @opentelemetry/host-metrics.",
+  "sources": [
+    { "metric": "nodejs.eventloop.utilization", "attribute": "service.name" },
+    { "metric": "v8js.memory.heap.used", "attribute": "service.name" }
+  ],
+  "summary": [
+    {
+      "label": "Event loop p99", "unit": "s", "warn": 0.1, "danger": 0.5,
+      "metrics": [{ "name": "nodejs.eventloop.delay.p99", "agg": "max" }]
+    },
+    {
+      "label": "Event loop busy", "unit": "percent", "warn": 0.7, "danger": 0.9,
+      "metrics": [{ "name": "nodejs.eventloop.utilization", "agg": "avg" }]
+    },
+    {
+      "label": "Memory (RSS)", "unit": "bytes",
+      "metrics": [{ "name": "process.memory.usage", "agg": "avg" }]
+    }
+  ],
+  "panels": [
+    {
+      "id": "delay", "title": "Event loop delay p99", "kind": "line",
+      "hint": "Comes from @opentelemetry/instrumentation-runtime-node.",
+      "metrics": [{ "name": "nodejs.eventloop.delay.p99", "agg": "max", "unit": "s" }]
+    },
+    {
+      "id": "utilization", "title": "Event loop utilization", "kind": "line",
+      "hint": "Comes from @opentelemetry/instrumentation-runtime-node.",
+      "metrics": [{ "name": "nodejs.eventloop.utilization", "agg": "avg", "unit": "percent" }]
+    },
+    {
+      "id": "heap", "title": "Heap used by space", "kind": "stacked",
+      "hint": "Comes from @opentelemetry/instrumentation-runtime-node.",
+      "metrics": [{ "name": "v8js.memory.heap.used", "agg": "avg", "groupBy": "v8js.heap.space.name", "unit": "bytes" }]
+    },
+    {
+      "id": "gc", "title": "GC pause p95", "kind": "line",
+      "hint": "Comes from @opentelemetry/instrumentation-runtime-node.",
+      "metrics": [{ "name": "v8js.gc.duration", "agg": "p95", "groupBy": "v8js.gc.type", "unit": "s" }]
+    },
+    {
+      "id": "rss", "title": "Process memory (RSS)", "kind": "line",
+      "hint": "Add @opentelemetry/host-metrics for process memory and CPU.",
+      "metrics": [{ "name": "process.memory.usage", "agg": "avg", "unit": "bytes" }]
+    },
+    {
+      "id": "cpu", "title": "Process CPU", "kind": "line",
+      "hint": "Add @opentelemetry/host-metrics for process memory and CPU.",
+      "metrics": [
+        { "name": "process.cpu.utilization", "agg": "avg", "unit": "percent" },
+        { "name": "process.cpu.time", "agg": "rate", "unit": "cores", "label": "Process CPU (cores)" }
+      ]
+    }
+  ]
+}
