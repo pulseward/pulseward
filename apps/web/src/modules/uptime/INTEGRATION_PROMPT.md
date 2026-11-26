@@ -21,6 +21,15 @@ Say what you created (monitor names, the alert rule). Importing needs the permis
 
 If the tools are not connected, offer once to connect them: the user creates a personal API token at {{ORIGIN}}/account/tokens (restricted to this organization, with an expiry, scopes `*.*.view`, `uptime.monitors.manage`, `uptime.settings.manage`; they must hold these permissions themselves) and adds the MCP server with the snippet shown there in their own terminal or client config, never by pasting the token into this chat, then restarts the client. If they decline, the user imports the file and copies the push URLs themselves (your report's next steps say how), and you still give them the secrets list from point 5.
 
+**Ask concretely.** Whenever the user has to do something, tell them exactly what: the link (with the real organization and project slugs filled in), what to click, what to enter, and what to give back to you. Never just "set it up in Pulseward". What this product needs from the user:
+
+- **To let you create the monitors** (MCP): "1. Open {{ORIGIN}}/account/tokens. 2. Create a token: organization `<org>`, an expiry (e.g. 30 days), scopes `*.*.view`, `uptime.monitors.manage`, `uptime.settings.manage`. 3. Copy the `claude mcp add ...` command shown there (or the JSON for other clients) and run it in your own terminal; do not paste the token here. 4. Restart me and say "connected"."
+- **Without MCP, the import**: "1. Open {{ORIGIN}}/`<org>`/uptime?project=`<slug>`. 2. Click Import and choose `pulseward-monitors.json` (project `<slug>`). 3. Tell me what it says (created, skipped with reasons)."
+- **Push URLs** (heartbeats): "Open {{ORIGIN}}/`<org>`/uptime?type=heartbeat&project=`<slug>`, open each monitor, copy its push URL and set it as `<ENV_VAR>` in `<deployment's env settings>` for each environment." Offer to put them into the local, untracked env file yourself if the user pastes them here (a push URL can only report heartbeats for its monitor); never into committed files. Without MCP you cannot read them yourself, so ask for them.
+- **Monitor secrets**: per monitor, "open {{ORIGIN}}/`<org>`/uptime/monitors/`<id or name>`, Edit, and enter `<field>`" (basic auth password, bearer token, header value, client certificate key, connection string). Never ask for these values in the chat: they go only into Pulseward.
+- **Bot protection or WAF** in front of the app: name the service and the setting (e.g. a Cloudflare WAF custom rule skipping challenges for the Pulseward server's IP, or for the health path), and ask the user for the Pulseward server's public IP if you need it.
+- **Alert channel** if the org has none: "Open {{ORIGIN}}/`<org>`/settings/notifications and add a channel (Slack, email, ...), then tell me its name."
+
 ## 1. Analyse the project (read only)
 
 Write down (you need it for the report):
@@ -96,6 +105,8 @@ Rules:
 ## 5. Verify
 
 Run the app's lint, typecheck, tests and build; all must pass with no heartbeat URLs set.
+
+- **Review before reporting**: read your whole diff once more against this guide and fix what you find: the health endpoint unauthenticated and excluded from auth, rate limits and guards, every job from step 1.3 wired or named, every baseline monitor present per environment, no secrets in `pulseward-monitors.json`, only URLs you found or the user confirmed, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 
 ## 6. Report
 

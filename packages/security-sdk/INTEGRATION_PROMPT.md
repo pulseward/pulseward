@@ -169,6 +169,7 @@ On a long-running server (`next start`, Docker, Railway, Fly) nothing is needed.
 - A test that the app still works when the endpoint is unreachable (`endpoint` pointing at a closed port): requests succeed, nothing throws.
 - Without the SDK (step 8): tests for the event mapping (types, no email or secret in the payload, `emailHash` is the SHA-256 of the trimmed, lowercased email), for the policy middleware (blocklisted IP and account refused, allowlist wins, `exceptKnownIps` spares a known IP, an unreachable Pulseward keeps the last policy and lets requests through), and that a slow or failing Pulseward never delays or breaks a request.
 - Run the app's lint, typecheck, tests and build; all must pass.
+- **Review before reporting**: read your whole diff once more against this guide and fix what you find: every auth flow from step 1.3 wired or named, the client IP from one trusted resolver everywhere, no passwords, codes, tokens or raw emails in events, health and session endpoints excluded from guards, `monitor` mode in code, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 
 ## 7. Report
 

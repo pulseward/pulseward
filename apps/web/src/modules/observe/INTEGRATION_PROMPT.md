@@ -159,6 +159,7 @@ services:
 ## 5. Verify
 
 - Run the app's lint, typecheck, tests and build; all must pass without the OTEL env vars set. Tests must not export anything.
+- **Review before reporting**: read your whole diff once more against this guide and fix what you find: only official OpenTelemetry packages and the Collector (no custom client or exporter), one tracer provider per process, `service.name` and `deployment.environment.name` set for every process, `send_batch_max_size` in every Collector config, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 - Tell the user how to check it: start the app with the env vars set and make a few requests; traces appear in Pulseward → Observe → Traces under the `service.name`, logs under Logs (linked to their traces), metrics under Metrics and, for runtime and HTTP metrics, as cards under Dashboards, within seconds. A host's Collector shows up as a card under Dashboards → Hosts (and Containers, PostgreSQL) within a minute.
 
 ## 6. Report
