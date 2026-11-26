@@ -10,7 +10,7 @@ export const DEFAULT_RULES: Record<LocalRule, RuleConfig> = {
   brute_force_ip: { enabled: true, limit: 20, windowSeconds: 600, blockSeconds: 3600 },
   brute_force_account: { enabled: true, limit: 10, windowSeconds: 600, blockSeconds: 900 },
   authz_probe: { enabled: true, limit: 30, windowSeconds: 600, blockSeconds: 3600 },
-  harvest: { enabled: true, limit: 1000, windowSeconds: 86_400, blockSeconds: 86_400 },
+  harvest: { enabled: true, limit: 1000, windowSeconds: 86_400, blockSeconds: 0 }, // blocks until the window ends; blockSeconds unused (Go sdkRules: 0)
   hammering: { enabled: true, limit: 300, windowSeconds: 60, blockSeconds: 300 },
   credential_stuffing: { enabled: true, limit: 5, windowSeconds: 600, blockSeconds: 3600 },
   probing: { enabled: true, limit: 30, windowSeconds: 600, blockSeconds: 900 },

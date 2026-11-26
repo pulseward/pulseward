@@ -46,7 +46,8 @@ export function MonitorsSummary({ org, project }: { org: string; project: string
               {i > 0 && ", "}
               <Link to={href(m)} className={m.status === "down" ? "text-danger hover:underline" : "text-warn hover:underline"}>
                 {m.name}
-              </Link>
+              </Link>{" "}
+              ({m.status})
             </span>
           ))}
           {problems.length > 3 && ` +${problems.length - 3} more`}
@@ -55,7 +56,10 @@ export function MonitorsSummary({ org, project }: { org: string; project: string
       <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label="Monitors by status">
         {shown.map((m) => (
           <li key={m.id}>
-            <Link to={href(m)} title={label(m)} aria-label={label(m)} className={`block size-3.5 rounded-[3px] ${m.paused ? "bg-surface-3" : (SQUARE[m.status] ?? "bg-surface-3")}`} />
+            {/* Touch screens get a 24px hit area around the 14px square. */}
+            <Link to={href(m)} title={label(m)} aria-label={label(m)} className="flex items-center justify-center pointer-coarse:size-6">
+              <span className={`block size-3.5 rounded-[3px] ${m.paused ? "bg-surface-3" : (SQUARE[m.status] ?? "bg-surface-3")}`} />
+            </Link>
           </li>
         ))}
       </ul>
