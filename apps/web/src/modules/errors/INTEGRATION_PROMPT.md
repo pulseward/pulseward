@@ -5,18 +5,21 @@ You are working inside an application. Connect it to Pulseward error tracking. P
 What Pulseward needs to know:
 
 - **DSN**: `https://<ingest key>@<pulseward host>/ingest/errors/1`, here `{{ORIGIN}}`. The ingest key is created in Pulseward (project settings → API keys, product Errors). A DSN may ship in a browser bundle: it can only send events.
-- **Stored**: error events, user feedback (`feedbackIntegration`, `captureFeedback`, the crash report dialog) and CSP reports. Transactions, sessions, replays, profiles and attachments are accepted and dropped: do not enable tracing, Session Replay or profiling for Pulseward. Traces and logs belong in Pulseward Observe (OpenTelemetry).
-- **Environment**: the SDK's `environment` is the Pulseward environment slug (`production`, `staging`, ...). **Release**: the SDK's `release` links issues to releases and to uploaded source maps; both must use the same value. Preview deployments get their own environment (e.g. `preview`), so their releases never reopen an issue resolved in a production release.
+- **Stored**: error events, user feedback (`feedbackIntegration`, `captureFeedback`, the crash report dialog) and CSP reports. Everything else is accepted and silently dropped, so do not enable it for Pulseward:
+  - tracing (`tracesSampleRate`, `tracesSampler`, `browserTracingIntegration`), Session Replay, profiling: traces belong in Pulseward Observe (OpenTelemetry);
+  - Sentry Logs (`enableLogs`, `Sentry.logger`, logging integrations that forward to Sentry Logs) and Sentry metrics: logs and metrics belong in Pulseward Observe (OpenTelemetry);
+  - Sentry Crons (`Sentry.withMonitor`, `captureCheckIn`, `sentry-cli monitors`): scheduled jobs report to Pulseward Uptime heartbeats instead.
+- **Environment**: the SDK's `environment` is the Pulseward environment slug (`production`, `staging`, ...). **Release**: the SDK's `release` links issues to releases and to uploaded source maps; both must use the same value. If the app also sends OpenTelemetry to Pulseward Observe, use the same values there (`deployment.environment.name`, `service.version`). Preview deployments get their own environment (e.g. `preview`), so their releases never reopen an issue resolved in a production release.
 - **Source maps and releases**: sentry-cli and the Sentry bundler plugins upload source maps and create releases (with commits and deploys) in Pulseward with a secret **upload** key (project settings → API keys, product Errors, kind upload): `SENTRY_URL={{ORIGIN}}`, `SENTRY_AUTH_TOKEN=<upload key>`, `SENTRY_ORG=<Pulseward org slug>`, `SENTRY_PROJECT=<Pulseward project slug>`. The upload key is a secret: CI only, never in the app or the repo.
 
-**Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the Errors ingest key for the DSN (`create_api_key`, product `errors`) and, if the build uploads source maps, an upload key (kind `upload`) for CI, and do it only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
+**Pulseward MCP**: if your client has the Pulseward MCP tools connected (`list_projects`, `create_api_key`, `api_request`, ...), you can do the Pulseward side yourself instead of sending the user to the dashboard. Find the organization and project with `list_organizations` and `list_projects` (ask if it is unclear which one is this app's), then **ask the user** whether you should create the Errors ingest key for the DSN (`create_api_key`, product `errors`) and, if the build uploads source maps, an upload key (kind `upload`) for CI, and an alert rule (a good start: triggers `new_issue` and `regression`, environment `production`, to a channel from GET `/orgs/{org}/notify/channels`; `get_api_reference` has the body), and do each only after they agree. Say what you created (key names and prefixes, never full secrets). Without the tools, the user does these steps in Pulseward; tell them where.
 
 ## 1. Analyse the project (read only)
 
 Write down (you need it for the report):
 
 1. Languages and frameworks, and every runtime that can throw: browser, server, Edge, serverless functions, workers, queue consumers, cron jobs, CLIs. Package manager, lint/typecheck/test/build commands.
-2. An existing Sentry setup (`Sentry.init`, `sentry.*.config.*`, `instrumentation.ts`, `withSentryConfig`). If there is one, only point the DSN at Pulseward (through the env var), review the options below and keep the rest.
+2. An existing Sentry setup (`Sentry.init`, `sentry.*.config.*`, `instrumentation.ts`, `withSentryConfig`). If there is one, only point the DSN at Pulseward (through the env var), review the options below and keep the rest. Note any use of tracing, Sentry Logs, metrics or Crons: they do not reach Pulseward, so name their replacement in the report (Observe for traces, logs and metrics, Uptime heartbeats for Crons) instead of keeping them silently.
 3. Other error reporters (Bugsnag, Rollbar, Datadog, a custom `reportError()`): leave them in place and list them in the report.
 4. Where errors are handled: global handlers, React error boundaries, `global-error.tsx`/`error.tsx`, framework error hooks, the logger, and `catch` blocks that log and swallow errors.
 5. How the app is versioned and deployed: git SHA variables of the platform (`VERCEL_GIT_COMMIT_SHA`, `RAILWAY_GIT_COMMIT_SHA`, `SOURCE_VERSION`, a CI variable), the build pipeline (for source maps), whether built JS is served publicly.
@@ -25,7 +28,7 @@ Write down (you need it for the report):
 
 ## 2. Install and configure
 
-1. Install the official SDK for each runtime (`@sentry/nextjs`, `@sentry/node`, `@sentry/react`, `@sentry/browser`, `sentry-sdk`, `sentry-go`, ...). Do not run the Sentry wizard: it creates a project on sentry.io. Follow the SDK's manual setup instead.
+1. Install the official SDK for each runtime (`@sentry/nextjs`, `@sentry/node`, `@sentry/react`, `@sentry/browser`, `sentry-sdk` for Python, `sentry-go`, `sentry/sentry-laravel` or `sentry/sentry-symfony` for PHP, `io.sentry:sentry-spring-boot-starter-jakarta` for Java, `Sentry.AspNetCore` for .NET, `sentry-ruby`/`sentry-rails`, ...). Do not run the Sentry wizard: it creates a project on sentry.io. Follow the SDK's manual setup instead.
 2. Environment variables in `.env.example` with a comment, and in the env validation schema if the app has one. All optional: without a DSN the SDK stays disabled, so local development and tests send nothing.
    ```sh
    # Pulseward error tracking (Sentry protocol). DSN: Pulseward → project settings → API keys (Errors).
@@ -36,7 +39,7 @@ Write down (you need it for the report):
    ```
 3. `Sentry.init` in each runtime with `dsn`, `environment`, `release` (from the platform's git SHA unless the app already has a version) and nothing for tracing (`tracesSampleRate` unset). `sendDefaultPii`: keep `false` unless the user agrees; Pulseward derives location and browser from the request either way.
 4. **Next.js**: `instrumentation.ts` with `register()` loading the server/Edge config and `export const onRequestError = Sentry.captureRequestError`; `instrumentation-client.ts` (Next 15.3+) or `sentry.client.config.ts`; `app/global-error.tsx` calling `Sentry.captureException`; `withSentryConfig(nextConfig, { org, project, sentryUrl, authToken, silent: !process.env.CI })` reading `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_URL`, `SENTRY_AUTH_TOKEN` from the environment. Do not set `tunnelRoute`: it only forwards to sentry.io.
-5. **OpenTelemetry**: Sentry SDKs 8+ start their own OpenTelemetry setup. If the app has its own (or Pulseward Observe is being set up), set `skipOpenTelemetrySetup: true` and follow Sentry's "Using your existing OpenTelemetry setup" guide for the installed version, so only one tracer provider is registered.
+5. **OpenTelemetry**: the JavaScript SDKs 8+ start their own OpenTelemetry setup. If the app has its own (or Pulseward Observe is being set up), Sentry must not register a second tracer provider: follow the section "Use Sentry for Error Monitoring Only" of Sentry's OpenTelemetry custom setup guide for the installed SDK version (depending on the version `skipOpenTelemetrySetup: true` or `enableOpenTelemetrySetup: false` with `Sentry.openTelemetryIntegration()`). Initialize the app's OpenTelemetry provider before `Sentry.init`, keep its own sampler, propagator and context manager, add no Sentry span processor, sampler or exporter, and leave `tracesSampleRate` unset. Errors then carry the active OpenTelemetry trace ID, and Pulseward links each error event to its trace in Observe.
 
 ## 3. Capture what is missed today
 
@@ -45,6 +48,7 @@ Write down (you need it for the report):
 - Background jobs, queue consumers and cron jobs: capture failures, and on short-lived processes `await Sentry.flush(2000)` before exit.
 - Add a few useful tags (`Sentry.setTag`): tenant or feature area. Never tokens, passwords, API keys, session IDs or payment data: check `beforeSend` scrubbing if URLs or extras can carry them.
 - Optional, ask first: the feedback widget (`Sentry.feedbackIntegration()`), and CSP violation reports with `report-uri {{ORIGIN}}/ingest/errors/api/1/security/?sentry_key=<ingest key>`.
+- Noise is filtered in Pulseward, not in the app: Errors → Inbound filters (per project) drops localhost, browser extensions, legacy browsers, crawlers and error message or release patterns, and a per-issue hourly cap samples floods. Do not build `beforeSend` filters for these; use `beforeSend` only for scrubbing.
 
 ## 4. Source maps and releases
 
@@ -66,4 +70,5 @@ Finish with:
 3. Places where capture was added, and catch blocks deliberately left alone.
 4. Env vars added and where to set them (app vs. CI only).
 5. Release, deploy and source map setup.
-6. Open questions and risks (other reporters, OpenTelemetry conflicts, runtimes you could not cover).
+6. Sentry features turned off or left out (tracing, Logs, metrics, Crons) and where their data goes instead.
+7. Open questions and risks (other reporters, OpenTelemetry conflicts, runtimes you could not cover).

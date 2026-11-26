@@ -18,8 +18,10 @@ Write down (you need it for the report):
 1. The public URLs of each deployed environment (website, app, API, docs) and their domains (apex domain and subdomains), from deployment configs, env files, DNS or hosting configs, docs or `README`. If you cannot find them, ask the user; do not guess hostnames.
 2. Existing health or status endpoints (`/health`, `/healthz`, `/api/health`, `/status`, framework health checks) and what they check.
 3. Every scheduled or background job: cron entries, platform crons (`vercel.json` crons, Railway/Render cron services, Kubernetes CronJobs, GitHub Actions schedules), in-process schedulers (node-cron, BullMQ repeatable jobs, Celery beat, APScheduler, `time.Ticker` loops), and their schedules and time zones.
+   Also ask the user about jobs that run on the servers but are not in the repository (database backups from a host crontab, certificate renewal, log rotation, a backup service of the hosting provider with a webhook): they need heartbeats just as much. For a host crontab, the `curl` line from step 3 is enough; list them in the report as something the user adds on the server.
 4. Other public endpoints whose failure matters: webhooks receivers, OAuth callbacks, public APIs, other ports (SMTP, gRPC, WebSocket).
-5. Middleware that would block an anonymous monitor: authentication, rate limiting, bot protection, IP allowlists, security guards.
+5. Middleware or edge services that would block an anonymous monitor: authentication, rate limiting, bot protection (Cloudflare Bot Fight Mode or challenges, a WAF), IP allowlists, security guards (including the Pulseward Security request guard). The checks come from the Pulseward server's public IP, which the user can name; such services need an allowlist entry for it (or a rule skipping the health path), otherwise monitors report outages that do not exist.
+6. Servers the repository manages (Docker Compose files for a host, Ansible inventories, Terraform; not platforms such as Vercel or Fly): their public host names or IPs and open ports (SSH is often restricted; ask before monitoring it).
 
 ## 2. Health endpoint
 
@@ -69,12 +71,13 @@ Write `pulseward-monitors.json` at the repository root (it holds no secrets, so 
 4. **DNS**: a `dns` monitor per domain the app uses (apex and each subdomain of an entry point), `interval` 300: `recordType` `A` (or `CNAME` for a subdomain pointing to a hosting platform); set `expected` only to a value you found in the DNS or hosting config or the user confirmed, otherwise leave it out (the check then catches a missing record or an expired domain). Add `MX` when the app receives mail on the domain.
 5. **Heartbeats**: one `heartbeat` monitor per job from step 3.
 
-Then the extras from step 1.4. Skip a baseline monitor only with a reason in the report (e.g. no custom domain).
+Then the extras from step 1.4, and for each server from step 1.6 a `ping` monitor on its public address (it tells a dead machine from a dead app; skip it when the host blocks ICMP) and, only if the user agrees, a `tcp` monitor on a port that must stay reachable. Skip a baseline monitor only with a reason in the report (e.g. no custom domain). Host metrics (CPU, memory, disk) are not uptime checks: they come from Pulseward Observe's OpenTelemetry Collector setup.
 
 Rules:
 
 - One `group` per app (or per environment if there are several), children name it in `group`.
 - `http`: `config.url`, optional `method`, `statusCodes` (e.g. `["200-299"]`, the default), `keyword` (+ `keywordIgnoreCase`, `keywordAbsent`), `jsonPath` + `jsonOp` (`== != < <= > >= contains`) + `jsonExpected`, `maxResponseMs` (slower = degraded), `followRedirects`, `warnDays` (certificate expiry warning). Every HTTPS check also watches the certificate, so no separate `tls` monitor is needed.
+- `ping`: `config.host` (a public host name or IP). If its first checks fail with a message about ICMP permissions, the Pulseward server lacks `net.ipv4.ping_group_range`: tell the user, or use a `tcp` monitor instead.
 - Other types where step 1.4 found something public: `tcp` (`host`, `port`), `dns` (`host`, `recordType`, `expected`), `tls` (`host`, `port`, `warnDays`), `grpc` (`host`, `port`, `service`, `tls`), `websocket` (`url`), `change` (`url`, `ignore` regexes, `jsonPath`: alerts when a page or file such as a terms page or a published config changes), `smtp` (`host`, `port`, `security`: `starttls`, `tls` or `none`). Databases are rarely public: leave them out and mention them in the report.
 - `heartbeat`: `config.cron` + `timezone` (IANA name) matching the job's schedule, or `interval` in seconds (at least 60) for jobs without a fixed schedule; `graceSeconds` = the job's usual run time plus a margin.
 - `interval` 20 to 86400 seconds (60 is a good default), `timeout` 1 to 30 and at most the interval, `retries` 0 to 10 (failed checks before the monitor counts as down).
@@ -92,5 +95,5 @@ Finish with:
 2. The health endpoint: path, what it checks, how it answers.
 3. A table of the jobs: name, schedule, file, env var, where start/success/fail are sent.
 4. The monitors in the file and why each one is there, with the baseline (uptime, health, TLS, DNS, heartbeats) ticked off per environment.
-5. Next steps for the user: import `pulseward-monitors.json` in Pulseward → Uptime → Monitors → Import (unless you imported it with the MCP tools), copy each heartbeat monitor's push URL from its page into the matching env var of each environment, enter monitor secrets in Pulseward where needed, and optionally set up alert channels and a status page in Pulseward.
+5. Next steps for the user: import `pulseward-monitors.json` in Pulseward → Uptime → Monitors → Import (unless you imported it with the MCP tools), copy each heartbeat monitor's push URL from its page into the matching env var of each environment, enter monitor secrets in Pulseward where needed, allow the Pulseward server's IP in bot protection or a WAF in front of the app (step 1.5), add the heartbeat lines for jobs that live on the servers, and optionally set up alert channels and a status page in Pulseward.
 6. Open questions and risks (URLs you could not confirm, middleware that may block monitors, jobs you could not wire).
