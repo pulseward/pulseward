@@ -55,7 +55,7 @@ func (m *Module) queryIncidents(ctx context.Context, where string, args ...any) 
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
 	}
-	slugs := projectSlugs(ctx)
+	slugs := kernel.ProjectSlugs(ctx)
 	for i := range list {
 		list[i].Project = slugs[list[i].Project]
 	}
@@ -198,7 +198,7 @@ func (m *Module) loadWindows(ctx context.Context, where string, args ...any) ([]
 	if err != nil {
 		return nil, fmt.Errorf("list windows: %w", err)
 	}
-	slugs := projectSlugs(ctx)
+	slugs := kernel.ProjectSlugs(ctx)
 	for i := range list {
 		list[i].Project = slugs[list[i].Project]
 		if list[i].EndsAt != nil && list[i].EndsAt.Year() == 9999 {

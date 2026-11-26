@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
+import { ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -72,9 +73,9 @@ export function ApiReferencePage() {
             same answer on purpose), a 403 <code className="font-mono">token_not_allowed</code> means the route needs a dashboard session.
           </p>
           <div>
-            <Link to="/account/api/explorer" className="rax-btn rax-btn--secondary">
+            <ButtonLink href="/account/api/explorer" variant="secondary">
               Open the API explorer
-            </Link>
+            </ButtonLink>
           </div>
           <p className="m-0 text-sm text-ink-2">
             The explorer lists the same routes with their parameters and sends requests as you (or with a token you enter). The OpenAPI description is at{" "}

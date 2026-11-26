@@ -2,16 +2,14 @@ package observe
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 )
 
 // Rows of one export request go in with one COPY (one transaction with the catalog for metrics),
@@ -36,16 +34,10 @@ func withProject(projectID string, rows [][]any) pgx.CopyFromSource {
 	})
 }
 
-// noPartition: a row's time has no partition yet (first start, or Run has not caught up).
-func noPartition(err error) bool {
-	var pe *pgconn.PgError
-	return errors.As(err, &pe) && pe.Code == "23514" && strings.Contains(pe.Message, "no partition")
-}
-
 // write runs fn in a transaction; when a partition is missing it creates them and retries once.
 func (m *Module) write(ctx context.Context, fn func(pgx.Tx) error) error {
 	err := pgx.BeginFunc(ctx, m.deps.Pool, fn)
-	if noPartition(err) {
+	if partition.IsMissing(err) {
 		if _, perr := m.ensurePartitions(ctx, time.Now()); perr != nil {
 			return perr
 		}

@@ -19,11 +19,13 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // These tests run the module through the real platform (tenancy, router, permission checks)
-// against TEST_DATABASE_URL. Checks reach local test servers through the private opt-in.
+// against the test database. Checks reach local test servers through the private opt-in.
 
 type testAuth struct{}
 
@@ -93,10 +95,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := dbtest.URL(t)
 	t.Setenv("PULSEWARD_SECRET_KEY", "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")
 	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example")
 	ctx := context.Background()
@@ -571,7 +570,7 @@ func TestRetentionAndRollups(t *testing.T) {
 	p := e.project()
 	id := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"name": "R", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 443}})["monitor"].(map[string]any)["id"].(string)
 	old := day(time.Now()).AddDate(0, 0, -(e.mod.retention + 3))
-	name := partitionName(old)
+	name := partition.Name("check_results", old)
 	if _, err := e.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS uptime.`+name+` PARTITION OF uptime.check_results FOR VALUES FROM ('`+
 		old.Format(time.RFC3339)+`') TO ('`+old.AddDate(0, 0, 1).Format(time.RFC3339)+`')`); err != nil {
 		t.Fatal(err)
@@ -590,7 +589,7 @@ func TestRetentionAndRollups(t *testing.T) {
 	if exists {
 		t.Fatal("partition past retention not dropped")
 	}
-	_ = e.pool.QueryRow(ctx, `SELECT to_regclass('uptime.`+partitionName(day(time.Now()).AddDate(0, 0, 2))+`') IS NOT NULL`).Scan(&exists)
+	_ = e.pool.QueryRow(ctx, `SELECT to_regclass('uptime.`+partition.Name("check_results", day(time.Now()).AddDate(0, 0, 2))+`') IS NOT NULL`).Scan(&exists)
 	if !exists {
 		t.Fatal("partition two days ahead missing")
 	}

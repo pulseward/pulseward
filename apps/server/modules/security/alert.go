@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -28,7 +28,7 @@ var notifySeverity = map[string]kernel.Severity{
 }
 
 func findingURL(org, project, id string) string {
-	if b := strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"); b != "" {
+	if b := config.BaseURL(); b != "" {
 		return b + "/" + org + "/security/findings/" + id + "?project=" + url.QueryEscape(project)
 	}
 	return ""

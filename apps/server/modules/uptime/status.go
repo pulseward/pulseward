@@ -93,7 +93,7 @@ func (m *Module) loadPages(ctx context.Context, where string, args ...any) ([]pa
 	if err != nil {
 		return nil, fmt.Errorf("list pages: %w", err)
 	}
-	slugs := projectSlugs(ctx)
+	slugs := kernel.ProjectSlugs(ctx)
 	for i := range list {
 		list[i].Project = slugs[list[i].Project]
 	}

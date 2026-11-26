@@ -19,6 +19,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -42,7 +43,7 @@ var (
 	errNoProject   = kernel.Errorf(http.StatusNotFound, "not_found", "Not found.")
 	errRateLimited = kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too many events, retry later.")
 
-	limits = newLimiter(envRate())
+	limits = ratelimit.New(envRate())
 )
 
 // registerIngest mounts the Sentry protocol endpoints under /ingest/errors.
@@ -300,8 +301,8 @@ func validProjectID(r *http.Request) bool {
 func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []byte, fallbackID string) (string, error) {
 	proj := kernel.ProjectFrom(r.Context())
 	now := time.Now().UTC()
-	if ok, wait := limits.allow(proj.ID, now); !ok {
-		secs := strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))
+	if ok, wait := limits.Allow(proj.ID, 1, now); !ok {
+		secs := ratelimit.RetryAfter(wait)
 		w.Header().Set("Retry-After", secs)
 		w.Header().Set("X-Sentry-Rate-Limits", secs+"::organization")
 		return "", errRateLimited

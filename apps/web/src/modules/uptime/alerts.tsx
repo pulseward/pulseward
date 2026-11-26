@@ -83,16 +83,15 @@ function MetricsToken() {
   const tok = useApi<{ token: { prefix: string; createdAt: string } | null }>(`${u.projectApi}/metrics-token`);
   const [secret, setSecret] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"rotate" | "revoke" | null>(null);
-  const [error, setError] = useState<string>();
-  const run = async (fn: () => Promise<void>) => {
-    setError(undefined);
-    try {
-      await fn();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-    tok.reload();
-  };
+  const act = useAction();
+  const run = (fn: () => Promise<void>) =>
+    act.run(async () => {
+      try {
+        await fn();
+      } finally {
+        tok.reload();
+      }
+    });
   const create = () =>
     run(async () => {
       const r = await api<{ secret: string }>(`${u.projectApi}/metrics-token`, { method: "POST" });
@@ -113,7 +112,7 @@ function MetricsToken() {
           {tok.data?.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
           <span className="font-mono">authorization: credentials</span> (Bearer) in the scrape config.
         </p>
-        {error && <Alert tone="danger">{error}</Alert>}
+        {act.error && <Alert tone="danger">{act.error.message}</Alert>}
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => (tok.data?.token ? setConfirm("rotate") : void create())}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>
           {tok.data?.token && (

@@ -41,21 +41,21 @@ func (m *Module) registerActions(r *kernel.Router) {
 }
 
 type actionJSON struct {
-	ID        string     `json:"id"`
-	ProjectID string     `json:"-"`
-	Project   string     `json:"project"`
-	FindingID *string    `json:"findingId"`
-	Type      string     `json:"type"`
-	Kind      string     `json:"kind"`
-	Value     string     `json:"value"`
-	Reason    string     `json:"reason"`
-	Automatic bool       `json:"automatic"`
-	ExpiresAt *time.Time `json:"expiresAt"`
-	CreatedBy *person    `json:"createdBy"`
-	CreatedAt time.Time  `json:"createdAt"`
-	RevokedAt *time.Time `json:"revokedAt"`
-	RevokedBy *person    `json:"revokedBy"`
-	Active    bool       `json:"active"`
+	ID        string         `json:"id"`
+	ProjectID string         `json:"-"`
+	Project   string         `json:"project"`
+	FindingID *string        `json:"findingId"`
+	Type      string         `json:"type"`
+	Kind      string         `json:"kind"`
+	Value     string         `json:"value"`
+	Reason    string         `json:"reason"`
+	Automatic bool           `json:"automatic"`
+	ExpiresAt *time.Time     `json:"expiresAt"`
+	CreatedBy *kernel.Person `json:"createdBy"`
+	CreatedAt time.Time      `json:"createdAt"`
+	RevokedAt *time.Time     `json:"revokedAt"`
+	RevokedBy *kernel.Person `json:"revokedBy"`
+	Active    bool           `json:"active"`
 	creator   *string
 	revoker   *string
 }
@@ -87,7 +87,7 @@ func (m *Module) actions(ctx context.Context, where string, extra []any, limit i
 
 // decorateActions resolves project slugs and the people (names only, never emails).
 func (m *Module) decorateActions(ctx context.Context, list []actionJSON) error {
-	slug := slugs(ctx)
+	slug := kernel.ProjectSlugs(ctx)
 	if p := kernel.ProjectFrom(ctx); p.ID != "" {
 		slug[p.ID] = p.Slug
 	}
@@ -107,12 +107,12 @@ func (m *Module) decorateActions(ctx context.Context, list []actionJSON) error {
 	if err != nil {
 		return fmt.Errorf("action users: %w", err)
 	}
-	who := func(id *string) *person {
+	who := func(id *string) *kernel.Person {
 		if id == nil {
 			return nil
 		}
 		u, ok := users[*id]
-		return &person{ID: *id, Name: u.Name, AvatarURL: u.AvatarURL, Former: !ok}
+		return &kernel.Person{ID: *id, Name: u.Name, AvatarURL: u.AvatarURL, Former: !ok}
 	}
 	for i := range list {
 		list[i].CreatedBy, list[i].RevokedBy = who(list[i].creator), who(list[i].revoker)

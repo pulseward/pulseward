@@ -1,6 +1,5 @@
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { Alert } from "@a31labs/rax/alert";
-import { Button, ButtonLink } from "@a31labs/rax/button";
+import { ButtonLink } from "@a31labs/rax/button";
 import { Siren } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -17,7 +16,7 @@ import { withProjectColumn } from "@/kernel/project-column";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { incidentMarkdown } from "./ai";
 import { incidentColumns } from "./monitor";
-import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
+import { fmtDuration, LoadError, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
 import { ApiError } from "@/kernel/api";
 import type { Incident, TimelineEntry } from "./types";
 
@@ -118,12 +117,7 @@ export function IncidentPage() {
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<Siren />} title="Incident" />
-        <Alert tone="danger" title="Could not load the incident">
-          {res.error.message}{" "}
-          <Button size="sm" onClick={res.reload}>
-            Retry
-          </Button>
-        </Alert>
+        <LoadError title="Could not load the incident" error={res.error} retry={res.reload} />
       </div>
     );
   const i = res.data?.incident;

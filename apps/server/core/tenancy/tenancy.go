@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -119,56 +118,44 @@ func (m *Module) Permissions() []kernel.Permission {
 }
 
 func (m *Module) Register(r *kernel.Router) error {
-	r.UserOrToken("GET", "/orgs", m.h(m.listOrgs))
-	r.User("POST", "/orgs", m.h(m.createOrg))
-	r.Public("GET", "/invitations/{token}", m.h(m.getInvitation))
-	r.User("POST", "/invitations/{token}/accept", m.h(m.acceptInvitation))
+	r.UserOrToken("GET", "/orgs", m.listOrgs)
+	r.User("POST", "/orgs", m.createOrg)
+	r.Public("GET", "/invitations/{token}", m.getInvitation)
+	r.User("POST", "/invitations/{token}/accept", m.acceptInvitation)
 
-	r.Org("GET", "", "tenancy.org.view", m.h(m.getOrg))
-	r.Org("PATCH", "", "tenancy.org.manage", m.h(m.updateOrg))
-	r.Org("DELETE", "", "tenancy.org.delete", m.h(m.deleteOrg))
-	r.Org("GET", "/access", "tenancy.org.view", m.h(m.access))
-	r.Org("GET", "/permissions", "tenancy.org.view", m.h(m.catalog))
+	r.Org("GET", "", "tenancy.org.view", m.getOrg)
+	r.Org("PATCH", "", "tenancy.org.manage", m.updateOrg)
+	r.Org("DELETE", "", "tenancy.org.delete", m.deleteOrg)
+	r.Org("GET", "/access", "tenancy.org.view", m.access)
+	r.Org("GET", "/permissions", "tenancy.org.view", m.catalog)
 	// A session route, not Org: the org's session policy must not keep a member from leaving.
-	r.User("DELETE", "/orgs/{org}/membership", m.h(m.leave))
+	r.User("DELETE", "/orgs/{org}/membership", m.leave)
 
-	r.Org("GET", "/projects", "tenancy.org.view", m.h(m.listProjects))
-	r.Org("POST", "/projects", "tenancy.projects.manage", m.h(m.createProject))
-	r.Org("PATCH", "/projects/{project}", "tenancy.projects.manage", m.h(m.updateProject))
-	r.Org("DELETE", "/projects/{project}", "tenancy.projects.manage", m.h(m.deleteProject))
+	r.Org("GET", "/projects", "tenancy.org.view", m.listProjects)
+	r.Org("POST", "/projects", "tenancy.projects.manage", m.createProject)
+	r.Org("PATCH", "/projects/{project}", "tenancy.projects.manage", m.updateProject)
+	r.Org("DELETE", "/projects/{project}", "tenancy.projects.manage", m.deleteProject)
 
-	r.Org("GET", "/members", "tenancy.members.view", m.h(m.listMembers))
-	r.Org("PATCH", "/members/{user}", "tenancy.members.manage", m.h(m.changeRole))
-	r.Org("DELETE", "/members/{user}", "tenancy.members.manage", m.h(m.removeMember))
-	r.Org("GET", "/invitations", "tenancy.members.manage", m.h(m.listInvitations))
-	r.Org("POST", "/invitations", "tenancy.members.manage", m.h(m.createInvitation))
-	r.Org("DELETE", "/invitations/{id}", "tenancy.members.manage", m.h(m.revokeInvitation))
-	r.Org("GET", "/grants", "tenancy.members.view", m.h(m.listGrants))
-	r.Org("POST", "/grants", "tenancy.members.manage", m.h(m.addGrant))
-	r.Org("DELETE", "/grants/{id}", "tenancy.members.manage", m.h(m.removeGrant))
+	r.Org("GET", "/members", "tenancy.members.view", m.listMembers)
+	r.Org("PATCH", "/members/{user}", "tenancy.members.manage", m.changeRole)
+	r.Org("DELETE", "/members/{user}", "tenancy.members.manage", m.removeMember)
+	r.Org("GET", "/invitations", "tenancy.members.manage", m.listInvitations)
+	r.Org("POST", "/invitations", "tenancy.members.manage", m.createInvitation)
+	r.Org("DELETE", "/invitations/{id}", "tenancy.members.manage", m.revokeInvitation)
+	r.Org("GET", "/grants", "tenancy.members.view", m.listGrants)
+	r.Org("POST", "/grants", "tenancy.members.manage", m.addGrant)
+	r.Org("DELETE", "/grants/{id}", "tenancy.members.manage", m.removeGrant)
 
-	r.OrgWide("GET", "/environments", "tenancy.project.view", m.h(m.orgEnvironments))
-	r.Project("GET", "/environments", "tenancy.project.view", m.h(m.listEnvironments))
-	r.Project("POST", "/environments", "tenancy.environments.manage", m.h(m.createEnvironment))
-	r.Project("PATCH", "/environments/{env}", "tenancy.environments.manage", m.h(m.updateEnvironment))
-	r.Project("DELETE", "/environments/{env}", "tenancy.environments.manage", m.h(m.deleteEnvironment))
-	r.Project("GET", "/keys", "tenancy.keys.manage", m.h(m.listKeys))
-	r.Project("POST", "/keys", "tenancy.keys.manage", m.h(m.createKey))
-	r.Project("DELETE", "/keys/{key}", "tenancy.keys.manage", m.h(m.revokeKey))
+	r.OrgWide("GET", "/environments", "tenancy.project.view", m.orgEnvironments)
+	r.Project("GET", "/environments", "tenancy.project.view", m.listEnvironments)
+	r.Project("POST", "/environments", "tenancy.environments.manage", m.createEnvironment)
+	r.Project("PATCH", "/environments/{env}", "tenancy.environments.manage", m.updateEnvironment)
+	r.Project("DELETE", "/environments/{env}", "tenancy.environments.manage", m.deleteEnvironment)
+	r.Project("GET", "/keys", "tenancy.keys.manage", m.listKeys)
+	r.Project("POST", "/keys", "tenancy.keys.manage", m.createKey)
+	r.Project("DELETE", "/keys/{key}", "tenancy.keys.manage", m.revokeKey)
 	m.reportReservedProjects(context.Background())
 	return nil
-}
-
-// h logs unexpected (non-API) errors once; the router turns them into a bare 500.
-func (m *Module) h(fn kernel.HandlerFunc) kernel.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) error {
-		err := fn(w, r)
-		var apiErr *kernel.APIError
-		if err != nil && !errors.As(err, &apiErr) {
-			m.deps.Log.Error("tenancy", "route", r.Pattern, "err", err)
-		}
-		return err
-	}
 }
 
 func (m *Module) Org(ctx context.Context, slug string) (kernel.Org, error) {

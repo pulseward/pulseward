@@ -75,7 +75,7 @@ func (c *checker) openConn(m monitor) (*url.URL, string, error) {
 	}
 	u, host, port, err := parseConn(m.Type, raw)
 	if err != nil {
-		return nil, "", fmt.Errorf("connection string %v", err)
+		return nil, "", fmt.Errorf("connection string %w", err)
 	}
 	return u, net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
@@ -428,7 +428,7 @@ func rsaPassword(pemKey []byte, pass string, nonce []byte) ([]byte, error) {
 	}
 	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("server RSA key: %v", err)
+		return nil, fmt.Errorf("server RSA key: %w", err)
 	}
 	key, ok := pub.(*rsa.PublicKey)
 	if !ok || len(nonce) == 0 {

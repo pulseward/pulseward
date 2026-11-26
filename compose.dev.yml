@@ -1,7 +1,7 @@
 # Local development database only (the app runs on the host: pnpm run dev). Self-hosting: compose.yaml.
 services:
   postgres:
-    image: postgres:18
+    image: postgres:19
     environment:
       POSTGRES_USER: pulseward
       POSTGRES_PASSWORD: pulseward
@@ -9,9 +9,8 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
-      # Postgres 18 images keep data under /var/lib/postgresql/<major>/, so mount the parent, not .../data.
+      # Postgres 18+ images keep data under /var/lib/postgresql/<major>/, so mount the parent, not .../data.
       - pgdata:/var/lib/postgresql
-      - ./scripts/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U pulseward"]
       interval: 2s

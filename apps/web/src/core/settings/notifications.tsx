@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { textLink } from "@/kernel/entity-link";
-import { Link, useSearchParams } from "react-router";
+import { useParam } from "@/kernel/url-state";
+import { Link } from "react-router";
 import { KeyRound, Plus, RefreshCw, Send, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -17,15 +18,13 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
+import type { Channel as ChannelItem } from "@/kernel/channels";
 import { ErrorAlert, useAction, useApi } from "./lib";
 
 // Mirrors apps/server/core/notify/api.go.
 export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn";
-export type Channel = {
-  id: string;
-  name: string;
+export type Channel = ChannelItem & {
   type: ChannelType;
-  enabled: boolean;
   // Only in /channels/details (notify.channels.manage). URLs and secrets are write-only: the API
   // returns the host and whether a secret is set.
   host?: string;
@@ -100,7 +99,7 @@ function deliveriesText(list: Delivery[], filters: { channel: string; status: st
 
 export function NotificationsPage() {
   const { org, can } = useTenant();
-  const [params, setParams] = useSearchParams();
+  const { params, set } = useParam();
   const canManage = can(MANAGE);
   const base = `${orgPath(org.slug)}/notify`;
   // Members get names and types only; managers the details (host, secret set, delivery counts).
@@ -111,12 +110,7 @@ export function NotificationsPage() {
   const deliveries = useApi<{ deliveries: Delivery[] }>(canManage ? `${base}/deliveries${q ? `?${q}` : ""}` : null);
   const edit = params.get("edit");
   const editing = edit === "new" ? null : channels.data?.channels.find((c) => c.id === edit);
-  const setParam = (k: string, v: string | null) =>
-    setParams((p) => {
-      if (v) p.set(k, v);
-      else p.delete(k);
-      return p;
-    });
+  const setParam = (k: string, v: string | null) => set({ [k]: v });
 
   const allColumns: Column<Channel>[] = [
     {

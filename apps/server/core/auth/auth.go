@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -46,7 +47,7 @@ type Config struct {
 
 func LoadConfig() (Config, error) {
 	c := Config{
-		BaseURL:    strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
+		BaseURL:    config.BaseURL(),
 		OpenSignup: os.Getenv("PULSEWARD_OPEN_SIGNUP") == "true",
 	}
 	key, err := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))

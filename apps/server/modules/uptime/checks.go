@@ -326,7 +326,7 @@ func (c *checker) tlsConfig(cfg config, serverName string) (*tls.Config, error) 
 		}
 		pair, err := tls.X509KeyPair([]byte(cfg.ClientCert), []byte(key))
 		if err != nil {
-			return nil, fmt.Errorf("client certificate: %v", err)
+			return nil, fmt.Errorf("client certificate: %w", err)
 		}
 		t.Certificates = []tls.Certificate{pair}
 	}

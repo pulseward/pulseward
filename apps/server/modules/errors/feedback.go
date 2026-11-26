@@ -6,16 +6,15 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -110,8 +109,8 @@ func (m *Module) saveFeedback(ctx context.Context, in feedbackIn) error {
 
 // limitFeedback applies the project's event rate limit to a feedback submission.
 func limitFeedback(w http.ResponseWriter, projectID string) error {
-	if ok, wait := limits.allow(projectID, time.Now()); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+	if ok, wait := limits.Allow(projectID, 1, time.Now()); !ok {
+		w.Header().Set("Retry-After", ratelimit.RetryAfter(wait))
 		return errRateLimited
 	}
 	return nil

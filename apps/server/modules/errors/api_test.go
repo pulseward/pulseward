@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -61,10 +61,7 @@ type apiEnv struct {
 
 func newAPIEnv(t *testing.T) *apiEnv {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {

@@ -3,9 +3,9 @@ package errors
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
 	"time"
+
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 )
 
 // Retention: events older than PULSEWARD_ERRORS_RETENTION_DAYS (default 90, minimum 1) are deleted
@@ -18,13 +18,7 @@ const (
 	defaultRetention = 90
 )
 
-func retentionDays() int {
-	d, err := strconv.Atoi(os.Getenv("PULSEWARD_ERRORS_RETENTION_DAYS"))
-	if err != nil {
-		return defaultRetention
-	}
-	return max(1, d)
-}
+func retentionDays() int { return config.Int("PULSEWARD_ERRORS_RETENTION_DAYS", defaultRetention, 1) }
 
 func (m *Module) runRetention(ctx context.Context) error {
 	days := retentionDays()

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -132,7 +133,7 @@ func (f *alertFilters) sql(a *args) string {
 		}
 	}
 	if f.Contains != "" {
-		p := a.add(like(f.Contains))
+		p := a.add(db.Contains(f.Contains))
 		c = append(c, "(i.title ILIKE "+p+" OR i.culprit ILIKE "+p+" OR e.data->>'message' ILIKE "+p+")")
 	}
 	if f.IssueType != "" {

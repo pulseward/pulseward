@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -90,10 +90,7 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	url := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := db.Open(ctx, url)
 	if err != nil {

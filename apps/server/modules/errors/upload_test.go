@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-// Upload protocol, symbolication and the source map dashboard API (needs TEST_DATABASE_URL).
+// Upload protocol, symbolication and the source map dashboard API (needs the test database).
 
 type smEnv struct {
 	*env

@@ -23,7 +23,7 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
   const { busy } = act;
   const error = act.field("name") ?? act.error?.message;
   const [deleting, setDeleting] = useState<SavedView | null>(null);
-  const [deleteError, setDeleteError] = useState<string>();
+  const del = useAction();
   const canManage = o.can("observe.views.manage");
   const canModerate = o.can("observe.settings.manage");
   const views = list.data?.views ?? [];
@@ -38,15 +38,14 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
       setName("");
       list.reload();
     });
-  const remove = async (v: SavedView) => {
-    setDeleteError(undefined);
-    try {
-      await api(o.api(`/views/${v.id}${v.mine ? "" : "/any"}`, { from: null, to: null, project: null }), { method: "DELETE" });
-    } catch (e) {
-      setDeleteError((e as Error).message);
-    }
-    list.reload();
-  };
+  const remove = (v: SavedView) =>
+    del.run(async () => {
+      try {
+        await api(o.api(`/views/${v.id}${v.mine ? "" : "/any"}`, { from: null, to: null, project: null }), { method: "DELETE" });
+      } finally {
+        list.reload();
+      }
+    });
 
   return (
     <Popover
@@ -59,7 +58,7 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
       }
     >
       <div className="flex w-72 max-w-[calc(100vw-48px)] flex-col gap-3">
-        {deleteError && <Alert tone="danger">{deleteError}</Alert>}
+        {del.error && <Alert tone="danger">{del.error.message}</Alert>}
         {views.length === 0 ? (
           <p className="m-0 text-sm text-ink-2">No saved views for this page yet.</p>
         ) : (

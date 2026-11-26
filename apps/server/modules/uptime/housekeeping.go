@@ -3,10 +3,10 @@ package uptime
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 )
 
 // Housekeeping, every minute and under an advisory lock (one instance at a time): day partitions
@@ -77,40 +77,16 @@ func day(t time.Time) time.Time {
 	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 }
 
-func partitionName(d time.Time) string { return "check_results_p" + d.Format("20060102") }
+var checkResults = partition.Set{Schema: "uptime", Tables: []string{"check_results"}}
 
 // partitions creates missing day partitions up to two days ahead and drops those before the cutoff.
-// ponytail: DROP takes a short exclusive lock on the parent; switch to DETACH CONCURRENTLY if it shows.
 func (m *Module) partitions(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	rows, _ := tx.Query(ctx, `SELECT c.relname FROM pg_inherits i
-		JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent
-		JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = 'uptime' AND p.relname = 'check_results'`)
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("list partitions: %w", err)
-	}
-	have := map[string]bool{}
-	for _, n := range names {
-		have[n] = true
-	}
 	cutoff := day(now).AddDate(0, 0, -m.retention)
-	for d := cutoff; !d.After(day(now).AddDate(0, 0, partitionsAhead)); d = d.AddDate(0, 0, 1) {
-		if name := partitionName(d); !have[name] {
-			// Names and bounds come from dates, never from input.
-			if _, err := tx.Exec(ctx, fmt.Sprintf("CREATE TABLE uptime.%s PARTITION OF uptime.check_results FOR VALUES FROM ('%s') TO ('%s')",
-				name, d.Format(time.RFC3339), d.AddDate(0, 0, 1).Format(time.RFC3339))); err != nil {
-				return fmt.Errorf("create partition %s: %w", name, err)
-			}
-		}
+	if _, err := checkResults.Ensure(ctx, tx, cutoff, day(now).AddDate(0, 0, partitionsAhead)); err != nil {
+		return err
 	}
-	for name := range have {
-		if strings.HasPrefix(name, "check_results_p") && name < partitionName(cutoff) {
-			if _, err := tx.Exec(ctx, "DROP TABLE uptime."+pgx.Identifier{name}.Sanitize()); err != nil {
-				return fmt.Errorf("drop partition %s: %w", name, err)
-			}
-		}
-	}
-	return nil
+	_, err := checkResults.Drop(ctx, tx, cutoff)
+	return err
 }
 
 // percentiles recomputes the response time percentiles of today and yesterday from raw results.

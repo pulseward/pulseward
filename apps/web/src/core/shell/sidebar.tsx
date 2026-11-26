@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Building2, ChevronDown, FolderKanban, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
@@ -7,6 +7,7 @@ import { Menu } from "@a31labs/rax/menu";
 import type { SidebarGroup } from "@a31labs/rax/sidebar-shell";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
+import { useApi } from "@/kernel/data";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
 import { accountNav } from "./account-nav";
@@ -199,15 +200,8 @@ export function TopBar() {
 }
 
 function OrgPicker({ current }: { current: Tenant | null }) {
-  const [orgs, setOrgs] = useState<Tenant[]>([]);
-  useEffect(() => {
-    const ac = new AbortController();
-    api<{ orgs: Tenant[] }>("/api/v1/orgs", { signal: ac.signal }).then(
-      (r) => setOrgs(r.orgs),
-      () => {}, // ponytail: the picker just stays empty; the page itself reports load errors
-    );
-    return () => ac.abort();
-  }, []);
+  // ponytail: the picker just stays empty on errors; the page itself reports load errors
+  const orgs = useApi<{ orgs: Tenant[] }>("/api/v1/orgs").data?.orgs ?? [];
   return (
     <Picker
       name="Organization"

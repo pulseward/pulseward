@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { Copy, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
@@ -20,6 +20,7 @@ import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Switch } from "@a31labs/rax/switch";
 import { Area, ComposedChart, CartesianGrid, Line, XAxis, YAxis } from "recharts";
 import { api, ApiError } from "@/kernel/api";
+import { useAction } from "@/kernel/data";
 import { useChannels } from "@/kernel/channels";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -31,6 +32,7 @@ import {
   fmtMs,
   fmtPct,
   HeartbeatBar,
+  LoadError,
   shownStatus,
   StatusBadge,
   TagPill,
@@ -38,6 +40,7 @@ import {
   TYPE_LABEL,
   UptimeBars,
   useApi,
+  useParam,
   usePoll,
   useUptime,
   validId,
@@ -65,8 +68,7 @@ export function MonitorPage() {
     },
     checkDue ? 2000 : undefined,
   );
-  const [busy, setBusy] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string>();
+  const action = useAction();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (!id || (res.error instanceof ApiError && res.error.status === 404))
@@ -90,12 +92,7 @@ export function MonitorPage() {
     return (
       <div className="flex flex-col gap-6">
         <PageHeader icon={<Radio />} title="Monitor" />
-        <Alert tone="danger" title="Could not load the monitor">
-          {res.error.message}{" "}
-          <Button size="sm" onClick={res.reload}>
-            Retry
-          </Button>
-        </Alert>
+        <LoadError title="Could not load the monitor" error={res.error} retry={res.reload} />
       </div>
     );
   const m = res.data?.monitor;
@@ -103,20 +100,13 @@ export function MonitorPage() {
   const canManage = !!m && u.canIn(m.project, "uptime.monitors.manage");
   const checks = m && m.type !== "heartbeat" && m.type !== "group";
 
-  const act = async (action: "pause" | "resume" | "check") => {
-    setBusy(action);
-    setActionError(undefined);
-    try {
-      await api(`${u.apiBase}/monitors/${id}/${action}`, { method: "POST" });
-      if (action === "check") await new Promise((r) => setTimeout(r, 2500)); // the scheduler picks it up within a second
+  const act = (verb: "pause" | "resume" | "check") =>
+    action.run(async () => {
+      await api(`${u.apiBase}/monitors/${id}/${verb}`, { method: "POST" });
+      if (verb === "check") await new Promise((r) => setTimeout(r, 2500)); // the scheduler picks it up within a second
       res.reload();
       recent.reload();
-    } catch (e) {
-      setActionError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
+    }, verb);
 
   const aiText = async () => {
     const r = await api<{ results: CheckResult[] }>(u.api(`/monitors/${id}/results`));
@@ -136,12 +126,12 @@ export function MonitorPage() {
             <div className="flex flex-wrap gap-2">
               <CopyForAI getText={aiText} />
               {canManage && checks && !m.paused && (
-                <Button onClick={() => void act("check")} loading={busy === "check"}>
+                <Button onClick={() => void act("check")} loading={action.running === "check"}>
                   <RefreshCw aria-hidden size={16} /> Check now
                 </Button>
               )}
               {canManage && (
-                <Button onClick={() => void act(m.paused ? "resume" : "pause")} loading={busy === "pause" || busy === "resume"}>
+                <Button onClick={() => void act(m.paused ? "resume" : "pause")} loading={action.running === "pause" || action.running === "resume"}>
                   {m.paused ? <Play aria-hidden size={16} /> : <Pause aria-hidden size={16} />} {m.paused ? "Resume" : "Pause"}
                 </Button>
               )}
@@ -164,7 +154,7 @@ export function MonitorPage() {
           )
         }
       />
-      {actionError && <Alert tone="danger">{actionError}</Alert>}
+      {action.error && <Alert tone="danger">{action.error.message}</Alert>}
       {res.error && <Alert tone="warn" title="Could not refresh the monitor">{res.error.message}</Alert>}
       {m && (
         <>
@@ -341,7 +331,7 @@ const bucketLabel = (s: number) => (s === 0 ? "single checks" : s % 86400 === 0 
 /** Response times of a range: single checks while they fit, else min/avg/max per bucket (server-side downsampling). */
 export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: string; lastCheckAt?: string | null }) {
   const u = useUptime();
-  const [params, setParams] = useSearchParams();
+  const { params, set } = useParam();
   const range = params.get("range") ?? "24h";
   const res = useApi<Chart>(u.api(`/monitors/${id}/chart`, { range, max: 600 }));
   // A new check (seen by the page's polling) redraws the chart, so chart and status never disagree.
@@ -366,15 +356,7 @@ export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: s
           <SegmentedControl
             label="Range"
             value={range}
-            onValueChange={(v) =>
-              setParams(
-                (p) => {
-                  p.set("range", v);
-                  return p;
-                },
-                { replace: true },
-              )
-            }
+            onValueChange={(v) => set({ range: v }, true)}
             items={RANGES}
           />
         </div>
@@ -594,7 +576,7 @@ function ChangesPanel({ id }: { id: string }) {
 
 function CheckLog({ id }: { id: string }) {
   const u = useUptime();
-  const [params, setParams] = useSearchParams();
+  const { params, set } = useParam();
   const filter = params.get("checks") ?? "all";
   const path = u.api(`/monitors/${id}/results`, { status: filter === "all" ? null : "problems" });
   const res = useApi<{ results: CheckResult[]; nextCursor: string | null }>(path);
@@ -628,13 +610,7 @@ function CheckLog({ id }: { id: string }) {
           <SegmentedControl
             label="Checks"
             value={filter}
-            onValueChange={(v) =>
-              setParams((p) => {
-                if (v === "all") p.delete("checks");
-                else p.set("checks", v);
-                return p;
-              })
-            }
+            onValueChange={(v) => set({ checks: v === "all" ? null : v })}
             items={[
               { value: "all", label: "All" },
               { value: "problems", label: "Problems" },

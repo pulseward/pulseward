@@ -3,19 +3,8 @@
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive";
 
-type ClientInfo = {
-  country?: string;
-  countryCode?: string;
-  region?: string;
-  city?: string;
-  asn?: number;
-  asOrg?: string;
-  browser?: string;
-  browserVersion?: string;
-  os?: string;
-  osVersion?: string;
-  deviceType?: string;
-};
+/** Stored with each event at ingestion (server clientinfo); without the raw IP. */
+import type { ClientInfo } from "@/kernel/geo";
 
 export type SecurityEvent = {
   id: string;

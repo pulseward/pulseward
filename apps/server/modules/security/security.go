@@ -18,8 +18,9 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"os"
-	"strconv"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -36,7 +37,7 @@ type Module struct {
 	retention int
 	storeIP   bool
 	ipKey     []byte // HMAC key for ip_hash
-	limits    *limiter
+	limits    *ratelimit.Limiter
 	dir       kernel.Directory // assignee names
 	tenancy   kernel.Tenancy   // who may be assigned
 }
@@ -46,9 +47,9 @@ type Module struct {
 func New(deps kernel.Deps) *Module {
 	m := &Module{
 		deps:      deps,
-		retention: envInt("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention),
+		retention: config.Int("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention, 1),
 		storeIP:   os.Getenv("PULSEWARD_SECURITY_STORE_IP") == "true",
-		limits:    newLimiter(float64(envInt("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate))),
+		limits:    ratelimit.New(float64(config.Int("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate, 1))),
 	}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the variable at startup.
 	master, _ := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
@@ -60,14 +61,6 @@ func New(deps kernel.Deps) *Module {
 
 // SetCore wires the user directory (auth) and tenancy for assignees; called once at startup.
 func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.tenancy = dir, ten }
-
-func envInt(key string, def int) int {
-	n, err := strconv.Atoi(os.Getenv(key))
-	if err != nil {
-		return def
-	}
-	return max(1, n)
-}
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "security", Label: "Security"} }
 

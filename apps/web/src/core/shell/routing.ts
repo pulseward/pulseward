@@ -1,5 +1,6 @@
 // Pure routing decisions of the shell, kept free of React so they are easy to test.
 import type { ModuleDef } from "@/kernel/module";
+import type { Disabling } from "./scope";
 
 type SessionState = { user: unknown; needsSetup: boolean };
 
@@ -57,8 +58,6 @@ export const withEnv = (path: string, env: string | null) => withFilters(path, {
 /** The products the user may see and that are enabled for the current view (TenantContext.moduleEnabled). */
 export const visibleModules = (modules: ModuleDef[], can: (p: string) => boolean, enabled: (id: string) => boolean = () => true) =>
   modules.filter((m) => can(m.viewPermission) && enabled(m.id));
-
-type Disabling = { disabledModules?: string[] };
 
 /**
  * Whether product `id` is enabled for a view (the rule behind TenantContext.moduleEnabled): off when

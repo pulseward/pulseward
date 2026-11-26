@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -29,11 +28,14 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // These tests run ingestion and queries through the real platform (tenancy keys, router,
-// permission checks) against TEST_DATABASE_URL.
+// permission checks) against the test database.
 
 type testAuth struct{}
 
@@ -67,10 +69,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := dbtest.URL(t)
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -277,7 +276,7 @@ func TestIngestAuth(t *testing.T) {
 		t.Errorf("partial success: %d %s", code, b)
 	}
 	// Rate limit: 429 with Retry-After, nothing stored.
-	e.mod.limits = newLimiter(1)
+	e.mod.limits = ratelimit.New(1)
 	big := logsOf("api", "prod")
 	for range 20 {
 		big.ResourceLogs[0].ScopeLogs[0].LogRecords = append(big.ResourceLogs[0].ScopeLogs[0].LogRecords, logRecord(time.Now(), 9, "flood", nil))
@@ -287,7 +286,7 @@ func TestIngestAuth(t *testing.T) {
 	if code, hdr, _ := e.do("POST", "/ingest/observe/v1/logs", pb, body); code != 429 || hdr.Get("Retry-After") == "" {
 		t.Errorf("rate limit: %d %v", code, hdr)
 	}
-	e.mod.limits = newLimiter(defaultRate)
+	e.mod.limits = ratelimit.New(defaultRate)
 	if n := len(get[logPage](e, p, "/logs?q=flood").Logs); n != 20 {
 		t.Errorf("flood stored %d, want the first 20", n)
 	}
@@ -713,7 +712,7 @@ func TestPartitions(t *testing.T) {
 	count := func() map[string]bool {
 		tx, _ := e.pool.Begin(ctx)
 		defer tx.Rollback(ctx) //nolint:errcheck // read only
-		have, err := existing(ctx, tx)
+		have, err := partitions.Existing(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -721,9 +720,9 @@ func TestPartitions(t *testing.T) {
 	}
 	have := count()
 	for _, d := range []time.Time{e.mod.window(now).cutoff, day(now), day(now).AddDate(0, 0, partitionsAhead)} {
-		for _, tb := range partitioned {
-			if !have[partitionName(tb, d)] {
-				t.Errorf("missing %s", partitionName(tb, d))
+		for _, tb := range partitions.Tables {
+			if !have[partition.Name(tb, d)] {
+				t.Errorf("missing %s", partition.Name(tb, d))
 			}
 		}
 	}
@@ -737,7 +736,7 @@ func TestPartitions(t *testing.T) {
 		t.Fatalf("dropped %d %v", dropped, err)
 	}
 	have = count()
-	if have[partitionName("logs", day(now))] || !have[partitionName("logs", day(later))] || !have[partitionName("spans", e.mod.window(later).cutoff)] {
+	if have[partition.Name("logs", day(now))] || !have[partition.Name("logs", day(later))] || !have[partition.Name("spans", e.mod.window(later).cutoff)] {
 		t.Errorf("after retention: %v", have)
 	}
 	// Ingestion recreates a missing partition by itself.
@@ -751,8 +750,8 @@ func TestPartitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for d := day(now).AddDate(0, 0, partitionsAhead+1); !d.After(day(later).AddDate(0, 0, partitionsAhead)); d = d.AddDate(0, 0, 1) {
-		for _, tb := range partitioned {
-			_, _ = e.pool.Exec(ctx, "DROP TABLE IF EXISTS observe."+partitionName(tb, d))
+		for _, tb := range partitions.Tables {
+			_, _ = e.pool.Exec(ctx, "DROP TABLE IF EXISTS observe."+partition.Name(tb, d))
 		}
 	}
 }

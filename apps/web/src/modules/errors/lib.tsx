@@ -9,6 +9,7 @@ export { capitalize, fmt } from "@/kernel/format";
 /** A person's display name; people who lost access show as "Former member". */
 export { personName } from "@/kernel/format";
 import { useDebouncedParam } from "@/kernel/url-state";
+export { useParam } from "@/kernel/url-state";
 import { Copyable } from "@/kernel/copy";
 import type { Bucket, IssueStatus, Level } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";

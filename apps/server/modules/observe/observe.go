@@ -11,14 +11,13 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
-	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -40,7 +39,7 @@ var readTimeout = 10 * time.Second
 type Module struct {
 	deps      kernel.Deps
 	retention int // days
-	limits    *limiter
+	limits    *ratelimit.Limiter
 	writers   chan struct{}
 	mem       *semaphore.Weighted // bytes, see memBudget
 	baseURL   string              // PULSEWARD_BASE_URL, for links in notifications
@@ -56,22 +55,14 @@ type Module struct {
 func New(deps kernel.Deps) *Module {
 	return &Module{
 		deps:       deps,
-		retention:  envInt("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention),
-		limits:     newLimiter(float64(envInt("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate))),
+		retention:  config.Int("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention, 1),
+		limits:     ratelimit.New(float64(config.Int("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate, 1))),
 		writers:    make(chan struct{}, maxWriters),
 		inflight:   map[string]int{},
 		projectMem: map[string]int64{},
 		mem:        semaphore.NewWeighted(memBudget),
-		baseURL:    strings.TrimSuffix(os.Getenv("PULSEWARD_BASE_URL"), "/"),
+		baseURL:    config.BaseURL(),
 	}
-}
-
-func envInt(key string, def int) int {
-	n, err := strconv.Atoi(os.Getenv(key))
-	if err != nil {
-		return def
-	}
-	return max(1, n)
 }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }

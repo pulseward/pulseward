@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
+import { textLink } from "@/kernel/entity-link";
 import { UserPlus } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -67,7 +68,7 @@ export function MembersPage() {
     },
     { id: "email", header: "Email", cell: (m) => <Copyable value={m.email} what="email" />, sortValue: (m) => m.email, hideable: true },
     ...(can("audit.log.view")
-      ? [{ id: "activity", header: "Activity", hideable: true, cell: (m: Member) => <Link to={`/${org.slug}/settings/audit?actor=${encodeURIComponent(m.userId)}`} className="text-accent-text underline underline-offset-2" aria-label={`Audit log of ${m.name || m.email}`}>Audit log</Link> }]
+      ? [{ id: "activity", header: "Activity", hideable: true, cell: (m: Member) => <Link to={`/${org.slug}/settings/audit?actor=${encodeURIComponent(m.userId)}`} className={textLink} aria-label={`Audit log of ${m.name || m.email}`}>Audit log</Link> }]
       : []),
     {
       id: "role",

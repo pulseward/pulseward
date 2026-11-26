@@ -1,4 +1,4 @@
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { clip } from "@/kernel/format";
 import { List, Tag } from "lucide-react";
@@ -9,7 +9,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { ProjectCell } from "@/kernel/project-column";
 import { eventsMarkdown, releasesMarkdown } from "./ai";
-import { fmt, IpLink, isIp, LevelBadge, LEVELS, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, UserLink, useUrlSearch } from "./lib";
+import { fmt, IpLink, isIp, LevelBadge, LEVELS, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, useParam, UserLink, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
 
 /** Columns of event lists (the Events page, entity pages): release and user link to their pages. */
@@ -46,7 +46,7 @@ export function EventsPage() {
   const navigate = useNavigate();
   const [query, setQuery, q] = useUrlSearch();
   // Exact filters from links elsewhere (client fields, releases); shown as chips that remove them.
-  const [params, setParams] = useSearchParams();
+  const { params, set } = useParam();
   const filters = (["tag", "ip", "release", "user"] as const).flatMap((k) => (params.get(k) ? [{ key: k, value: params.get(k)! }] : []));
   const list = useCursorList<ProjectEvent>(e.api("/events", { q, ...Object.fromEntries(filters.map((f) => [f.key, f.value])) }), "events");
 
@@ -62,12 +62,7 @@ export function EventsPage() {
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events">
         <FilterChips
           items={filters.map((f) => ({ value: f.key, label: clip(f.key === "tag" ? f.value.replace(":", ": ") : `${f.key}: ${f.value}`) }))}
-          onRemove={(key) =>
-            setParams((p) => {
-              p.delete(key);
-              return p;
-            })
-          }
+          onRemove={(key) => set({ [key]: null })}
         />
       </FilterBar>
       <DataTable

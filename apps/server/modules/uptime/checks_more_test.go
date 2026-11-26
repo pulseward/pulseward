@@ -19,7 +19,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,6 +26,8 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 )
 
 // testCA issues certificates for TLS edge cases.
@@ -412,10 +413,7 @@ func TestMySQLCheck(t *testing.T) {
 }
 
 func TestPostgresCheck(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := dbtest.URL(t)
 	c := testChecker(t)
 	mon := func(conn string) monitor {
 		s, _ := c.sealer.Seal(conn)

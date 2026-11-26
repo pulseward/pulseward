@@ -3,6 +3,7 @@ import { ButtonLink } from "@a31labs/rax/button";
 import { Badge } from "@a31labs/rax/badge";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { api, orgPath } from "@/kernel/api";
+import type { EntityContext } from "@/kernel/module";
 import { entityMarkdown } from "./ai";
 import { fmtTime, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import { Related, Stats, Summary, userLinkItems } from "./profiles";
@@ -55,17 +56,16 @@ export function UserSection({ value }: { value: string }) {
   return <Profile s={s} p={res.data} filter={{ account: key }} profileHref={s.href(`/accounts/${encodeURIComponent(key)}`)} reload={res.reload} />;
 }
 
-type Ctx = { org: string; project: string | null; environment: string | null; value: string };
-const query = (ctx: Ctx) => {
+const query = (ctx: EntityContext) => {
   const q = new URLSearchParams();
   if (ctx.project) q.set("project", ctx.project);
   if (ctx.environment) q.set("env", ctx.environment);
   return q.size ? `?${q}` : "";
 };
 
-export const ipMarkdown = async (ctx: Ctx) =>
+export const ipMarkdown = async (ctx: EntityContext) =>
   entityMarkdown("IP", ctx.value, await api<IpProfile>(`${orgPath(ctx.org)}/security/ips/${encodeURIComponent(ctx.value)}${query(ctx)}`));
-export const userMarkdown = async (ctx: Ctx) => {
+export const userMarkdown = async (ctx: EntityContext) => {
   const p = await api<AccountProfile>(`${orgPath(ctx.org)}/security/accounts/${encodeURIComponent(ctx.value)}${query(ctx)}`);
   // Never put the email into the text: the profile's key is its hash.
   return entityMarkdown("account", p.account, p);

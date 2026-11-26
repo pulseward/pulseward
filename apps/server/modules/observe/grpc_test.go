@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -83,7 +84,7 @@ func TestGRPC(t *testing.T) {
 		t.Errorf("partial success: %q %x", st, reply)
 	}
 	// Rate limit: RESOURCE_EXHAUSTED with a pushback, which exporters retry.
-	e.mod.limits = newLimiter(1)
+	e.mod.limits = ratelimit.New(1)
 	big := logsOf("grpc-svc", "prod")
 	for range 20 {
 		big.ResourceLogs[0].ScopeLogs[0].LogRecords = append(big.ResourceLogs[0].ScopeLogs[0].LogRecords, logRecord(time.Now(), 9, "flood", nil))
@@ -92,7 +93,7 @@ func TestGRPC(t *testing.T) {
 	if _, st, msg := grpcCall(t, base, grpcServices["/v1/logs"], key, big, false); st != "8" || !strings.Contains(msg, "Rate") {
 		t.Errorf("rate limit: %q %q", st, msg)
 	}
-	e.mod.limits = newLimiter(defaultRate)
+	e.mod.limits = ratelimit.New(defaultRate)
 	// A malformed message is INVALID_ARGUMENT.
 	req, _ := http.NewRequest("POST", grpcServices["/v1/logs"], strings.NewReader("\x00\x00\x00\x00\x03\xff\xff\xff"))
 	req.Header.Set("Content-Type", "application/grpc")

@@ -9,7 +9,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { Panel } from "@a31labs/rax/panel";
 import { useToast } from "@a31labs/rax/toast";
 import { Tabs } from "@a31labs/rax/tabs";
-import type { Role } from "@/kernel/context";
+import type { Role, Tenant } from "@/kernel/context";
 import { modules } from "@/modules";
 import { useAction } from "@/kernel/data";
 export { useApi, useAction } from "@/kernel/data";
@@ -29,8 +29,8 @@ export type Org = {
   disabledModules: string[];
 };
 /** `disabledModules`: product module IDs hidden while this project is selected (omitted when none). */
-export type Project = { id: string; slug: string; name: string; disabledModules?: string[] };
-export type Environment = { id: string; slug: string; name: string };
+export type Project = Tenant & { disabledModules?: string[] };
+export type Environment = Tenant;
 export type Member = {
   userId: string;
   name: string;
