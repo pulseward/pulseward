@@ -6,6 +6,7 @@ import { SetupSteps, StepLink, type SetupStep } from "@/kernel/setup-guide";
 import { modules } from "@/modules";
 import { visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
+import { AllKeys } from "./connect-keys";
 
 /** /:org/connect (?project=): how to connect an app to every product the user may see, by AI assistant or by hand. */
 export function ConnectPage() {
@@ -39,6 +40,11 @@ export function ConnectPage() {
           prompt={products.some((m) => m.setupPrompt) ? () => setupPrompt(products, { origin: window.location.origin, org, project }) : undefined}
         />
       </Panel>
+      {products.some((m) => m.ingest?.env) && (
+        <Panel title="API keys for all products" description="Creates one key per product in one step and shows the app's .env. Keys stay separate per product: the DSN may be public, the others are secret.">
+          <AllKeys products={products} />
+        </Panel>
+      )}
     </div>
   );
 }

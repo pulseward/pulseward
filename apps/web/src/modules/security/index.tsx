@@ -45,6 +45,7 @@ export const security: ModuleDef = {
       { label: "PULSEWARD_SECURITY_ENDPOINT", value: `${origin}/ingest/security` },
       { label: "PULSEWARD_SECURITY_KEY", value: key },
     ],
+    env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/security`, key).env,
   },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(`${origin}/ingest/security`),
   // Pages load on first visit, so a module adds nothing to the initial bundle.

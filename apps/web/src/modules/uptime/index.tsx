@@ -39,6 +39,18 @@ export const uptime: ModuleDef = {
       { label: "Header", value: `Authorization: Bearer ${key}` },
     ],
   },
+  channelDefaults: {
+    label: "Use for Uptime's default alerts",
+    hint: "Adds it to the organization's default Uptime channels: every monitor on default channels uses it at once, except in projects with their own Uptime alert rule.",
+    permission: "uptime.defaults.manage",
+    // ponytail: read-modify-write; two admins adding channels in the same second can drop one (shows on Uptime > Alerts).
+    apply: async (org, channelId) => {
+      const path = `${orgPath(org)}/uptime/alerts/default`;
+      const { rule } = await api<{ rule: { channelIds: string[]; onDegraded: boolean; onRecovery: boolean; remindMinutes: number } }>(path);
+      if (rule.channelIds.includes(channelId)) return;
+      await api(path, { method: "PUT", body: { ...rule, channelIds: [...rule.channelIds, channelId] } });
+    },
+  },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   // Pages load on first visit, so a module adds nothing to the initial bundle.
   routes: [

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
-import { ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
+import { BellMinus, BellPlus, ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
@@ -19,6 +19,7 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useAction } from "@/kernel/data";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import { monitorsMarkdown } from "./ai";
+import { BulkChannelsDialog, type ChannelAction } from "./bulk-channels";
 import { ImportDialog } from "./import";
 import { CertBadge, fmtMs, fmtPct, HeartbeatBar, LoadError, shownStatus, StatusBadge, TagPill, textLink, TYPE_LABEL, TYPES, useApi, usePoll, useUptime } from "./lib";
 import type { Monitor } from "./types";
@@ -129,6 +130,7 @@ export function MonitorsPage() {
   const act = useAction();
   const [confirm, setConfirm] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [channelAction, setChannelAction] = useState<ChannelAction | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const canManage = u.can("uptime.monitors.manage");
   const canSelect = (m: Monitor) => u.canIn(m.project, "uptime.monitors.manage");
@@ -273,6 +275,12 @@ export function MonitorsPage() {
           <Button size="sm" onClick={() => void bulk("check")} loading={act.running === "check"}>
             <RefreshCw aria-hidden size={16} /> Check now
           </Button>
+          <Button size="sm" onClick={() => setChannelAction("add_channels")}>
+            <BellPlus aria-hidden size={16} /> Add channels
+          </Button>
+          <Button size="sm" onClick={() => setChannelAction("remove_channels")}>
+            <BellMinus aria-hidden size={16} /> Remove channels
+          </Button>
           <Button size="sm" variant="danger" onClick={() => setConfirm(true)}>
             <Trash2 aria-hidden size={16} /> Delete
           </Button>
@@ -404,6 +412,9 @@ export function MonitorsPage() {
         onConfirm={() => bulk("delete")}
       />
       {importing && <ImportDialog onClose={() => setImporting(false)} onDone={res.reload} />}
+      {channelAction && (
+        <BulkChannelsDialog action={channelAction} ids={[...selected]} apiBase={u.apiBase} onClose={() => setChannelAction(null)} onDone={res.reload} />
+      )}
     </div>
   );
 }

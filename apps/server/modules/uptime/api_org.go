@@ -22,6 +22,7 @@ import (
 //
 //	GET  /tags                                  -> {tags: [{name, color, count}]}          uptime.monitors.view
 //	POST /monitors/bulk {ids, action}           -> {affected}  pause|resume|delete|check   uptime.monitors.manage
+//	     add_channels|remove_channels with channelIds -> {affected, skipped} (see channelChange)
 //	GET  /monitors/export                       -> pulseward-uptime JSON (no secrets)      uptime.monitors.view
 //	POST /monitors/import {project, data}       -> {created, skipped, notes, channels}      uptime.monitors.manage
 //	     data: a Pulseward export or an Uptime Kuma backup (monitorList, notificationList); at most
@@ -101,19 +102,35 @@ func (m *Module) listTags(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) bulk(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var in struct {
-		IDs    []string `json:"ids"`
-		Action string   `json:"action"`
+		IDs        []string `json:"ids"`
+		Action     string   `json:"action"`
+		ChannelIDs []string `json:"channelIds"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"pause", "resume", "delete", "check"}, in.Action) {
-		return kernel.Invalid(map[string]string{"action": "must be pause, resume, delete or check"})
+	if !slices.Contains([]string{"pause", "resume", "delete", "check", "add_channels", "remove_channels"}, in.Action) {
+		return kernel.Invalid(map[string]string{"action": "must be pause, resume, delete, check, add_channels or remove_channels"})
 	}
 	if len(in.IDs) == 0 || len(in.IDs) > 500 {
 		return kernel.Invalid(map[string]string{"ids": "choose 1 to 500 monitors"})
 	}
-	affected := 0
+	channels := in.Action == "add_channels" || in.Action == "remove_channels"
+	if channels {
+		in.ChannelIDs = slices.Compact(slices.Sorted(slices.Values(in.ChannelIDs)))
+		bad := map[string]string{}
+		if len(in.ChannelIDs) == 0 {
+			bad["channelIds"] = "choose at least one channel"
+		} else if in.Action == "add_channels" {
+			if err := m.checkChannels(ctx, in.ChannelIDs, bad); err != nil {
+				return err
+			}
+		}
+		if len(bad) > 0 {
+			return kernel.Invalid(bad)
+		}
+	}
+	affected, skipped := 0, 0
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(in.IDs))) {
 		cur, err := m.storedMonitor(ctx, id) // only the projects where the user manages monitors
 		if errors.Is(err, errMonitorMissing) {
@@ -132,14 +149,58 @@ func (m *Module) bulk(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 			_, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET next_check_at = now() WHERE id = $1 AND NOT paused`, cur.ID)
+		case "add_channels", "remove_channels":
+			mode, ids, ok := channelChange(cur.NotifyMode, cur.ChannelIDs, in.Action == "add_channels", in.ChannelIDs)
+			if !ok {
+				skipped++
+				continue
+			}
+			_, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET notify_mode = $2, channel_ids = $3, updated_at = now() WHERE id = $1`, cur.ID, mode, ids)
 		}
 		if err != nil {
 			return err
 		}
 		affected++
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"affected": affected})
+	res := map[string]any{"affected": affected}
+	if channels {
+		res["skipped"] = skipped
+	}
+	kernel.WriteJSON(w, http.StatusOK, res)
 	return nil
+}
+
+// channelChange adds or removes channels on a monitor's own list and returns the new notify mode
+// and list, or false when the monitor is left alone: adding skips monitors with notifications off
+// (none) and lists that would exceed 20 channels, removing skips monitors without own channels.
+// default + add = add (defaults plus these); add/only keep their mode. A list emptied by removing
+// falls back to default (add) or none (only: it alerted only those channels).
+func channelChange(mode string, cur []string, add bool, ids []string) (string, []string, bool) {
+	if add {
+		if mode == "none" {
+			return "", nil, false
+		}
+		next := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(cur), ids...))))
+		if mode == "default" {
+			mode, next = "add", slices.Clone(ids)
+		}
+		if len(next) > 20 {
+			return "", nil, false
+		}
+		return mode, next, true
+	}
+	if mode != "add" && mode != "only" {
+		return "", nil, false
+	}
+	next := slices.DeleteFunc(slices.Clone(cur), func(id string) bool { return slices.Contains(ids, id) })
+	if len(next) == len(cur) {
+		return "", nil, false
+	}
+	if len(next) == 0 {
+		next = []string{}
+		mode = map[string]string{"add": "default", "only": "none"}[mode]
+	}
+	return mode, next, true
 }
 
 // exportMonitor is one monitor in a Pulseward export: settings without secrets or header values.

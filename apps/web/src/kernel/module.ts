@@ -56,6 +56,9 @@ export function entityHref(org: string, kind: EntityKind, value: string, project
  * The shell renders the product switcher and the module's sidebar from it; a module never
  * touches the shell or another module.
  */
+/** The org and project slugs a new key belongs to. */
+export type KeyScope = { org: string; project: string };
+
 export type ModuleDef = {
   /** Same as the server module ID: URL segment and permission prefix. */
   id: string;
@@ -116,6 +119,19 @@ export type ModuleDef = {
    */
   ingest?: {
     connection?: (key: string, origin: string) => { label: string; value: string }[];
-    upload?: { label: string; connection?: (key: string, origin: string) => { label: string; value: string }[] };
+    /** The app's `.env` lines for a new ingest key (lazy: taken from the Connect page's snippets). Set = part of "Create keys for all products". */
+    env?: (key: string, origin: string, where: KeyScope) => Promise<string>;
+    upload?: {
+      label: string;
+      connection?: (key: string, origin: string) => { label: string; value: string }[];
+      /** CI-only env lines for a new upload key. */
+      env?: (key: string, origin: string, where: KeyScope) => Promise<string>;
+    };
   };
+  /**
+   * Puts a new notification channel to use at once: Organization settings > Notifications offers it
+   * as a checkbox when creating a channel, to users holding `permission`, and calls `apply` with the
+   * created channel's ID (e.g. Uptime adds it to its default alert channels).
+   */
+  channelDefaults?: { label: string; hint: string; permission: string; apply: (org: string, channelId: string) => Promise<void> };
 };
