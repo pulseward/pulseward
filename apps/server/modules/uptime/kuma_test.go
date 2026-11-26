@@ -529,6 +529,81 @@ func TestEffectiveChannels(t *testing.T) {
 	}
 }
 
+func TestChannelChange(t *testing.T) {
+	for _, c := range []struct {
+		mode, cur string
+		add       bool
+		want      string // "mode ids" or "skip"
+	}{
+		{"default", "", true, "add x"},
+		{"add", "a", true, "add a x"},
+		{"only", "a x", true, "only a x"},
+		{"none", "", true, "skip"},
+		{"default", "", false, "skip"},
+		{"none", "", false, "skip"},
+		{"add", "a x", false, "add a"},
+		{"add", "x", false, "default"},
+		{"only", "x", false, "none"},
+		{"only", "a", false, "skip"},
+	} {
+		mode, ids, ok := channelChange(c.mode, strings.Fields(c.cur), c.add, []string{"x"})
+		got := strings.TrimSpace(mode + " " + strings.Join(ids, " "))
+		if !ok {
+			got = "skip"
+		}
+		if got != c.want {
+			t.Errorf("%s %q add=%v: %q, want %q", c.mode, c.cur, c.add, got, c.want)
+		}
+	}
+	many := make([]string, 20)
+	for i := range many {
+		many[i] = fmt.Sprintf("c%d", i)
+	}
+	if _, _, ok := channelChange("only", many, true, []string{"x"}); ok {
+		t.Error("21 channels accepted")
+	}
+}
+
+func TestBulkChannels(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	tcp := func(name, mode string, ids ...string) string {
+		return e.create(p, map[string]any{"name": name, "type": "tcp", "notifyMode": mode, "channelIds": ids,
+			"config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	}
+	def, only, off := tcp("def", "default"), tcp("only", "only", "a"), tcp("off", "none")
+	foreign := e.create(e.project(), map[string]any{"name": "f", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	bulk := func(action string, ids []string, channels ...string) map[string]any {
+		return e.must(200, "POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": ids, "action": action, "channelIds": channels})
+	}
+	if r := bulk("add_channels", []string{def, only, off, foreign}, "x"); r["affected"] != 2.0 || r["skipped"] != 1.0 {
+		t.Fatalf("add: %v", r)
+	}
+	mode := func(id string) string {
+		m := e.must(200, "GET", p.api("/monitors/"+id), p.owner, nil)["monitor"].(map[string]any)
+		ids := []string{}
+		for _, c := range m["channelIds"].([]any) {
+			ids = append(ids, c.(string))
+		}
+		return m["notifyMode"].(string) + " " + strings.Join(ids, " ")
+	}
+	if mode(def) != "add x" || mode(only) != "only a x" || mode(off) != "none " {
+		t.Fatalf("after add: %q %q %q", mode(def), mode(only), mode(off))
+	}
+	if r := bulk("remove_channels", []string{def, only}, "x"); r["affected"] != 2.0 {
+		t.Fatalf("remove: %v", r)
+	}
+	if mode(def) != "default " || mode(only) != "only a" {
+		t.Fatalf("after remove: %q %q", mode(def), mode(only))
+	}
+	if code, _ := e.do("POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": []string{def}, "action": "add_channels", "channelIds": []string{"bad"}}); code != 422 {
+		t.Fatalf("unknown channel: %d", code)
+	}
+	if code, _ := e.do("POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": []string{def}, "action": "add_channels"}); code != 422 {
+		t.Fatalf("no channels: %d", code)
+	}
+}
+
 func TestNotificationRouting(t *testing.T) {
 	e := newEnv(t)
 	p := e.project()

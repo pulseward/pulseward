@@ -50,7 +50,7 @@ export const observe: ModuleDef = {
       ],
     };
   },
-  ingest: { connection: otlpConnection },
+  ingest: { connection: otlpConnection, env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/observe`, key).env },
   setupPrompt: async (origin) => (await import("./connect")).integrationPrompt(origin),
   lookup: (q) => (/^[0-9a-f]{32}$/i.test(q) ? [{ label: q.toLowerCase(), hint: "Trace", path: `traces/${q.toLowerCase()}` }] : []),
   entities: {

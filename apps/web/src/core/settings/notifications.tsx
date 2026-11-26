@@ -17,8 +17,11 @@ import { Input } from "@a31labs/rax/input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
+import { useToast } from "@a31labs/rax/toast";
 import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
+import { modules } from "@/modules";
+import { visibleModules } from "@/core/shell/routing";
 import type { Channel as ChannelItem } from "@/kernel/channels";
 import { ErrorAlert, useAction, useApi } from "./lib";
 
@@ -376,6 +379,11 @@ function ChannelDrawer({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = useAction();
   const tester = useAction();
+  const { org, can, moduleEnabled } = useTenant();
+  // New channels only: products that can put the channel to use at once (e.g. Uptime's default alerts).
+  const uses = channel ? [] : visibleModules(modules, can, moduleEnabled).filter((m) => m.channelDefaults && can(m.channelDefaults.permission));
+  const [applyTo, setApplyTo] = useState<string[]>([]);
+  const toast = useToast();
   const meta = CHANNEL_TYPES.find((t) => t.value === type)!;
   const usesSecret = type === "webhook" || type === "alphorn";
   const email = type === "email";
@@ -390,6 +398,15 @@ function ChannelDrawer({
         ? { name, type, enabled, recipients }
         : { name, type, enabled, ...(url.trim() && { url: url.trim() }), ...(usesSecret && secret !== undefined && { secret }) };
       const res = await api<{ channel: Channel }>(`${base}/channels${channel ? `/${channel.id}` : ""}`, { method: channel ? "PUT" : "POST", body });
+      // The channel exists now, so a failed product step is reported and the drawer moves on to it.
+      for (const m of uses.filter((m) => applyTo.includes(m.id))) {
+        try {
+          await m.channelDefaults!.apply(org.slug, res.channel.id);
+          toast.show({ title: `${m.label}: channel added to the default alerts`, tone: "ok", duration: 4000 });
+        } catch (err) {
+          toast.show({ title: `${m.label}: could not add the channel`, description: err instanceof Error ? err.message : String(err), tone: "danger" });
+        }
+      }
       onSaved(res.channel.id);
     });
   };
@@ -492,6 +509,16 @@ function ChannelDrawer({
         )}
         {type === "webhook" && secret && <Alert tone="info">Copy the secret into your receiver now: it is not shown again after saving.</Alert>}
         <Checkbox label="Enabled" checked={enabled} onCheckedChange={(c) => setEnabled(c)} />
+        {uses.map((m) => (
+          <div key={m.id} className="flex flex-col gap-1">
+            <Checkbox
+              label={m.channelDefaults!.label}
+              checked={applyTo.includes(m.id)}
+              onCheckedChange={(on) => setApplyTo((a) => (on ? [...a, m.id] : a.filter((x) => x !== m.id)))}
+            />
+            <p className="m-0 pl-7 text-sm text-ink-2">{m.channelDefaults!.hint}</p>
+          </div>
+        ))}
         {test && (
           <Alert tone={test.ok ? "ok" : "danger"} title={test.ok ? "Test delivered" : "Test failed"}>
             {test.ok ? "Check the channel for the test notification." : test.error}

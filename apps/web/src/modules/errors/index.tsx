@@ -51,8 +51,13 @@ export const errors: ModuleDef = {
   // The key alone identifies the project; the trailing project ID only has to be numeric.
   ingest: {
     connection: (key, origin) => [{ label: "DSN", value: `${origin.replace("://", `://${key}@`)}/ingest/errors/1` }],
+    env: async (key, origin) => {
+      const c = await import("./connect");
+      return c.envFile(c.dsnFor(key, origin));
+    },
     upload: {
       label: "source maps",
+      env: async (key, origin, { org, project }) => (await import("./connect")).uploadEnv(origin, key, org, project),
       // sentry-cli and the Sentry bundler plugins append /api/0/... to SENTRY_URL (served at the root).
       connection: (key, origin) => [
         { label: "SENTRY_URL", value: origin },
