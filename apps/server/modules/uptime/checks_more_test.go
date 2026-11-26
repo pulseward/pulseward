@@ -572,6 +572,14 @@ func TestBadgeSVG(t *testing.T) {
 
 // TestMySQLFullAuthentication: caching_sha2 full authentication sends the password only over TLS
 // (or RSA-encrypted when the monitor opts in), never in response to a plaintext key request.
+// bufferedConn reads through r, which wraps the conn and may hold bytes already received.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
 func TestMySQLFullAuthentication(t *testing.T) {
 	srvCert := (*testCA)(nil).issue(t, []string{"db.test"}, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), false)
 	var gotPassword atomic.Value
@@ -591,7 +599,9 @@ func TestMySQLFullAuthentication(t *testing.T) {
 			return
 		}
 		if binary.LittleEndian.Uint32(resp)&0x800 != 0 && len(resp) == 32 { // SSLRequest
-			tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{srvCert}})
+			// The client may send its ClientHello right after the SSLRequest; it can already sit in
+			// mc.rw's buffer, so the TLS server reads through it, not from c directly.
+			tc := tls.Server(bufferedConn{c, mc.rw.Reader}, &tls.Config{Certificates: []tls.Certificate{srvCert}})
 			if tc.Handshake() != nil {
 				return
 			}

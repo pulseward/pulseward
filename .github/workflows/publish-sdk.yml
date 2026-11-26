@@ -24,8 +24,9 @@ jobs:
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0; pnpm version from package.json packageManager
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 24 # npm >= 11.5 for trusted publishing
-          registry-url: https://registry.npmjs.org
+          # npm >= 11.5 for trusted publishing. No registry-url: it writes an .npmrc with a placeholder
+          # NODE_AUTH_TOKEN, which npm then sends instead of the OIDC exchange (404 on publish).
+          node-version: 24
       - name: Tag matches package.json
         run: |
           want="sdk-v$(node -p 'require("./package.json").version')"
