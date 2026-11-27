@@ -13,7 +13,7 @@
     "@a31labs/rax": "^0.8.0",
     "@pulseward/security": "workspace:*",
     "@scalar/api-reference-react": "^0.9.96",
-    "lucide-react": "^1.78.0",
+    "lucide-react": "^1.79.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
