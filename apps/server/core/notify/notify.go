@@ -43,6 +43,28 @@ type Module struct {
 	mail    mailer       // core/mail, for email channels; nil = no email
 	wake    chan struct{}
 	tests   *ratelimit.Window // channel tests per channel and per user (spam relay)
+
+	// Set by SetCore, for silences: who created them, the org's projects and the product modules.
+	dir      kernel.Directory
+	orgs     orgLookup
+	products []string
+}
+
+// orgLookup is tenancy's OrgByID (not part of kernel.Tenancy): an org's projects, to validate a
+// silence's project IDs.
+type orgLookup interface {
+	OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.Project, error)
+}
+
+// SetCore wires the user directory, the org lookup and the registered modules (product module IDs
+// are what silences may name as sources); called once at startup after the modules are added.
+func (m *Module) SetCore(dir kernel.Directory, orgs orgLookup, mods []kernel.Module) {
+	m.dir, m.orgs = dir, orgs
+	for _, mod := range mods {
+		if i := mod.Info(); !i.Core {
+			m.products = append(m.products, i.ID)
+		}
+	}
 }
 
 // mailer is what email channels need of core/mail: SendEach delivers over SMTP right away (not via
@@ -91,6 +113,8 @@ func (*Module) Permissions() []kernel.Permission {
 		{Key: "notify.channels.view", Label: "See notification channel names (to pick them in alert rules)", Scope: kernel.ScopeOrg, MinRole: kernel.RoleViewer},
 		{Key: "notify.channels.manage", Label: "Manage notification channels and see their delivery log", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
 			Sensitive: "Decides where alerts (issue titles, monitor states) are sent", Requires: []string{"notify.channels.view"}},
+		{Key: "notify.silences.manage", Label: "Silence notifications of the organization, a product or a project for a while", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
+			Sensitive: "Can stop every alert from reaching anyone", Requires: []string{"notify.channels.view"}},
 	}
 }
 
@@ -174,13 +198,26 @@ func (m *Module) Notify(ctx context.Context, org kernel.Org, ids []string, n ker
 	if err != nil {
 		return fmt.Errorf("encode notification: %w", err)
 	}
-	tag, err := m.deps.Pool.Exec(ctx, `INSERT INTO notify.deliveries (org_id, channel_id, source, event, severity, title, url, payload)
-		SELECT org_id, id, $3, $4, $5, $6, $7, $8 FROM notify.channels WHERE org_id = $1 AND id = ANY($2::uuid[]) AND enabled`,
-		org.ID, ids, n.Source, n.Event, string(n.Severity), n.Title, n.URL, payload)
+	var project *string
+	if n.Project != nil && uuidRe.MatchString(n.Project.ID) {
+		project = &n.Project.ID
+	}
+	// An active silence of the org matching the source and project turns the deliveries into
+	// 'silenced' records. Checked in this statement (no cache), so a silence applies on every
+	// instance at once. Tests (Event "test") are never silenced.
+	tag, err := m.deps.Pool.Exec(ctx, `INSERT INTO notify.deliveries (org_id, channel_id, source, event, severity, title, url, payload, status, silence_id)
+		SELECT c.org_id, c.id, $3, $4, $5, $6, $7, $8, CASE WHEN s.id IS NULL THEN 'pending' ELSE 'silenced' END, s.id
+		FROM notify.channels c LEFT JOIN LATERAL (SELECT s.id FROM notify.silences s
+			WHERE s.org_id = $1 AND $4 <> 'test' AND s.ended_at IS NULL AND s.starts_at <= now() AND s.ends_at > now()
+				AND (cardinality(s.sources) = 0 OR $3 = ANY(s.sources))
+				AND (cardinality(s.project_ids) = 0 OR $9::uuid = ANY(s.project_ids))
+			ORDER BY s.starts_at, s.id LIMIT 1) s ON true
+		WHERE c.org_id = $1 AND c.id = ANY($2::uuid[]) AND c.enabled`,
+		org.ID, ids, n.Source, n.Event, string(n.Severity), n.Title, n.URL, payload, project)
 	if err != nil {
 		return fmt.Errorf("enqueue notification: %w", err)
 	}
-	if tag.RowsAffected() > 0 {
+	if tag.RowsAffected() > 0 { // silenced rows wake the worker too, harmlessly
 		select {
 		case m.wake <- struct{}{}:
 		default:

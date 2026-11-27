@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/golang/snappy"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -117,6 +118,9 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	// Admission before the body is read: at most maxProjectInflight requests per project and
 	// maxInflight overall, so neither memory nor slow senders of one tenant can starve others.
 	proj := kernel.ProjectFrom(r.Context())
+	if ok, wait := m.deps.Usage.Admit(proj.OrgID, "observe"); !ok {
+		return status(w, enc, http.StatusTooManyRequests, "quota_exceeded: "+kernel.QuotaExceeded("logs, traces and metrics").Message, wait)
+	}
 	done, code := m.admit(proj.ID)
 	if code != 0 {
 		return status(w, enc, code, "Too many concurrent requests, retry later.", time.Second)
@@ -188,6 +192,14 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		if err != nil {
 			return err
 		}
+		// Usage: the uncompressed request body (Loki protobuf and remote write bodies are snappy blocks).
+		size := len(body)
+		if s.other != nil && !isJSON {
+			if n, err := snappy.DecodedLen(body); err == nil {
+				size = n
+			}
+		}
+		m.deps.Usage.Record(proj.OrgID, proj.ID, "observe", [...]string{kernel.UnitLogs, kernel.UnitTraces, kernel.UnitMetrics}[s.kind], int64(size))
 	}
 	if s.other != nil {
 		return s.other.ok(w, b)

@@ -15,7 +15,6 @@ import { Copyable } from "@/kernel/copy";
 import { withProjectColumn } from "@/kernel/project-column";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { incidentMarkdown } from "./ai";
-import { incidentColumns } from "./monitor";
 import { fmtDuration, LoadError, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
 import { ApiError } from "@/kernel/api";
 import type { Incident, TimelineEntry } from "./types";
@@ -168,3 +167,24 @@ export function IncidentPage() {
     </div>
   );
 }
+
+// Shared with the monitor page; kept here so this page never pulls in the monitor page (and Recharts).
+export const incidentColumns: Column<Incident>[] = [
+  {
+    id: "kind",
+    header: "Incident",
+    sortValue: (i) => i.kind,
+    hideable: true, // first column on the monitor page, second on the Incidents page
+    cell: (i) => (
+      <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
+        <span className="truncate">{i.kind === "down" ? "Down" : "Degraded"}</span>
+        <span className="truncate text-sm font-normal text-ink-2" title={i.cause}>
+          {i.cause}
+        </span>
+      </span>
+    ),
+  },
+  { id: "status", header: "Status", cell: (i) => <StatusBadge status={i.resolvedAt ? "up" : i.kind} />, sortValue: (i) => (i.resolvedAt ? "resolved" : i.kind), hideable: true },
+  { id: "started", header: "Started", cell: (i) => <RelativeTime date={i.startedAt} />, sortValue: (i) => i.startedAt, firstSort: "desc", hideable: true },
+  { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}`, sortValue: (i) => i.durationSeconds, firstSort: "desc", hideable: true },
+];

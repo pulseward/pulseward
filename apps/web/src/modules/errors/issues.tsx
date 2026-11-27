@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { CircleAlert } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -106,7 +106,7 @@ export function IssuesPage() {
     setAllMatching(false);
   };
   const inputRef = useRef<HTMLInputElement>(null);
-  const columns = [...serverColumns.slice(0, 1), trendColumn(trend), ...serverColumns.slice(1)];
+  const columns = useMemo(() => [...serverColumns.slice(0, 1), trendColumn(trend), ...serverColumns.slice(1)], [trend]);
   const canTriage = e.can("errors.issues.manage");
 
   return (

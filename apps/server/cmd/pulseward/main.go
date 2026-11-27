@@ -19,6 +19,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/core/mcp"
 	"github.com/pulseward/pulseward/apps/server/core/notify"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/core/usage"
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
@@ -89,6 +90,8 @@ func run(log *slog.Logger) error {
 	ntf := notify.New(deps)
 	ntf.SetMail(ml)
 	deps.Notify = ntf
+	use := usage.New(deps)
+	deps.Usage = use
 	p := kernel.NewPlatform(deps, mux)
 	p.TrustProxy = cfg.TrustProxy
 
@@ -99,6 +102,7 @@ func run(log *slog.Logger) error {
 	aud.SetDirectory(au)
 	aud.SetMembers(ten.MembersSince)
 	p.SetCore(au, ten, ten)
+	use.SetTenancy(ten)
 	errs := errorsmodule.New(deps)
 	errs.SetCore(au, ten)
 	sec := security.New(deps)
@@ -112,7 +116,7 @@ func run(log *slog.Logger) error {
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
-		au, ten, aud, ml, ntf, mc,
+		au, ten, aud, ml, ntf, use, mc,
 		errs,
 		observe.New(deps),
 		sec,
@@ -121,6 +125,8 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	ten.SetModules(p.Modules())
+	ntf.SetCore(au, ten, p.Modules())
+	use.SetModules(p.Modules())
 	au.SetCatalog(p.Perms, p.Modules())
 	if err := p.Migrate(ctx); err != nil {
 		return err
@@ -161,6 +167,10 @@ func run(log *slog.Logger) error {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	// Requests that finished during the shutdown recorded usage after Run's last flush.
+	if err := use.Flush(shutdownCtx); err != nil {
+		log.Error("usage flush", "err", err)
 	}
 	return nil
 }

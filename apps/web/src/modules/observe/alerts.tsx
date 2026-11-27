@@ -18,12 +18,13 @@ import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { useToast } from "@a31labs/rax/toast";
 import { api, ApiError, projectPath } from "@/kernel/api";
-import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
+import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { useDefaultProject } from "@/kernel/project-field";
 import { useTenant } from "@/kernel/context";
-import { useApi, useObserve, withProject } from "./lib";
-import type { AlertRule } from "./types";
+import { LoadMore, useApi, useCursorList, useObserve, withProject } from "./lib";
+import { fmtDateTime } from "@/kernel/format";
+import type { AlertHistoryEntry, AlertRule } from "./types";
 
 export const MANAGE = "observe.alerts.manage";
 const SIGNALS = [
@@ -57,7 +58,10 @@ type Draft = {
   metric: string;
   agg: string;
   op: string;
+  /** The warning level ("" = none). */
   threshold: string;
+  /** The critical level ("" = none). */
+  critical: string;
   windowMinutes: string;
   cooldownMinutes: string;
   /** "" = the server's default for the aggregation. */
@@ -79,11 +83,22 @@ export const TEMPLATES: { value: string; label: string; description: string; dra
   { value: "custom", label: "Custom", description: "Start from an empty rule.", draft: {} },
 ];
 
-/** One-line condition, e.g. "count of logs (severity=error) >= 10 in 5 min". */
-export function condition(r: Pick<AlertRule, "signal" | "agg" | "metric" | "filters" | "op" | "threshold" | "windowMinutes">) {
+/** One-line condition, e.g. "count of logs (severity=error) >= 10 warning, >= 50 critical in 5 min". */
+export function condition(r: Pick<AlertRule, "signal" | "agg" | "metric" | "filters" | "op" | "threshold" | "critical" | "windowMinutes">) {
   const what = r.signal === "metrics" ? `${r.agg} of ${r.metric}` : `${r.agg.replace("_", " ")} of ${r.signal}`;
-  return `${what}${r.filters ? ` (${r.filters})` : ""} ${r.op} ${r.threshold} in ${r.windowMinutes} min`;
+  const levels = [r.threshold !== null && `${r.op} ${r.threshold} warning`, r.critical !== null && `${r.op} ${r.critical} critical`].filter(Boolean).join(", ");
+  return `${what}${r.filters ? ` (${r.filters})` : ""} ${levels} in ${r.windowMinutes} min`;
 }
+
+/** The list page of the rule's signal with its filters, optionally over [from, to]. */
+const listHref = (o: ReturnType<typeof useObserve>, r: AlertRule, extra: Record<string, string | null> = {}) =>
+  o.href(`/${page[r.signal]}`, {
+    ...Object.fromEntries(new URLSearchParams(r.filters)),
+    ...(r.signal === "metrics" ? { name: r.metric, agg: r.agg } : {}),
+    ...extra,
+  });
+
+const fmtNum = (v: number | null) => (v === null ? "–" : v.toLocaleString(undefined, { maximumFractionDigits: 3 }));
 
 /** Alert rules on log, span and metric queries across the organization; admins of a project create and edit its rules. */
 export function AlertsPage() {
@@ -109,6 +124,7 @@ export function AlertsPage() {
     agg: params.get("agg") ?? (fromLink === "metrics" ? "avg" : "count"),
     op: ">",
     threshold: "0",
+    critical: "",
     windowMinutes: "5",
     cooldownMinutes: "30",
     noData: "",
@@ -118,6 +134,7 @@ export function AlertsPage() {
   const [open, setOpen] = useState<{ draft: Draft; template: boolean } | null>(fromLink && canCreate ? { draft: blank(), template: false } : null);
   const toast = useToast();
   const [deleting, setDeleting] = useState<AlertRule | null>(null);
+  const [history, setHistory] = useState<AlertRule | null>(null);
 
   const edit = (r: AlertRule) =>
     setOpen({
@@ -132,7 +149,8 @@ export function AlertsPage() {
         metric: r.metric,
         agg: r.agg,
         op: r.op,
-        threshold: String(r.threshold),
+        threshold: r.threshold === null ? "" : String(r.threshold),
+        critical: r.critical === null ? "" : String(r.critical),
         windowMinutes: String(r.windowMinutes),
         cooldownMinutes: String(r.cooldownMinutes),
         noData: r.noData,
@@ -160,7 +178,7 @@ export function AlertsPage() {
       sortValue: (r) => condition(r),
       cell: (r) => (
         <Link
-          to={o.href(`/${page[r.signal]}`, { ...Object.fromEntries(new URLSearchParams(r.filters)), ...(r.signal === "metrics" ? { name: r.metric, agg: r.agg } : {}) })}
+          to={listHref(o, r)}
           className="block max-w-80 truncate font-mono text-sm text-accent-text hover:underline"
           title={condition(r)}
         >
@@ -172,12 +190,13 @@ export function AlertsPage() {
       id: "state",
       header: "State",
       hideable: true,
-      sortValue: (r) => r.state,
+      sortValue: (r) => (!r.enabled ? -1 : r.state === "firing" ? (r.level === "critical" ? 4 : 3) : r.state === "no_data" ? 2 : r.state === "error" ? 1 : 0),
+      firstSort: "desc",
       cell: (r) =>
         !r.enabled ? (
           <Badge tone="idle">Disabled</Badge>
         ) : r.state === "firing" ? (
-          <Badge tone="danger">Firing</Badge>
+          r.level === "critical" ? <Badge tone="danger">Critical</Badge> : <Badge tone="warn">Warning</Badge>
         ) : r.state === "no_data" ? (
           <Badge tone="warn">No data</Badge>
         ) : r.state === "error" ? (
@@ -195,18 +214,24 @@ export function AlertsPage() {
       id: "actions",
       header: "Actions",
       actions: true,
-      cell: (r) =>
-        o.canIn(r.project, MANAGE) ? (
-          <span className="flex gap-1">
-            <Button size="sm" variant="ghost" onClick={() => edit(r)}>
-              Edit
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => void test(r)}>
-              Test
-            </Button>
-            <IconButton label={`Delete ${r.name}`} icon={<Trash2 aria-hidden />} onClick={() => setDeleting(r)} />
-          </span>
-        ) : null,
+      cell: (r) => (
+        <span className="flex gap-1">
+          <Button size="sm" variant="ghost" onClick={() => setHistory(r)}>
+            History
+          </Button>
+          {o.canIn(r.project, MANAGE) && (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => edit(r)}>
+                Edit
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => void test(r)}>
+                Test
+              </Button>
+              <IconButton label={`Delete ${r.name}`} icon={<Trash2 aria-hidden />} onClick={() => setDeleting(r)} />
+            </>
+          )}
+        </span>
+      ),
     },
   ]);
 
@@ -223,6 +248,7 @@ export function AlertsPage() {
           ) : undefined
         }
       />
+      <SilenceHint />
       {canCreate && <NoChannels channels={channels} />}
       <DataTable
         label="Alert rules"
@@ -255,6 +281,7 @@ export function AlertsPage() {
           }}
         />
       )}
+      {history && <HistoryDrawer rule={history} onClose={() => setHistory(null)} />}
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(v) => !v && setDeleting(null)}
@@ -303,6 +330,9 @@ function RuleDrawer({
   const save = () =>
     act.run(async () => {
       if (!draft.project) throw new ApiError(422, "invalid", "Some fields are invalid.", { project: "Choose the project this rule belongs to." });
+      const level = (s: string) => (s.trim() === "" ? null : Number(s));
+      const nan = Object.entries({ threshold: draft.threshold, critical: draft.critical }).filter(([, s]) => Number.isNaN(level(s)));
+      if (nan.length) throw new ApiError(422, "invalid", "Some fields are invalid.", Object.fromEntries(nan.map(([k]) => [k, "Enter a number."])));
       const body = {
         name: draft.name,
         enabled: draft.enabled,
@@ -311,7 +341,8 @@ function RuleDrawer({
         metric: draft.signal === "metrics" ? draft.metric : "",
         agg: draft.signal === "logs" ? "count" : draft.agg,
         op: draft.op,
-        threshold: Number(draft.threshold),
+        threshold: level(draft.threshold),
+        critical: level(draft.critical),
         windowMinutes: Number(draft.windowMinutes),
         cooldownMinutes: Number(draft.cooldownMinutes),
         noData: canLackData(draft.signal, draft.agg) ? draft.noData : "",
@@ -404,17 +435,21 @@ function RuleDrawer({
           <Field label="Filters (query string of the list page)" error={errors.filters} hint="e.g. severity=error&service=api&attr=http.route%3D/cart">
             <Input value={draft.filters} onChange={(e) => set({ filters: e.target.value })} mono />
           </Field>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr]">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr_1fr]">
             <Field label="Operator" error={errors.op}>
               <Select value={draft.op} onValueChange={(v) => set({ op: v })} items={OPS} />
             </Field>
-            <Field label="Threshold" error={errors.threshold}>
-              <Input value={draft.threshold} onChange={(e) => set({ threshold: e.target.value })} inputMode="decimal" />
+            <Field label="Warning at" error={errors.threshold}>
+              <Input value={draft.threshold} onChange={(e) => set({ threshold: e.target.value })} inputMode="decimal" placeholder="None" />
+            </Field>
+            <Field label="Critical at" error={errors.critical}>
+              <Input value={draft.critical} onChange={(e) => set({ critical: e.target.value })} inputMode="decimal" placeholder="None" />
             </Field>
             <Field label="Window (minutes)" error={errors.windowMinutes}>
               <Input value={draft.windowMinutes} onChange={(e) => set({ windowMinutes: e.target.value })} inputMode="numeric" />
             </Field>
           </div>
+          <p className="m-0 text-sm text-ink-2">Set one level or both. Rising from warning to critical notifies again at once; falling back does not.</p>
           <FieldGroup label="Notify" error={errors.channels}>
             <ChannelPicker channels={channels} value={draft.channels} onChange={(ids) => set({ channels: ids })} />
           </FieldGroup>
@@ -449,6 +484,61 @@ function RuleDrawer({
           {act.message && <Alert tone="danger">{act.message}</Alert>}
         </form>
       )}
+    </Drawer>
+  );
+}
+
+const KINDS: Record<AlertHistoryEntry["kind"], string> = {
+  firing: "Firing",
+  escalated: "Escalated",
+  deescalated: "Back to warning",
+  no_data: "No data",
+  resolved: "Resolved",
+};
+
+/** The rule's state transitions, newest first, each linking to the list page over the window it was evaluated on. */
+function HistoryDrawer({ rule, onClose }: { rule: AlertRule; onClose: () => void }) {
+  const o = useObserve();
+  const list = useCursorList<AlertHistoryEntry>(o.api(`/alerts/${rule.id}/history`, { from: null, to: null }), "entries");
+  const windowOf = (h: AlertHistoryEntry) => ({
+    from: new Date(Date.parse(h.at) - rule.windowMinutes * 60e3).toISOString(),
+    to: h.at,
+    range: null,
+    project: rule.project,
+  });
+  const columns: Column<AlertHistoryEntry>[] = [
+    { id: "at", header: "Time", sortValue: (h) => h.at, firstSort: "desc", cell: (h) => <Link to={listHref(o, rule, windowOf(h))} className="text-accent-text hover:underline">{fmtDateTime(h.at)}</Link> },
+    {
+      id: "kind",
+      header: "Event",
+      hideable: true,
+      sortValue: (h) => h.kind,
+      cell: (h) => (
+        <Badge tone={h.kind === "resolved" ? "ok" : h.kind === "no_data" || h.level === "warning" ? "warn" : "danger"}>
+          {KINDS[h.kind]}
+          {h.level && h.kind === "firing" ? `: ${h.level}` : ""}
+        </Badge>
+      ),
+    },
+    { id: "value", header: "Value", numeric: true, hideable: true, sortValue: (h) => h.value, cell: (h) => fmtNum(h.value) },
+    { id: "threshold", header: "Threshold", numeric: true, hideable: true, hideBelow: "sm", sortValue: (h) => h.threshold, cell: (h) => (h.threshold === null ? "–" : `${rule.op} ${fmtNum(h.threshold)}`) },
+  ];
+  return (
+    <Drawer size="lg" open onOpenChange={(v) => !v && onClose()} title={`History of ${rule.name}`} description={`${condition(rule)}. Kept 90 days, at most 500 entries.`}>
+      <div className="flex flex-col gap-3">
+        <DataTable
+          label="Alert history"
+          rows={list.rows}
+          columns={columns}
+          getRowId={(h) => h.id}
+          state={list.state}
+          error={list.error?.message}
+          onRetry={list.reload}
+          pageSize={100}
+          empty={{ title: "No transitions yet", description: "Entries appear when the rule fires, escalates, reports no data or resolves." }}
+        />
+        <LoadMore list={list} />
+      </div>
     </Drawer>
   );
 }

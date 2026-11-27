@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { memo, useCallback, useEffect, useState } from "react";
+import { useLocation, useSearchParams } from "react-router";
 import {
   ChevronDown,
   ChevronRight,
   CircleHelp,
   Plus,
   ScrollText,
+  X,
 } from "lucide-react";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { Badge } from "@a31labs/rax/badge";
@@ -27,7 +28,9 @@ import { ListSkeleton } from "@/kernel/data";
 import { SavedViews } from "./views";
 import { logMarkdown, logsMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { Copyable } from "@/kernel/copy";
+import { Copyable, useCopy } from "@/kernel/copy";
+import { contextPath, LogContextView, logHref } from "./log-context";
+import { ExportMenu, GroupByPicker, TopValues } from "./explore";
 import {
   AttrList,
   DETAIL_KV,
@@ -54,10 +57,24 @@ import { clip } from "@/kernel/format";
 import type {
   FieldList,
   Histogram,
+  LogContext,
   LogPage,
   LogRecord,
   ServiceSummary,
+  TopField,
 } from "./types";
+
+/** Built-in fields of logs for Group by (logtools.go logFields). */
+const LOG_FIELDS = [
+  { value: "service.name", label: "Service" },
+  { value: "severity", label: "Severity" },
+];
+
+/** `key="value"` added to a search (an OR search grouped first, so the condition applies to all of it). */
+export function withCondition(q: string, cond: string) {
+  if (!q) return cond;
+  return /\bOR\b/.test(q) ? `(${q}) ${cond}` : `${q} ${cond}`;
+}
 
 /** One attribute condition of the attr filter (search.go): key=value, key!=value, key>N, key>=N, key<N, key<=N or key:*. */
 const ATTR_RE = /^[^\s=!<>]+(?:(?:!=|>=|<=|=|>|<).*|:\*)$/;
@@ -136,9 +153,40 @@ export function LogsPage() {
     live ? null : o.api("/logs/fields", filters),
   );
   const rows = live ? tail.rows : list.rows;
+  const groupBy = params.get("groupBy") ?? "";
+  const top = useApi<TopField>(
+    groupBy ? o.api("/logs/top", { ...filters, field: groupBy }) : null,
+  );
+  const { pathname } = useLocation();
+  // The current page with changed parameters (filters keep the rest of the URL).
+  const hrefWith = (changes: Record<string, string>) => {
+    const p = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(changes)) p.set(k, v);
+    p.delete("cursor");
+    return `${pathname}?${p}`;
+  };
+  const valueHref = (v: string | null) => {
+    if (groupBy === "service.name") return v ? hrefWith({ service: v }) : undefined;
+    if (groupBy === "severity")
+      return v && v !== "unset" ? hrefWith({ severity: v }) : undefined;
+    if (v === null) return hrefWith({ q: withCondition(q, `-${groupBy}:*`) });
+    if (v.includes('"')) return undefined;
+    return hrefWith({ q: withCondition(q, `${groupBy}="${v}"`) });
+  };
+  const linkId = params.get("log");
+  const linkAt = params.get("at");
+  const linked = useApi<LogContext>(
+    linkId && linkAt
+      ? contextPath(o, { id: linkId, timestamp: linkAt }, 0, 0)
+      : null,
+  );
+  const closeLinked = () => set({ log: null, at: null });
 
-  const filterHref = (key: string, value: string) =>
-    o.href("/logs", { attr: `${key}=${value}` });
+  // Stable between renders (LogRow is memoized, the live tail re-renders every 2 s): o.href's inputs all show in its result.
+  const hrefKey = o.href("/logs");
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- hrefKey covers o.href's inputs
+  const filterHref = useCallback((key: string, value: string) => o.href("/logs", { attr: `${key}=${value}` }), [hrefKey]);
+  const toggle = useCallback((id: string) => setOpen((cur) => (cur === id ? null : id)), []);
   const addAttr = () => {
     const v = draft.trim();
     if (!ATTR_RE.test(v) || attrs.includes(v)) return;
@@ -202,7 +250,7 @@ export function LogsPage() {
         searchLabel="Search logs"
       >
         <SearchHelp />
-        <TimeRangePicker range={o.range} />
+        <TimeRangePicker range={o.range} paused={live} />
         <Select
           aria-label="Minimum severity"
           className="w-full sm:w-36"
@@ -258,9 +306,66 @@ export function LogsPage() {
               : set({ traceId: null })
           }
         />
+        <ExportMenu
+          href={(format) => o.api("/logs/export", { ...filters, format })}
+        />
       </FilterBar>
-      <Panel>
-        {hist.error ? (
+      {linkId && (
+        <Panel
+          flush
+          title="Linked log record"
+          actions={
+            <IconButton
+              label="Close the linked record"
+              icon={<X aria-hidden />}
+              variant="ghost"
+              onClick={closeLinked}
+            />
+          }
+        >
+          {linked.error ? (
+            <div className="p-4">
+              <LoadError
+                title="Could not load the linked log record"
+                error={linked.error}
+                retry={linked.reload}
+              />
+            </div>
+          ) : linked.data ? (
+            <ul className="m-0 list-none p-0" aria-label="Linked log record">
+              <LogRow
+                log={linked.data.log}
+                open
+                onToggle={closeLinked}
+                filterHref={filterHref}
+              />
+            </ul>
+          ) : (
+            <ListSkeleton rows={1} />
+          )}
+        </Panel>
+      )}
+      <Panel
+        actions={
+          <GroupByPicker
+            value={groupBy}
+            onChange={(v) => set({ groupBy: v || null })}
+            builtins={LOG_FIELDS}
+            fields={fields.stale}
+          />
+        }
+        title={groupBy ? `Logs by ${groupBy}` : "Log volume"}
+      >
+        {groupBy ? (
+          <TopValues
+            top={top.stale}
+            error={top.error}
+            retry={top.reload}
+            noun="logs"
+            valueHref={valueHref}
+            onZoom={o.range.setAbsolute}
+          />
+        ) : hist.error ? (
           <LoadError
             title="Could not load the histogram"
             error={hist.error}
@@ -371,7 +476,7 @@ export function LogsPage() {
                 key={l.id}
                 log={l}
                 open={open === l.id}
-                onToggle={() => setOpen(open === l.id ? null : l.id)}
+                onToggle={toggle}
                 filterHref={filterHref}
               />
             ))}
@@ -383,8 +488,8 @@ export function LogsPage() {
   );
 }
 
-/** One log line; expands in place to the full record. */
-export function LogRow({
+/** One log line; expands in place to the full record. Memoized: pass a stable `onToggle(id)` and `filterHref` in long lists. */
+export const LogRow = memo(function LogRow({
   log: l,
   open,
   onToggle,
@@ -392,16 +497,18 @@ export function LogRow({
 }: {
   log: LogRecord;
   open: boolean;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
   filterHref: (k: string, v: string) => string;
 }) {
   const o = useObserve();
+  const copy = useCopy();
   const [raw, setRaw] = useState(false);
+  const [context, setContext] = useState(false);
   return (
     <li>
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => onToggle(l.id)}
         aria-expanded={open}
         className="flex w-full cursor-pointer items-start gap-3 bg-transparent px-4 py-2 text-left text-ink hover:bg-surface-2 focus-visible:outline-offset-[-2px]"
       >
@@ -455,6 +562,26 @@ export function LogRow({
                 View trace
               </ButtonLink>
             )}
+            <Button
+              size="sm"
+              variant="outline"
+              aria-pressed={context}
+              onClick={() => setContext(!context)}
+            >
+              {context ? "Hide context" : "Show context"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void copy(
+                  `${window.location.origin}${logHref(o, l)}`,
+                  "Link to the log record copied",
+                )
+              }
+            >
+              Copy link
+            </Button>
             <CopyForAI
               size="sm"
               getText={() => logMarkdown(l, o.aiContext())}
@@ -463,6 +590,7 @@ export function LogRow({
               <RawToggle raw={raw} onChange={setRaw} />
             </span>
           </div>
+          {context && <LogContextView log={l} />}
           {raw ? (
             <CodeBlock
               title="Log record"
@@ -567,7 +695,7 @@ export function LogRow({
       )}
     </li>
   );
-}
+});
 
 const TAIL_EVERY = 2000;
 const TAIL_KEEP = 500;
@@ -601,10 +729,14 @@ export function useLiveTail(enabled: boolean, base: string) {
             [...fresh.map((l) => l.id), ...seen].slice(0, TAIL_KEEP * 2),
           );
         }
-        setState((prev) => ({
-          base,
-          rows: [...fresh, ...(first ? [] : prev.rows)].slice(0, TAIL_KEEP),
-        }));
+        // Nothing new: keep the state (no re-render of the 500 rows), only clear an earlier error.
+        if (!fresh.length && !first)
+          setState((prev) => (prev.error ? { ...prev, error: undefined } : prev));
+        else
+          setState((prev) => ({
+            base,
+            rows: [...fresh, ...(first ? [] : prev.rows)].slice(0, TAIL_KEEP),
+          }));
         first = false;
       } catch (e) {
         if (!ac.signal.aborted)

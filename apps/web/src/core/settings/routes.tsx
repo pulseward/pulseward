@@ -9,7 +9,7 @@ export const onboardingRoutes: RouteObject[] = [
   { path: "/invite/:token", lazy: async () => ({ Component: (await import("./onboarding")).InvitePage }) },
 ];
 
-/** Children of /:org/settings: general, members, roles, projects, notifications, audit log. */
+/** Children of /:org/settings: general, members, roles, projects, notifications, audit log, usage. */
 export const orgSettingsRoutes: RouteObject[] = [
   {
     lazy: async () => ({ Component: (await import("./org")).OrgSettingsLayout }),
@@ -20,6 +20,7 @@ export const orgSettingsRoutes: RouteObject[] = [
       { path: "projects", lazy: async () => ({ Component: (await import("./org")).OrgProjectsPage }) },
       { path: "notifications", lazy: async () => ({ Component: (await import("./notifications")).NotificationsPage }) },
       { path: "audit", lazy: async () => ({ Component: (await import("./audit")).AuditPage }) },
+      { path: "usage", lazy: async () => ({ Component: (await import("@/core/usage/page")).UsagePage }) },
     ],
   },
 ];

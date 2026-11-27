@@ -19,7 +19,7 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issueMarkdown } from "./ai";
 import { CommentsPanel } from "./comments";
-import { EventViewer, validEvent } from "./event-viewer";
+import { EventViewer, useEventDetail, validEvent } from "./event-viewer";
 import { IssueFeedbackPanel } from "./feedback";
 import { MergedPanel } from "./merged";
 import { AssigneeSelect, detailsText, StatusMenus, type StatusChange } from "./triage";
@@ -38,6 +38,7 @@ export function IssuePage() {
   const valid = validIssue(param);
   const number = valid ?? "";
   const res = useApi<IssueDetail>(valid && e.issueApi(number));
+  const event = useEventDetail(valid);
   const act = useAction();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const shortId = valid ?? "Issue";
@@ -155,7 +156,7 @@ export function IssuePage() {
             <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
           </Panel>
           <div className="order-1 flex min-w-0 flex-col gap-6 lg:order-none">
-            <EventViewer issueId={number} shortId={shortId} title={issue.title} />
+            <EventViewer issueId={number} shortId={shortId} title={issue.title} event={event} />
           </div>
         </div>
         <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-6">

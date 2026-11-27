@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ChartLine, List } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -18,14 +19,15 @@ import { SavedViews } from "./views";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { clip } from "@/kernel/format";
-import { alertFilters, FilterLink, LinesChart, LoadError, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
+import { alertFilters, FilterLink, LinesChart, LoadError, metricChart, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
+import { Switch } from "@a31labs/rax/switch";
 import type { Agg, Exemplar, MetricInfo, MetricSeries } from "./types";
 
 
 /** The metric page's filters an alert rule can use (service, attr, env): without the metric, aggregation and grouping. */
 const metricAlertFilters = (params: URLSearchParams) => {
   const p = new URLSearchParams(alertFilters(params));
-  for (const k of ["name", "agg", "groupBy"]) p.delete(k);
+  for (const k of ["name", "agg", "groupBy", "compare"]) p.delete(k);
   return p.toString();
 };
 const histogram = (m: MetricInfo) => m.type === "histogram" || m.type === "exponential_histogram";
@@ -82,24 +84,22 @@ export function MetricsPage() {
   // service and attr (key=value, key!=value) narrow the series; dashboards link here with them.
   const service = params.get("service") ?? "";
   const attrs = params.getAll("attr");
-  const series = useApi<MetricSeries>(metric ? o.api("/metrics/query", { name, agg, groupBy, service, attr: attrs }) : null);
+  const compare = params.get("compare") === "previous";
+  const series = useApi<MetricSeries>(metric ? o.api("/metrics/query", { name, agg, groupBy, service, attr: attrs, compare: compare ? "previous" : null }) : null);
   const s = series.stale?.metric.name === name ? series.stale : undefined;
-
-  const keys = s?.series.map((_, i) => `s${i}`) ?? [];
-  const config = Object.fromEntries((s?.series ?? []).map((x, i) => [`s${i}`, { label: x.group ?? (groupBy ? "(none)" : name) }]));
-  const rows =
-    s?.series[0]?.points.map((p, j) => ({ t: p.t, ...Object.fromEntries(keys.map((k, i) => [k, s.series[i]!.points[j]?.value ?? null])) })) ?? [];
+  const { rows, config, dashed } = metricChart(s, (g) => g ?? (groupBy ? "(none)" : name));
   const unit = metric?.unit && metric.unit !== "1" ? ` ${metric.unit}` : "";
   const fmtValue = (v: number) => `${v.toLocaleString(undefined, { maximumFractionDigits: 3 })}${unit}`;
 
-  const columns: Column<MetricInfo>[] = [
+  const allProjects = o.allProjects;
+  const columns = useMemo<Column<MetricInfo>[]>(() => [
     { id: "name", header: "Metric", sortValue: (m) => m.name, cell: (m) => <span className="block max-w-72 truncate font-mono text-sm" title={m.name}>{m.name}</span> },
     { id: "type", header: "Type", hideable: true, sortValue: (m) => m.type, cell: (m) => <Badge tone="neutral">{typeLabel[m.type]}</Badge> },
     { id: "unit", header: "Unit", hideable: true, sortValue: (m) => m.unit, cell: (m) => m.unit || "–" },
-    ...(o.allProjects ? [{ id: "projects", header: "Projects", hideable: true, sortValue: (m: MetricInfo) => m.projects.join(", "), cell: (m: MetricInfo) => <span className="block max-w-40 truncate" title={m.projects.join(", ")}>{m.projects.join(", ")}</span> }] : []),
+    ...(allProjects ? [{ id: "projects", header: "Projects", hideable: true, sortValue: (m: MetricInfo) => m.projects.join(", "), cell: (m: MetricInfo) => <span className="block max-w-40 truncate" title={m.projects.join(", ")}>{m.projects.join(", ")}</span> }] : []),
     { id: "services", header: "Services", hideable: true, sortValue: (m) => m.services.join(", "), cell: (m) => <span className="block max-w-56 truncate" title={m.services.join(", ")}>{m.services.join(", ")}</span> },
     { id: "lastSeen", header: "Last seen", hideable: true, sortValue: (m) => m.lastSeen, firstSort: "desc", cell: (m) => <RelativeTime date={m.lastSeen} /> },
-  ];
+  ], [allProjects]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -141,6 +141,7 @@ export function MetricsPage() {
           />
         </Field>
         <TimeRangePicker range={o.range} />
+        <Switch label="Compare to previous period" checked={compare} onCheckedChange={(v) => set({ compare: v ? "previous" : null })} disabled={!metric} className="lg:pb-2" />
       </div>
       <FilterChips
         items={[...(service ? [{ value: "service", label: `service.name = ${clip(service)}` }] : []), ...attrs.map((a, i) => ({ value: `attr${i}`, label: clip(a.replace("!=", " ≠ ").replace("=", " = "), 60) }))]}
@@ -168,10 +169,11 @@ export function MetricsPage() {
               <EmptyState title="No data points in this range" description="Widen the time range." />
             ) : (
               <>
-                <LinesChart rows={rows} config={config} interval={s.interval} label={`${metric.name}, ${s.agg}${groupBy ? ` by ${groupBy}` : ""}`} format={fmtValue} height={260} />
+                <LinesChart rows={rows} config={config} dashed={dashed} interval={s.interval} label={`${metric.name}, ${s.agg}${groupBy ? ` by ${groupBy}` : ""}`} format={fmtValue} height={260} />
                 <p className="m-0 text-sm text-ink-2">
                   {s.agg} per {s.interval >= 60 ? `${s.interval / 60} min` : `${s.interval} s`}
                   {groupBy && `, the ${s.series.length} largest groups by ${groupBy}`}
+                  {dashed.length > 0 && `; dashed: the period before${dashed.length < s.series.length ? `, for the ${dashed.length} largest` : ""}`}
                 </p>
                 {s.exemplars.length > 0 && <Exemplars rows={s.exemplars} format={fmtValue} />}
               </>
@@ -195,7 +197,7 @@ export function MetricsPage() {
         getRowId={(m) => m.name}
         state={catalog.state}
         pageSize={50}
-        rowHref={(m) => o.href("/metrics", { name: m.name })}
+        rowHref={(m) => o.href("/metrics", { name: m.name, compare: compare ? "previous" : null })}
         onRowNavigate={(h) => navigate(h)}
         empty={{ title: "No metrics yet", description: "Metrics appear once an app exports them over OTLP." }}
       />

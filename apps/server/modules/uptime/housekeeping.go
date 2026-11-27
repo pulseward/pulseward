@@ -74,6 +74,11 @@ func (m *Module) housekeep(ctx context.Context) {
 	if err == nil {
 		err = m.statusMails(ctx)
 	}
+	if err == nil && time.Since(m.orgRetainAt) >= orgRetentionEvery {
+		if err = m.orgRetention(ctx, time.Now()); err == nil {
+			m.orgRetainAt = time.Now() // a failed run is retried on the next round
+		}
+	}
 	if err != nil && ctx.Err() == nil {
 		m.deps.Log.Error("uptime housekeeping", "err", err)
 	}

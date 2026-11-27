@@ -966,6 +966,9 @@ func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, push
 	if n >= maxMonitors {
 		return monitorJSON{}, 0, kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
 	}
+	if err := m.checkMonitorQuota(ctx, mon.Type); err != nil {
+		return monitorJSON{}, 0, err
+	}
 	now := time.Now()
 	next := now // a monitor created in the dashboard is checked at once
 	if spread {

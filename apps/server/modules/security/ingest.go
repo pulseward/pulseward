@@ -70,6 +70,10 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait.Seconds()+0.999))))
 		return errRateLimit
 	}
+	if ok, wait := m.deps.Usage.Admit(org.ID, "security"); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait.Seconds()+0.999))))
+		return kernel.QuotaExceeded("security event")
+	}
 	now := time.Now().UTC()
 	cutoff := m.cutoff(now)
 	rejected := []rejection{}
@@ -92,6 +96,7 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	m.deps.Usage.Record(org.ID, proj.ID, "security", kernel.UnitEvents, int64(len(stored)))
 	m.detect(org, proj, stored) // queued: detection never delays the acknowledgement
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"accepted": len(stored), "duplicates": len(events) - len(stored), "rejected": rejected})
 	return nil

@@ -46,7 +46,7 @@ Paths are below `/api/v1` (pass them to `api_request` as shown). `{org}` and `{p
 ## Observe alert rules (per project)
 
 - `GET /orgs/{org}/observe/alerts`; `POST /orgs/{org}/projects/{project}/observe/alerts`; `PUT|DELETE .../alerts/{id}`.
-- Body: `{name, enabled, signal: logs|spans|metrics, filters (query string of the list page, e.g. "service=api&severity=error"), metric (metrics only), agg (logs: count; spans: count|errors|error_rate|p95; metrics: avg|p50|p95|p99|count|rate|sum|min|max|increase depending on the metric type), op: >|>=|<|<=, threshold, windowMinutes (1-1440), cooldownMinutes (1-10080), channels: [channel ID]}`.
+- Body: `{name, enabled, signal: logs|spans|metrics, filters (query string of the list page, e.g. "service=api&severity=error"), metric (metrics only), agg (logs: count; spans: count|errors|error_rate|p95; metrics: avg|p50|p95|p99|count|rate|sum|min|max|increase depending on the metric type), op: >|>=|<|<=, threshold (warning level), critical (optional critical level beyond threshold in op's direction; at least one of the two), windowMinutes (1-1440), cooldownMinutes (1-10080), channels: [channel ID]}`.
 
 ## Security
 

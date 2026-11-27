@@ -24,6 +24,7 @@ import { modules } from "@/modules";
 import { visibleModules } from "@/core/shell/routing";
 import type { Channel as ChannelItem } from "@/kernel/channels";
 import { ErrorAlert, useAction, useApi } from "./lib";
+import { SilenceNotice, Silences, type Silence } from "./silences";
 
 // Mirrors apps/server/core/notify/api.go.
 export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email";
@@ -51,12 +52,15 @@ export type Delivery = {
   severity: string;
   title: string;
   url: string;
-  status: "pending" | "sent" | "failed";
+  status: "pending" | "sent" | "failed" | "silenced";
   attempts: number;
   lastError: string;
   createdAt: string;
   sentAt: string | null;
   nextAttemptAt: string;
+  /** status silenced: the silence that held it back (name null once deleted). */
+  silenceId?: string | null;
+  silenceName?: string | null;
 };
 
 export const VIEW = "notify.channels.view";
@@ -87,6 +91,7 @@ function destination(c: Channel) {
 function DeliveryStatus({ d }: { d: Delivery }) {
   if (d.status === "sent") return <Badge tone="ok">Sent</Badge>;
   if (d.status === "failed") return <Badge tone="danger">Failed</Badge>;
+  if (d.status === "silenced") return <Badge tone="idle">Silenced</Badge>;
   return <Badge tone="warn">{d.attempts > 0 ? "Retrying" : "Pending"}</Badge>;
 }
 
@@ -104,7 +109,7 @@ function logHref(channel: string, status?: string) {
 function deliveriesText(list: Delivery[], filters: { channel: string; status: string }) {
   return md.join(
     md.heading(1, "Pulseward notification deliveries"),
-    "Alert notifications of Pulseward (errors, observe, security, uptime) sent to our notification channels, newest first, last 7 days. Retries: 5 attempts with backoff; 401/403/404/410 are permanent failures.",
+    "Alert notifications of Pulseward (errors, observe, security, uptime) sent to our notification channels, newest first, last 7 days. Retries: 5 attempts with backoff; 401/403/404/410 are permanent failures. Silenced = held back by a silence, never sent.",
     md.kv([["Filter channel", filters.channel], ["Filter status", filters.status], ["Deliveries shown", list.length]]),
     list.length
       ? md.table(["Created", "Status", "Attempts", "Channel", "Type", "Source", "Event", "Severity", "Title", "Last error"], list.map((d) => [d.createdAt, d.status, d.attempts, d.channelName, d.channelType, d.source, d.event, d.severity, d.title, d.lastError]))
@@ -124,6 +129,7 @@ export function NotificationsPage() {
   const fStatus = params.get("status") ?? "";
   const q = new URLSearchParams({ ...(fChannel && { channel: fChannel }), ...(fStatus && { status: fStatus }) }).toString();
   const deliveries = useApi<{ deliveries: Delivery[] }>(canManage ? `${base}/deliveries${q ? `?${q}` : ""}` : null);
+  const silences = useApi<{ silences: Silence[] }>(`${base}/silences`);
   const edit = params.get("edit");
   const editing = edit === "new" ? null : channels.data?.channels.find((c) => c.id === edit);
   const setParam = (k: string, v: string | null) => set({ [k]: v });
@@ -198,6 +204,9 @@ export function NotificationsPage() {
       cell: (d) => (
         <span className="flex flex-col items-start gap-1">
           <DeliveryStatus d={d} />
+          {d.status === "silenced" && d.silenceName !== undefined && (
+            <span className="max-w-56 text-sm [overflow-wrap:anywhere] text-ink-2">by {d.silenceName ? `“${d.silenceName}”` : "a silence"}</span>
+          )}
           {d.lastError && (
             <span className="max-w-56 text-sm [overflow-wrap:anywhere] text-ink-2">
               {d.lastError}
@@ -247,6 +256,7 @@ export function NotificationsPage() {
 
   return (
     <div className="flex flex-col gap-6">
+      <SilenceNotice silences={silences.data?.silences ?? []} />
       <DataTable
         title="Notification channels"
         description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn or Email. Alert rules pick channels by name."
@@ -277,6 +287,7 @@ export function NotificationsPage() {
           ),
         }}
       />
+      <Silences base={base} silences={silences.data?.silences ?? []} state={silences.state} error={silences.error?.message} reload={silences.reload} />
       {canManage && (
         <div id="deliveries">
           <DataTable
@@ -303,6 +314,7 @@ export function NotificationsPage() {
                     { value: "sent", label: "Sent" },
                     { value: "failed", label: "Failed" },
                     { value: "pending", label: "Pending" },
+                    { value: "silenced", label: "Silenced" },
                   ]}
                 />
               </div>

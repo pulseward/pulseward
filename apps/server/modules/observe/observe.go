@@ -54,6 +54,9 @@ type Module struct {
 // New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1) and
 // PULSEWARD_OBSERVE_RATE_LIMIT (items per second and project, default 20000; bursts up to 10x).
 func New(deps kernel.Deps) *Module {
+	if deps.Usage == nil {
+		deps.Usage = kernel.NopUsage{} // tests and unwired setups
+	}
 	return &Module{
 		deps:       deps,
 		retention:  config.Int("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention, 1),
@@ -95,6 +98,7 @@ func (m *Module) Register(r *kernel.Router) error {
 // Run keeps partitions created ahead and drops the ones past retention, evaluates alert rules.
 func (m *Module) Run(ctx context.Context) error {
 	go m.runAlerts(ctx)
+	go partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention, "project_id = ANY($1::uuid[])")
 	return m.runPartitions(ctx)
 }
 

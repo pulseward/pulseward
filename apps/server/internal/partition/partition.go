@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Set is one module's partitioned tables. Schema and Tables are constants, never input.
@@ -146,6 +148,82 @@ func (s Set) Run(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, ever
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// DeleteRows deletes the rows matching filter (an SQL condition whose $1 is arg) from every
+// existing partition of the set's days before cutoff, batch rows per statement, partition by
+// partition (ctid is only unique within one). For per-org retention shorter than the global one:
+// the day partitions still kept for others lose only that org's rows. Returns the deleted count.
+func (s Set) DeleteRows(ctx context.Context, pool *pgxpool.Pool, filter string, arg any, cutoff time.Time, batch int) (int64, error) {
+	var have map[string]bool
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		have, err = s.Existing(ctx, tx)
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	limit := Name("", cutoff)
+	var total int64
+	for name := range have {
+		i := strings.LastIndex(name, "_p")
+		if i < 0 || name[i:] >= limit {
+			continue
+		}
+		t := s.Schema + "." + pgx.Identifier{name}.Sanitize()
+		for {
+			tag, err := pool.Exec(ctx, "DELETE FROM "+t+" WHERE ctid = ANY(ARRAY(SELECT ctid FROM "+t+" WHERE "+filter+" LIMIT $2))", arg, batch)
+			if err != nil {
+				return total, fmt.Errorf("delete rows of %s: %w", name, err)
+			}
+			total += tag.RowsAffected()
+			if tag.RowsAffected() < int64(batch) {
+				break
+			}
+		}
+	}
+	return total, nil
+}
+
+// OrgRetention applies module's shorter per-org retentions (kernel.Usage.Retention below
+// globalDays): DeleteRows with filter, whose $1 is the rule's project IDs (uuid[]), before the
+// UTC day the rule's days back from now.
+func (s Set) OrgRetention(ctx context.Context, pool *pgxpool.Pool, u kernel.Usage, module string, globalDays int, filter string, now time.Time) (int64, error) {
+	rules, err := u.Retention(ctx, module, globalDays)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, r := range rules {
+		y, m, d := now.UTC().Date()
+		n, err := s.DeleteRows(ctx, pool, filter, r.ProjectIDs, time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -r.Days), retentionBatch)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+const retentionBatch = 10000
+
+// RunOrgRetention calls OrgRetention every `every` until ctx is done. Every instance runs it;
+// the deletes are idempotent, so overlapping runs only repeat work.
+func (s Set) RunOrgRetention(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, every time.Duration, u kernel.Usage, module string, globalDays int, filter string) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		n, err := s.OrgRetention(ctx, pool, u, module, globalDays, filter, time.Now())
+		if err != nil && ctx.Err() == nil {
+			log.Error(s.Schema+" org retention", "err", err)
+		} else if n > 0 {
+			log.Info(s.Schema+" org retention", "deleted", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
 		case <-t.C:
 		}
 	}

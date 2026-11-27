@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { memo, useMemo, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Copy, Ellipsis, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
@@ -29,7 +29,6 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { monitorMarkdown } from "./ai";
 import {
   CertBadge,
-  fmtDuration,
   fmtInterval,
   fmtMs,
   fmtPct,
@@ -47,6 +46,7 @@ import {
   useUptime,
   validId,
 } from "./lib";
+import { incidentColumns } from "./incidents";
 import type { Beat, Chart, CheckResult, ContentChange, Incident, Monitor, Ping, Stats } from "./types";
 
 const STATUS_WORD: Record<string, string> = { up: "Up", down: "Down", degraded: "Degraded", pending: "Pending", paused: "Paused" };
@@ -59,8 +59,19 @@ export function MonitorPage() {
   const id = validId(useParams().id);
   const res = useApi<{ monitor: Monitor; stats: Stats }>(id && u.api(`/monitors/${id}`));
   const incidents = useApi<{ incidents: Incident[] }>(id && u.api("/incidents", { monitor: id }));
-  const recent = useApi<{ results: CheckResult[] }>(id && u.api(`/monitors/${id}/results`));
+  // Also the check log's first page ("All"), so the page asks once.
+  const recent = useApi<{ results: CheckResult[]; nextCursor: string | null }>(id && u.api(`/monitors/${id}/results`));
+  // The chart loads with the monitor, not after it (ResponseChart only renders once the monitor is there).
+  const [params] = useSearchParams();
+  const range = params.get("range") ?? "24h";
+  const chart = useApi<Chart>(id && u.api(`/monitors/${id}/chart`, { range, max: 600 }));
   const cur = res.data?.monitor;
+  // A new check (seen by the polling) redraws the chart, so chart and status never disagree.
+  const [shownCheck, setShownCheck] = useState(cur?.lastCheckAt);
+  if (cur && cur.lastCheckAt !== shownCheck) {
+    if (shownCheck !== undefined) chart.reload();
+    setShownCheck(cur.lastCheckAt);
+  }
   // A new or just edited monitor is checked at once: show that check as soon as it lands.
   const checkDue = !!cur && !cur.paused && !["heartbeat", "group"].includes(cur.type) && (!cur.lastCheckAt || Date.parse(cur.lastCheckAt) < Date.parse(cur.updatedAt));
   usePoll(
@@ -224,7 +235,7 @@ export function MonitorPage() {
                 <Stat label={m.type === "heartbeat" ? "Run time avg" : "Response avg"} value={fmtMs(stats?.avgMs)} hint="24h" />
                 <Stat label="p95" value={fmtMs(stats?.p95Ms)} hint="24h" />
               </StatGrid>
-              <ResponseChart id={m.id} title={m.type === "heartbeat" ? "Run time" : "Response time"} lastCheckAt={m.lastCheckAt} />
+              <ResponseChart title={m.type === "heartbeat" ? "Run time" : "Response time"} range={range} data={chart.stale} loaded={!!chart.data} />
               {m.type === "heartbeat" && m.pushPath && <PushPanel m={m} />}
               {m.type === "change" && <ChangesPanel id={m.id} />}
               {m.tlsInfo && <CertPanel m={m} />}
@@ -247,7 +258,7 @@ export function MonitorPage() {
             columns={incidentColumns}
             empty={{ title: "No incidents", description: "Down and degraded periods of this monitor show up here." }}
           />
-          {m.type !== "group" && <CheckLog id={m.id} />}
+          {m.type !== "group" && <CheckLog id={m.id} all={recent.data} allError={recent.error} reloadAll={recent.reload} />}
         </>
       )}
       {m && (
@@ -271,25 +282,6 @@ export function MonitorPage() {
   );
 }
 
-export const incidentColumns: Column<Incident>[] = [
-  {
-    id: "kind",
-    header: "Incident",
-    sortValue: (i) => i.kind,
-    hideable: true, // first column on the monitor page, second on the Incidents page
-    cell: (i) => (
-      <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
-        <span className="truncate">{i.kind === "down" ? "Down" : "Degraded"}</span>
-        <span className="truncate text-sm font-normal text-ink-2" title={i.cause}>
-          {i.cause}
-        </span>
-      </span>
-    ),
-  },
-  { id: "status", header: "Status", cell: (i) => <StatusBadge status={i.resolvedAt ? "up" : i.kind} />, sortValue: (i) => (i.resolvedAt ? "resolved" : i.kind), hideable: true },
-  { id: "started", header: "Started", cell: (i) => <RelativeTime date={i.startedAt} />, sortValue: (i) => i.startedAt, firstSort: "desc", hideable: true },
-  { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}`, sortValue: (i) => i.durationSeconds, firstSort: "desc", hideable: true },
-];
 
 function GroupChildren({ group }: { group: Monitor }) {
   const u = useUptime();
@@ -332,28 +324,20 @@ const RANGES = [
 const bucketLabel = (s: number) => (s === 0 ? "single checks" : s % 86400 === 0 ? "per day" : s % 3600 === 0 ? `per ${s / 3600 === 1 ? "hour" : `${s / 3600} hours`}` : `per ${s / 60 === 1 ? "minute" : `${s / 60} minutes`}`);
 
 /** Response times of a range: single checks while they fit, else min/avg/max per bucket (server-side downsampling). */
-export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: string; lastCheckAt?: string | null }) {
-  const u = useUptime();
-  const { params, set } = useParam();
-  const range = params.get("range") ?? "24h";
-  const res = useApi<Chart>(u.api(`/monitors/${id}/chart`, { range, max: 600 }));
-  // A new check (seen by the page's polling) redraws the chart, so chart and status never disagree.
-  const [shownCheck, setShownCheck] = useState(lastCheckAt);
-  if (lastCheckAt !== shownCheck) {
-    setShownCheck(lastCheckAt);
-    res.reload();
-  }
-  const points = res.data?.points ?? [];
-  const bucket = res.data?.bucketSeconds ?? 0;
-  const data = points.map((p) => ({ ...p, band: p.minMs !== null && p.maxMs !== null ? [p.minMs, p.maxMs] : null }));
+/** Memoized with plain props: the page's polling (every 15 s, 2 s while a check is due) skips it until its data changes. */
+const ResponseChart = memo(function ResponseChart({ title, range, data: chart, loaded }: { title: string; range: string; data?: Chart; loaded: boolean }) {
+  const { set } = useParam();
+  const points = useMemo(() => chart?.points ?? [], [chart]);
+  const bucket = chart?.bucketSeconds ?? 0;
+  const data = useMemo(() => points.map((p) => ({ ...p, band: p.minMs !== null && p.maxMs !== null ? [p.minMs, p.maxMs] : null })), [points]);
   const timed = points.filter((p) => p.avgMs !== null);
   const avg = timed.length ? Math.round(timed.reduce((s, p) => s + (p.avgMs ?? 0), 0) / timed.length) : null;
   const failing = points.reduce((s, p) => s + p.down, 0);
   const short = ["1h", "3h", "24h"].includes(range);
   const tick = (t: string) => new Date(t).toLocaleString(undefined, short ? { hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
-  const beats: Beat[] = points.map((p) => ({ t: p.t, s: p.status, ms: p.avgMs, msg: p.message || (bucket ? `${p.up} up, ${p.degraded} degraded, ${p.down} down` : "") }));
+  const beats = useMemo<Beat[]>(() => points.map((p) => ({ t: p.t, s: p.status, ms: p.avgMs, msg: p.message || (bucket ? `${p.up} up, ${p.degraded} degraded, ${p.down} down` : "") })), [points, bucket]);
   return (
-    <Panel title={title} description={`${res.data ? `${points.length} points, ${bucketLabel(bucket)}` : "Loading"}${bucket ? " (shaded: min to max)" : ""}`}>
+    <Panel title={title} description={`${loaded ? `${points.length} points, ${bucketLabel(bucket)}` : "Loading"}${bucket ? " (shaded: min to max)" : ""}`}>
       <div className="flex min-w-0 flex-col gap-3">
         <div className="max-w-full overflow-x-auto">
           <SegmentedControl
@@ -383,7 +367,7 @@ export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: s
       </div>
     </Panel>
   );
-}
+});
 
 function CertPanel({ m }: { m: Monitor }) {
   const c = m.tlsInfo!;
@@ -577,33 +561,42 @@ function ChangesPanel({ id }: { id: string }) {
   );
 }
 
-function CheckLog({ id }: { id: string }) {
+const checkColumns: Column<CheckResult>[] = [
+  { id: "time", header: "Time", cell: (r) => <RelativeTime date={r.checkedAt} />, sortValue: (r) => r.checkedAt, firstSort: "desc" },
+  { id: "status", header: "Result", cell: (r) => <StatusBadge status={r.status} />, sortValue: (r) => r.status, hideable: true },
+  { id: "ms", header: "Response", numeric: true, cell: (r) => fmtMs(r.responseMs), sortValue: (r) => r.responseMs, firstSort: "desc", hideable: true },
+  {
+    id: "message",
+    header: "Message",
+    sortValue: (r) => r.message,
+    hideable: true,
+    cell: (r) =>
+      r.message && (
+        <span className="block max-w-xl truncate" title={r.message}>
+          {r.message}
+        </span>
+      ),
+  },
+];
+
+type ResultsPage = { results: CheckResult[]; nextCursor: string | null };
+
+/** "All" shows the page's own results request (`all`, polled with the page); "Problems" loads its own. Memoized: polls without new data skip it. */
+const CheckLog = memo(function CheckLog({ id, all, allError, reloadAll }: { id: string; all?: ResultsPage; allError?: Error; reloadAll: () => void }) {
   const u = useUptime();
   const { params, set } = useParam();
   const filter = params.get("checks") ?? "all";
   const path = u.api(`/monitors/${id}/results`, { status: filter === "all" ? null : "problems" });
-  const res = useApi<{ results: CheckResult[]; nextCursor: string | null }>(path);
-  const [more, setMore] = useState<{ for: string; rows: CheckResult[]; next: string | null } | null>(null);
+  const problems = useApi<ResultsPage>(filter === "all" ? null : path);
+  const res =
+    filter === "all"
+      ? { data: all, error: allError, reload: reloadAll, state: (allError ? "error" : all ? "ready" : "loading") as "ready" | "loading" | "error" }
+      : problems;
+  // Older pages keep the first page they continued (`base`): "All" is polled, and a newer first page would leave a gap before them.
+  const [more, setMore] = useState<{ for: string; base: CheckResult[]; rows: CheckResult[]; next: string | null } | null>(null);
   const extra = more?.for === path ? more : null;
-  const rows = [...(res.data?.results ?? []), ...(extra?.rows ?? [])];
+  const rows = useMemo(() => (extra ? [...extra.base, ...extra.rows] : (res.data?.results ?? [])), [res.data, extra]);
   const next = extra ? extra.next : (res.data?.nextCursor ?? null);
-  const columns: Column<CheckResult>[] = [
-    { id: "time", header: "Time", cell: (r) => <RelativeTime date={r.checkedAt} />, sortValue: (r) => r.checkedAt, firstSort: "desc" },
-    { id: "status", header: "Result", cell: (r) => <StatusBadge status={r.status} />, sortValue: (r) => r.status, hideable: true },
-    { id: "ms", header: "Response", numeric: true, cell: (r) => fmtMs(r.responseMs), sortValue: (r) => r.responseMs, firstSort: "desc", hideable: true },
-    {
-      id: "message",
-      header: "Message",
-      sortValue: (r) => r.message,
-      hideable: true,
-      cell: (r) =>
-        r.message && (
-          <span className="block max-w-xl truncate" title={r.message}>
-            {r.message}
-          </span>
-        ),
-    },
-  ];
   return (
     <div className="flex flex-col gap-2">
       <DataTable
@@ -622,7 +615,7 @@ function CheckLog({ id }: { id: string }) {
         }
         label="Check log"
         rows={rows}
-        columns={columns}
+        columns={checkColumns}
         getRowId={(r) => r.checkedAt}
         state={res.state}
         error={res.error?.message}
@@ -635,7 +628,7 @@ function CheckLog({ id }: { id: string }) {
           <Button
             onClick={async () => {
               const page = await api<{ results: CheckResult[]; nextCursor: string | null }>(`${path}${path.includes("?") ? "&" : "?"}before=${encodeURIComponent(next)}`);
-              setMore({ for: path, rows: [...(extra?.rows ?? []), ...page.results], next: page.nextCursor });
+              setMore({ for: path, base: extra?.base ?? res.data?.results ?? [], rows: [...(extra?.rows ?? []), ...page.results], next: page.nextCursor });
             }}
           >
             Load older checks
@@ -645,4 +638,4 @@ function CheckLog({ id }: { id: string }) {
       )}
     </div>
   );
-}
+});

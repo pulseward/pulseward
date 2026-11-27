@@ -39,7 +39,7 @@ import { Copyable } from "@/kernel/copy";
 import { GeoAttribution } from "@/kernel/geo";
 import { entityHref } from "@/kernel/module";
 import type { Context } from "./ai";
-import type { Attributes, ClientInfo, VolumeBucket } from "./types";
+import type { Attributes, ClientInfo, MetricSeries, VolumeBucket } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";
 
 // Time range presets of Observe (kernel/time-range keeps the range in the URL).
@@ -50,7 +50,7 @@ const PRESETS = [
   { value: "24h", label: "Last 24 hours", ms: 24 * 3600e3 },
   { value: "7d", label: "Last 7 days", ms: 7 * 24 * 3600e3 },
 ] as const;
-const useTimeRange = () => useKernelTimeRange(PRESETS, "1h");
+const useTimeRange = () => useKernelTimeRange(PRESETS, "1h", { autoRefresh: true });
 export { TimeRangePicker } from "@/kernel/time-range";
 /** A filter text box in query parameter `key`. */
 export const useQueryParam = (key: string) => useDebouncedParam(key);
@@ -334,7 +334,23 @@ export function VolumeChart({
   );
 }
 
-/** Lines over time, one per series key (rows: {t, [key]: number | null}); `stacked` stacks them as areas (parts of a whole). */
+/**
+ * Chart rows and config of a metric query: `s<i>` per series and, with `compare=previous`, `p<i>`
+ * for its previous period in the same colour, labelled "(previous)" and listed in `dashed`.
+ */
+export function metricChart(s: MetricSeries | undefined, label: (group: string | null) => string) {
+  const series = s?.series ?? [];
+  const prev = s?.previous ?? [];
+  const config: ChartConfig = Object.fromEntries([
+    ...series.map((x, i) => [`s${i}`, { label: label(x.group) }]),
+    ...prev.map((x, i) => [`p${i}`, { label: `${label(x.group)} (previous)`, color: chartVar(`s${i}`) }]),
+  ]);
+  const col = (key: string, list: MetricSeries["series"], j: number) => list.map((x, i) => [`${key}${i}`, x.points[j]?.value ?? null]);
+  const rows = series[0]?.points.map((p, j) => ({ t: p.t, ...Object.fromEntries([...col("s", series, j), ...col("p", prev, j)]) })) ?? [];
+  return { rows, config, dashed: prev.map((_, i) => `p${i}`) };
+}
+
+/** Lines over time, one per series key (rows: {t, [key]: number | null}); `stacked` stacks them as areas (parts of a whole); `dashed` keys are drawn dashed and muted (a previous period). */
 export function LinesChart({
   rows,
   config,
@@ -344,7 +360,9 @@ export function LinesChart({
   height = 220,
   stacked = false,
   yWidth = 64,
+  dashed = [],
 }: {
+  dashed?: string[];
   rows: Record<string, string | number | null>[];
   config: ChartConfig;
   interval: number;
@@ -421,7 +439,9 @@ export function LinesChart({
               dataKey={k}
               stroke={chartVar(k)}
               strokeWidth={2}
-              dot={{ r: 2, strokeWidth: 0, fill: chartVar(k) }}
+              {...(dashed.includes(k)
+                ? { strokeDasharray: "5 4", strokeOpacity: 0.6, dot: false }
+                : { dot: { r: 2, strokeWidth: 0, fill: chartVar(k) } })}
               connectNulls={false}
               isAnimationActive={false}
             />
@@ -499,6 +519,6 @@ export function ClientSummary({
 /** A list page's filters (env included, not the time range or project) as an alert rule's filters. */
 export function alertFilters(params: URLSearchParams) {
   const p = new URLSearchParams(params);
-  for (const k of ["range", "from", "to", "project", "cursor"]) p.delete(k);
+  for (const k of ["range", "from", "to", "refresh", "project", "cursor"]) p.delete(k);
   return p.toString();
 }

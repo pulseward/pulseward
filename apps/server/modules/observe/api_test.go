@@ -622,6 +622,30 @@ func TestMetrics(t *testing.T) {
 	if s.Agg != "avg" || len(s.Series) != 1 || s.Series[0].Group != nil || !near(value(s, "", t1), 0.3) || !near(value(s, "", t2), 0.8) {
 		t.Errorf("avg %+v", s)
 	}
+	// compare=previous: the 15 minutes before the range, shifted onto its buckets (t1 + 15 min).
+	from, to := now.Add(-15*time.Minute).UTC(), now.UTC()
+	s = get[MetricSeries](e, p, "/metrics/query?name=cpu.usage&env=prod&compare=previous&from="+from.Format(time.RFC3339Nano)+"&to="+to.Format(time.RFC3339Nano))
+	if len(s.Previous) != 1 || len(s.Previous[0].Points) != len(s.Series[0].Points) {
+		t.Fatalf("compare %+v", s.Previous)
+	}
+	var shifted []time.Time
+	for j, pt := range s.Previous[0].Points {
+		if !pt.T.Equal(s.Series[0].Points[j].T) {
+			t.Errorf("previous point %d at %v, current at %v", j, pt.T, s.Series[0].Points[j].T)
+		}
+		if pt.Value != nil {
+			if !near(pt.Value, 0.3) {
+				t.Errorf("previous value %v", *pt.Value)
+			}
+			shifted = append(shifted, pt.T)
+		}
+	}
+	if at := t1.Add(15 * time.Minute); len(shifted) != 1 || shifted[0].After(at) || at.Sub(shifted[0]) >= 30*time.Second {
+		t.Errorf("previous point at %v, want the bucket of %v", shifted, at)
+	}
+	if s = get[MetricSeries](e, p, "/metrics/query?name=cpu.usage&agg=max&groupBy=core&compare=previous"); len(s.Previous) != len(s.Series) || s.Previous[0].Group == nil {
+		t.Errorf("compare by core %+v", s.Previous)
+	}
 	s = get[MetricSeries](e, p, "/metrics/query?name=cpu.usage&agg=max&groupBy=core")
 	if len(s.Series) != 3 || !near(value(s, "1", t2), 1.0) || !near(value(s, "7", t1), 0.9) || value(s, "7", t2) != nil {
 		t.Errorf("max by core %+v", s)

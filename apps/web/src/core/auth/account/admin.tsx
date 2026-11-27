@@ -20,6 +20,7 @@ import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { useSession } from "@/kernel/context";
 import { fmtDateTime } from "@/kernel/format";
+import { OrgLimitsTable } from "@/core/usage/admin";
 import { useReauth } from "./reauth";
 
 export type AdminUser = {
@@ -311,6 +312,7 @@ export function InstanceAdminPage() {
       </p>
       <EmailPanel email={user.email} />
       <GeoPanel />
+      <OrgLimitsTable />
       {data?.truncated && <Alert tone="warn">Showing the newest 1000 users.</Alert>}
       <DataTable
         label="Users"

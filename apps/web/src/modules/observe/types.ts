@@ -124,6 +124,8 @@ export type MetricSeries = {
   series: { group: string | null; points: { t: string; value: number | null }[] }[];
   /** Newest first, at most 50. */
   exemplars: Exemplar[];
+  /** With `compare=previous`: `previous[i]` is `series[i]` (at most 5) over the preceding range, on the current timestamps. */
+  previous?: MetricSeries["series"];
 };
 
 export type ServiceSummary = {
@@ -152,6 +154,20 @@ export type SavedView = { id: string; /** Created by the current user. */ mine: 
 /** Attribute and resource keys of the newest (at most 2000) matching records, with top values. */
 export type FieldList = { sampled: number; fields: { key: string; count: number; values: { value: string; count: number }[] }[] };
 
+/** GET /logs/context: records of the same source around `log`, oldest first, read within `window` seconds of it. */
+export type LogContext = { log: LogRecord; before: LogRecord[]; after: LogRecord[]; moreBefore: boolean; moreAfter: boolean; window: number };
+
+/** GET /logs/top and /spans/top: the top values of `field` (null = attribute missing) with exact counts, the rest as `other`, and per bucket. */
+export type TopField = {
+  field: string;
+  interval: number;
+  total: number;
+  values: { value: string | null; count: number }[];
+  other: number;
+  /** `counts` follow the order of `values`. */
+  buckets: { t: string; counts: number[]; other: number }[];
+};
+
 export type MapNode = { name: string; requests: number; errors: number; p95Ms: number };
 /** Calls from source to target: spans of target whose parent span belongs to source. */
 export type MapEdge = { source: string; target: string; calls: number; errors: number; p95Ms: number };
@@ -169,7 +185,10 @@ export type AlertRule = {
   metric: string;
   agg: string;
   op: ">" | ">=" | "<" | "<=";
-  threshold: number;
+  /** The warning level; null when the rule has only a critical level. */
+  threshold: number | null;
+  /** The critical level, beyond `threshold` in the operator's direction. */
+  critical: number | null;
   windowMinutes: number;
   cooldownMinutes: number;
   /** Without data (an aggregation over no rows): resolve, alert (state no_data) or keep the state. */
@@ -177,12 +196,25 @@ export type AlertRule = {
   /** Notification channel IDs. */
   channels: string[];
   state: "ok" | "firing" | "no_data" | "error";
+  /** The level a firing rule's value holds ("" otherwise). */
+  level: "" | "warning" | "critical";
   lastValue: number | null;
   lastError: string;
   lastEvalAt: string | null;
   lastFiredAt: string | null;
   createdAt: string;
   updatedAt: string;
+};
+
+/** A state transition of an alert rule (newest first). */
+export type AlertHistoryEntry = {
+  id: string;
+  at: string;
+  kind: "firing" | "escalated" | "deescalated" | "no_data" | "resolved";
+  level: "" | "warning" | "critical";
+  value: number | null;
+  /** The threshold of the level. */
+  threshold: number | null;
 };
 
 /** Display unit of a built-in dashboard value (percent: a 0..1 value). */

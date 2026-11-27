@@ -40,6 +40,9 @@ func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.te
 func (m *Module) SetProjects(p projectLookup) { m.projects = p }
 
 func New(deps kernel.Deps) *Module {
+	if deps.Usage == nil {
+		deps.Usage = kernel.NopUsage{} // tests and unwired setups
+	}
 	return &Module{deps: deps, baseURL: config.BaseURL()}
 }
 

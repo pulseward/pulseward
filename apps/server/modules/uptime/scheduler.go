@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // Scheduler: every second each instance claims due monitors (next_check_at <= now, not leased)
@@ -188,6 +190,7 @@ const inMaintenance = `EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE 
 // record stores a result and applies the state machine, incidents and alerts in one transaction.
 func (m *Module) record(ctx context.Context, mon monitor, r result, src string) error {
 	var alerts []pendingAlert
+	var checked bool // a result row was stored
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var (
 			status        string
@@ -231,6 +234,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			mon.ID, now, r.Status, r.Ms, msg); err != nil {
 			return fmt.Errorf("insert result: %w", err)
 		}
+		checked = true
 		var timed, ms int
 		if r.Ms != nil {
 			timed, ms = 1, *r.Ms
@@ -329,6 +333,9 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 	})
 	if err == nil {
 		m.alert(ctx, mon, alerts) // after the commit: Notify only enqueues, but a rollback must not alert
+		if checked {
+			m.deps.Usage.Record(mon.OrgID, mon.ProjectID, "uptime", kernel.UnitChecks, 1)
+		}
 	}
 	return err
 }

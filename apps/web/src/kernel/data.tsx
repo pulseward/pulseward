@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -23,13 +23,14 @@ export function useApi<T>(path: string | null) {
     return () => ac.abort();
   }, [path, n]);
   const current = state?.key === path ? state : undefined;
+  const reload = useCallback(() => setN((x) => x + 1), []); // stable: memoized children may take it as a prop
   return {
     data: current?.data,
     /** The last data, also while the next path loads (charts do not flicker). */
     stale: state?.data,
     error: current?.error,
     state: (current?.error ? "error" : current?.data ? "ready" : "loading") as "ready" | "loading" | "error",
-    reload: () => setN((x) => x + 1),
+    reload,
   };
 }
 
@@ -44,7 +45,9 @@ export function useCursorList<T>(path: string | null, key: string, cursor = { ne
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const extra = more?.for === path ? more : null; // pages loaded for older filters are dropped
-  const rows = [...((first.data?.[key] as T[] | undefined) ?? []), ...(extra?.rows ?? [])];
+  // Stable identity between renders: DataTable (TanStack) rebuilds its row models whenever `rows` changes.
+  const firstRows = first.data?.[key] as T[] | undefined;
+  const rows = useMemo(() => [...(firstRows ?? []), ...(extra?.rows ?? [])], [firstRows, extra]);
   const next = extra ? extra.next : ((first.data?.[cursor.next] as string | null | undefined) ?? null);
   const loadMore = async () => {
     if (!next || !path) return;

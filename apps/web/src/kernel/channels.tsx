@@ -41,6 +41,20 @@ export function NoChannels({ channels }: { channels: Channels }) {
   );
 }
 
+/** One line for alert pages: where to pause notifications for a while (core/notify silences). */
+export function SilenceHint() {
+  const { org } = useTenant();
+  return (
+    <p className="m-0 text-sm text-ink-2">
+      Pausing alerts for a deployment or an incident?{" "}
+      <Link to={`/${org.slug}/settings/notifications#silences`} className={textLink}>
+        Add a silence
+      </Link>{" "}
+      in Organization settings: it holds back notifications of the whole organization, a product or a project for a while.
+    </p>
+  );
+}
+
 /** Checkboxes of the org's channels, or how to create the first one. Wrap it in a rax `FieldGroup` with the rule's field error. */
 export function ChannelPicker({ channels, value, onChange }: { channels: Channels; value: string[]; onChange: (ids: string[]) => void }) {
   return (

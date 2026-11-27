@@ -77,7 +77,7 @@ function Section({ keys, value, what }: { keys: string[]; value: string; what: s
         ) : (
           <ul className="m-0 list-none divide-y divide-line p-0" aria-label={`Logs of this ${what}`}>
             {logRows.map((l) => (
-              <LogRow key={l.id} log={l} open={open === l.id} onToggle={() => setOpen(open === l.id ? null : l.id)} filterHref={filterHref} />
+              <LogRow key={l.id} log={l} open={open === l.id} onToggle={(id) => setOpen(open === id ? null : id)} filterHref={filterHref} />
             ))}
           </ul>
         )}

@@ -43,6 +43,7 @@ export function OrgSettingsLayout() {
     { value: "projects", label: "Projects", show: can("tenancy.org.view") },
     { value: "notifications", label: "Notifications", show: can("notify.channels.view") },
     { value: "audit", label: "Audit log", show: can("audit.log.view") },
+    { value: "usage", label: "Usage", show: can("usage.org.view") },
   ].filter((i) => i.show);
   return (
     <div className="flex flex-col gap-6">
