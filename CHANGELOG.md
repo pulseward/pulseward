@@ -4,15 +4,21 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-27
+
 ### Added
 
 - **Email settings on the instance admin page**: SMTP server, login, encryption and sender are set under Account > Admin > Email (password stored encrypted, re-entered when the server changes) and apply without a restart. `PULSEWARD_SMTP_*` still works and then makes the page read-only, for automated rollouts.
 - **IP geolocation out of the box**: without `PULSEWARD_GEOIP_DB`, Pulseward downloads DB-IP's free City and ASN Lite databases and updates them monthly; the instance admin page shows their date and checks for an update on demand. `PULSEWARD_GEOIP_DB=off` turns it off, a file list there uses your own databases as before.
 - **More security detections**: credential stuffing, scanners, account enumeration, sign-up and reset floods, account takeover, token reuse, bulk exports, forged webhooks and a critical "sign-in after an attack" finding; blocked countries per project; lockout protection (automatic account blocks spare IPs the account signed in from); apps without Node.js (PHP, Python, ...) integrate over plain HTTP (Connect page tabs and prompt); the integration check also shows unknown routes, unknown-account sign-ins and token reuse
 
+- **Let your AI assistant set everything up over MCP**: the Connect page offers three clear ways (AI assistant with MCP, copy a prompt, by hand). With MCP, one click creates a setup token (this organization only, 7 days) and shows the command for Claude Code or other clients; one short prompt (or `/mcp__pulseward__setup` in Claude Code) then has the assistant integrate the app and configure Pulseward itself: keys, environments, notification channel, uptime monitors and alert rules, asking before it creates anything. Steps already done are checked off.
+
 ### Changed
 
+- **Security stores IP addresses in plain text by default**: events keep the IP next to its hash; a project switches to hash only under Security > Policy > Privacy (which also removes the IPs already stored), and `PULSEWARD_SECURITY_STORE_IP=false` keeps every project on hash only
 - **Security groups IPv6 by /64**: rules, filters and IP profiles treat a /64 as one address (as the SDK does), and automatic blocks of an IPv6 attacker cover its /64; scanner and enumeration findings are high, so they are blocked automatically in enforce mode
+- **Uptime checks keep their interval**: a healthy monitor is checked exactly every interval instead of drifting by each check's duration; checks starting more than 10 s late (all worker slots busy) are logged as a warning
 
 ## [0.2.1] - 2026-11-27
 

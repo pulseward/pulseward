@@ -206,7 +206,7 @@ function SetupWithAI({ project, fresh }: { project: { slug: string; name: string
   if (!fresh || !products.some((m) => m.setupPrompt)) return null;
   return (
     <>
-      <ButtonLink href="/account/tokens" variant="ghost" title="Let an AI assistant set Pulseward up through MCP with an API token">
+      <ButtonLink href={`/${org.slug}/connect?way=mcp${project ? `&project=${project.slug}` : ""}`} variant="ghost" title="Let an AI assistant set Pulseward up through MCP">
         <Plug aria-hidden /> Connect via MCP
       </ButtonLink>
       <CopyForAI label="Copy AI setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />

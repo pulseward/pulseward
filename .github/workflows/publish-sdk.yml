@@ -1,6 +1,6 @@
 name: Publish security SDK
 
-# A tag sdk-vX.Y.Z publishes @pulseward/security X.Y.Z to npm (with provenance). The tag must match
+# A tag sdk-vX.Y.Z publishes @pulseward/security X.Y.Z to npm. The tag must match
 # packages/security-sdk/package.json "version". No token: npm trusted publishing (OIDC) for this
 # repository and workflow file, configured once on npmjs.com (see docs/releasing.md).
 on:
@@ -9,7 +9,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing and provenance
+  id-token: write # npm trusted publishing
 
 jobs:
   publish:
@@ -35,4 +35,6 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter @pulseward/security
       - run: pnpm run typecheck
       - run: pnpm test
-      - run: npm publish --provenance # prepack builds dist/
+      # No provenance while the repository is private: npm accepts it only from public repositories
+      # (E422), and trusted publishing would add it by default. Back to --provenance once public.
+      - run: npm publish --provenance=false # prepack builds dist/

@@ -26,6 +26,10 @@ Paths are below `/api/v1` (pass them to `api_request` as shown). `{org}` and `{p
 - `GET|PUT|DELETE /orgs/{org}/projects/{project}/uptime/alerts` - the project's alert rule `{channelIds, onDegraded, onRecovery, remindMinutes (0-1440)}`; without one the org default applies (`GET|PUT /orgs/{org}/uptime/alerts/default`, same body).
 - Status pages: `GET|POST /orgs/{org}/uptime/status-pages` (read one with GET first for the shape). Maintenance: `/orgs/{org}/uptime/maintenance`.
 
+## Project settings
+
+- `GET|PUT /orgs/{org}/projects/{project}/errors/filters` - Errors inbound filters; `GET|PUT /orgs/{org}/projects/{project}/observe/redaction` - Observe privacy rules. PUT takes the whole object as GET returns it.
+
 ## Notification channels
 
 - `GET /orgs/{org}/notify/channels` - `{channels: [{id, name, type, enabled}]}`; use the IDs in alert rules.

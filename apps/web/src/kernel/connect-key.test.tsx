@@ -53,7 +53,9 @@ describe("AiPromptPanel", () => {
     render(
       <ToastProvider>
         <MemoryRouter>
-          <AiPromptPanel description="Does the integration." text={prompt} />
+          <TenantCtx.Provider value={{ org: { slug: "acme" }, project: null } as unknown as TenantContext}>
+            <AiPromptPanel description="Does the integration." text={prompt} />
+          </TenantCtx.Provider>
         </MemoryRouter>
       </ToastProvider>,
     );

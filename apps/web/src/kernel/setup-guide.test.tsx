@@ -1,36 +1,18 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { SetupOverlay, SetupSteps } from "./setup-guide";
 
 afterEach(cleanup);
 
-const steps = [{ label: "Create a key" }, { label: "Send data" }];
-
 describe("SetupSteps", () => {
-  it("offers the prompt for an AI assistant (copied whole) and the steps by hand", async () => {
-    const user = userEvent.setup();
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const prompt = "p".repeat(60_000); // above the Copy for AI cap: an integration prompt is never cut
-    render(
-      <ToastProvider>
-        <SetupSteps steps={steps} prompt={async () => prompt} />
-      </ToastProvider>,
-    );
-    expect(screen.getByRole("heading", { name: "With your AI assistant" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Or by hand" })).toBeTruthy();
-    expect(screen.getByText("Create a key")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /Copy setup prompt/ }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(prompt));
-  });
-
-  it("shows only the steps without a prompt", () => {
-    render(<SetupSteps steps={steps} />);
-    expect(screen.queryByRole("heading", { name: "Or by hand" })).toBeNull();
-    expect(screen.getByText("Send data")).toBeTruthy();
+  it("marks done steps and makes the first open one current", () => {
+    const { container } = render(<SetupSteps steps={[{ label: "A", done: true }, { label: "B" }, { label: "C", done: true }]} />);
+    const items = [...container.querySelectorAll("li")];
+    expect(items.map((li) => li.getAttribute("aria-current"))).toEqual([null, "step", null]);
+    expect(items[0]!.querySelector("svg")).toBeTruthy(); // the check instead of the number
+    expect(items[2]!.querySelector("svg")).toBeTruthy();
   });
 });
 

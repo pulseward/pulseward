@@ -15,9 +15,11 @@ import (
 // with FOR UPDATE SKIP LOCKED and leases them (lease_until = now + timeout + 30s), at most as many
 // as it has free worker slots (maxConcurrent). A leased monitor is never claimed again, so checks
 // of one monitor never overlap, also across instances; a crashed worker's lease simply runs out.
-// Recording the result clears the lease and sets the next due time: the interval with +-5%
-// jitter, the retry delay (min(interval, 20s)) while failures are tolerated (retries), and an
-// exponential backoff while down (interval x2, x4, x8, at most max(interval, 5 min)).
+// Recording the result clears the lease and sets the next due time: the previous due time plus
+// the interval while healthy (a fixed grid; from now with +-5% jitter when that has passed), the
+// retry delay (min(interval, 20s)) while failures are tolerated (retries), and an exponential
+// backoff while down (interval x2, x4, x8, at most max(interval, 5 min)). Checks starting more
+// than lateAfter past their due time are logged (warnLate).
 //
 // State machine (transition): a failed check counts into fail_streak; more than `retries` failures
 // in a row make the monitor down. A passing check makes it up, or degraded when it passed but was
@@ -31,6 +33,7 @@ const (
 	schedulerTick = time.Second
 	retryDelay    = 20 * time.Second
 	maxBackoff    = 5 * time.Minute
+	lateAfter     = 10 * time.Second // a check starting later than this past its due time is logged (warnLate)
 )
 
 func (m *Module) runScheduler(ctx context.Context) {
@@ -55,14 +58,25 @@ func (m *Module) dispatch(ctx context.Context) error {
 		return nil
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `UPDATE uptime.monitors m SET lease_until = now() + make_interval(secs => m.timeout_s + 30)
-		FROM (SELECT id FROM uptime.monitors WHERE NOT paused AND type <> 'group' AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())
+		FROM (SELECT id, next_check_at FROM uptime.monitors WHERE NOT paused AND type <> 'group' AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())
 			ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED) c
-		WHERE m.id = c.id RETURNING `+monitorCols, free)
-	mons, err := pgx.CollectRows(rows, pgx.RowToStructByPos[monitor])
+		WHERE m.id = c.id RETURNING `+monitorCols+`, extract(epoch FROM now() - c.next_check_at)::float8`, free)
+	claimed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		monitor
+		Late float64 // seconds past its due time
+	}])
 	if err != nil {
 		return fmt.Errorf("claim monitors: %w", err)
 	}
-	for _, mon := range mons {
+	late, worst := 0, 0.0
+	for _, c := range claimed {
+		if c.Late > lateAfter.Seconds() {
+			late, worst = late+1, max(worst, c.Late)
+		}
+	}
+	m.warnLate(late, worst)
+	for _, c := range claimed {
+		mon := c.monitor
 		m.slots <- struct{}{}
 		m.wg.Go(func() {
 			defer func() { <-m.slots }()
@@ -70,6 +84,18 @@ func (m *Module) dispatch(ctx context.Context) error {
 		})
 	}
 	return nil
+}
+
+// warnLate logs, at most once a minute, that claimed checks started more than lateAfter past their
+// due time: the worker slots cannot keep up (many slow or timing-out checks), so every monitor's
+// checks drift. Add instances or shorten timeouts.
+func (m *Module) warnLate(late int, worst float64) {
+	now := time.Now().Unix()
+	if late == 0 || now-m.lateWarn.Load() < 60 || !m.lateWarn.CompareAndSwap(m.lateWarn.Load(), now) {
+		return
+	}
+	m.deps.Log.Warn("uptime checks started late: worker slots busy, or no instance was running", "late", late, "worstSeconds", int(worst),
+		"busySlots", len(m.slots), "slots", maxConcurrent)
 }
 
 // process runs one claimed monitor's check and records it.
@@ -273,6 +299,11 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		}
 
 		next := now.Add(nextDelay(mon, newStatus, newStreak))
+		// A healthy monitor keeps its grid (due + interval), so check duration and the scheduler
+		// tick do not add up; when that point has passed already, it starts again from now.
+		if grid := due.Add(time.Duration(mon.Interval) * time.Second); src == srcCheck && newStreak == 0 && newStatus != "down" && grid.After(now) {
+			next = grid
+		}
 		if mon.Type == "heartbeat" {
 			next = heartbeatDeadline(mon, now)
 		}

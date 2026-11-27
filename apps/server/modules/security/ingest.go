@@ -98,7 +98,7 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 }
 
 // enrich adds the IP hash and what clientinfo knows (geo, browser); a country sent with the event
-// wins over GeoIP. The raw IP stays in e.IP and is stored only with PULSEWARD_SECURITY_STORE_IP=true.
+// wins over GeoIP. The raw IP stays in e.IP and is stored unless the project or the instance turned that off.
 func (m *Module) enrich(e *event) {
 	info := clientinfo.Lookup(e.IP, e.UserAgent)
 	info.IP = ""
@@ -123,10 +123,16 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 	var stored []*event
 	fn := func(tx pgx.Tx) error {
 		stored = stored[:0]
+		storeIP := m.storeIP
+		if storeIP {
+			if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT store_ip FROM security.policies WHERE project_id = $1), true)`, projectID).Scan(&storeIP); err != nil {
+				return fmt.Errorf("load ip setting: %w", err)
+			}
+		}
 		var b pgx.Batch
 		for _, e := range events {
 			var ip *string // NULL unless raw IPs are stored
-			if m.storeIP && e.IP.IsValid() {
+			if storeIP && e.IP.IsValid() {
 				s := e.IP.String()
 				ip = &s
 			}
@@ -206,6 +212,7 @@ type policySettings struct {
 	AutoBlockMinutes int                   `json:"autoBlockMinutes"`
 	UserLink         string                `json:"userLink"` // "" or a URL with {userId}
 	BlockCountries   []string              `json:"blockCountries"`
+	StoreIP          bool                  `json:"storeIp"` // raw IPs in events (else only their hash)
 	Version          int64                 `json:"version"`
 	UpdatedAt        *time.Time            `json:"updatedAt"`
 }
@@ -214,9 +221,9 @@ type policySettings struct {
 func (m *Module) settings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, projectID string) (policySettings, error) {
-	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60, BlockCountries: []string{}}
-	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, version, updated_at FROM security.policies
-		WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.BlockCountries, &s.Version, &s.UpdatedAt)
+	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60, BlockCountries: []string{}, StoreIP: true}
+	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, store_ip, version, updated_at FROM security.policies
+		WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.BlockCountries, &s.StoreIP, &s.Version, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}

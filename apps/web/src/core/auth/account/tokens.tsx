@@ -17,6 +17,7 @@ import { TileGroup } from "@a31labs/rax/tile-group";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
+import { mcpSnippets } from "@/kernel/mcp";
 import { useReauth } from "./reauth";
 
 type Token = {
@@ -51,14 +52,6 @@ export function scopeLabel(s: string): string {
   const full = s.match(/^([a-z_]+)\.\*$/);
   if (full) return `${full[1]}: full`;
   return s;
-}
-
-/** The MCP client setup for this server; `token` may be a placeholder. */
-export function mcpSnippets(origin: string, token: string) {
-  return {
-    claude: `claude mcp add --transport http pulseward ${origin}/mcp --header "Authorization: Bearer ${token}"`,
-    json: JSON.stringify({ mcpServers: { pulseward: { type: "http", url: `${origin}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }, null, 2),
-  };
 }
 
 export function TokensPage() {

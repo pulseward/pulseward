@@ -6,12 +6,12 @@ Three automated paths, all in `.github/`:
 | --- | --- | --- |
 | CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push |
 | Server image (`release.yml`) | a published GitHub release with tag `vX.Y.Z` | Docker Hub `pulseward/pulseward:X.Y.Z`, `:X.Y`, `:latest` (linux/amd64) |
-| Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` with provenance |
+| Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` (provenance only once the repository is public) |
 | Dependencies (`dependabot.yml`) | weekly | grouped PRs for Go, npm, Actions, Docker images (no Postgres major) |
 
 ## One-time setup
 
-1. **GitHub repository.** The SDK's `package.json` names `https://github.com/pulseward/pulseward` as its repository, and npm provenance must match the repository that publishes. If the repository lives elsewhere, change `repository.url` in `packages/security-sdk/package.json` first.
+1. **GitHub repository.** The SDK's `package.json` names `https://github.com/pulseward/pulseward` as its repository, and npm trusted publishing (and provenance) must match the repository that publishes. npm accepts provenance only from public repositories, so `publish-sdk.yml` publishes with `--provenance=false` while the repository is private; switch it back to `--provenance` when it goes public. If the repository lives elsewhere, change `repository.url` in `packages/security-sdk/package.json` first.
 2. **Docker Hub** (server image):
    - In Docker Hub, create the repository `pulseward/pulseward` (public).
    - Create an access token. On the free plan that is a personal access token (Account settings > Personal access tokens, scope *Read & Write*) of a user who may push to the `pulseward` org; it covers all of that user's repositories. With Docker Team or Business, prefer an organization access token limited to `pulseward/pulseward`.
@@ -28,6 +28,7 @@ Three automated paths, all in `.github/`:
    ```
    Then on npmjs.com, package `@pulseward/security` > Settings > Trusted publishing > GitHub Actions:
    - Organization or user: `pulseward`, repository: `pulseward`, workflow file: `publish-sdk.yml`, environment: empty.
+   - Tick "Allow npm publish" and save: a new trusted publisher only allows `npm stage publish`, and the workflow's plain `npm publish` then fails with `ENEEDAUTH`.
    - Afterwards, under Publishing access, choose "Require two-factor authentication and disallow tokens", so only the workflow (and you with 2FA) can publish.
    No npm token is stored in GitHub.
 

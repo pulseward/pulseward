@@ -18,18 +18,19 @@ type Status = { data: boolean | null; alert: boolean | null };
 /**
  * What is still open in a project's setup: a notification channel, data (or a connected app) per
  * product, an alert rule per product the user may configure. From the products' own `summary` and
- * `alerts.has`; `reload` after creating rules.
+ * `alerts.has`; `reload` after creating rules. Without a project nothing loads.
  */
-export function useFinishSetup(products: ModuleDef[], project: string) {
+export function useFinishSetup(products: ModuleDef[], project: string | null) {
   const { org, canIn } = useTenant();
   const channels = useChannels();
   const [status, setStatus] = useState<Record<string, Status> | null>(null);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  const managed = products.filter((m) => m.alerts && canIn(project, m.alerts.permission)).map((m) => m.id);
+  const managed = project ? products.filter((m) => m.alerts && canIn(project, m.alerts.permission)).map((m) => m.id) : [];
   // Products and permission checks are new objects on every render; this key says when they changed.
   const key = [org.slug, project, products.map((m) => m.id).join(), managed.join(), tick].join("|");
   useEffect(() => {
+    if (!project) return;
     const ctl = new AbortController();
     void Promise.all(
       products.map(async (m): Promise<[string, Status]> => {
@@ -49,9 +50,8 @@ export function useFinishSetup(products: ModuleDef[], project: string) {
 }
 
 /** The checklist of the Connect page: every open step with its way forward, and the recommended alert rules in one click. */
-export function FinishSetup({ products, project }: { products: ModuleDef[]; project: { slug: string; name: string } }) {
+export function FinishSetup({ products, project, s }: { products: ModuleDef[]; project: { slug: string; name: string }; s: ReturnType<typeof useFinishSetup> }) {
   const { org } = useTenant();
-  const s = useFinishSetup(products, project.slug);
   const [picked, setPicked] = useState<string[] | null>(null);
   const act = useAction();
   if (!s.loaded) return <Skeleton width="100%" className="h-32" />;
