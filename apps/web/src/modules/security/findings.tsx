@@ -242,7 +242,7 @@ export function FindingPage() {
                 {f.subjectKind === "account" && (
                   <>
                     <Button size="sm" onClick={() => setDraft({ type: "step_up", kind: "account", value, findingId: f.id, reason: f.title })}>
-                      Require step-up
+                      Require new sign-in
                     </Button>
                     <Button size="sm" onClick={() => setDraft({ type: "lock_suggested", kind: "account", value, findingId: f.id, reason: f.title })}>
                       Suggest lock

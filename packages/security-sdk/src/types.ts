@@ -112,6 +112,8 @@ export type PolicyEntry = {
   reason?: string;
   /** An automatic account block others can trigger: it does not apply to IPs the account signed in from before. */
   exceptKnownIps?: boolean;
+  /** stepUp entries ("require new sign-in"): when it was asked for. Sessions created before it are signed out. */
+  since?: string | null;
 };
 
 /** Lift the local blocks and counters of a subject, once per entry ID (a "lift" in the dashboard, or a revoked block). */
@@ -125,6 +127,7 @@ export type Policy = {
   rules: Record<string, RuleConfig>;
   blocklist: PolicyEntry[];
   allowlist: PolicyEntry[];
+  /** "Require new sign-in": accounts whose sessions created before the entry's `since` are signed out. */
   stepUp: PolicyEntry[];
   clear: ClearEntry[];
   /** Countries (ISO 3166-1 alpha-2, "T1" = Tor) refused on guarded requests, in every mode. */
@@ -140,8 +143,11 @@ export type Decision = {
   retryAfterSeconds?: number;
   /** Monitor mode: a local rule would have blocked this request. */
   wouldBlock?: boolean;
-  /** The policy asks for a step-up (re-authentication / second factor) for this account. */
-  stepUp?: boolean;
+  /**
+   * Sign this user out (revoke their sessions): their account is on the blocklist, or Pulseward asks
+   * for a new sign-in and the session started before that. The adapters call their `signOut` option.
+   */
+  signOut?: boolean;
 };
 
 /** A local rule tripped. Reported as a `detection.<rule>` event. */

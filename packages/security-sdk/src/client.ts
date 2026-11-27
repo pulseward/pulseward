@@ -66,6 +66,8 @@ export type CheckOptions = {
   email?: string;
   /** User id or email (an "@" means email). */
   account?: string;
+  /** When the signed-in user's session was created: sessions older than a "require new sign-in" are signed out (Decision.signOut). */
+  sessionCreatedAt?: Date | string | number | null;
   route?: string;
   method?: string;
   userAgent?: string | null;
@@ -473,7 +475,8 @@ export function createSecurity(options: SecurityOptions = {}) {
           const d = engine.hit("hammering", { kind: "ip", id: ip }, now);
           if (d) report(d, { ip, route: o.route, method: o.method, userAgent: o.userAgent ?? undefined });
         }
-        return engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined }, now);
+        const created = o.sessionCreatedAt == null ? NaN : new Date(o.sessionCreatedAt).getTime();
+        return engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined, ...(!isNaN(created) && { sessionCreatedAt: created }) }, now);
       }, { allowed: true } as Decision),
 
     /** Lifts local blocks and counters of an IP or account (user id or email). */

@@ -4,7 +4,7 @@
  * "next" (NextRequest extends Request).
  */
 import type { CountrySource, IpSource, Security } from "./client.js";
-import { clientCountry, clientIp, denial, guardFields, reportAnswer, trackScanner, type GuardOptions } from "./http.js";
+import { clientCountry, clientIp, denial, guardFields, reportAnswer, resolveUser, trackScanner, type GuardOptions, type User } from "./http.js";
 import type { Decision, LocalRule } from "./types.js";
 
 export { clientIp, clientCountry, type GuardOptions } from "./http.js";
@@ -39,18 +39,34 @@ export function denied(d: Decision): Response {
   return new Response(a.body, { status: a.status, headers: a.headers });
 }
 
-export type WithSecurityOptions = {
+/** Options both withSecurity and securityProxy take. */
+type UserOptions = {
   rules?: LocalRule[];
+  /**
+   * Resolve the signed-in user (e.g. from the session cookie), with `sessionCreatedAt` so
+   * "require new sign-in" works. Errors count as no user.
+   */
+  user?: (request: Request) => User | Promise<User>;
+  /**
+   * Sign the user out: their account is blocked, or Pulseward asks for a new sign-in and this
+   * session started before that. Revoke their sessions and answer, e.g. a redirect to the sign-in
+   * page. Unset: a blocked account gets 403 and "require new sign-in" does nothing.
+   */
+  signOut?: (request: Request, user: NonNullable<User>) => Response | Promise<Response>;
+};
+
+export type WithSecurityOptions = UserOptions & {
   /** Report 401/403/429 answers of the handler as access.unauthenticated / access.denied / rate.limited (default true). */
   reportDenied?: boolean;
-  /** Resolve the signed-in user for the guard and events (e.g. from the session cookie). Errors are ignored. */
-  user?: (request: Request) => Promise<{ userId?: string; email?: string } | null | undefined> | { userId?: string; email?: string } | null | undefined;
-  /**
-   * The answer when the policy asks this user for a step-up (re-authentication or a second
-   * factor), e.g. a redirect to your re-auth page. Unset: the handler runs as usual.
-   */
-  stepUp?: (request: Request) => Response | Promise<Response>;
 };
+
+/** Guard with the user; a signOut answer comes before a denial. */
+async function guardUser(security: Security, request: Request, opts: UserOptions): Promise<{ response?: Response; user: User }> {
+  const user = await resolveUser(opts.user, request);
+  const g = await guard(security, request, { rules: opts.rules, userId: user?.userId, email: user?.email, sessionCreatedAt: user?.sessionCreatedAt });
+  if (g.signOut && user && opts.signOut) return { response: await opts.signOut(request, user), user };
+  return { response: g.response, user };
+}
 
 /**
  * Wraps an App Router route handler: guard first (a denied request never reaches the handler),
@@ -60,25 +76,17 @@ export type WithSecurityOptions = {
  */
 export function withSecurity<C>(security: Security, handler: (request: Request, ctx: C) => Response | Promise<Response>, opts: WithSecurityOptions = {}) {
   return async (request: Request, ctx: C): Promise<Response> => {
-    let user: { userId?: string; email?: string } | null | undefined;
-    try {
-      user = await opts.user?.(request);
-    } catch {
-      user = undefined;
-    }
-    const g = await guard(security, request, { rules: opts.rules, userId: user?.userId, email: user?.email });
+    const g = await guardUser(security, request, opts);
     if (g.response) return g.response;
-    if (g.stepUp && opts.stepUp) return opts.stepUp(request);
     const res = await handler(request, ctx);
-    if (opts.reportDenied !== false) reportAnswer(security, requestInfo(request, security.clientIp, security.country), res.status, user);
+    if (opts.reportDenied !== false) reportAnswer(security, requestInfo(request, security.clientIp, security.country), res.status, g.user);
     return res;
   };
 }
 
-export type ProxyOptions = {
+export type ProxyOptions = UserOptions & {
   /** Paths to guard (default: every path). E.g. (p) => p.startsWith("/api/"). */
   match?: (pathname: string) => boolean;
-  rules?: LocalRule[];
   /**
    * Report requests for scanner paths (/.env, /.git/, /wp-login.php, ...) on every path, matched or
    * not, and block IPs that keep asking (default true). Cross-site subresource loads are reported
@@ -88,8 +96,8 @@ export type ProxyOptions = {
 };
 
 /**
- * For proxy.ts (Next 16) / middleware.ts: returns a Response to send when the request is denied,
- * otherwise undefined (continue with your own logic / NextResponse.next()).
+ * For proxy.ts (Next 16) / middleware.ts: returns a Response to send when the request is denied
+ * or the user is signed out, otherwise undefined (continue with your own logic / NextResponse.next()).
  *
  *   const deny = await securityProxy(security, { match: (p) => p.startsWith("/api/") })(request)
  *   if (deny) return deny
@@ -102,6 +110,6 @@ export function securityProxy(security: Security, opts: ProxyOptions = {}) {
       if (d && !d.allowed) return denied(d);
     }
     if (opts.match && !opts.match(info.route)) return undefined;
-    return (await guard(security, request, { rules: opts.rules })).response;
+    return (await guardUser(security, request, opts)).response;
   };
 }

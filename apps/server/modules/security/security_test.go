@@ -742,6 +742,16 @@ func TestPolicyAndActions(t *testing.T) {
 	if code != 201 || strings.Contains(string(body), "example.com") {
 		t.Errorf("step up: %d %s", code, body)
 	}
+	// "Require new sign-in" carries since; an account entry also covers the identifiers seen with
+	// it (a sign-in event with user ID and email hash).
+	e.send(p, ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.10", "actor": map[string]any{"id": "u-someone", "emailHash": accountKey("someone@example.com")}}))
+	var stepUp policyDoc
+	_, _, body = e.do("GET", "/ingest/security/v1/policy", auth, nil)
+	_ = json.Unmarshal(body, &stepUp)
+	if len(stepUp.StepUp) != 2 || stepUp.StepUp[0].Since == nil || stepUp.StepUp[0].Value != accountKey("someone@example.com") ||
+		stepUp.StepUp[1].Value != "u-someone" || stepUp.StepUp[1].Since == nil || len(stepUp.Blocklist) != 1 {
+		t.Errorf("step up entries: %s", body)
+	}
 	if code, _, body := e.do("POST", p.papi("/actions"), owner, map[string]any{"type": "block", "kind": "cidr", "value": "10.0.0.0/4"}); code != 422 {
 		t.Errorf("wide cidr: %d %s", code, body)
 	}

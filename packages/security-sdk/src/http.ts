@@ -80,7 +80,7 @@ export function fieldsOf(security: Security, headers: Headers, url: string | und
   return { ip, userAgent: headers.get("user-agent") ?? undefined, route, method: (method ?? "GET").toUpperCase(), ...(country && { country }) };
 }
 
-export type GuardOptions = Pick<CheckOptions, "userId" | "email" | "account" | "rules"> & {
+export type GuardOptions = Pick<CheckOptions, "userId" | "email" | "account" | "sessionCreatedAt" | "rules"> & {
   /** Overrides the IP taken from the request. */
   ip?: string | null;
 };
@@ -126,7 +126,8 @@ export function deniedEvent(status: number): EventType | null {
   return status === 401 ? "access.unauthenticated" : status === 403 ? "access.denied" : status === 429 ? "rate.limited" : null;
 }
 
-export type User = { userId?: string; email?: string } | null | undefined;
+/** The signed-in user: `sessionCreatedAt` (when their session was created) enables "require new sign-in". */
+export type User = { userId?: string; email?: string; sessionCreatedAt?: Date | string | number | null } | null | undefined;
 
 /** Resolves the user with the app's callback; errors count as no user. */
 export async function resolveUser<R>(fn: ((req: R) => User | Promise<User>) | undefined, req: R): Promise<User> {
@@ -146,14 +147,17 @@ export type MiddlewareOptions<R> = {
   scanners?: boolean;
   /** Report 401/403/429 answers of guarded requests as access.unauthenticated / access.denied / rate.limited (default true). */
   reportDenied?: boolean;
-  /** Resolve the signed-in user for the guard and events (e.g. from the session). Errors are ignored. */
+  /**
+   * Resolve the signed-in user for the guard and events (e.g. from the session), with
+   * `sessionCreatedAt` so "require new sign-in" works. Errors are ignored.
+   */
   user?: (req: R) => User | Promise<User>;
 };
 
 /**
  * The middleware adapters' request flow: scanner tracking (every path), path match, user, guard.
- * Returns the decision to deny with, or how to continue: `guarded` (matched and checked: report
- * its answer), `stepUp` (the policy asks this user for a step-up).
+ * Returns the decision to deny with (`deny`), whether to sign the user out (`signOut`: the adapter
+ * calls its signOut option, before denying), `guarded` (matched and checked: report its answer).
  */
 export async function middlewareFlow<R>(
   security: Security,
@@ -161,16 +165,15 @@ export async function middlewareFlow<R>(
   info: RequestFields,
   headers: Headers,
   opts: MiddlewareOptions<R>,
-): Promise<{ deny: Decision } | { deny?: undefined; guarded: boolean; stepUp: boolean; user: User }> {
+): Promise<{ deny?: Decision; signOut: boolean; guarded: boolean; user: User }> {
   if (opts.scanners !== false) {
     const d = await trackScanner(security, info, headers, opts.rules);
-    if (d && !d.allowed) return { deny: d };
+    if (d && !d.allowed) return { deny: d, signOut: false, guarded: false, user: undefined };
   }
-  if (opts.match && !opts.match(info.route)) return { guarded: false, stepUp: false, user: undefined };
+  if (opts.match && !opts.match(info.route)) return { signOut: false, guarded: false, user: undefined };
   const user = await resolveUser(opts.user, req);
-  const d = await guardFields(security, info, { rules: opts.rules, userId: user?.userId, email: user?.email });
-  if (!d.allowed) return { deny: d };
-  return { guarded: true, stepUp: !!d.stepUp, user };
+  const d = await guardFields(security, info, { rules: opts.rules, userId: user?.userId, email: user?.email, sessionCreatedAt: user?.sessionCreatedAt });
+  return { ...(!d.allowed && { deny: d }), signOut: !!d.signOut && !!user, guarded: true, user };
 }
 
 /** Reports a guarded request's denied answer (see deniedEvent). */

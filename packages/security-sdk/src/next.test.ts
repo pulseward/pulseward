@@ -125,14 +125,20 @@ describe("next adapter: scanners, countries, step-up", () => {
     await s.shutdown();
   });
 
-  it("withSecurity answers a step-up request with the app's response", async () => {
-    const s = withPolicy({ stepUp: [{ kind: "account", value: "u9" }] });
+  it("withSecurity and securityProxy sign out a blocked account or an old session", async () => {
+    const since = new Date().toISOString();
+    const s = withPolicy({ blocklist: [{ kind: "account", value: "u7" }], stepUp: [{ kind: "account", value: "u9", since }] });
     await s.refreshPolicy();
-    const handler = withSecurity(s, async () => new Response("ok"), { user: () => ({ userId: "u9" }), stepUp: () => Response.redirect("https://app.test/reauth", 303) });
-    const res = await handler(req("/api/a"), {});
-    expect(res.status).toBe(303);
-    const other = withSecurity(s, async () => new Response("ok"), { user: () => ({ userId: "u1" }), stepUp: () => new Response("", { status: 401 }) });
-    expect((await other(req("/api/a"), {})).status).toBe(200);
+    const signOut = (_r: Request, u: { userId?: string }) => new Response(u.userId, { status: 401 });
+    const as = (userId: string, sessionCreatedAt?: number) => ({ user: () => ({ userId, sessionCreatedAt }), signOut });
+    const ok = async () => new Response("ok");
+    const old = await withSecurity(s, ok, as("u9", Date.now() - 60_000))(req("/api/a"), {});
+    expect([old.status, await old.text()]).toEqual([401, "u9"]);
+    expect((await withSecurity(s, ok, as("u9", Date.now() + 60_000))(req("/api/a"), {})).status).toBe(200);
+    expect((await securityProxy(s, as("u7"))(req("/api/a")))!.status).toBe(401);
+    // Without signOut, a blocked account is refused as before.
+    expect((await securityProxy(s, { user: () => ({ userId: "u7" }) })(req("/api/a")))!.status).toBe(403);
+    expect(await securityProxy(s, as("u1"))(req("/api/a"))).toBeUndefined();
     await s.shutdown();
   });
 });

@@ -187,7 +187,7 @@ export function AccountPage() {
                 <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "account", value: account })}>
                   Block account
                 </Button>
-                <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: account })}>Require step-up</Button>
+                <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: account })}>Require new sign-in</Button>
                 <Button onClick={() => setDraft({ type: "clear", kind: "account", value: account })}>Lift local blocks</Button>
               </>
             )}

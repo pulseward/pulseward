@@ -43,10 +43,15 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
 
 // proxy.ts (Next 16) or middleware.ts
 import { securityProxy } from "@pulseward/security/next";
-const guardApi = securityProxy(security, { match: (p) => p.startsWith("/api/") });
+const guardApp = securityProxy(security, {
+  match: (p) => !p.startsWith("/api/health"),
+  // the signed-in user, so account blocks and "Require new sign-in" reach live sessions
+  user: async (req) => { const s = await getSession(req); return s && { userId: s.user.id, sessionCreatedAt: s.session.createdAt }; },
+  signOut: async (req, user) => { await revokeAllSessions(user.userId); return redirectToSignIn(req); },
+});
 
 export async function proxy(request: Request) {
-  const denied = await guardApi(request);  // 403 blocklist/country, 429 rule, else undefined
+  const denied = await guardApp(request);  // signOut's answer, 403 blocklist/country, 429 rule, else undefined
   if (denied) return denied;                // also reports scanner paths (/.env, /.git/) on every path
   // ... your logic
 }
@@ -180,7 +185,9 @@ curl -X POST "$PULSEWARD_SECURITY_ENDPOINT/v1/events" \\
 curl "$PULSEWARD_SECURITY_ENDPOINT/v1/policy" -H "Authorization: Bearer $PULSEWARD_SECURITY_KEY"
 # -> {"blocklist":[{"kind":"ip","value":"203.0.113.7"}],"allowlist":[],"stepUp":[],"blockCountries":[],...}
 # In a middleware: allowlist wins; refuse blocklisted IPs, CIDRs and accounts with 403, except
-# account entries with "exceptKnownIps" for an IP the account signed in from before.`,
+# account entries with "exceptKnownIps" for an IP the account signed in from before.
+# A blocked account also loses its sessions; "stepUp" entries ("Require new sign-in") end the
+# account's sessions created before their "since".`,
   };
 }
 

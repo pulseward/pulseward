@@ -48,7 +48,7 @@ export function PoliciesPage() {
       <DataTable
         label="Active lists"
         icon={<ShieldBan />}
-        title="Block, allow and step-up lists"
+        title="Block, allow and new sign-in lists"
         description="Active actions of this project. Blocks apply in every mode; the allowlist wins over everything."
         rows={entries.rows}
         columns={actionColumns(s, () => (entries.reload(), res.reload()))}

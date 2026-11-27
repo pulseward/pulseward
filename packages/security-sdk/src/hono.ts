@@ -10,7 +10,7 @@
  * Bun, Deno or Node), else none (warned once; per-IP rules are off).
  */
 import type { Security } from "./client.js";
-import { fieldsOf, guardFields, middlewareFlow, reportAnswer, type GuardOptions, type MiddlewareOptions, type RequestFields } from "./http.js";
+import { fieldsOf, guardFields, middlewareFlow, reportAnswer, type GuardOptions, type MiddlewareOptions, type RequestFields, type User } from "./http.js";
 import { denied, type GuardResult } from "./next.js";
 
 export type { GuardOptions } from "./http.js";
@@ -23,8 +23,12 @@ export type HonoContext = { req: { raw: Request }; res: Response };
 export type HonoOptions<C extends HonoContext = HonoContext> = MiddlewareOptions<C> & {
   /** The client IP when no `clientIp` source is configured, e.g. `(c) => getConnInfo(c).remote.address`. */
   remoteIp?: (c: C) => string | null | undefined;
-  /** The answer when the policy asks this user for a step-up, e.g. `(c) => c.redirect("/reauth")`. Unset: continue. */
-  stepUp?: (c: C) => Response | Promise<Response>;
+  /**
+   * Sign the user out (their account is blocked, or Pulseward asks for a new sign-in): revoke their
+   * sessions and answer, e.g. `async (c, user) => { await revokeSessions(user.userId); return c.redirect("/sign-in") }`.
+   * Unset: a blocked account gets 403 and "require new sign-in" does nothing.
+   */
+  signOut?: (c: C, user: NonNullable<User>) => Response | Promise<Response>;
 };
 
 function runtimeIp<C extends HonoContext>(c: C, remoteIp?: HonoOptions<C>["remoteIp"]): string | undefined {
@@ -56,8 +60,8 @@ export function securityMiddleware<C extends HonoContext>(security: Security, op
   return async (c: C, next: () => Promise<void>): Promise<Response | void> => {
     const info = requestFields(security, c, opts);
     const r = await middlewareFlow(security, c, info, c.req.raw.headers, opts);
+    if (r.signOut && r.user && opts.signOut) return opts.signOut(c, r.user);
     if (r.deny) return denied(r.deny);
-    if (r.stepUp && opts.stepUp) return opts.stepUp(c);
     await next();
     if (r.guarded && opts.reportDenied !== false) reportAnswer(security, info, c.res.status, r.user);
   };

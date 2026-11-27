@@ -27,9 +27,9 @@ type ActionType = Action["type"];
 type Kind = Action["kind"];
 
 const TYPES: { value: ActionType; label: string; kinds: Kind[] }[] = [
-  { value: "block", label: "Block", kinds: ["ip", "cidr", "account"] },
+  { value: "block", label: "Block (a blocked account is also signed out)", kinds: ["ip", "cidr", "account"] },
   { value: "allow", label: "Allow (exempt from rules)", kinds: ["ip", "cidr", "account"] },
-  { value: "step_up", label: "Require step-up (re-authentication)", kinds: ["account"] },
+  { value: "step_up", label: "Require new sign-in (signs out current sessions)", kinds: ["account"] },
   { value: "lock_suggested", label: "Suggest locking the account (recorded only)", kinds: ["account"] },
   { value: "clear", label: "Lift local blocks (the SDKs drop their rule blocks and counters)", kinds: ["ip", "account"] },
 ];
@@ -259,7 +259,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
   ];
 }
 
-/** Actions log: every block, allow, step-up and lock suggestion, manual and automatic. */
+/** Actions log: every block, allow, new sign-in and lock suggestion, manual and automatic. */
 export function ActionsPage() {
   const s = useSecurity();
   const navigate = useNavigate();
