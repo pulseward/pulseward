@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { ChevronDown, ChevronRight, CircleHelp, Plus, ScrollText } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  CircleHelp,
+  Plus,
+  ScrollText,
+} from "lucide-react";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
@@ -22,9 +28,36 @@ import { SavedViews } from "./views";
 import { logMarkdown, logsMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
-import { AttrList, capitalize, ClientSummary, FilterLink, LoadError, LoadMore, SEVERITIES, SeverityBadge, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, serviceItems, alertFilters, VolumeChart } from "./lib";
+import {
+  AttrList,
+  DETAIL_KV,
+  RawToggle,
+  capitalize,
+  ClientSummary,
+  FilterLink,
+  LoadError,
+  LoadMore,
+  SEVERITIES,
+  SeverityBadge,
+  TimeRangePicker,
+  timeFmt,
+  useApi,
+  useCursorList,
+  useObserve,
+  useParam,
+  useQueryParam,
+  serviceItems,
+  alertFilters,
+  VolumeChart,
+} from "./lib";
 import { clip } from "@/kernel/format";
-import type { FieldList, Histogram, LogPage, LogRecord, ServiceSummary } from "./types";
+import type {
+  FieldList,
+  Histogram,
+  LogPage,
+  LogRecord,
+  ServiceSummary,
+} from "./types";
 
 /** One attribute condition of the attr filter (search.go): key=value, key!=value, key>N, key>=N, key<N, key<=N or key:*. */
 const ATTR_RE = /^[^\s=!<>]+(?:(?:!=|>=|<=|=|>|<).*|:\*)$/;
@@ -35,7 +68,10 @@ const SEARCH_HELP: [string, string][] = [
   ["a b", "both (same as a AND b)"],
   ["a OR b", "either; ( ) groups"],
   ["-a  or  NOT a", "excludes"],
-  ["key=value  key!=value", "a record or resource attribute equals, or differs or is missing"],
+  [
+    "key=value  key!=value",
+    "a record or resource attribute equals, or differs or is missing",
+  ],
   ["key>500  >=  <  <=", "numeric comparison"],
   ["key:*", "the attribute exists"],
   ['"id=1"', "quote text with = or other operators to search the body"],
@@ -43,7 +79,16 @@ const SEARCH_HELP: [string, string][] = [
 
 function SearchHelp() {
   return (
-    <Popover aria-label="Search syntax" trigger={<IconButton label="Search syntax" icon={<CircleHelp aria-hidden />} variant="ghost" />}>
+    <Popover
+      aria-label="Search syntax"
+      trigger={
+        <IconButton
+          label="Search syntax"
+          icon={<CircleHelp aria-hidden />}
+          variant="ghost"
+        />
+      }
+    >
       <div className="flex w-96 max-w-[calc(100vw-48px)] flex-col gap-2 text-sm">
         <p className="m-0 font-semibold">Search syntax</p>
         <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
@@ -54,7 +99,10 @@ function SearchHelp() {
             </div>
           ))}
         </dl>
-        <p className="m-0 text-ink-2">Free text searches the body only. The attribute filter beside the search takes one key condition.</p>
+        <p className="m-0 text-ink-2">
+          Free text searches the body only. The attribute filter beside the
+          search takes one key condition.
+        </p>
       </div>
     </Popover>
   );
@@ -72,16 +120,25 @@ export function LogsPage() {
   const [draft, setDraft] = useState("");
 
   const filters = { q, severity, service, traceId, attr: attrs };
-  const list = useCursorList<LogRecord>(o.api("/logs", { ...filters, limit: "100" }), "logs");
+  const list = useCursorList<LogRecord>(
+    o.api("/logs", { ...filters, limit: "100" }),
+    "logs",
+  );
   const hist = useApi<Histogram>(o.api("/logs/histogram", filters));
   const services = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
   const [open, setOpen] = useState<string | null>(null);
   const [live, setLive] = useState(false);
-  const tail = useLiveTail(live, o.api("/logs", { ...filters, from: null, to: null, limit: "100" }));
-  const fields = useApi<FieldList>(live ? null : o.api("/logs/fields", filters));
+  const tail = useLiveTail(
+    live,
+    o.api("/logs", { ...filters, from: null, to: null, limit: "100" }),
+  );
+  const fields = useApi<FieldList>(
+    live ? null : o.api("/logs/fields", filters),
+  );
   const rows = live ? tail.rows : list.rows;
 
-  const filterHref = (key: string, value: string) => o.href("/logs", { attr: `${key}=${value}` });
+  const filterHref = (key: string, value: string) =>
+    o.href("/logs", { attr: `${key}=${value}` });
   const addAttr = () => {
     const v = draft.trim();
     if (!ATTR_RE.test(v) || attrs.includes(v)) return;
@@ -96,7 +153,6 @@ export function LogsPage() {
     });
   }
 
-
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -104,18 +160,47 @@ export function LogsPage() {
         title="Logs"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Switch label="Live tail" checked={live} onCheckedChange={setLive} />
+            <Switch
+              label="Live tail"
+              checked={live}
+              onCheckedChange={setLive}
+            />
             <SavedViews page="logs" />
             {o.can("observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "logs", filters: alertFilters(params), project: o.project?.slug })} variant="outline">
+              <ButtonLink
+                href={o.href("/alerts", {
+                  signal: "logs",
+                  filters: alertFilters(params),
+                  project: o.project?.slug,
+                })}
+                variant="outline"
+              >
                 Create alert
               </ButtonLink>
             )}
-            <CopyForAI getText={() => logsMarkdown(rows, o.aiContext({ query: q, severity, service, traceId, attr: attrs }))} />
+            <CopyForAI
+              getText={() =>
+                logsMarkdown(
+                  rows,
+                  o.aiContext({
+                    query: q,
+                    severity,
+                    service,
+                    traceId,
+                    attr: attrs,
+                  }),
+                )
+              }
+            />
           </div>
         }
       />
-      <FilterBar query={text} onQueryChange={setText} placeholder='Search: words, "phrase", -word, a OR b, key=value' searchLabel="Search logs">
+      <FilterBar
+        query={text}
+        onQueryChange={setText}
+        placeholder='Search: words, "phrase", -word, a OR b, key=value'
+        searchLabel="Search logs"
+      >
         <SearchHelp />
         <TimeRangePicker range={o.range} />
         <Select
@@ -123,9 +208,21 @@ export function LogsPage() {
           className="w-full sm:w-36"
           value={severity}
           onValueChange={(v) => set({ severity: v || null })}
-          items={[{ value: "", label: "All severities" }, ...SEVERITIES.map((s) => ({ value: s, label: `${capitalize(s)}+` }))]}
+          items={[
+            { value: "", label: "All severities" },
+            ...SEVERITIES.map((s) => ({
+              value: s,
+              label: `${capitalize(s)}+`,
+            })),
+          ]}
         />
-        <Select aria-label="Service" className="w-full sm:w-36" value={service} onValueChange={(v) => set({ service: v || null })} items={serviceItems(services.stale?.services, service)} />
+        <Select
+          aria-label="Service"
+          className="w-full sm:w-36"
+          value={service}
+          onValueChange={(v) => set({ service: v || null })}
+          items={serviceItems(services.stale?.services, service)}
+        />
         <form
           className="flex w-full items-center gap-2 sm:w-auto"
           onSubmit={(e) => {
@@ -133,19 +230,50 @@ export function LogsPage() {
             addAttr();
           }}
         >
-          <Input aria-label="Attribute filter" placeholder="key=value, key>N, key:*" className="min-w-0 flex-1 sm:w-44 sm:flex-none" value={draft} onChange={(e) => setDraft(e.target.value)} mono />
-          <IconButton type="submit" label="Add filter" icon={<Plus aria-hidden />} disabled={!ATTR_RE.test(draft.trim())} />
+          <Input
+            aria-label="Attribute filter"
+            placeholder="key=value, key>N, key:*"
+            className="min-w-0 flex-1 sm:w-44 sm:flex-none"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            mono
+          />
+          <IconButton
+            type="submit"
+            label="Add filter"
+            icon={<Plus aria-hidden />}
+            disabled={!ATTR_RE.test(draft.trim())}
+          />
         </form>
         <FilterChips
-          items={[...(traceId ? [{ value: "", label: `trace ${traceId.slice(0, 8)}…` }] : []), ...attrs.map((a) => ({ value: a, label: clip(a) }))]}
-          onRemove={(a) => (a ? setAttrParams(attrs.filter((x) => x !== a)) : set({ traceId: null }))}
+          items={[
+            ...(traceId
+              ? [{ value: "", label: `trace ${traceId.slice(0, 8)}…` }]
+              : []),
+            ...attrs.map((a) => ({ value: a, label: clip(a) })),
+          ]}
+          onRemove={(a) =>
+            a
+              ? setAttrParams(attrs.filter((x) => x !== a))
+              : set({ traceId: null })
+          }
         />
       </FilterBar>
       <Panel>
         {hist.error ? (
-          <LoadError title="Could not load the histogram" error={hist.error} retry={hist.reload} />
+          <LoadError
+            title="Could not load the histogram"
+            error={hist.error}
+            retry={hist.reload}
+          />
         ) : (
-          <VolumeChart buckets={hist.stale?.buckets} interval={hist.stale?.interval ?? 60} label="Log volume" noun="logs" onZoom={o.range.setAbsolute} />
+          <VolumeChart
+            buckets={hist.stale?.buckets}
+            interval={hist.stale?.interval ?? 60}
+            label="Log volume"
+            noun="logs"
+            onZoom={o.range.setAbsolute}
+          />
         )}
       </Panel>
       {fields.data && fields.data.fields.length > 0 && (
@@ -157,17 +285,41 @@ export function LogsPage() {
               title: `Fields (${Math.min(fields.data.fields.length, 12)})`,
               content: (
                 <div className="flex flex-col gap-3">
-                  <p className="m-0 text-sm text-ink-2">Keys of the newest {fields.data.sampled.toLocaleString()} matching records; pick a value to filter by it.</p>
-                  <ul className="m-0 grid list-none grid-cols-1 gap-x-6 gap-y-3 p-0 sm:grid-cols-2 xl:grid-cols-3" aria-label="Fields">
+                  <p className="m-0 text-sm text-ink-2">
+                    Keys of the newest {fields.data.sampled.toLocaleString()}{" "}
+                    matching records; pick a value to filter by it.
+                  </p>
+                  <ul
+                    className="m-0 grid list-none grid-cols-1 gap-x-6 gap-y-3 p-0 sm:grid-cols-2 xl:grid-cols-3"
+                    aria-label="Fields"
+                  >
                     {fields.data.fields.slice(0, 12).map((f) => (
                       <li key={f.key} className="flex min-w-0 flex-col gap-1">
-                        <span className="truncate font-mono text-sm font-semibold" title={f.key}>
-                          {f.key} <span className="font-normal text-ink-2">{Math.round((f.count / fields.data!.sampled) * 100)}%</span>
+                        <span
+                          className="truncate font-mono text-sm font-semibold"
+                          title={f.key}
+                        >
+                          {f.key}{" "}
+                          <span className="font-normal text-ink-2">
+                            {Math.round((f.count / fields.data!.sampled) * 100)}
+                            %
+                          </span>
                         </span>
                         <span className="flex flex-wrap gap-1">
                           {f.values.map((v) => (
-                            <Button key={v.value} size="sm" variant="ghost" onClick={() => setAttrParams([...attrs, `${f.key}=${v.value}`])} aria-label={`Filter by ${f.key}=${v.value}`}>
-                              <span className="max-w-40 truncate font-mono">{v.value}</span> <span className="text-ink-2">{v.count}</span>
+                            <Button
+                              key={v.value}
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                setAttrParams([...attrs, `${f.key}=${v.value}`])
+                              }
+                              aria-label={`Filter by ${f.key}=${v.value}`}
+                            >
+                              <span className="max-w-40 truncate font-mono">
+                                {v.value}
+                              </span>{" "}
+                              <span className="text-ink-2">{v.count}</span>
                             </Button>
                           ))}
                         </span>
@@ -181,7 +333,11 @@ export function LogsPage() {
         />
       )}
       {(live ? tail.error : list.error) ? (
-        <LoadError title="Could not load logs" error={(live ? tail.error : list.error)!} retry={list.reload} />
+        <LoadError
+          title="Could not load logs"
+          error={(live ? tail.error : list.error)!}
+          retry={list.reload}
+        />
       ) : !live && list.state === "loading" && list.rows.length === 0 ? (
         <Panel flush>
           <ListSkeleton rows={6} />
@@ -190,14 +346,34 @@ export function LogsPage() {
         <Panel>
           <EmptyState
             title={live ? "Waiting for new logs" : "No logs in this range"}
-            description={live ? "New records matching the filters appear here as they arrive." : "Widen the time range or change the filters."}
+            description={
+              live
+                ? "New records matching the filters appear here as they arrive."
+                : "Widen the time range or change the filters."
+            }
           />
         </Panel>
       ) : (
-        <Panel flush title={live ? `Live: ${rows.length.toLocaleString()} newest records` : `${rows.length.toLocaleString()}${list.next ? "+" : ""} log records`}>
-          <ul className="m-0 list-none divide-y divide-line p-0" aria-label="Log records">
+        <Panel
+          flush
+          title={
+            live
+              ? `Live: ${rows.length.toLocaleString()} newest records`
+              : `${rows.length.toLocaleString()}${list.next ? "+" : ""} log records`
+          }
+        >
+          <ul
+            className="m-0 list-none divide-y divide-line p-0"
+            aria-label="Log records"
+          >
             {rows.map((l) => (
-              <LogRow key={l.id} log={l} open={open === l.id} onToggle={() => setOpen(open === l.id ? null : l.id)} filterHref={filterHref} />
+              <LogRow
+                key={l.id}
+                log={l}
+                open={open === l.id}
+                onToggle={() => setOpen(open === l.id ? null : l.id)}
+                filterHref={filterHref}
+              />
             ))}
           </ul>
         </Panel>
@@ -208,8 +384,19 @@ export function LogsPage() {
 }
 
 /** One log line; expands in place to the full record. */
-export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord; open: boolean; onToggle: () => void; filterHref: (k: string, v: string) => string }) {
+export function LogRow({
+  log: l,
+  open,
+  onToggle,
+  filterHref,
+}: {
+  log: LogRecord;
+  open: boolean;
+  onToggle: () => void;
+  filterHref: (k: string, v: string) => string;
+}) {
   const o = useObserve();
+  const [raw, setRaw] = useState(false);
   return (
     <li>
       <button
@@ -218,57 +405,164 @@ export function LogRow({ log: l, open, onToggle, filterHref }: { log: LogRecord;
         aria-expanded={open}
         className="flex w-full cursor-pointer items-start gap-3 bg-transparent px-4 py-2 text-left text-ink hover:bg-surface-2 focus-visible:outline-offset-[-2px]"
       >
-        {open ? <ChevronDown aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-2" /> : <ChevronRight aria-hidden className="mt-0.5 size-4 shrink-0 text-ink-2" />}
+        {open ? (
+          <ChevronDown
+            aria-hidden
+            className="mt-0.5 size-4 shrink-0 text-ink-2"
+          />
+        ) : (
+          <ChevronRight
+            aria-hidden
+            className="mt-0.5 size-4 shrink-0 text-ink-2"
+          />
+        )}
         <span className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-start sm:gap-3">
           <span className="flex shrink-0 items-center gap-2">
-            <time dateTime={l.timestamp} className="text-sm whitespace-nowrap text-ink-2 tabular-nums">
+            <time
+              dateTime={l.timestamp}
+              className="text-sm whitespace-nowrap text-ink-2 tabular-nums"
+            >
               {timeFmt.format(new Date(l.timestamp))}
             </time>
             <SeverityBadge n={l.severityNumber} text={l.severityText} />
             {o.allProjects && <Badge tone="neutral">{l.project}</Badge>}
-            <span className="max-w-32 truncate text-sm text-ink-2">{l.service}</span>
+            <span className="max-w-32 truncate text-sm text-ink-2">
+              {l.service}
+            </span>
           </span>
-          <span className={open ? "min-w-0 font-mono text-sm break-all" : "min-w-0 truncate font-mono text-sm"}>{l.body}</span>
+          <span
+            className={
+              open
+                ? "min-w-0 font-mono text-sm break-all"
+                : "min-w-0 truncate font-mono text-sm"
+            }
+          >
+            {l.body}
+          </span>
         </span>
       </button>
       {open && (
         <div className="flex flex-col gap-4 border-t border-line bg-surface-2 px-4 py-4 sm:pl-11">
           <div className="flex flex-wrap items-center gap-2">
             {l.traceId && (
-              <ButtonLink href={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})} size="sm">
+              <ButtonLink
+                href={o.href(
+                  `/traces/${l.traceId}`,
+                  l.spanId ? { span: l.spanId } : {},
+                )}
+                size="sm"
+              >
                 View trace
               </ButtonLink>
             )}
-            <CopyForAI size="sm" getText={() => logMarkdown(l, o.aiContext())} />
+            <CopyForAI
+              size="sm"
+              getText={() => logMarkdown(l, o.aiContext())}
+            />
+            <span className="ml-auto">
+              <RawToggle raw={raw} onChange={setRaw} />
+            </span>
           </div>
-          <ClientSummary org={o.org.slug} attrs={l.attributes} resource={l.resource} info={l.client} filterHref={filterHref} />
-          {l.bodyJson != null && <CodeBlock title="Body" language="json" code={JSON.stringify(l.bodyJson, null, 2)} wrap />}
-          <KeyValueList
-            className="break-all"
-            items={[
-              { key: "Project", value: l.project },
-              { key: "Time", value: l.timestamp, mono: true },
-              { key: "Observed", value: l.observedAt, mono: true },
-              { key: "Severity", value: `${l.severityText || "-"} (${l.severityNumber})` },
-              { key: "Service", value: <Copyable value={l.service} what="service name" display={<FilterLink to={o.href("/logs", { service: l.service })}>{l.service}</FilterLink>} /> },
-              { key: "Environment", value: l.environment || "-" },
-              { key: "Scope", value: l.scope || "-" },
-              {
-                key: "Trace ID",
-                mono: true,
-                value: l.traceId ? <Copyable value={l.traceId} what="trace ID" mono display={<FilterLink to={o.href(`/traces/${l.traceId}`, l.spanId ? { span: l.spanId } : {})}>{l.traceId}</FilterLink>} /> : "-",
-              },
-              { key: "Span ID", mono: true, value: l.spanId ? <Copyable value={l.spanId} what="span ID" mono /> : "-" },
-            ]}
-          />
-          <section className="flex flex-col gap-2">
-            <h3 className="m-0 text-sm font-semibold text-ink-2">Attributes</h3>
-            <AttrList attrs={l.attributes} filterHref={filterHref} />
-          </section>
-          <section className="flex flex-col gap-2">
-            <h3 className="m-0 text-sm font-semibold text-ink-2">Resource</h3>
-            <AttrList attrs={l.resource} filterHref={filterHref} />
-          </section>
+          {raw ? (
+            <CodeBlock
+              title="Log record"
+              language="json"
+              code={JSON.stringify(l, null, 2)}
+              wrap
+            />
+          ) : (
+            <>
+              <ClientSummary
+                org={o.org.slug}
+                attrs={l.attributes}
+                resource={l.resource}
+                info={l.client}
+                filterHref={filterHref}
+              />
+              {l.bodyJson != null && (
+                <CodeBlock
+                  title="Body"
+                  language="json"
+                  code={JSON.stringify(l.bodyJson, null, 2)}
+                  wrap
+                />
+              )}
+              <KeyValueList
+                className={DETAIL_KV}
+                items={[
+                  { key: "Project", value: l.project },
+                  { key: "Time", value: l.timestamp, mono: true },
+                  { key: "Observed", value: l.observedAt, mono: true },
+                  {
+                    key: "Severity",
+                    value: `${l.severityText || "-"} (${l.severityNumber})`,
+                  },
+                  {
+                    key: "Service",
+                    value: (
+                      <Copyable
+                        value={l.service}
+                        what="service name"
+                        display={
+                          <FilterLink
+                            to={o.href("/logs", { service: l.service })}
+                          >
+                            {l.service}
+                          </FilterLink>
+                        }
+                      />
+                    ),
+                  },
+                  { key: "Environment", value: l.environment || "-" },
+                  { key: "Scope", value: l.scope || "-" },
+                  {
+                    key: "Trace ID",
+                    mono: true,
+                    value: l.traceId ? (
+                      <Copyable
+                        value={l.traceId}
+                        what="trace ID"
+                        mono
+                        display={
+                          <FilterLink
+                            to={o.href(
+                              `/traces/${l.traceId}`,
+                              l.spanId ? { span: l.spanId } : {},
+                            )}
+                          >
+                            {l.traceId}
+                          </FilterLink>
+                        }
+                      />
+                    ) : (
+                      "-"
+                    ),
+                  },
+                  {
+                    key: "Span ID",
+                    mono: true,
+                    value: l.spanId ? (
+                      <Copyable value={l.spanId} what="span ID" mono />
+                    ) : (
+                      "-"
+                    ),
+                  },
+                ]}
+              />
+              <section className="flex flex-col gap-2">
+                <h3 className="m-0 text-sm font-semibold text-ink-2">
+                  Attributes
+                </h3>
+                <AttrList attrs={l.attributes} filterHref={filterHref} />
+              </section>
+              <section className="flex flex-col gap-2">
+                <h3 className="m-0 text-sm font-semibold text-ink-2">
+                  Resource
+                </h3>
+                <AttrList attrs={l.resource} filterHref={filterHref} />
+              </section>
+            </>
+          )}
         </div>
       )}
     </li>
@@ -280,7 +574,11 @@ const TAIL_KEEP = 500;
 
 /** Live tail by polling `base` (a /logs path without a range): every 2s the records since the newest one seen, newest first, at most 500 kept. */
 export function useLiveTail(enabled: boolean, base: string) {
-  const [state, setState] = useState<{ base: string; rows: LogRecord[]; error?: Error }>({ base: "", rows: [] });
+  const [state, setState] = useState<{
+    base: string;
+    rows: LogRecord[];
+    error?: Error;
+  }>({ base: "", rows: [] });
   useEffect(() => {
     if (!enabled) return;
     let since = new Date(Date.now() - 60e3).toISOString();
@@ -292,16 +590,25 @@ export function useLiveTail(enabled: boolean, base: string) {
     const tick = async () => {
       const to = new Date(Date.now() + 1000).toISOString();
       try {
-        const page = await api<LogPage>(`${base}${base.includes("?") ? "&" : "?"}from=${encodeURIComponent(since)}&to=${encodeURIComponent(to)}`, { signal: ac.signal });
+        const page = await api<LogPage>(
+          `${base}${base.includes("?") ? "&" : "?"}from=${encodeURIComponent(since)}&to=${encodeURIComponent(to)}`,
+          { signal: ac.signal },
+        );
         const fresh = page.logs.filter((l) => !seen.has(l.id));
         if (fresh.length) {
           since = fresh[0]!.timestamp;
-          seen = new Set([...fresh.map((l) => l.id), ...seen].slice(0, TAIL_KEEP * 2));
+          seen = new Set(
+            [...fresh.map((l) => l.id), ...seen].slice(0, TAIL_KEEP * 2),
+          );
         }
-        setState((prev) => ({ base, rows: [...fresh, ...(first ? [] : prev.rows)].slice(0, TAIL_KEEP) }));
+        setState((prev) => ({
+          base,
+          rows: [...fresh, ...(first ? [] : prev.rows)].slice(0, TAIL_KEEP),
+        }));
         first = false;
       } catch (e) {
-        if (!ac.signal.aborted) setState((prev) => ({ ...prev, base, error: e as Error }));
+        if (!ac.signal.aborted)
+          setState((prev) => ({ ...prev, base, error: e as Error }));
       }
       if (!stop) timer = setTimeout(tick, TAIL_EVERY);
     };
@@ -313,5 +620,8 @@ export function useLiveTail(enabled: boolean, base: string) {
     };
   }, [enabled, base]);
   const current = enabled && state.base === base;
-  return { rows: current ? state.rows : [], error: current ? state.error : undefined };
+  return {
+    rows: current ? state.rows : [],
+    error: current ? state.error : undefined,
+  };
 }

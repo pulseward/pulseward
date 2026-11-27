@@ -158,16 +158,38 @@ describe("navigation", () => {
     expect(main.getAllByRole("button", { name: "Set up with AI" })).toHaveLength(1);
   });
 
-  it("has a Connect page with one step per product, linked from the sidebar", async () => {
+  it("has a Connect page with the three ways, linked from the sidebar", async () => {
     mockApi(acme(["errors.overview.view", "uptime.overview.view"]));
     open("/beta/connect?project=web");
     expect(await screen.findByRole("heading", { name: "Connect" })).toBeTruthy();
     const main = within(screen.getByRole("main"));
-    expect(main.getByRole("button", { name: "Copy setup prompt" })).toBeTruthy();
-    expect(main.getByText("Connect Errors")).toBeTruthy();
+    // MCP is the default way: token, then the short prompt naming org and project.
+    expect(main.getByRole("button", { name: /Create setup token/ })).toBeTruthy();
+    expect(main.getByText(/get_setup_guide with org "beta" and project "web"/)).toBeTruthy();
+    await userEvent.click(main.getByRole("tab", { name: "Copy a prompt" }));
+    expect(await main.findByRole("button", { name: "Copy setup prompt" })).toBeTruthy();
+    await userEvent.click(main.getByRole("tab", { name: "By hand" }));
+    expect(await main.findByText("Connect Errors")).toBeTruthy();
     expect(main.getByText("Connect Uptime")).toBeTruthy();
     expect(main.getAllByRole("link", { name: "Open its setup" })[0]!.getAttribute("href")).toBe("/beta/errors/connect?project=web");
     expect(screen.getByRole("link", { name: "Connect" }).getAttribute("href")).toBe("/beta/connect?project=web");
+  });
+
+  it("creates a setup token for this organization only and shows the MCP command", async () => {
+    const replies = acme(["errors.overview.view"]);
+    let sent: unknown = null;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input === "/api/v1/account/tokens" && init?.method === "POST") {
+        sent = JSON.parse(init.body as string);
+        return new Response(JSON.stringify({ secret: "pwt_new" }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      const [status, body] = replies[input.split("?")[0]!] ?? [404, { error: { code: "not_found", message: "Not found" } }];
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    });
+    open("/beta/connect");
+    await userEvent.click(await screen.findByRole("button", { name: /Create setup token/ }));
+    expect(await screen.findByText(/claude mcp add --transport http pulseward .*Bearer pwt_new/)).toBeTruthy();
+    expect(sent).toEqual({ name: "AI setup (beta)", org: "beta", expiresInDays: 7, scopes: ["*"] });
   });
 
   it("treats a product with data only outside the figures' period as set up", async () => {

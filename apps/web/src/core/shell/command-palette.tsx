@@ -187,7 +187,7 @@ export function CommandPalette() {
       group: setup,
       label: "Connect via MCP",
       hint: "Let an AI assistant set Pulseward up",
-      href: "/account/tokens",
+      href: `/${org.slug}/connect?way=mcp${project ? `&project=${project.slug}` : ""}`,
       icon: Bot,
       keywords: "ai mcp token claude cursor agent",
     });

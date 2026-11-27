@@ -194,6 +194,18 @@ func TestMCP(t *testing.T) {
 	if _, out := rpc(full, "nope", nil); out["error"].(map[string]any)["code"].(float64) != -32601 {
 		t.Errorf("unknown method: %v", out)
 	}
+	_, out = rpc(full, "prompts/list", nil)
+	if ps := out["result"].(map[string]any)["prompts"].([]any); len(ps) != 1 || ps[0].(map[string]any)["name"] != "setup" {
+		t.Errorf("prompts/list: %v", out)
+	}
+	_, out = rpc(full, "prompts/get", map[string]any{"name": "setup", "arguments": map[string]any{"org": "acme", "project": "Bad Slug!"}})
+	setupText := out["result"].(map[string]any)["messages"].([]any)[0].(map[string]any)["content"].(map[string]any)["text"].(string)
+	if !strings.Contains(setupText, `get_setup_guide with org "acme" first`) || strings.Contains(setupText, "Bad") {
+		t.Errorf("prompts/get: %q", setupText)
+	}
+	if _, out := rpc(full, "prompts/get", map[string]any{"name": "nope"}); out["error"] == nil {
+		t.Errorf("unknown prompt: %v", out)
+	}
 	_, out = rpc(full, "tools/list", nil)
 	if n := len(out["result"].(map[string]any)["tools"].([]any)); n != len(tools) {
 		t.Errorf("tools/list: %d tools", n)

@@ -390,7 +390,8 @@ func TestSchedulerLeasesWithoutOverlap(t *testing.T) {
 	defer target.Close()
 	id := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"name": "Slow", "type": "http", "interval": 20,
 		"config": map[string]any{"url": target.URL}})["monitor"].(map[string]any)["id"].(string)
-	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.monitors SET next_check_at = now() - interval '1 second' WHERE id = $1`, id); err != nil {
+	var due time.Time
+	if err := e.pool.QueryRow(t.Context(), `UPDATE uptime.monitors SET next_check_at = now() - interval '1 second' WHERE id = $1 RETURNING next_check_at`, id).Scan(&due); err != nil {
 		t.Fatal(err)
 	}
 	// Two "instances" claim at the same time, then again while the check runs.
@@ -413,17 +414,30 @@ func TestSchedulerLeasesWithoutOverlap(t *testing.T) {
 	var leased bool
 	var next time.Time
 	_ = e.pool.QueryRow(t.Context(), `SELECT lease_until IS NOT NULL, next_check_at FROM uptime.monitors WHERE id = $1`, id).Scan(&leased, &next)
-	if leased || time.Until(next) < 15*time.Second {
-		t.Fatalf("after check: leased=%v next in %s", leased, time.Until(next))
+	if leased || !next.Equal(due.Add(20*time.Second)) { // on the grid: the check's duration does not shift it
+		t.Fatalf("after check: leased=%v next %s, want %s", leased, next, due.Add(20*time.Second))
 	}
-	// An expired lease (crashed worker) is claimed again.
-	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.monitors SET next_check_at = now(), lease_until = now() - interval '1 second' WHERE id = $1`, id); err != nil {
+	// An expired lease (crashed worker) is claimed again; 30 s overdue it is logged as late and
+	// leaves the grid (due + 20 s has passed), restarting from now.
+	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.monitors SET next_check_at = now() - interval '30 seconds', lease_until = now() - interval '1 second' WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
-	_ = e.mod.dispatch(t.Context())
-	e.mod.wg.Wait()
+	var logs bytes.Buffer
+	deps := e.mod.deps
+	deps.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	late := New(deps)
+	late.checks = e.mod.checks
+	_ = late.dispatch(t.Context())
+	late.wg.Wait()
 	if hits.Load() != 2 {
 		t.Fatalf("expired lease not reclaimed: %d", hits.Load())
+	}
+	if !strings.Contains(logs.String(), "uptime checks started late") || !strings.Contains(logs.String(), "late=1") {
+		t.Fatalf("no late warning: %s", logs.String())
+	}
+	_ = e.pool.QueryRow(t.Context(), `SELECT next_check_at FROM uptime.monitors WHERE id = $1`, id).Scan(&next)
+	if d := time.Until(next); d < 15*time.Second || d > 22*time.Second {
+		t.Fatalf("off the grid: next in %s, want ~20s from now", d)
 	}
 }
 

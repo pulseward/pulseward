@@ -3,6 +3,7 @@ import { FileLock, ShieldBan, SlidersHorizontal } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
+import { Checkbox } from "@a31labs/rax/checkbox";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { DataTable } from "@a31labs/rax/data-table";
 import { Field } from "@a31labs/rax/field";
@@ -84,6 +85,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [minutes, setMinutes] = useState(String(data.settings.autoBlockMinutes));
   const [userLink, setUserLink] = useState(data.settings.userLink);
   const [countries, setCountries] = useState(data.settings.blockCountries.join(", "));
+  const [storeIp, setStoreIp] = useState(data.settings.storeIp);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const act = useAction();
   const { busy, error: err } = act;
@@ -92,7 +94,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const setRule = (name: string, patch: Partial<RuleConfig>) => setRules((r) => ({ ...r, [name]: { ...r[name]!, ...patch } }));
   const save = () =>
     act.run(async () => {
-    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink, blockCountries: countries.split(/[\s,]+/).filter(Boolean) } });
+    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink, blockCountries: countries.split(/[\s,]+/).filter(Boolean), storeIp } });
     toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
     onSaved();
     });
@@ -155,6 +157,20 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
             hint="Optional. Country codes (ISO 3166-1 alpha-2, T1 = Tor) refused on guarded requests in every mode. Needs a country header your edge sets (Cloudflare cf-ipcountry, Vercel x-vercel-ip-country) configured in the app."
           >
             <Input mono className="sm:w-80" value={countries} disabled={!edit} onChange={(e) => setCountries(e.target.value)} placeholder="T1, KP" />
+          </Field>
+          <Field
+            label="Privacy"
+            hint={
+              !data.instanceStoreIp
+                ? "This instance stores only a keyed hash of IP addresses (PULSEWARD_SECURITY_STORE_IP=false)."
+                : storeIp
+                  ? "Events keep the IP address in plain text. Turn off to store only a keyed hash; findings and blocks keep their IP, since blocking needs it."
+                  : data.settings.storeIp
+                    ? "Saving removes the IP addresses already stored in this project's events."
+                    : "Events keep only a keyed hash of the IP address. Findings and blocks keep their IP, since blocking needs it."
+            }
+          >
+            <Checkbox label="Store IP addresses in plain text" checked={storeIp && data.instanceStoreIp} onCheckedChange={setStoreIp} disabled={!edit || !data.instanceStoreIp} />
           </Field>
         </div>
       </Panel>

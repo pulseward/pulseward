@@ -4,7 +4,8 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { SessionCtx } from "@/kernel/context";
-import { mcpSnippets, scopeLabel, scopesFor, TokensPage } from "./tokens";
+import { mcpSnippets } from "@/kernel/mcp";
+import { scopeLabel, scopesFor, TokensPage } from "./tokens";
 
 afterEach(() => {
   cleanup();

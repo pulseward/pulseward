@@ -175,7 +175,7 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 		}
 		return map[string]any{
 			"protocolVersion": v,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    map[string]any{"tools": map[string]any{}, "prompts": map[string]any{}},
 			"serverInfo":      map[string]any{"name": serverName, "title": "Pulseward", "version": "1"},
 			"instructions":    instructions,
 		}, nil
@@ -183,6 +183,20 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 		return map[string]any{}, nil
 	case "tools/list":
 		return map[string]any{"tools": toolList}, nil
+	case "prompts/list":
+		return map[string]any{"prompts": []any{setupPrompt}}, nil
+	case "prompts/get":
+		var in struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &in); err != nil || in.Name != "setup" {
+			return nil, &rpcError{-32602, "unknown prompt"}
+		}
+		return map[string]any{
+			"description": setupPrompt["description"],
+			"messages":    []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": setupRequest(in.Arguments["org"], in.Arguments["project"])}}},
+		}, nil
 	case "tools/call":
 		var in struct {
 			Name      string          `json:"name"`
@@ -205,6 +219,32 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 		return toolResult(text, isErr), nil
 	}
 	return nil, &rpcError{-32601, "method not found: " + req.Method}
+}
+
+// setupPrompt is the MCP prompt clients offer as a command (Claude Code: /mcp__pulseward__setup).
+var setupPrompt = map[string]any{
+	"name": "setup", "title": "Set up Pulseward",
+	"description": "Integrate this app with Pulseward and configure Pulseward for it (keys, environments, channel, monitors, alert rules).",
+	"arguments": []any{
+		map[string]any{"name": "org", "description": "Organization slug (optional)"},
+		map[string]any{"name": "project", "description": "Project slug (optional)"},
+	},
+}
+
+// setupRequest is the one-paragraph request that starts the setup. The Connect page copies the same
+// text (web kernel/mcp.ts mcpSetupPrompt): change both together. Arguments that are no slug are ignored.
+func setupRequest(org, project string) string {
+	where, args := "", ""
+	if slugRe.MatchString(org) {
+		where, args = fmt.Sprintf(" in the organization %q", org), fmt.Sprintf(" with org %q", org)
+		if slugRe.MatchString(project) {
+			where += fmt.Sprintf(", project %q", project)
+			args += fmt.Sprintf(" and project %q", project)
+		}
+	}
+	return "Set up Pulseward for the app in this repository" + where + ", using the Pulseward MCP tools. Call get_setup_guide" + args +
+		" first and follow it: integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules)." +
+		" Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
 }
 
 func toolResult(text string, isErr bool) map[string]any {

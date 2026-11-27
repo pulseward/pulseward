@@ -45,12 +45,12 @@ type Module struct {
 }
 
 // New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 30), PULSEWARD_SECURITY_RATE_LIMIT (events
-// per second and project, default 1000) and PULSEWARD_SECURITY_STORE_IP (default false).
+// per second and project, default 1000) and PULSEWARD_SECURITY_STORE_IP (default true; false never stores raw IPs, whatever a project sets).
 func New(deps kernel.Deps) *Module {
 	m := &Module{
 		deps:      deps,
 		retention: config.Int("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention, 1),
-		storeIP:   os.Getenv("PULSEWARD_SECURITY_STORE_IP") == "true",
+		storeIP:   os.Getenv("PULSEWARD_SECURITY_STORE_IP") != "false",
 		limits:    ratelimit.New(float64(config.Int("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate, 1))),
 	}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the variable at startup.

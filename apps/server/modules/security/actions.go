@@ -31,7 +31,7 @@ import (
 // security.actions.manage org-wide (role or org-wide grant); a project grant is not enough.
 //
 //	GET  /policy -> {settings, rules, catalog, document, orgAutoBlock}
-//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes, userLink} -> same   audit security.policy.updated
+//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes, userLink, blockCountries, storeIp?} -> same   audit security.policy.updated
 //
 // Org route (security.settings.manage org-wide; a project grant is not enough):
 //
@@ -368,7 +368,7 @@ func (m *Module) writePolicy(w http.ResponseWriter, ctx context.Context) error {
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT auto_block_org_wide FROM security.org_policies WHERE org_id = $1), false)`, p.OrgID).Scan(&orgAuto); err != nil {
 		return fmt.Errorf("load org policy: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc, "orgAutoBlock": orgAuto})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc, "orgAutoBlock": orgAuto, "instanceStoreIp": m.storeIP})
 	return nil
 }
 
@@ -405,6 +405,7 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		AutoBlockMinutes int                   `json:"autoBlockMinutes"`
 		UserLink         string                `json:"userLink"`
 		BlockCountries   []string              `json:"blockCountries"`
+		StoreIP          *bool                 `json:"storeIp"` // absent: unchanged
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -453,15 +454,31 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 			delete(in.Rules, name)
 		}
 	}
-	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link, block_countries)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
-		auto_block_minutes = $5, user_link = $6, block_countries = $7, version = security.policies.version + 1, updated_at = now()`,
-		p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink, in.BlockCountries); err != nil {
-		return fmt.Errorf("save policy: %w", err)
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		var storeIP bool
+		if err := tx.QueryRow(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link, block_countries, store_ip)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, true)) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
+			auto_block_minutes = $5, user_link = $6, block_countries = $7, store_ip = COALESCE($8, security.policies.store_ip),
+			version = security.policies.version + 1, updated_at = now() RETURNING store_ip`,
+			p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink, in.BlockCountries, in.StoreIP).Scan(&storeIP); err != nil {
+			return fmt.Errorf("save policy: %w", err)
+		}
+		if storeIP {
+			return nil
+		}
+		// Hash only: the raw IPs already stored go too (findings and blocks keep theirs: blocking needs them).
+		// ponytail: one UPDATE in the request; batch it if projects with millions of stored IPs make saving slow.
+		if _, err := tx.Exec(ctx, `UPDATE security.events SET ip = NULL WHERE project_id = $1 AND ip IS NOT NULL`, p.ID); err != nil {
+			return fmt.Errorf("clear stored ips: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.policy.updated", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "policy",
 		TargetID: p.ID, Meta: map[string]any{"mode": in.Mode, "autoBlock": in.AutoBlock, "autoBlockMinutes": in.AutoBlockMinutes, "userLink": in.UserLink,
-			"blockCountries": in.BlockCountries, "overrides": slices.Sorted(maps.Keys(in.Rules))}})
+			"blockCountries": in.BlockCountries, "storeIp": in.StoreIP, "overrides": slices.Sorted(maps.Keys(in.Rules))}})
 	return m.writePolicy(w, ctx)
 }
 

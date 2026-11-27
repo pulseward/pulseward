@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import type { ModuleDef } from "@/kernel/module";
-import { FinishSetup } from "./finish-setup";
+import { FinishSetup, useFinishSetup } from "./finish-setup";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -45,10 +45,14 @@ function renderSetup(products: ModuleDef[], canIn: (project: string, perm: strin
   render(
     <MemoryRouter>
       <TenantCtx.Provider value={tenant(canIn)}>
-        <FinishSetup products={products} project={{ slug: "web", name: "Web" }} />
+        <Setup products={products} />
       </TenantCtx.Provider>
     </MemoryRouter>,
   );
+}
+
+function Setup({ products }: { products: ModuleDef[] }) {
+  return <FinishSetup products={products} project={{ slug: "web", name: "Web" }} s={useFinishSetup(products, "web")} />;
 }
 
 describe("FinishSetup", () => {

@@ -274,7 +274,7 @@ func TestIngest(t *testing.T) {
 		t.Fatalf("events: %+v", list)
 	}
 	got := list[0]
-	if got.Outcome != "succeeded" || got.Country != "AT" || got.IP != "" || got.IPHash == "" || got.Route != "/login" || got.Project != p.slug ||
+	if got.Outcome != "succeeded" || got.Country != "AT" || got.IP != "192.0.2.10" || got.IPHash == "" || got.Route != "/login" || got.Project != p.slug ||
 		got.Client["browser"] != "Firefox" {
 		t.Errorf("event: %+v", got)
 	}
@@ -975,6 +975,7 @@ func (r *recNotify) sent() []kernel.Notification {
 // The raw IP a finding keeps is only shown for findings of projects in the request's scope.
 func TestKnownIPScoped(t *testing.T) {
 	e := newEnv(t)
+	e.mod.storeIP = false // hash only: the raw IP may come only from a finding the viewer may see
 	a := e.project("", "")
 	b := e.project(a.org, a.owner)
 	for range 20 {

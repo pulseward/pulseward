@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	envconfig "github.com/pulseward/pulseward/apps/server/internal/config"
@@ -43,6 +44,7 @@ type Module struct {
 	checks    *checker
 	slots     chan struct{}
 	wg        sync.WaitGroup // running checks and subscriber mails
+	lateWarn  atomic.Int64   // unix time of the last "checks run late" warning
 
 	ownHost string    // host of PULSEWARD_BASE_URL, never a page domain
 	marker  string    // identifies this instance to "Check domain"

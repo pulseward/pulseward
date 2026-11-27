@@ -17,3 +17,6 @@
 /* The visually hidden header of DataTable action columns (.rax-th-sr, absolute) escapes the table's
    scroll box and widens the page on phones. Remove with rax > 0.8.0. */
 .rax-table-scroll { position: relative; }
+/* Linked stat tiles: no underline on hover (the tile's border already shows it is a link); text links keep theirs.
+   Remove with rax > 0.8.0. */
+.rax-stat__link { text-decoration: none; }

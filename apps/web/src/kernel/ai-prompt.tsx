@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { Bot } from "lucide-react";
 import { Panel } from "@a31labs/rax/panel";
+import { useTenant } from "./context";
 import { CopyForAI } from "./copy-for-ai";
 
 /**
@@ -9,6 +10,7 @@ import { CopyForAI } from "./copy-for-ai";
  * prompt itself is not shown; it is long and only useful pasted.
  */
 export function AiPromptPanel({ description, text }: { description: string; text: string }) {
+  const { org, project } = useTenant();
   return (
     <Panel icon={<Bot />} title="Let your AI assistant do it">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -18,8 +20,10 @@ export function AiPromptPanel({ description, text }: { description: string; text
         </div>
       </div>
       <p className="m-0 mt-3 text-sm text-ink-2">
-        Or connect your assistant to Pulseward over MCP once: it then also creates the project's keys, monitors and alert rules itself. Set it up under{" "}
-        <Link to="/account/tokens" className="text-accent-text hover:underline">Account &gt; API tokens</Link>.
+        Or connect your assistant to Pulseward over MCP: it then also creates the keys, monitors and alert rules itself.{" "}
+        <Link to={`/${org.slug}/connect?way=mcp${project ? `&project=${project.slug}` : ""}`} className="text-accent-text hover:underline">
+          Set up with MCP
+        </Link>
       </p>
     </Panel>
   );

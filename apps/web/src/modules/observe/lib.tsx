@@ -2,9 +2,26 @@ import { type ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
-import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, chartVar, type ChartConfig } from "@a31labs/rax/chart";
+import { SegmentedControl } from "@a31labs/rax/segmented-control";
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  chartVar,
+  type ChartConfig,
+} from "@a31labs/rax/chart";
 import type { Column } from "@a31labs/rax/data-table";
-import { Area, AreaChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { orgPath, withQuery } from "@/kernel/api";
 import { tickFormat, TimeBars } from "@/kernel/time-bars";
 import { useTenant } from "@/kernel/context";
@@ -13,7 +30,10 @@ import { fmt, timeFmt, capitalize } from "@/kernel/format";
 export { fmt, timeFmt, capitalize } from "@/kernel/format";
 import { useDebouncedParam } from "@/kernel/url-state";
 export { useParam } from "@/kernel/url-state";
-import { TIME_KEYS, useTimeRange as useKernelTimeRange } from "@/kernel/time-range";
+import {
+  TIME_KEYS,
+  useTimeRange as useKernelTimeRange,
+} from "@/kernel/time-range";
 import { clientFields } from "./client";
 import { Copyable } from "@/kernel/copy";
 import { GeoAttribution } from "@/kernel/geo";
@@ -44,7 +64,9 @@ export function useObserve() {
   const { org, project, environment, can, canIn } = useTenant();
   const { pathname } = useLocation();
   const aiContext = (filters?: Context["filters"]): Context => ({
-    project: project ? `${org.slug}/${project.slug}` : `${org.slug} (all projects)`,
+    project: project
+      ? `${org.slug}/${project.slug}`
+      : `${org.slug} (all projects)`,
     from: range.from,
     to: range.to,
     environment,
@@ -52,12 +74,23 @@ export function useObserve() {
   });
   const [params] = useSearchParams();
   const range = useTimeRange();
-  const build = (path: string, params: Record<string, string | string[] | null | undefined>) => withQuery(path, { env: environment, ...params });
+  const build = (
+    path: string,
+    params: Record<string, string | string[] | null | undefined>,
+  ) => withQuery(path, { env: environment, ...params });
   const apiBase = `${orgPath(org.slug)}/observe`;
   // Dashboard links stay under whatever prefix the shell mounted the module at (/:org[/:project]/observe).
   const at = pathname.search(/\/observe(\/|$)/);
-  const linkBase = at >= 0 ? pathname.slice(0, at) : project ? `/${org.slug}/${project.slug}` : `/${org.slug}`;
-  const keep = { ...Object.fromEntries(TIME_KEYS.map((k) => [k, params.get(k)])), project: project?.slug };
+  const linkBase =
+    at >= 0
+      ? pathname.slice(0, at)
+      : project
+        ? `/${org.slug}/${project.slug}`
+        : `/${org.slug}`;
+  const keep = {
+    ...Object.fromEntries(TIME_KEYS.map((k) => [k, params.get(k)])),
+    project: project?.slug,
+  };
   return {
     org,
     /** The project filter, null = all projects of the organization. */
@@ -68,71 +101,181 @@ export function useObserve() {
     canIn,
     range,
     /** API path with env, project and the current time range; `params` may override from/to. */
-    api: (path: string, p: Record<string, string | string[] | null | undefined> = {}) =>
-      build(`${apiBase}${path}`, { project: project?.slug, from: range.from, to: range.to, ...p }),
+    api: (
+      path: string,
+      p: Record<string, string | string[] | null | undefined> = {},
+    ) =>
+      build(`${apiBase}${path}`, {
+        project: project?.slug,
+        from: range.from,
+        to: range.to,
+        ...p,
+      }),
     /** Dashboard link inside the module ("" = module home), keeping the time range. */
-    href: (path: string, p: Record<string, string | string[] | null | undefined> = {}) => build(`${linkBase}/observe${path}`, { ...keep, ...p }),
+    href: (
+      path: string,
+      p: Record<string, string | string[] | null | undefined> = {},
+    ) => build(`${linkBase}/observe${path}`, { ...keep, ...p }),
     /** Link into the selected project's pages (e.g. its settings), null without a selected project. */
-    projectHref: (path: string) => (project ? build(`/${org.slug}/${project.slug}${path}`, {}) : null),
+    projectHref: (path: string) =>
+      project ? build(`/${org.slug}/${project.slug}${path}`, {}) : null,
     aiContext,
   };
 }
 
 /** Adds a Project column after the first one when rows of several projects are shown. */
-export function withProject<T extends { project: string }>(o: { allProjects: boolean }, cols: Column<T>[]): Column<T>[] {
+export function withProject<T extends { project: string }>(
+  o: { allProjects: boolean },
+  cols: Column<T>[],
+): Column<T>[] {
   return withProjectColumn(o.allProjects, cols);
 }
 
 /** Distinct service names (the same name can exist in several projects) as select items. */
-export function serviceItems(all: { name: string }[] | undefined, current: string, allLabel = "All services") {
+export function serviceItems(
+  all: { name: string }[] | undefined,
+  current: string,
+  allLabel = "All services",
+) {
   const names = [...new Set((all ?? []).map((s) => s.name))];
   if (current && !names.includes(current)) names.push(current);
-  return [{ value: "", label: allLabel }, ...names.map((n) => ({ value: n, label: n }))];
+  return [
+    { value: "", label: allLabel },
+    ...names.map((n) => ({ value: n, label: n })),
+  ];
 }
 
 export function fmtDuration(ms: number) {
   if (ms < 1) return `${(ms * 1000).toFixed(0)} µs`;
-  if (ms < 1000) return `${ms < 10 ? ms.toFixed(2) : ms < 100 ? ms.toFixed(1) : ms.toFixed(0)} ms`;
+  if (ms < 1000)
+    return `${ms < 10 ? ms.toFixed(2) : ms < 100 ? ms.toFixed(1) : ms.toFixed(0)} ms`;
   if (ms < 60e3) return `${(ms / 1000).toFixed(2)} s`;
   return `${(ms / 60e3).toFixed(1)} min`;
 }
 
-export const fmtPercent = (x: number) => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
+export const fmtPercent = (x: number) =>
+  `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
 
 /** Short axis label for a bucket start, by bucket size (seconds). */
 
 // Severity: OTLP SeverityNumber ranges (1-4 trace, 5-8 debug, 9-12 info, 13-16 warn, 17-20 error, 21-24 fatal).
-export const SEVERITIES = ["trace", "debug", "info", "warn", "error", "fatal"] as const;
-export const severityName = (n: number): (typeof SEVERITIES)[number] | "unset" => (n <= 0 ? "unset" : (SEVERITIES[Math.min(5, Math.floor((n - 1) / 4))] ?? "fatal"));
-const severityTone = { unset: "idle", trace: "idle", debug: "idle", info: "info", warn: "warn", error: "danger", fatal: "danger" } as const;
+export const SEVERITIES = [
+  "trace",
+  "debug",
+  "info",
+  "warn",
+  "error",
+  "fatal",
+] as const;
+export const severityName = (
+  n: number,
+): (typeof SEVERITIES)[number] | "unset" =>
+  n <= 0
+    ? "unset"
+    : (SEVERITIES[Math.min(5, Math.floor((n - 1) / 4))] ?? "fatal");
+const severityTone = {
+  unset: "idle",
+  trace: "idle",
+  debug: "idle",
+  info: "info",
+  warn: "warn",
+  error: "danger",
+  fatal: "danger",
+} as const;
 
 export function SeverityBadge({ n, text }: { n: number; text?: string }) {
   const name = severityName(n);
-  return <Badge tone={severityTone[name]}>{text && n <= 0 ? text : capitalize(name)}</Badge>;
+  return (
+    <Badge tone={severityTone[name]}>
+      {text && n <= 0 ? text : capitalize(name)}
+    </Badge>
+  );
 }
 
 export function SpanStatusBadge({ code }: { code: number }) {
-  return code === 2 ? <Badge tone="danger">Error</Badge> : code === 1 ? <Badge tone="ok">OK</Badge> : <Badge tone="idle">Unset</Badge>;
+  return code === 2 ? (
+    <Badge tone="danger">Error</Badge>
+  ) : code === 1 ? (
+    <Badge tone="ok">OK</Badge>
+  ) : (
+    <Badge tone="idle">Unset</Badge>
+  );
 }
 
-export const SPAN_KINDS = ["Unspecified", "Internal", "Server", "Client", "Producer", "Consumer"];
+export const SPAN_KINDS = [
+  "Unspecified",
+  "Internal",
+  "Server",
+  "Client",
+  "Producer",
+  "Consumer",
+];
+
+/** Class of the detail key-value lists (span and log details): compact rows and one key column width,
+ * so the lists stacked in a detail line up. Long keys wrap. */
+export const DETAIL_KV =
+  "break-all items-baseline gap-y-1 sm:grid-cols-[14rem_minmax(0,1fr)]";
+
+/** Switch of a detail view between its fields and the raw record as JSON. */
+export function RawToggle({
+  raw,
+  onChange,
+}: {
+  raw: boolean;
+  onChange: (raw: boolean) => void;
+}) {
+  return (
+    <SegmentedControl
+      label="Show as"
+      value={raw ? "json" : "fields"}
+      onValueChange={(v) => onChange(v === "json")}
+      items={[
+        { value: "fields", label: "Fields" },
+        { value: "json", label: "JSON" },
+      ]}
+    />
+  );
+}
 
 const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
 /** Attributes as a key-value list, sorted by key. Values can be copied; scalar values link to the logs filtered by them. */
-export function AttrList({ attrs, empty = "None", filterHref }: { attrs: Attributes; empty?: string; filterHref?: (key: string, value: string) => string }) {
+export function AttrList({
+  attrs,
+  empty = "None",
+  filterHref,
+}: {
+  attrs: Attributes;
+  empty?: string;
+  filterHref?: (key: string, value: string) => string;
+}) {
   const keys = Object.keys(attrs ?? {}).sort();
-  if (keys.length === 0) return <p className="m-0 text-sm text-ink-2">{empty}</p>;
+  if (keys.length === 0)
+    return <p className="m-0 text-sm text-ink-2">{empty}</p>;
   return (
     <KeyValueList
-      className="break-all"
+      className={DETAIL_KV}
       items={keys.map((k) => {
         const v = show(attrs[k]);
         const scalar = attrs[k] === null || typeof attrs[k] !== "object";
         return {
           key: k,
           mono: true,
-          value: <Copyable value={v} what={k} display={filterHref && scalar ? <FilterLink to={filterHref(k, v)} label={`Filter by ${k}`}>{v}</FilterLink> : v} />,
+          value: (
+            <Copyable
+              value={v}
+              what={k}
+              display={
+                filterHref && scalar ? (
+                  <FilterLink to={filterHref(k, v)} label={`Filter by ${k}`}>
+                    {v}
+                  </FilterLink>
+                ) : (
+                  v
+                )
+              }
+            />
+          ),
         };
       })}
     />
@@ -140,7 +283,15 @@ export function AttrList({ attrs, empty = "None", filterHref }: { attrs: Attribu
 }
 
 /** A value that opens a filtered list. */
-export function FilterLink({ to, label, children }: { to: string; label?: string; children: ReactNode }) {
+export function FilterLink({
+  to,
+  label,
+  children,
+}: {
+  to: string;
+  label?: string;
+  children: ReactNode;
+}) {
   return (
     <Link to={to} className="text-accent-text hover:underline" title={label}>
       {children}
@@ -166,7 +317,11 @@ export function VolumeChart({
   const errors = (buckets ?? []).reduce((s, b) => s + b.errors, 0);
   return (
     <TimeBars
-      rows={buckets?.map((b) => ({ t: b.t, ok: b.count - b.errors, errors: b.errors }))}
+      rows={buckets?.map((b) => ({
+        t: b.t,
+        ok: b.count - b.errors,
+        errors: b.errors,
+      }))}
       series={[
         { key: "ok", label: capitalize(noun), color: "primary" },
         { key: "errors", label: "Errors", color: "danger" },
@@ -205,26 +360,71 @@ export function LinesChart({
   const parts = (
     <>
       <CartesianGrid vertical={false} />
-      <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={24} />
-      <YAxis tickLine={false} axisLine={false} width={yWidth} tickFormatter={(v: number) => format(v)} />
-      <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? timeFmt.format(new Date(String(p.label))) : undefined} formatter={(v) => (typeof v === "number" ? format(v) : String(v))} />} />
+      <XAxis
+        dataKey="t"
+        tickFormatter={tick}
+        tickLine={false}
+        axisLine={false}
+        minTickGap={24}
+      />
+      <YAxis
+        tickLine={false}
+        axisLine={false}
+        width={yWidth}
+        tickFormatter={(v: number) => format(v)}
+      />
+      <ChartTooltip
+        content={(p) => (
+          <ChartTooltipContent
+            active={p.active}
+            payload={p.payload}
+            label={
+              p.active ? timeFmt.format(new Date(String(p.label))) : undefined
+            }
+            formatter={(v) => (typeof v === "number" ? format(v) : String(v))}
+          />
+        )}
+      />
       {keys.length > 1 && <ChartLegend content={<ChartLegendContent />} />}
     </>
   );
   return (
     <ChartContainer config={config} height={height} label={label}>
       {stacked ? (
-        <AreaChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+        <AreaChart
+          data={rows}
+          margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
+        >
           {parts}
           {keys.map((k) => (
-            <Area key={k} dataKey={k} stackId="1" stroke={chartVar(k)} strokeWidth={2} fill={chartVar(k)} fillOpacity={0.25} isAnimationActive={false} />
+            <Area
+              key={k}
+              dataKey={k}
+              stackId="1"
+              stroke={chartVar(k)}
+              strokeWidth={2}
+              fill={chartVar(k)}
+              fillOpacity={0.25}
+              isAnimationActive={false}
+            />
           ))}
         </AreaChart>
       ) : (
-        <LineChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+        <LineChart
+          data={rows}
+          margin={{ top: 4, right: 8, bottom: 0, left: 0 }}
+        >
           {parts}
           {keys.map((k) => (
-            <Line key={k} dataKey={k} stroke={chartVar(k)} strokeWidth={2} dot={{ r: 2, strokeWidth: 0, fill: chartVar(k) }} connectNulls={false} isAnimationActive={false} />
+            <Line
+              key={k}
+              dataKey={k}
+              stroke={chartVar(k)}
+              strokeWidth={2}
+              dot={{ r: 2, strokeWidth: 0, fill: chartVar(k) }}
+              connectNulls={false}
+              isAnimationActive={false}
+            />
           ))}
         </LineChart>
       )}
@@ -250,9 +450,11 @@ export function ClientSummary({
   if (fields.length === 0) return null;
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="m-0 text-sm font-semibold text-ink-2">Client and request</h3>
+      <h3 className="m-0 text-sm font-semibold text-ink-2">
+        Client and request
+      </h3>
       <KeyValueList
-        className="break-all"
+        className={DETAIL_KV}
         items={fields.map((f) => ({
           key: f.label,
           value:
@@ -264,7 +466,24 @@ export function ClientSummary({
                 what={f.label.toLowerCase()}
                 display={
                   // The client IP and the user open their entity pages (all products); other fields filter the logs.
-                  <FilterLink to={f.label === "Client IP" || f.label === "User" ? entityHref(org, f.label === "User" ? "user" : "ip", f.value) : filterHref(f.key, f.value)} label={f.label === "Client IP" ? `IP ${f.value}` : f.label === "User" ? `User ${f.value}` : `Filter by ${f.key}`}>
+                  <FilterLink
+                    to={
+                      f.label === "Client IP" || f.label === "User"
+                        ? entityHref(
+                            org,
+                            f.label === "User" ? "user" : "ip",
+                            f.value,
+                          )
+                        : filterHref(f.key, f.value)
+                    }
+                    label={
+                      f.label === "Client IP"
+                        ? `IP ${f.value}`
+                        : f.label === "User"
+                          ? `User ${f.value}`
+                          : `Filter by ${f.key}`
+                    }
+                  >
                     {f.value}
                   </FilterLink>
                 }
