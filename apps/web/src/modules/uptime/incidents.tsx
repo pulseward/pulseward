@@ -41,7 +41,7 @@ export function IncidentsPage() {
       sortValue: (i) => i.monitorName,
       cell: (i) => (
         <span className="flex max-w-56 min-w-0 flex-col">
-          <span className="truncate">{i.monitorName}</span>
+          <span className="truncate" title={i.monitorName}>{i.monitorName}</span>
         </span>
       ),
     },

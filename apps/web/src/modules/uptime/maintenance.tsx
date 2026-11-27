@@ -92,7 +92,7 @@ export function MaintenancePage() {
       header: "Monitors",
       sortValue: (w) => (w.monitorIds.length === 0 ? "All monitors" : w.monitorIds.map((id) => names.get(id) ?? id).join(", ")),
       hideable: true,
-      cell: (w) => (w.monitorIds.length === 0 ? "All monitors" : <span className="block max-w-64 truncate">{w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}</span>),
+      cell: (w) => (w.monitorIds.length === 0 ? "All monitors" : <span className="block max-w-64 truncate" title={w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}>{w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}</span>),
     },
   ]);
   return (

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { Copy, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, Ellipsis, ExternalLink, Pause, Pencil, Play, Radio, RefreshCw, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -11,7 +11,9 @@ import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
+import { IconButton } from "@a31labs/rax/icon-button";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
+import { Menu } from "@a31labs/rax/menu";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
@@ -136,19 +138,20 @@ export function MonitorPage() {
                 </Button>
               )}
               {canManage && (
-                <ButtonLink href={u.href("/monitors/new", { clone: m.id })}>
-                  <Copy aria-hidden size={16} /> Clone
-                </ButtonLink>
-              )}
-              {canManage && (
                 <ButtonLink href={u.href(`/monitors/${m.id}/edit`)}>
                   <Pencil aria-hidden size={16} /> Edit
                 </ButtonLink>
               )}
               {canManage && (
-                <Button variant="danger" onClick={() => setConfirmDelete(true)}>
-                  <Trash2 aria-hidden size={16} /> Delete
-                </Button>
+                // Clone and Delete in a menu: six header buttons took three rows on phones.
+                <Menu
+                  align="end"
+                  trigger={<IconButton icon={<Ellipsis aria-hidden size={16} />} label="More monitor actions" />}
+                  items={[
+                    { label: "Clone", icon: <Copy aria-hidden size={16} />, href: u.href("/monitors/new", { clone: m.id }) },
+                    { label: "Delete", icon: <Trash2 aria-hidden size={16} />, danger: true, onSelect: () => setConfirmDelete(true) },
+                  ]}
+                />
               )}
             </div>
           )
@@ -225,7 +228,7 @@ export function MonitorPage() {
               {m.type === "heartbeat" && m.pushPath && <PushPanel m={m} />}
               {m.type === "change" && <ChangesPanel id={m.id} />}
               {m.tlsInfo && <CertPanel m={m} />}
-              <Panel title="Last 90 days" description="Daily uptime (UTC days). Hover a day for its value.">
+              <Panel title="Last 90 days" description="Daily uptime (UTC days). Hover or tap a day for its value.">
                 <UptimeBars days={m.days ?? []} label={`${m.name}, last 90 days`} />
               </Panel>
             </>
@@ -365,7 +368,7 @@ export function ResponseChart({ id, title, lastCheckAt }: { id: string; title: s
             <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
               <CartesianGrid vertical={false} />
               <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} tickMargin={8} />
-              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={64} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
               <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? new Date(String(p.label)).toLocaleString() : undefined} formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} />
               {bucket > 0 && <Area dataKey="band" stroke="none" fill={chartVar("band")} fillOpacity={0.15} isAnimationActive={false} />}
               <Line dataKey="avgMs" stroke={chartVar("avgMs")} strokeWidth={2} dot={!bucket && points.length < 120 ? { r: 2 } : false} isAnimationActive={false} connectNulls={false} />
@@ -508,7 +511,7 @@ function PushPanel({ m }: { m: Monitor }) {
       cell: (p) =>
         (p.message || p.body) && (
           <details className="max-w-xl">
-            <summary className="cursor-pointer truncate">{p.message || p.body.slice(0, 80)}</summary>
+            <summary className="cursor-pointer break-words">{p.message || p.body.slice(0, 80)}</summary>
             {p.body && <CodeBlock className="mt-1 max-h-48 overflow-auto" title="Request body" code={p.body} wrap />}
           </details>
         ),

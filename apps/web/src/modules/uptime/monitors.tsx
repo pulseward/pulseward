@@ -361,7 +361,7 @@ export function MonitorsPage() {
                         className="inline-flex min-w-0 items-center gap-1 font-semibold"
                       >
                         {closed ? <ChevronRight aria-hidden size={16} /> : <ChevronDown aria-hidden size={16} />}
-                        <span className="truncate">{s.title}</span>
+                        <span className="truncate" title={s.title}>{s.title}</span>
                         <span className="text-sm font-normal text-ink-2">({s.rows.length})</span>
                       </button>
                       {s.group && <StatusBadge status={shownStatus(s.group)} />}
@@ -445,7 +445,7 @@ function MonitorRow(p: {
         <span className="flex min-w-0 flex-wrap items-center gap-2">
           <StatusBadge status={shownStatus(m)} />
           {m.inMaintenance && <StatusBadge status="maintenance" />}
-          <Link to={href} data-row-link={m.id} className="min-w-0 truncate font-semibold hover:underline">
+          <Link to={href} data-row-link={m.id} className="min-w-0 truncate font-semibold hover:underline" title={m.name}>
             {m.name}
           </Link>
           {m.tags.map((t) => (

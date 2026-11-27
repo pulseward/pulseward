@@ -4,6 +4,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 1 # like pnpm's minimumReleaseAge default
     groups:
       go:
         patterns: ["*"]
@@ -16,6 +18,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 1 # like pnpm's minimumReleaseAge default
+      exclude: ["@a31labs/rax"] # own package, as in minimumReleaseAgeExclude
     groups:
       npm-minor:
         patterns: ["*"]
@@ -29,6 +34,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 1 # like pnpm's minimumReleaseAge default
     groups:
       actions:
         patterns: ["*"]
@@ -41,6 +48,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 1 # like pnpm's minimumReleaseAge default
     ignore:
       # Majors only by hand: they need code changes and would sit open forever.
       - dependency-name: "*"
@@ -50,6 +59,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 1 # like pnpm's minimumReleaseAge default
     ignore:
       # Majors by hand (a Postgres major also needs a data migration).
       - dependency-name: "*"

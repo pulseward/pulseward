@@ -380,7 +380,7 @@ export function OrgRolesPage() {
   if (res.state === "error") return <Alert tone="danger">{res.error?.message}</Alert>;
   const columns: Column<Permission>[] = [
     { id: "label", header: "Permission", cell: (p) => p.label, sortValue: (p) => p.label, subtitle: (p) => (p.sensitive ? <Badge tone="warn">Sensitive</Badge> : null) },
-    { id: "scope", header: "Scope", cell: (p) => (p.scope === "org" ? "Organization" : "Project"), sortValue: (p) => p.scope, hideable: true },
+    { id: "scope", header: "Scope", cell: (p) => (p.scope === "org" ? "Organization" : "Project"), sortValue: (p) => p.scope, hideable: true, hideBelow: "sm" },
     ...ROLES.map((role) => ({
       id: role,
       header: roleLabel(role),

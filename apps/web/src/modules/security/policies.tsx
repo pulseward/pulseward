@@ -101,7 +101,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const num = (name: string, key: keyof Omit<RuleConfig, "enabled">, label: string) => (
     <Input
       aria-label={`${name} ${label}`}
-      className="w-24"
+      className="w-20"
       inputMode="numeric"
       value={String(rules[name]?.[key] ?? "")}
       disabled={!edit}
@@ -187,14 +187,14 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
             header: "Rule",
             wrap: true,
             cell: (r) => (
-              <span className="flex max-w-80 min-w-0 flex-col">
+              <span className="flex max-w-44 min-w-0 flex-col sm:max-w-80">
                 <span>{r.title}</span>
                 <span className="text-sm text-ink-2">{r.description}</span>
               </span>
             ),
             sortValue: (r) => r.title,
           },
-          { id: "where", header: "Runs", cell: (r) => <Badge tone={r.where === "platform" ? "info" : "accent"}>{WHERE[r.where]}</Badge>, sortValue: (r) => WHERE[r.where], hideable: true },
+          { id: "where", hideBelow: "sm", header: "Runs", cell: (r) => <Badge tone={r.where === "platform" ? "info" : "accent"}>{WHERE[r.where]}</Badge>, sortValue: (r) => WHERE[r.where], hideable: true },
           { id: "on", header: "On", cell: (r) => <Switch aria-label={`${r.name} enabled`} checked={rules[r.name]?.enabled ?? false} disabled={!edit} onCheckedChange={(v) => setRule(r.name, { enabled: v })} />, sortValue: (r) => (rules[r.name]?.enabled ? 1 : 0), firstSort: "desc", hideable: true },
           { id: "limit", header: "Limit", cell: (r) => num(r.name, "limit", "limit"), hideable: true },
           { id: "window", header: "Window (s)", cell: (r) => <span title={fmtSeconds(rules[r.name]?.windowSeconds ?? 0)}>{num(r.name, "windowSeconds", "window")}</span>, hideable: true },

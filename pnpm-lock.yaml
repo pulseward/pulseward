@@ -188,8 +188,8 @@ importers:
   apps/web:
     dependencies:
       '@a31labs/rax':
-        specifier: ^0.8.0
-        version: 0.8.0(@types/react@19.3.0)(lucide-react@1.78.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(recharts@3.11.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1))
+        specifier: ^0.8.1
+        version: 0.8.1(@types/react@19.3.0)(lucide-react@1.78.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(recharts@3.11.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1))
       '@pulseward/security':
         specifier: workspace:*
         version: link:../../packages/security-sdk
@@ -281,8 +281,8 @@ importers:
 
 packages:
 
-  '@a31labs/rax@0.8.0':
-    resolution: {integrity: sha512-9Bfxz+GpoGmKR2zxlMN2CCyiVrQKqxQGvqOqHY2lyAp12LdTS3GAns53oAfCQeAkkltF76NeTeht/MEGojf2Eg==}
+  '@a31labs/rax@0.8.1':
+    resolution: {integrity: sha512-lNas5gJ8pOq9Gh0BkMPS7hXO/uUtKZMXqbbZapNmTDDROUe19bNRkFxSb2y+5SFSsdKAiFWrQGGXwol/jq9dXg==}
     hasBin: true
     peerDependencies:
       lucide-react: ^1
@@ -2949,7 +2949,7 @@ packages:
 
 snapshots:
 
-  '@a31labs/rax@0.8.0(@types/react@19.3.0)(lucide-react@1.78.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(recharts@3.11.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1))':
+  '@a31labs/rax@0.8.1(@types/react@19.3.0)(lucide-react@1.78.0(@types/react@19.3.0)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(recharts@3.11.1(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react-is@19.3.1)(react@19.3.1)(redux@5.0.1))':
     dependencies:
       '@base-ui/react': 1.9.0(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@fontsource-variable/inter': 5.3.0

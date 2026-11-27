@@ -15,7 +15,7 @@ type Hrefs = { href: (path: string, p?: Record<string, string | null | undefined
 
 /** RED columns; counts link to the traces or logs they count. */
 export const serviceColumns = (o: Hrefs): Column<ServiceSummary>[] => withProject(o, [
-  { id: "name", header: "Service", sortValue: (s) => s.name, cell: (s) => <span className="block max-w-56 truncate">{s.name}</span> },
+  { id: "name", header: "Service", sortValue: (s) => s.name, cell: (s) => <span className="block max-w-56 truncate" title={s.name}>{s.name}</span> },
   { id: "rate", hideBelow: "md", header: "Req/s", hideable: true, numeric: true, sortValue: (s) => s.rate, firstSort: "desc", cell: (s) => (s.requests ? s.rate.toFixed(s.rate < 1 ? 3 : 1) : "–") },
   {
     id: "requests",
@@ -83,7 +83,7 @@ export function ServicePage() {
   // Built-in dashboards of this service (runtime, HTTP metrics), shown as cards when its metrics arrive.
   const dash = useApi<{ dashboards: DashboardSummary[] }>(o.api("/dashboards", { service: name }));
   const opColumns: Column<Operation>[] = [
-    { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate">{x.name}</span> },
+    { id: "name", header: "Operation", sortValue: (x) => x.name, cell: (x) => <span className="block max-w-72 truncate" title={x.name}>{x.name}</span> },
     { id: "requests", hideBelow: "sm", header: "Requests", hideable: true, numeric: true, sortValue: (x) => x.requests, firstSort: "desc", cell: (x) => <FilterLink to={o.href("/traces", { service: name, q: x.name })}>{fmt(x.requests)}</FilterLink> },
     {
       id: "errors",

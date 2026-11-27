@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
 import { Tracker } from "@a31labs/rax/tracker";
 import { orgPath, projectPath, withQuery } from "@/kernel/api";
@@ -97,21 +97,30 @@ export function fmtDuration(seconds: number) {
 export const fmtInterval = (s: number) => (s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : `${s}s`);
 
 const barClass = (u: number | null) =>
-  u === null ? "bg-surface-3" : u >= 99.9 ? "bg-ok" : u >= 99 ? "bg-ok opacity-70" : u >= 95 ? "bg-warn" : "bg-danger";
+  u === null ? "bg-surface-3" : u >= 99.9 ? "bg-ok" : u >= 99 ? "bg-ok opacity-50" : u >= 95 ? "bg-warn" : "bg-danger";
 
 /**
  * Daily uptime as thin bars (oldest left). Colour is backed by a text summary (aria-label) and a
- * title per day, so it is never the only carrier.
+ * title per day, so it is never the only carrier. A tap (touch has no hover) names the day below.
  */
 export function UptimeBars({ days, label, height = 28 }: { days: Pick<Day, "day" | "uptime">[]; label: string; height?: number }) {
+  const [picked, setPicked] = useState<Pick<Day, "day" | "uptime"> | null>(null);
   const known = days.filter((d) => d.uptime !== null);
   const bad = known.filter((d) => (d.uptime ?? 100) < 99.9).length;
   const summary = `${label}: ${known.length} of ${days.length} days with checks${bad ? `, ${bad} below 99.9%` : ", all at or above 99.9%"}`;
+  const dayText = (d: Pick<Day, "day" | "uptime">) => `${d.day}: ${d.uptime === null ? "no data" : fmtPct(d.uptime)}`;
   return (
-    <div role="img" aria-label={summary} className="flex w-full min-w-0 items-stretch gap-px" style={{ height }}>
-      {days.map((d) => (
-        <span key={d.day} title={`${d.day}: ${d.uptime === null ? "no data" : fmtPct(d.uptime)}`} className={`min-w-0 flex-1 rounded-[2px] ${barClass(d.uptime)}`} />
-      ))}
+    <div className="flex w-full min-w-0 flex-col gap-1">
+      <div role="img" aria-label={summary} className="flex w-full min-w-0 items-stretch gap-px" style={{ height }}>
+        {days.map((d) => (
+          <span key={d.day} title={dayText(d)} onClick={() => setPicked(d)} className={`min-w-0 flex-1 rounded-[2px] ${barClass(d.uptime)}`} />
+        ))}
+      </div>
+      {picked && (
+        <p className="m-0 text-xs text-ink-2" aria-live="polite">
+          {dayText(picked)}
+        </p>
+      )}
     </div>
   );
 }
@@ -139,6 +148,8 @@ export function HeartbeatBar({ beats, slots = 50, label, height = 24 }: { beats:
       label={`${label}: last ${shown.length} checks, ${down} down, ${degraded} degraded`}
       slots={slots}
       height={height}
+      // Gap shrink for many segments: remove with rax > 0.8.0 (it sets this itself).
+      style={{ "--rax-tracker-n": slots } as CSSProperties}
       items={shown.map((b) => ({
         key: b.t,
         tone: BEAT_TONE[b.s] ?? "idle",

@@ -66,11 +66,12 @@ export function TokensPage() {
 
   const columns: Column<Token>[] = [
     { id: "name", header: "Name", cell: (t) => t.name, sortValue: (t) => t.name },
-    { id: "prefix", header: "Token", hideable: true, cell: (t) => <Copyable value={t.prefix} what="token prefix" mono display={<code className="font-mono">{t.prefix}…</code>} /> },
+    { id: "prefix", header: "Token", hideable: true, hideBelow: "sm", cell: (t) => <Copyable value={t.prefix} what="token prefix" mono display={<code className="font-mono">{t.prefix}…</code>} /> },
     {
       id: "scopes",
       header: "Access",
       hideable: true,
+      hideBelow: "md",
       sortValue: (t) => t.scopes.map(scopeLabel).join(", "),
       cell: (t) => (
         <span className="flex flex-wrap gap-1">
@@ -82,9 +83,9 @@ export function TokensPage() {
         </span>
       ),
     },
-    { id: "org", header: "Organization", hideable: true, cell: (t) => orgName(t.orgId), sortValue: (t) => orgName(t.orgId) },
-    { id: "expires", header: "Expires", hideable: true, cell: (t) => (t.expiresAt ? <RelativeTime date={t.expiresAt} /> : "Never"), sortValue: (t) => t.expiresAt ?? "9" },
-    { id: "used", header: "Last used", hideable: true, cell: (t) => (t.lastUsedAt ? <RelativeTime date={t.lastUsedAt} /> : "Never"), sortValue: (t) => t.lastUsedAt, firstSort: "desc" },
+    { id: "org", header: "Organization", hideable: true, hideBelow: "lg", cell: (t) => orgName(t.orgId), sortValue: (t) => orgName(t.orgId) },
+    { id: "expires", header: "Expires", hideable: true, hideBelow: "md", cell: (t) => (t.expiresAt ? <RelativeTime date={t.expiresAt} /> : "Never"), sortValue: (t) => t.expiresAt ?? "9" },
+    { id: "used", header: "Last used", hideable: true, hideBelow: "sm", cell: (t) => (t.lastUsedAt ? <RelativeTime date={t.lastUsedAt} /> : "Never"), sortValue: (t) => t.lastUsedAt, firstSort: "desc" },
     {
       id: "actions",
       header: "Actions",

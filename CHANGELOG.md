@@ -16,6 +16,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 - **Stack traces**: library frames fold into one expandable row (App / Full / Raw), long stacks show 20 frames with "Show more", a plain-text Raw view and Copy trace, the frame order (newest or oldest call first) is remembered per viewer, and the causes of an exception chain collapse to their top frame.
 - **Event details**: a compact "This event" panel whose facts and tag chips link to the matching issues; breadcrumbs are a table (oldest first, ending at the event) with a category filter, older rows on request and expandable data; the request panel links the URL, shows query, headers and body as collapsible sections and offers a raw HTTP view.
+- **Phones**: page and panel header buttons wrap instead of running off the screen, long titles (paths, release SHAs, metric names) break, tables hide secondary columns so row actions stay on screen, the monitor's status strip no longer overflows with many checks, a status page's daily bars name the day on tap, and the monitor form picks its type from a list instead of 18 tiles.
 
 ## [0.3.0] - 2026-11-27
 

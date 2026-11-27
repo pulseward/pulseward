@@ -17,7 +17,7 @@ import { FinishSetup, useFinishSetup } from "./finish-setup";
 
 /** The three ways to set up, as `?way=` (default mcp). Other pages link to `?way=mcp` for MCP. */
 const WAYS = [
-  { value: "mcp", label: "AI assistant with MCP (recommended)" },
+  { value: "mcp", label: "AI assistant with MCP" },
   { value: "prompt", label: "Copy a prompt" },
   { value: "manual", label: "By hand" },
 ];

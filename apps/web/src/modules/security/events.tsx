@@ -45,7 +45,7 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
         <time dateTime={e.timestamp} className="shrink-0 text-sm whitespace-nowrap text-ink-2 sm:w-36">
           {fmtTime(e.timestamp)}
         </time>
-        <span className="min-w-0 flex-1 truncate font-mono text-sm">{e.type}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-sm" title={e.type}>{e.type}</span>
         <OutcomeBadge outcome={e.outcome} />
         <span className="w-40 shrink-0 truncate text-sm text-ink-2 max-md:hidden">{e.route}</span>
       </button>

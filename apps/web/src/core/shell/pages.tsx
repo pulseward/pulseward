@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, useLocation, useParams } from "react-router";
+import { usePhone } from "@/kernel/media";
 import { textLink } from "@/kernel/entity-link";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Plug, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -45,20 +46,6 @@ export function RootRedirect() {
 }
 
 /** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
-const phoneQuery = "(max-width: 639px)"; // below Tailwind's sm
-/** Whether the viewport is phone-sized (false where matchMedia is missing, e.g. jsdom). */
-function usePhone() {
-  return useSyncExternalStore(
-    (cb) => {
-      if (typeof window.matchMedia !== "function") return () => {};
-      const m = window.matchMedia(phoneQuery);
-      m.addEventListener("change", cb);
-      return () => m.removeEventListener("change", cb);
-    },
-    () => typeof window.matchMedia === "function" && window.matchMedia(phoneQuery).matches,
-    () => false,
-  );
-}
 
 function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org: string; project: string | null; onData: OnData }) {
   const tenant = useTenant();
@@ -254,7 +241,7 @@ export function OrgOverview() {
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate">{p.name}</span>
                       {/* only when it tells something the name does not */}
-                      {p.slug !== p.name.toLowerCase() && <span aria-hidden className="truncate font-mono text-xs font-normal text-ink-3">{p.slug}</span>}
+                      {p.slug !== p.name.toLowerCase() && <span aria-hidden className="truncate font-mono text-xs font-normal text-ink-2">{p.slug}</span>}
                     </span>
                   </span>
                 }
