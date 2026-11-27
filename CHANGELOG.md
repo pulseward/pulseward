@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-27
+
 ### Added
 
 - **Alert silences**: Organization settings > Notifications holds back notifications of the whole organization, some products or some projects for a time window (1 hour, 4 hours, until tomorrow 09:00 or a custom start and end, at most 30 days), for every product at once. Silenced notifications show in the delivery log as "Silenced" with the silence's name; tests are always sent. A silence can be ended early, an upcoming one deleted. Needs the new permission "Silence notifications" (admins by default); every member sees active silences.
