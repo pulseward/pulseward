@@ -13,7 +13,7 @@
         "body": [
           {
             "size": "Medium",
-            "text": "New issue WEB-42: TypeError: a \u0026lt; b \u0026 c",
+            "text": "🔴 \\[Web\\] New issue WEB-42: TypeError: a \u0026lt; b \u0026 c",
             "type": "TextBlock",
             "weight": "Bolder",
             "wrap": true
@@ -43,7 +43,7 @@
           {
             "isSubtle": true,
             "size": "Small",
-            "text": "Pulseward · Acme · web",
+            "text": "Pulseward · Acme · web · 2026-11-22 11:00 UTC",
             "type": "TextBlock",
             "wrap": true
           }

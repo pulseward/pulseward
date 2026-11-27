@@ -83,7 +83,7 @@ func TestFormatGolden(t *testing.T) {
 // TestFormatEmailGolden pins the email channel's subject, text and HTML (testdata/email.{txt,html}).
 func TestFormatEmailGolden(t *testing.T) {
 	ml := formatEmail(&sample, []string{"ops@example.com"})
-	if ml.Subject != "[Error] New issue WEB-42: TypeError: a < b & c" || ml.To[0] != "ops@example.com" {
+	if ml.Subject != "🔴 [Web] New issue WEB-42: TypeError: a < b & c" || ml.To[0] != "ops@example.com" {
 		t.Errorf("subject %q to %q", ml.Subject, ml.To)
 	}
 	for path, got := range map[string]string{"testdata/email.txt": ml.Text, "testdata/email.html": ml.HTML} {
@@ -100,6 +100,11 @@ func TestFormatEmailGolden(t *testing.T) {
 		if got != string(want) {
 			t.Errorf("%s:\n%s\nwant:\n%s", path, got, want)
 		}
+	}
+	sec := sample
+	sec.Source, sec.Title = "security", "Brute force against one account"
+	if got := formatEmail(&sec, nil).Subject; got != "🔴 🛡️ [Web] Brute force against one account" {
+		t.Errorf("security subject %q", got)
 	}
 	evil := sample
 	evil.Title, evil.URL = `<script>x</script>`, "javascript:alert(1)"
@@ -710,7 +715,7 @@ func TestEmailChannel(t *testing.T) {
 		t.Fatalf("test: %s", r)
 	}
 	fm.mu.Lock()
-	if len(fm.sent) != 2 || fm.sent[0].Subject != "[Info] Test notification from Pulseward" || len(fm.sent[0].To) != 1 || fm.sent[0].HTML == "" {
+	if len(fm.sent) != 2 || fm.sent[0].Subject != "🔵 Test notification from Pulseward" || len(fm.sent[0].To) != 1 || fm.sent[0].HTML == "" {
 		t.Errorf("sent %+v", fm.sent)
 	}
 	fm.sent = nil

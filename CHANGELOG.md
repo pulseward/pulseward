@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-27
+
+### Changed
+
+- **Notifications are easier to read**: Slack, Discord, Teams, Google Chat and email lead with a status emoji (🔴 down or error, 🟠 warning, 🟢 recovered; security findings also 🛡️) and the project, and show the time. Uptime's recovery alert names how long the monitor was down ("Recovered after 4m 12s: API health").
+
 ## [0.2.0] - 2026-11-27
 
 ### Added

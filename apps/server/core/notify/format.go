@@ -110,13 +110,49 @@ func severityColor(s kernel.Severity) int {
 	return 0x8B8D98
 }
 
-// footer names where a notification comes from: "Pulseward · Acme · web".
+// footer names where and when a notification comes from: "Pulseward · Acme · web · 2026-11-22 11:00 UTC".
 func footer(m *message) string {
 	parts := []string{"Pulseward", m.Org.Name}
 	if m.Project != nil {
 		parts = append(parts, m.Project.Slug)
 	}
+	if !m.Time.IsZero() {
+		parts = append(parts, m.Time.UTC().Format("2006-01-02 15:04 UTC"))
+	}
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
+}
+
+// severityEmoji makes the state readable at a glance in chat and mail previews.
+func severityEmoji(s kernel.Severity) string {
+	switch s {
+	case kernel.SeverityCritical:
+		return "🚨"
+	case kernel.SeverityError:
+		return "🔴"
+	case kernel.SeverityWarning:
+		return "🟠"
+	case kernel.SeverityResolved:
+		return "🟢"
+	}
+	return "🔵"
+}
+
+// headline is the title people read first: "🔴 [Web] Down: API health", security findings marked
+// "🔴 🛡️ [Web] ..." next to their severity. The machine formats (Generic webhook, Alphorn) keep
+// the plain title.
+func headline(m *message) string {
+	h := severityEmoji(m.Severity) + " "
+	if m.Source == "security" {
+		h += "🛡️ "
+	}
+	if m.Project != nil {
+		name := m.Project.Name
+		if name == "" {
+			name = m.Project.Slug // ponytail: modules that only know the slug send it; resolve names here when it matters
+		}
+		h += "[" + name + "] "
+	}
+	return h + m.Title
 }
 
 func fields(m *message) []field {
@@ -172,9 +208,9 @@ func format(typ string, m *message, id string) ([]byte, error) {
 			Project: project(m), Org: tenant{m.Org.Slug, m.Org.Name}, Data: m.Data, Timestamp: m.Time}
 	case "slack":
 		// mrkdwn: escape &, < and > so notification text cannot add links or mentions (<!channel>).
-		title := "*" + escapeAngle(m.Title) + "*"
+		title := "*" + escapeAngle(headline(m)) + "*"
 		if m.URL != "" {
-			title = "*<" + m.URL + "|" + escapeAngle(m.Title) + ">*"
+			title = "*<" + m.URL + "|" + escapeAngle(headline(m)) + ">*"
 		}
 		text := title
 		if m.Body != "" {
@@ -189,13 +225,13 @@ func format(typ string, m *message, id string) ([]byte, error) {
 			blocks = append(blocks, map[string]any{"type": "section", "fields": sf})
 		}
 		blocks = append(blocks, map[string]any{"type": "context", "elements": []any{map[string]any{"type": "mrkdwn", "text": escapeAngle(footer(m))}}})
-		v = map[string]any{"text": escapeAngle(m.Title), "blocks": blocks}
+		v = map[string]any{"text": escapeAngle(headline(m)), "blocks": blocks}
 	case "discord":
 		var df []any
 		for _, f := range fs[:min(len(fs), 25)] {
 			df = append(df, map[string]any{"name": cut(f.Name, 256), "value": cut(f.Value, 1024), "inline": true})
 		}
-		embed := map[string]any{"title": cut(m.Title, 256), "description": cut(m.Body, 4096), "color": severityColor(m.Severity),
+		embed := map[string]any{"title": cut(headline(m), 256), "description": cut(m.Body, 4096), "color": severityColor(m.Severity),
 			"fields": df, "footer": map[string]any{"text": cut(footer(m), 2048)}, "timestamp": m.Time.UTC().Format(time.RFC3339)}
 		if m.URL != "" {
 			embed["url"] = m.URL
@@ -209,7 +245,7 @@ func format(typ string, m *message, id string) ([]byte, error) {
 		for _, f := range fs {
 			facts = append(facts, map[string]any{"title": escapeMarkdown(f.Name), "value": escapeMarkdown(f.Value)})
 		}
-		body := []any{map[string]any{"type": "TextBlock", "text": escapeMarkdown(m.Title), "weight": "Bolder", "size": "Medium", "wrap": true}}
+		body := []any{map[string]any{"type": "TextBlock", "text": escapeMarkdown(headline(m)), "weight": "Bolder", "size": "Medium", "wrap": true}}
 		if m.Body != "" {
 			body = append(body, map[string]any{"type": "TextBlock", "text": escapeMarkdown(m.Body), "wrap": true})
 		}
@@ -227,9 +263,9 @@ func format(typ string, m *message, id string) ([]byte, error) {
 	case "googlechat":
 		// Google Chat incoming webhook: text with *bold* and <url|label> links; escape <, > and & so
 		// notification text cannot add links or mentions (<users/all>).
-		lines := []string{"*" + escapeAngle(m.Title) + "*"}
+		lines := []string{"*" + escapeAngle(headline(m)) + "*"}
 		if m.URL != "" {
-			lines[0] = "<" + m.URL + "|" + escapeAngle(m.Title) + ">"
+			lines[0] = "<" + m.URL + "|" + escapeAngle(headline(m)) + ">"
 		}
 		if m.Body != "" {
 			lines = append(lines, escapeAngle(m.Body))
@@ -260,13 +296,8 @@ func signature(secret string, t time.Time, body []byte) string {
 	return "t=" + ts + ",v1=" + hex.EncodeToString(h.Sum(nil))
 }
 
-// formatEmail renders m as an email to the channel's recipients: the subject is the title with its
-// severity, the text and a simple HTML version carry the body, the fields and the dashboard link.
+// formatEmail renders m as an email to the channel's recipients: the subject is the headline, the text and a simple HTML version carry the body, the fields and the dashboard link.
 func formatEmail(m *message, to []string) kernel.Mail {
-	severity := string(m.Severity)
-	if severity != "" {
-		severity = "[" + strings.ToUpper(severity[:1]) + severity[1:] + "] "
-	}
 	link := ""
 	if strings.HasPrefix(m.URL, "https://") || strings.HasPrefix(m.URL, "http://") {
 		link = m.URL
@@ -274,7 +305,7 @@ func formatEmail(m *message, to []string) kernel.Mail {
 	fs := fields(m)
 
 	var t strings.Builder
-	t.WriteString(m.Title + "\n")
+	t.WriteString(headline(m) + "\n")
 	if m.Body != "" {
 		t.WriteString("\n" + m.Body + "\n")
 	}
@@ -292,7 +323,7 @@ func formatEmail(m *message, to []string) kernel.Mail {
 	esc := func(s string) string { return strings.ReplaceAll(html.EscapeString(s), "\n", "<br>") }
 	var h strings.Builder
 	h.WriteString(`<!doctype html><html><body style="margin:0;padding:24px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1c2024">` + "\n")
-	h.WriteString(`<h1 style="margin:0 0 8px;font-size:18px">` + esc(m.Title) + "</h1>\n")
+	h.WriteString(`<h1 style="margin:0 0 8px;font-size:18px">` + esc(headline(m)) + "</h1>\n")
 	if m.Body != "" {
 		h.WriteString(`<p style="margin:0 0 16px">` + esc(m.Body) + "</p>\n")
 	}
@@ -307,5 +338,5 @@ func formatEmail(m *message, to []string) kernel.Mail {
 		h.WriteString(`<p style="margin:0 0 16px"><a href="` + html.EscapeString(link) + `" style="color:#0b68cb">Open in Pulseward</a></p>` + "\n")
 	}
 	h.WriteString(`<p style="margin:0;font-size:12px;color:#8b8d98">` + esc(footer(m)) + "</p>\n</body></html>\n")
-	return kernel.Mail{To: to, Subject: severity + m.Title, Text: t.String(), HTML: h.String(), Tag: "notify." + m.Source}
+	return kernel.Mail{To: to, Subject: headline(m), Text: t.String(), HTML: h.String(), Tag: "notify." + m.Source}
 }

@@ -75,13 +75,13 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 	sev := notifySeverity[f.Severity]
 	switch event {
 	case "finding.escalated":
-		title = f.Title + " escalated to " + f.Severity + " in " + proj.Slug
+		title = f.Title + " escalated to " + f.Severity
 		body = fmt.Sprintf("The open finding's severity was raised to %s: rule %s matched %d events for one %s.", f.Severity, f.Rule, f.EventCount, f.SubjectKind)
 	case "finding.resolved":
-		title, sev = f.Title+" resolved in "+proj.Slug, kernel.SeverityResolved
+		title, sev = "Resolved: "+f.Title, kernel.SeverityResolved
 		body = fmt.Sprintf("The finding of rule %s (%d events for one %s) was resolved.", f.Rule, f.EventCount, f.SubjectKind)
 	default:
-		title = f.Title + " in " + proj.Slug
+		title = f.Title
 		body = fmt.Sprintf("Rule %s matched %d events for one %s in %s.", f.Rule, f.EventCount, f.SubjectKind, proj.Slug)
 	}
 	if autoBlocked {

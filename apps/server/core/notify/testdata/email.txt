@@ -1,4 +1,4 @@
-New issue WEB-42: TypeError: a < b & c
+🔴 [Web] New issue WEB-42: TypeError: a < b & c
 
 app.js in run
 
@@ -9,4 +9,4 @@ Events: 3
 Open in Pulseward: https://pw.example/acme/errors/issues/WEB-42
 
 -- 
-Pulseward · Acme · web
+Pulseward · Acme · web · 2026-11-22 11:00 UTC

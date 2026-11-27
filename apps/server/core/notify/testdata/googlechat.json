@@ -1,3 +1,3 @@
 {
-  "text": "\u003chttps://pw.example/acme/errors/issues/WEB-42|New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c\u003e\napp.js in run\nLevel: error · Environment: production · Events: 3\nPulseward · Acme · web"
+  "text": "\u003chttps://pw.example/acme/errors/issues/WEB-42|🔴 [Web] New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c\u003e\napp.js in run\nLevel: error · Environment: production · Events: 3\nPulseward · Acme · web · 2026-11-22 11:00 UTC"
 }
