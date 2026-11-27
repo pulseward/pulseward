@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-27
+
 ### Added
 
 - **Finish setup**: a checklist per project (Connect page, banner on the project overview) of what is still open: a notification channel, data per product and an alert rule per product, with the recommended alert rules created in one click. The AI setup prompts end by pointing to it (or to MCP).
