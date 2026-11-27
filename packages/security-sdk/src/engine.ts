@@ -50,6 +50,8 @@ export type CheckInput = {
   ipTrusted?: boolean;
   /** ISO 3166-1 alpha-2 country of the request from a header your edge sets ("T1" = Tor), for blockCountries. */
   country?: string;
+  /** When the signed-in user's session was created (ms), for the policy's "require new sign-in" entries. */
+  sessionCreatedAt?: number;
 };
 
 /**
@@ -226,19 +228,21 @@ export class Engine {
     const ip = input.ip || undefined;
     const accounts = (input.accounts ?? []).filter(Boolean);
     if (this.allowed(input.ipTrusted === false ? undefined : ip, accounts, now)) return { allowed: true };
-    const stepUp = matches(this.policy.stepUp, undefined, accounts, now) !== undefined || undefined;
+    // Sign out: a blocked account, or a new sign-in asked for after this session started.
+    const resign = this.policy.stepUp.some((e) => e.since && input.sessionCreatedAt !== undefined && input.sessionCreatedAt < Date.parse(e.since) && matches([e], undefined, accounts, now));
     const ipKey = ip ? subjectKey({ kind: "ip", id: ip }) : undefined;
     // Lockout protection: blocks others can trigger on an account spare IPs it signed in from.
     const known = (account: string) => input.ipTrusted !== false && !!ipKey && this.knownIp(account, ipKey, now);
     const blocklist = this.policy.blocklist.filter((e) => !(e.exceptKnownIps && e.kind === "account" && known(e.value)));
     const listed = matches(blocklist, ip, accounts, now);
+    const signOut = resign || matches(blocklist.filter((e) => e.kind === "account"), undefined, accounts, now) !== undefined || undefined;
     if (listed) {
       // Manual blocks by an admin apply in every mode.
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
-      return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(stepUp && { stepUp }) };
+      return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(signOut && { signOut }) };
     }
     const country = input.country?.trim().toUpperCase();
-    if (country && this.policy.blockCountries.includes(country)) return { allowed: false, reason: "country", ...(stepUp && { stepUp }) };
+    if (country && this.policy.blockCountries.includes(country)) return { allowed: false, reason: "country", ...(signOut && { signOut }) };
     let blockedUntil = 0;
     let rule: LocalRule | undefined;
     const consider = (r: LocalRule, key: string) => {
@@ -253,10 +257,10 @@ export class Engine {
       if (ipKey) consider(r, `${r}|ip|${ipKey}`);
       for (const a of accounts) if (r !== "brute_force_account" || !known(a)) consider(r, `${r}|account|${a}`);
     }
-    if (!rule) return { allowed: true, ...(stepUp && { stepUp }) };
+    if (!rule) return { allowed: true, ...(signOut && { signOut }) };
     const retryAfterSeconds = Math.ceil((blockedUntil - now) / 1000);
-    if (this.mode !== "enforce") return { allowed: true, reason: "rule", rule, retryAfterSeconds, wouldBlock: true, ...(stepUp && { stepUp }) };
-    return { allowed: false, reason: "rule", rule, retryAfterSeconds, ...(stepUp && { stepUp }) };
+    if (this.mode !== "enforce") return { allowed: true, reason: "rule", rule, retryAfterSeconds, wouldBlock: true, ...(signOut && { signOut }) };
+    return { allowed: false, reason: "rule", rule, retryAfterSeconds, ...(signOut && { signOut }) };
   }
 
   /** Lifts every local block and counter of a subject (e.g. after a false positive). */

@@ -69,14 +69,37 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
 import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
 
-const guardApi = securityProxy(security, { match: (p) => p.startsWith("/api/") });
+const guard = securityProxy(security, {
+  match: (p) => !p.startsWith("/api/health"), // every page and API route, health checks excluded
+  // The signed-in user with their session's creation time (Better Auth: auth.api.getSession).
+  user: async (request) => {
+    const s = await getSession(request);
+    return s && { userId: s.user.id, email: s.user.email, sessionCreatedAt: s.session.createdAt };
+  },
+  // A blocked account, or "Require new sign-in" in Pulseward: end the session(s), back to sign-in.
+  signOut: async (request, user) => {
+    await revokeAllSessions(user.userId);
+    const res = NextResponse.redirect(new URL("/sign-in", request.url));
+    res.cookies.delete("session"); // your session cookie(s)
+    return res;
+  },
+});
 
 export async function proxy(request: NextRequest) {
-  const denied = await guardApi(request); // 403 (block list) or 429 (rule), else undefined
+  const denied = await guard(request); // signOut's answer, 403 (block list) or 429 (rule), else undefined
   if (denied) return denied;
   // ... your existing logic
 }
 ```
+
+### Signed-in users: blocks and "Require new sign-in"
+
+An account action in Pulseward reaches a signed-in user only where the guard knows the user. Give every guard (`securityProxy`, `withSecurity`, the Express/Fastify/Hono middleware) a `user` callback returning `{ userId, email?, sessionCreatedAt }` and a `signOut` callback:
+
+- **Block account**: every guarded request of the user calls `signOut` (revoke the sessions, answer with the sign-in page or 401); sign-in attempts with the account's email are refused (`check`/`guard` with `email` at sign-in). Without `signOut`, guarded requests get 403.
+- **Require new sign-in**: sessions created before the action call `signOut` once; the next sign-in is a newer session and passes. Needs `sessionCreatedAt`.
+
+Pulseward maps user IDs and email hashes it saw together (e.g. a sign-in event with both) onto each other, so a block by email reaches the session and a block by user ID refuses the sign-in.
 
 `middleware.ts` before Next 16 runs on the Edge runtime: a separate isolate whose windows are not shared with route handlers. Prefer guarding in route handlers there, or set `export const config = { runtime: "nodejs" }` where supported.
 
@@ -102,8 +125,8 @@ export async function POST(request: Request) {
 
 // Or wrap a whole handler: guard first, 401/403/429 answers reported as events.
 export const GET = withSecurity(security, async (request) => Response.json(await list()), {
-  user: async () => { const s = await getSession(); return s && { userId: s.user.id }; },
-  stepUp: (request) => Response.redirect(new URL("/reauth", request.url), 303), // optional: the policy asks this user to re-authenticate
+  user: async () => { const s = await getSession(); return s && { userId: s.user.id, sessionCreatedAt: s.session.createdAt }; },
+  signOut: async (request, user) => { await revokeAllSessions(user.userId); return Response.json({ error: "Signed out" }, { status: 401 }); },
 });
 
 // Sign-up and reset/magic-link endpoints check their flood rules explicitly (they block nothing else):
@@ -188,8 +211,8 @@ import { deny, guard, requestFields, securityMiddleware } from "@pulseward/secur
 // Every path: scanner paths reported and blocked; matching paths guarded (403/429), their 401/403/429 answers reported.
 app.use(securityMiddleware(security, {
   match: (p) => p.startsWith("/api/"),
-  user: (req: Request) => req.user && { userId: req.user.id }, // after your session middleware
-  stepUp: (req, res: Response) => res.redirect("/reauth"), // optional
+  user: (req: Request) => req.user && { userId: req.user.id, sessionCreatedAt: req.session.createdAt }, // after your session middleware
+  signOut: async (req, res: Response, user) => { await revokeAllSessions(user.userId); res.redirect("/sign-in"); }, // blocked account, "Require new sign-in"
 }));
 
 app.post("/api/login", async (req, res) => {
@@ -317,25 +340,25 @@ security.apiKeyInvalid(f & { prefix? }) / apiKeyRevoked(f & { prefix? }) / scope
 security.webhookSignatureInvalid(f & { source?, reason? }) / redirectRejected(f & { host? })
 security.dataExport(f & { kind?, rows? })       // data.export
 security.recordAccess(userId, keys: string[], { alertOnly?, ip?, route? })
-security.check({ ip?, ipTrusted?, country?, userId?, email?, account?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
+security.check({ ip?, ipTrusted?, country?, userId?, email?, account?, sessionCreatedAt?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
 security.clear({ ip?, account? })               // lift local blocks of a subject (in this process; "Lift local blocks" in the dashboard reaches every instance via the policy)
 security.refreshPolicy(); security.policy; security.mode; security.stats()
 security.flush(); security.shutdown()
 
-type Decision = { allowed: boolean; reason?: "blocklist" | "rule" | "country"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; stepUp?: boolean }
+type Decision = { allowed: boolean; reason?: "blocklist" | "rule" | "country"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; signOut?: boolean }
 
 // @pulseward/security/next
 clientIp(requestOrHeaders, source?: { trustedProxies } | { header } | (headers) => string): string | undefined
 clientCountry(requestOrHeaders, source?): string | undefined
 requestInfo(request, ipSource?, countrySource?): { ip, userAgent, route, method, country? }
-guard(security, request, { userId?, email?, account?, rules?, ip? }): Promise<Decision & { response?: Response }>
-withSecurity(security, handler, { rules?, reportDenied?, user?, stepUp? })
-securityProxy(security, { match?, rules?, scanners? }): (request) => Promise<Response | undefined>   // scanner paths reported on every path
+guard(security, request, { userId?, email?, account?, sessionCreatedAt?, rules?, ip? }): Promise<Decision & { response?: Response }>
+withSecurity(security, handler, { rules?, reportDenied?, user?, signOut?(request, user) })
+securityProxy(security, { match?, rules?, scanners?, user?, signOut?(request, user) }): (request) => Promise<Response | undefined>   // scanner paths reported on every path
 isScannerPath(pathname): boolean               // from the main entry, for other frameworks
 denied(decision): Response
 
 // @pulseward/security/express (R, S: your request/response types)
-securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(req), stepUp?(req, res) }): (req, res, next) => void
+securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(req), signOut?(req, res, user) }): (req, res, next) => void
 guard(security, req, { userId?, email?, account?, rules?, ip? }): Promise<Decision>
 deny(res, decision)                             // 403 or 429 with Retry-After
 requestFields(security, req): { ip?, userAgent?, route, method, country? }
@@ -346,7 +369,7 @@ securityHooks(security, opts): { onRequest, onResponse }
 guard(security, request, opts?): Promise<Decision>; deny(reply, decision); requestFields(security, request)
 
 // @pulseward/security/hono
-securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(c), remoteIp?(c), stepUp?(c) }): MiddlewareHandler
+securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(c), remoteIp?(c), signOut?(c, user) }): MiddlewareHandler
 guard(security, c, { ...GuardOptions, remoteIp? }): Promise<Decision & { response?: Response }>
 requestFields(security, c, { remoteIp? }); denied(decision): Response
 ```
@@ -358,7 +381,7 @@ Event types the platform understands: `auth.login.succeeded|failed`, `auth.logou
 The SDK is a convenience, not a requirement: the wire format is two endpoints with a Security ingest key (`Authorization: Bearer <key>`).
 
 - `POST {endpoint}/v1/events` with `{"events": [...]}` (at most 500 events, 1 MB): each event `{id (UUID), type, timestamp (RFC 3339), outcome?, severity?, actor?: {id?, emailHash?}, ip?, userAgent?, country?, route?, method?, status?, service?, environment?, attributes?}`. `emailHash` is the hex SHA-256 of the trimmed, lowercased email. Answer `{accepted, duplicates, rejected: [{index, error}]}`; resending an id is harmless; retry on network errors, 429 and 5xx. Send after the response, never in the request path.
-- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockCountries` and `stepUp` in a middleware. Detection runs in Pulseward on the events; in enforce mode with automatic blocking its blocks arrive through the blocklist.
+- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockCountries` and `stepUp` ("Require new sign-in": end the account's sessions created before the entry's `since`) in a middleware; an `account` block also ends the account's sessions. Detection runs in Pulseward on the events; in enforce mode with automatic blocking its blocks arrive through the blocklist.
 - Report unknown routes from the not-found handler as `access.not_found` with their `route`: Pulseward recognises scanner paths and probing from them.
 
 Step 8 of `INTEGRATION_PROMPT.md` has the details, and the Security → Connect page has PHP and curl snippets.

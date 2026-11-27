@@ -203,6 +203,9 @@ type policyEntry struct {
 	// ExceptKnownIps: an automatic account block others can trigger; it does not apply to IPs the
 	// account signed in from before (the SDK remembers them; other apps check their sessions).
 	ExceptKnownIps bool `json:"exceptKnownIps,omitempty"`
+	// Since (stepUp entries, "require new sign-in"): when it was asked for; sessions created
+	// before it are signed out.
+	Since *time.Time `json:"since,omitempty"`
 }
 
 type policySettings struct {
@@ -233,6 +236,62 @@ func (m *Module) settings(ctx context.Context, q interface {
 	return s, nil
 }
 
+// accountAliases adds, for every account entry, the account's other identifiers seen with it in
+// the last 30 days (user ID <-> email hash, from events carrying both, e.g. a sign-in): a block by
+// user ID then also refuses the sign-in, which only knows the email, and a block by email also
+// reaches the signed-in session, which only knows the user ID.
+func (m *Module) accountAliases(ctx context.Context, orgID string, doc *policyDoc) error {
+	var values []string
+	for _, l := range [][]policyEntry{doc.Blocklist, doc.Allowlist, doc.StepUp} {
+		for _, e := range l {
+			if e.Kind == "account" {
+				values = append(values, e.Value)
+			}
+		}
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	// ponytail: capped at 1000 pairs; an account with more identifiers than that keeps the rest unaliased.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT DISTINCT actor_id, email_hash FROM security.events
+		WHERE org_id = $1 AND actor_id <> '' AND email_hash <> '' AND (actor_id = ANY($2) OR email_hash = ANY($2))
+		AND timestamp > now() - interval '30 days' LIMIT 1000`, orgID, values)
+	alias := map[string][]string{}
+	var id, hash string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &hash}, func() error {
+		alias[id] = append(alias[id], hash)
+		alias[hash] = append(alias[hash], id)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("load account aliases: %w", err)
+	}
+	expand := func(list []policyEntry) []policyEntry {
+		seen := map[string]bool{}
+		for _, e := range list {
+			if e.Kind == "account" {
+				seen[e.Value] = true
+			}
+		}
+		out := list
+		for _, e := range list {
+			if e.Kind != "account" {
+				continue
+			}
+			for _, a := range alias[e.Value] {
+				if !seen[a] {
+					seen[a] = true
+					c := e
+					c.Value = a
+					out = append(out, c)
+				}
+			}
+		}
+		return out
+	}
+	doc.Blocklist, doc.Allowlist, doc.StepUp = expand(doc.Blocklist), expand(doc.Allowlist), expand(doc.StepUp)
+	return nil
+}
+
 // policy builds the document the SDKs pull: settings plus the active actions of the project and
 // the org-wide ones as lists. Its version is the project's plus the org's (both only grow).
 func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc, error) {
@@ -246,24 +305,28 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 	}
 	doc := policyDoc{Version: s.Version + orgVersion, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
 		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips FROM security.actions
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips, created_at FROM security.actions
 		WHERE (project_id = $1 OR org_id = $2) AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at, id`, projectID, orgID)
 	var typ string
 	var e policyEntry
-	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason, &e.ExceptKnownIps}, func() error {
+	var created time.Time
+	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason, &e.ExceptKnownIps, &created}, func() error {
 		switch typ {
 		case "block":
 			doc.Blocklist = append(doc.Blocklist, e)
 		case "allow":
 			doc.Allowlist = append(doc.Allowlist, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt})
 		case "step_up":
-			doc.StepUp = append(doc.StepUp, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt})
+			doc.StepUp = append(doc.StepUp, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt, Since: &created})
 		}
 		return nil
 	})
 	if err != nil {
 		return policyDoc{}, fmt.Errorf("load policy entries: %w", err)
+	}
+	if err := m.accountAliases(ctx, orgID, &doc); err != nil {
+		return policyDoc{}, err
 	}
 	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, CASE kind WHEN 'cidr' THEN 'ip' ELSE kind END, CASE kind WHEN 'cidr' THEN host(value::cidr) ELSE value END
 		FROM security.actions WHERE (project_id = $1 OR org_id = $2)

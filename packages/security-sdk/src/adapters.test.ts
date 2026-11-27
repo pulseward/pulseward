@@ -167,14 +167,14 @@ describe("fastify adapter", () => {
     expect((plugin as unknown as Record<symbol, unknown>)[Symbol.for("skip-override")]).toBe(true);
   });
 
-  it("step-up answers with the app's reply", async () => {
+  it("signOut answers a blocked account with the app's reply", async () => {
     const s = createSecurity({ logger: quiet, endpoint: "https://pw.test/ingest/security", key: "k", fetch: (async () =>
-      new Response(JSON.stringify({ version: 1, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [{ kind: "account", value: "u9" }] }))) as typeof fetch });
+      new Response(JSON.stringify({ version: 1, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [{ kind: "account", value: "u9" }], allowlist: [], stepUp: [] }))) as typeof fetch });
     await s.refreshPolicy();
-    const h = fastify.securityHooks(s, { user: () => ({ userId: "u9" }), stepUp: (_req, reply) => reply.code(401).send("reauth") });
+    const h = fastify.securityHooks(s, { user: () => ({ userId: "u9" }), signOut: (_req, reply) => reply.code(401).send("signed out") });
     const r = fastifyReply();
     expect(await h.onRequest(fastifyReq("/api/a"), r)).toBe(r);
-    expect(r.sent).toBe("reauth");
+    expect(r.sent).toBe("signed out");
     await s.shutdown();
   });
 });

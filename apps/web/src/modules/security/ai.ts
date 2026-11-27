@@ -58,7 +58,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
     md.heading(2, `Evidence (${evidence.length} events)`),
     evidence.length ? eventRows(evidence) : "No evidence kept.",
     md.heading(2, "Request"),
-    "Assess this finding: real attack or false positive? Explain the evidence, recommend a response (temporary block, step-up, account lock, nothing) and changes to the app or the detection thresholds.",
+    "Assess this finding: real attack or false positive? Explain the evidence, recommend a response (temporary block, require new sign-in, account lock, nothing) and changes to the app or the detection thresholds.",
   );
 }
 

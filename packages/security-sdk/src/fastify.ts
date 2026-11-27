@@ -26,8 +26,12 @@ export type FastifyReply = {
 
 /** R: your request type, so callbacks can use it (`(req: FastifyRequest) => req.user`). */
 export type FastifyOptions<R extends FastifyRequest = FastifyRequest> = MiddlewareOptions<R> & {
-  /** The answer when the policy asks this user for a step-up, e.g. `(req, reply) => reply.redirect("/reauth")`. Unset: continue. */
-  stepUp?: (request: R, reply: FastifyReply) => unknown;
+  /**
+   * Sign the user out (their account is blocked, or Pulseward asks for a new sign-in): revoke their
+   * sessions and answer, e.g. `(req, reply, user) => { revokeSessions(user.userId); return reply.redirect("/sign-in") }`.
+   * Unset: a blocked account gets 403 and "require new sign-in" does nothing.
+   */
+  signOut?: (request: R, reply: FastifyReply, user: NonNullable<User>) => unknown;
 };
 
 /** Event fields of a request for the SDK's event methods: `security.loginFailed({ ...requestFields(security, request), email })`. */
@@ -60,11 +64,11 @@ export function securityHooks<R extends FastifyRequest>(security: Security, opts
       const headers = toHeaders(request.headers);
       const info = fieldsOf(security, headers, request.url, request.method, request.ip);
       const r = await middlewareFlow(security, request, info, headers, opts);
-      if (r.deny) return deny(reply, r.deny);
-      if (r.stepUp && opts.stepUp) {
-        await opts.stepUp(request, reply);
+      if (r.signOut && r.user && opts.signOut) {
+        await opts.signOut(request, reply, r.user);
         return reply;
       }
+      if (r.deny) return deny(reply, r.deny);
       if (r.guarded && opts.reportDenied !== false) guarded.set(request, { info, user: r.user });
       return undefined;
     },

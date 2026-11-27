@@ -173,10 +173,21 @@ describe("decide", () => {
     expect(e.decide({ ip: "10.1.1.1" }, T)).toEqual({ allowed: true });
   });
 
-  it("stepUp flags an account without denying it", () => {
+  it("a new sign-in signs out sessions older than it, without denying", () => {
     const e = new Engine();
-    e.setPolicy(policy({ stepUp: [{ kind: "account", value: "u9" }] }));
-    expect(e.decide({ accounts: ["u9"] }, T)).toEqual({ allowed: true, stepUp: true });
+    const since = new Date(T).toISOString();
+    e.setPolicy(policy({ stepUp: [{ kind: "account", value: "u9", since }, { kind: "account", value: "u8" }] }));
+    expect(e.decide({ accounts: ["u9"], sessionCreatedAt: T - 1 }, T)).toEqual({ allowed: true, signOut: true });
+    expect(e.decide({ accounts: ["u9"], sessionCreatedAt: T + 1 }, T)).toEqual({ allowed: true }); // signed in again
+    expect(e.decide({ accounts: ["u9"] }, T)).toEqual({ allowed: true }); // session age unknown
+    expect(e.decide({ accounts: ["u8"], sessionCreatedAt: T - 1 }, T)).toEqual({ allowed: true }); // no since (older server)
+  });
+
+  it("a blocked account signs out, a blocked IP does not", () => {
+    const e = new Engine();
+    e.setPolicy(policy({ blocklist: [{ kind: "ip", value: "1.1.1.1" }, { kind: "account", value: "u9" }] }));
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["u9"] }, T)).toMatchObject({ allowed: false, reason: "blocklist", signOut: true });
+    expect(e.decide({ ip: "1.1.1.1", accounts: ["u1"] }, T)).toEqual({ allowed: false, reason: "blocklist" });
   });
 
   it("clear lifts a local block", () => {

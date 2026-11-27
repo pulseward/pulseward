@@ -4,6 +4,18 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-27
+
+### Changed
+
+- **Security: "Require step-up" is now "Require new sign-in"**: the account's sessions created before the action are signed out once, then a new sign-in works. The policy carries the action's time (`since`) for that.
+- **Security: blocking an account signs it out**: with security SDK 0.3.0, a blocked account's sessions end on its next request instead of only getting 403 on guarded routes.
+
+### Fixed
+
+- **Security: account actions by user ID or email reach both**: an account entry in the policy also lists the user IDs and email hashes seen together with it in the last 30 days, so a block by user ID also refuses the sign-in by email, and a block by email reaches the signed-in session.
+- The security integration prompt and the Connect page now wire the signed-in user and sign-out into the guard, so account actions from the dashboard take effect.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added

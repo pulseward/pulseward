@@ -147,7 +147,7 @@ export function FilterLink({ to, children }: { to: string; children: ReactNode }
 }
 
 export const describeAction = (a: { type: string; kind: string }) =>
-  ({ block: "Block", allow: "Allow", step_up: "Require step-up", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + (a.kind === "cidr" ? "range" : a.kind);
+  ({ block: "Block", allow: "Allow", step_up: "Require new sign-in of", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + (a.kind === "cidr" ? "range" : a.kind);
 
 /** A country code for display: Cloudflare's T1 is Tor, not a country. */
 export const countryName = (c: string) => (c === "T1" ? "Tor (T1)" : c);
