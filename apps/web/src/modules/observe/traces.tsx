@@ -1,5 +1,9 @@
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
+import { FilterChips } from "@a31labs/rax/chip-group";
+import { Panel } from "@a31labs/rax/panel";
+import { clip } from "@/kernel/format";
+import { ExportMenu, GroupByPicker, TopValues } from "./explore";
 import { Waypoints } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -11,10 +15,17 @@ import { tracesMarkdown } from "./ai";
 import { SavedViews } from "./views";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { alertFilters, fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
-import type { ServiceSummary, TraceSummary } from "./types";
+import type { FieldList, ServiceSummary, TopField, TraceSummary } from "./types";
+
+/** Built-in fields of spans for Group by (logtools.go spanFields). */
+const SPAN_FIELDS = [
+  { value: "service.name", label: "Service" },
+  { value: "name", label: "Span name" },
+  { value: "status", label: "Status" },
+];
 
 
-export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[] => withProject(o, [
+const buildTraceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[] => withProject(o, [
   {
     id: "root",
     header: "Trace",
@@ -36,12 +47,16 @@ export const traceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[
   { id: "spans", hideBelow: "sm", header: "Spans", numeric: true, hideable: true, sortValue: (t) => t.spanCount, firstSort: "desc", cell: (t) => fmt(t.spanCount) },
   { id: "start", header: "Start", hideable: true, sortValue: (t) => t.start, firstSort: "desc", cell: (t) => <time dateTime={t.start} className="whitespace-nowrap">{timeFmt.format(new Date(t.start))}</time> },
 ]);
+// Two fixed variants, built once: a new columns array per render makes DataTable rebuild its row models.
+const traceColumnSets = { true: buildTraceColumns({ allProjects: true }), false: buildTraceColumns({ allProjects: false }) };
+export const traceColumns = (o: { allProjects: boolean }) => traceColumnSets[`${o.allProjects}`];
 
 /** Trace list. Filters and the time range live in the URL. */
 export function TracesPage() {
   const o = useObserve();
   const navigate = useNavigate();
   const { params, set } = useParam();
+  const [, setParams] = useSearchParams();
   const [text, setText, q] = useQueryParam("q");
   const [minText, setMinText, minDuration] = useQueryParam("minDuration");
   const service = params.get("service") ?? "";
@@ -50,6 +65,20 @@ export function TracesPage() {
   const filters = { q, service, status, minDuration: /^\d+(\.\d+)?$/.test(minDuration) ? minDuration : "", attr };
   const list = useCursorList<TraceSummary>(o.api("/traces", filters), "traces");
   const services = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
+  const groupBy = params.get("groupBy") ?? "";
+  const fields = useApi<FieldList>(o.api("/spans/fields", { service, attr }));
+  const top = useApi<TopField>(groupBy ? o.api("/spans/top", { ...filters, field: groupBy }) : null);
+  const { pathname } = useLocation();
+  // Spans have filters for the service, error status and attributes; span names and other statuses none.
+  const valueHref = (v: string | null) => {
+    if (v === null || groupBy === "name" || (groupBy === "status" && v !== "error")) return undefined;
+    const p = new URLSearchParams(params);
+    p.delete("cursor");
+    if (groupBy === "service.name") p.set("service", v);
+    else if (groupBy === "status") p.set("status", v);
+    else if (!attr.includes(`${groupBy}=${v}`)) p.append("attr", `${groupBy}=${v}`);
+    return `${pathname}?${p}`;
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -80,7 +109,19 @@ export function TracesPage() {
           ]}
         />
         <Input aria-label="Minimum duration (ms)" placeholder="Min ms" inputMode="decimal" className="w-full sm:w-28" value={minText} onChange={(e) => setMinText(e.target.value)} />
+        <GroupByPicker value={groupBy} onChange={(v) => set({ groupBy: v || null })} builtins={SPAN_FIELDS} fields={fields.stale} />
+        <FilterChips items={attr.map((a) => ({ value: a, label: clip(a) }))} onRemove={(a) => setParams((p) => {
+          p.delete("attr");
+          for (const x of attr) if (x !== a) p.append("attr", x);
+          return p;
+        })} />
+        <ExportMenu href={(format) => o.api("/traces/export", { ...filters, format })} />
       </FilterBar>
+      {groupBy && (
+        <Panel title={`Spans by ${groupBy}`} description="Counts every span matching the filters, not only root spans.">
+          <TopValues top={top.stale} error={top.error} retry={top.reload} noun="spans" valueHref={valueHref} onZoom={o.range.setAbsolute} />
+        </Panel>
+      )}
       <DataTable
         label="Traces"
         rows={list.rows}

@@ -21,7 +21,8 @@ import type { ModuleDef, Summary, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
 import { legacyTarget, moduleEnabled, rootTarget, store, summaryHref, visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
-import { FinishSetupBanner } from "./finish-setup";
+import { FinishSetupBanner, loadSummary } from "./finish-setup";
+import { UsageBanner } from "@/core/usage/banner";
 import { projectsWith, ScopeCtx } from "./scope";
 
 const ProductChart = lazy(() => import("./product-chart"));
@@ -55,7 +56,7 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
     if (!module.summary) return;
     const ac = new AbortController();
     // ponytail: no figures is fine; the product page reports errors
-    module.summary(org, ac.signal, project ?? undefined).then(setSummary, () => !ac.signal.aborted && setSummary({ items: [], setUp: false }));
+    loadSummary(module, org, ac.signal, project ?? undefined).then(setSummary, () => !ac.signal.aborted && setSummary({ items: [], setUp: false }));
     return () => ac.abort();
   }, [module, org, project]);
   const items = summary?.items ?? null;
@@ -224,6 +225,7 @@ export function OrgOverview() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} fresh={fresh} />} />
+      <UsageBanner />
       <ProductPanels org={org.slug} project={null} onData={onData} />
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Projects</h2>

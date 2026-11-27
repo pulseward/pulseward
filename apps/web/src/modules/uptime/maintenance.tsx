@@ -19,18 +19,14 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { api } from "@/kernel/api";
-import { fmtDateTime, numOrNull, numText } from "@/kernel/format";
+import { fmtDateTime, fromLocalInput, numOrNull, numText, toLocalInput } from "@/kernel/format";
 import { withProjectColumn } from "@/kernel/project-column";
 import { useAction } from "@/kernel/data";
 import { ProjectField, useApi, useDefaultProject, useUptime } from "./lib";
 import type { MaintenanceWindow, Monitor } from "./types";
 
-/** datetime-local value (local wall clock) <-> ISO instant. */
-const toLocal = (iso: string) => {
-  const d = new Date(iso);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-};
-const fromLocal = (v: string) => (v ? new Date(v).toISOString() : null);
+const toLocal = toLocalInput;
+const fromLocal = fromLocalInput;
 
 /** "Daily at 02:00 (Europe/Vienna), 60 min · next ..." etc. */
 export function describeWindow(w: MaintenanceWindow) {

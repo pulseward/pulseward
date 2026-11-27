@@ -118,7 +118,7 @@ func TestAlerts(t *testing.T) {
 	for _, x := range got {
 		byTitle[x.Title] = x
 	}
-	logN, spanN := byTitle["Alert firing: API errors"], byTitle["Alert firing: Slow checkout"]
+	logN, spanN := byTitle["Warning: API errors"], byTitle["Warning: Slow checkout"]
 	if logN.Source != "observe" || logN.Event != "alert.firing" || logN.Severity != kernel.SeverityWarning || !strings.Contains(logN.Body, "logs count over 5 min = 2") ||
 		logN.Project == nil || logN.Project.ID != p.id || logN.Data["value"] != 2.0 || logN.DedupKey != "observe.alert:"+created.Rule.ID ||
 		!strings.HasPrefix(logN.URL, "https://pw.example/"+p.org+"/observe/logs?") || !strings.Contains(logN.URL, "project=web") {
@@ -180,36 +180,50 @@ func TestAlerts(t *testing.T) {
 func TestAlertTransition(t *testing.T) {
 	now := time.Now()
 	long, recent := now.Add(-time.Hour), now.Add(-time.Minute)
-	one, ten := 1.0, 10.0
+	one, six, ten := 1.0, 6.0, 10.0
 	for _, c := range []struct {
-		noData, state string
-		fired         *time.Time
-		v             *float64
-		want, event   string
+		noData, state, level, firedLevel string
+		fired                            *time.Time
+		v                                *float64
+		want, wantLevel, event           string
 	}{
-		{"ok", "firing", &recent, nil, "ok", "alert.resolved"},
-		{"keep", "firing", &recent, nil, "firing", ""},
-		{"keep", "ok", nil, nil, "ok", ""},
-		{"keep", "error", nil, nil, "ok", ""},
-		{"alert", "ok", nil, nil, "no_data", "alert.no_data"},
-		{"alert", "no_data", &recent, nil, "no_data", ""},
-		{"alert", "no_data", &long, nil, "no_data", "alert.no_data"},
-		{"alert", "firing", &recent, nil, "no_data", "alert.no_data"},
-		{"alert", "no_data", &recent, &one, "ok", "alert.resolved"},
-		{"alert", "no_data", &recent, &ten, "firing", "alert.firing"},
-		{"keep", "firing", &recent, &ten, "firing", ""},
-		{"keep", "firing", &long, &ten, "firing", "alert.firing"},
-		{"ok", "ok", nil, &one, "ok", ""},
+		{"ok", "firing", "warning", "warning", &recent, nil, "ok", "", "alert.resolved"},
+		{"keep", "firing", "critical", "critical", &recent, nil, "firing", "critical", ""},
+		{"keep", "ok", "", "", nil, nil, "ok", "", ""},
+		{"keep", "error", "", "", nil, nil, "ok", "", ""},
+		{"alert", "ok", "", "", nil, nil, "no_data", "", "alert.no_data"},
+		{"alert", "no_data", "", "", &recent, nil, "no_data", "", ""},
+		{"alert", "no_data", "", "", &long, nil, "no_data", "", "alert.no_data"},
+		{"alert", "firing", "warning", "warning", &recent, nil, "no_data", "", "alert.no_data"},
+		{"alert", "no_data", "", "", &recent, &one, "ok", "", "alert.resolved"},
+		{"alert", "no_data", "", "", &recent, &six, "firing", "warning", "alert.firing"},
+		{"ok", "ok", "", "", nil, &ten, "firing", "critical", "alert.firing"},
+		{"keep", "firing", "warning", "warning", &recent, &six, "firing", "warning", ""},
+		{"keep", "firing", "warning", "warning", &long, &six, "firing", "warning", "alert.firing"},
+		// warning -> critical escalates within the cooldown; critical -> warning stays quiet.
+		{"ok", "firing", "warning", "warning", &recent, &ten, "firing", "critical", "alert.escalated"},
+		{"ok", "firing", "critical", "critical", &recent, &six, "firing", "warning", ""},
+		// Back to critical after a dip within the cooldown: already notified at critical.
+		{"ok", "firing", "warning", "critical", &recent, &ten, "firing", "critical", ""},
+		{"ok", "firing", "warning", "critical", &long, &ten, "firing", "critical", "alert.firing"},
+		{"ok", "ok", "", "", nil, &one, "ok", "", ""},
 	} {
-		r := AlertRule{NoData: c.noData, State: c.state, LastFiredAt: c.fired, Op: ">", Threshold: 5, CooldownMinutes: 30}
-		if state, event := transition(r, c.v, now); state != c.want || event != c.event {
-			t.Errorf("%+v: %s %q", c, state, event)
+		w, crit := 5.0, 8.0
+		r := AlertRule{NoData: c.noData, State: c.state, Level: c.level, FiredLevel: c.firedLevel, LastFiredAt: c.fired, Op: ">", Threshold: &w, Critical: &crit, CooldownMinutes: 30}
+		if state, level, event := transition(r, c.v, now); state != c.want || level != c.wantLevel || event != c.event {
+			t.Errorf("%+v: %s %s %q", c, state, level, event)
 		}
+	}
+	// A rule with only a critical level (below: lower is worse).
+	crit := 2.0
+	r := AlertRule{NoData: "ok", State: "ok", Op: "<", Critical: &crit, CooldownMinutes: 30}
+	if state, level, event := transition(r, &one, now); state != "firing" || level != "critical" || event != "alert.firing" {
+		t.Errorf("critical only: %s %s %s", state, level, event)
 	}
 	m := &Module{}
 	n := &notes{}
 	m.deps.Notify = n
-	if err := m.notify(context.Background(), AlertRule{Name: "CPU", Signal: "metrics", Metric: "cpu", Agg: "avg", WindowMinutes: 5, NoData: "alert"}, "alert.no_data", nil, now); err != nil {
+	if err := m.notify(context.Background(), AlertRule{Name: "CPU", Signal: "metrics", Metric: "cpu", Agg: "avg", WindowMinutes: 5, NoData: "alert"}, "alert.no_data", "", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if got := n.take(); len(got) != 1 || got[0].Title != "No data: CPU" || got[0].Severity != kernel.SeverityWarning || got[0].Body != "cpu avg reported no data over the last 5 min" {

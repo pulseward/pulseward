@@ -52,7 +52,7 @@ import (
 //	    (substring of the root span name) the root span.
 //	GET /traces/{traceId}             -> {traceId, spans: Span[]} (start order, at most 10000) or 404
 //	GET /metrics                      -> {metrics: MetricInfo[]} (catalog, by name)
-//	GET /metrics/query?name=&agg=&groupBy=&service=&attr= -> MetricSeries
+//	GET /metrics/query?name=&agg=&groupBy=&service=&attr=&compare=previous -> MetricSeries
 //	    agg: one of MetricSeries.aggs (aggsFor): avg|sum|min|max, rate|increase for monotonic
 //	    sums (default rate), count|rate|p50|p95|p99 for histograms and summaries. rate, increase,
 //	    count and histogram percentiles use per-series deltas: cumulative points are converted
@@ -74,6 +74,11 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/services", view, m.read(m.listServices))
 	r.OrgWide("GET", "/services/{name}", view, m.read(m.service))
 	r.OrgWide("GET", "/logs/fields", view, m.read(m.logFields))
+	r.OrgWide("GET", "/logs/context", view, m.read(m.logContext))
+	r.OrgWide("GET", "/logs/export", view, m.read(m.exportLogs))
+	r.OrgWide("GET", "/logs/top", view, m.read(m.topLogs))
+	r.OrgWide("GET", "/traces/export", view, m.read(m.exportTraces))
+	r.OrgWide("GET", "/spans/top", view, m.read(m.topSpans))
 	r.OrgWide("GET", "/spans/fields", view, m.read(m.spanFields))
 	r.OrgWide("GET", "/servicemap", view, m.read(m.serviceMap))
 	r.OrgWide("GET", "/dashboards", view, m.read(m.listDashboards))
@@ -243,6 +248,9 @@ type MetricSeries struct {
 	Interval  int64      `json:"interval"`
 	Series    []Series   `json:"series"`
 	Exemplars []Exemplar `json:"exemplars"` // newest first, at most 50
+	// compare=previous: Previous[i] is Series[i] (the first maxCompare) over the preceding range of
+	// equal length, its points shifted onto the current buckets.
+	Previous []Series `json:"previous,omitempty"`
 }
 
 type ServiceSummary struct {
@@ -527,13 +535,9 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	sql := `SELECT t.project_id::text, t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
-		COALESCE(encode(t.trace_id, 'hex'), ''), COALESCE(encode(t.span_id, 'hex'), ''), t.service, t.environment, t.scope,
-		t.resource, t.attributes, ` + clientSQL + ` FROM observe.logs t WHERE ` + cond + " ORDER BY t.timestamp DESC, t.id DESC LIMIT " + a.add(limit+1)
-	rows, _ := m.db(r.Context()).Query(r.Context(), sql, a...)
-	logs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LogRecord])
+	logs, err := m.queryLogs(r.Context(), q.slugs, logSelectSQL+cond+" ORDER BY t.timestamp DESC, t.id DESC LIMIT "+a.add(limit+1), a)
 	if err != nil {
-		return fmt.Errorf("query logs: %w", err)
+		return err
 	}
 	var next *string
 	if len(logs) > limit {
@@ -541,12 +545,27 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 		last := logs[limit-1]
 		next = cursor(last.Timestamp, last.ID)
 	}
-	for i := range logs {
-		logs[i].Project = q.slugs[logs[i].ProjectID]
-		logs[i].Client = client(logs[i].ClientIP, logs[i].UserAgent)
-	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"logs": logs, "nextCursor": next})
 	return nil
+}
+
+// logSelectSQL selects LogRecord columns (with client fields) of observe.logs t; the WHERE condition follows.
+const logSelectSQL = `SELECT t.project_id::text, t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
+		COALESCE(encode(t.trace_id, 'hex'), ''), COALESCE(encode(t.span_id, 'hex'), ''), t.service, t.environment, t.scope,
+		t.resource, t.attributes, ` + clientSQL + ` FROM observe.logs t WHERE `
+
+// queryLogs runs a logSelectSQL query and fills each record's project slug and client info.
+func (m *Module) queryLogs(ctx context.Context, slugs map[string]string, sql string, a args) ([]LogRecord, error) {
+	rows, _ := m.db(ctx).Query(ctx, sql, a...)
+	logs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[LogRecord])
+	if err != nil {
+		return nil, fmt.Errorf("query logs: %w", err)
+	}
+	for i := range logs {
+		logs[i].Project = slugs[logs[i].ProjectID]
+		logs[i].Client = client(logs[i].ClientIP, logs[i].UserAgent)
+	}
+	return logs, nil
 }
 
 func (m *Module) logHistogram(w http.ResponseWriter, r *http.Request) error {
@@ -571,7 +590,53 @@ const spansOf = "s.project_id = t.project_id AND s.trace_id = t.trace_id AND s.s
 func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 	q := parseQuery(r, time.Now())
 	var a args
-	cond := q.base(&a, "start_time") + " AND t.parent_span_id IS NULL"
+	cond := q.traceFilter(&a)
+	limit, after, afterID := q.page()
+	if after != nil {
+		id, err := hex.DecodeString(afterID)
+		if err != nil {
+			q.bad["cursor"] = "is invalid"
+		}
+		cond += " AND (t.start_time, t.trace_id) < (" + a.add(*after) + ", " + a.add(id) + ")"
+	}
+	if err := q.err(); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	traces, err := m.queryTraces(ctx, q, cond+" ORDER BY t.start_time DESC, t.trace_id DESC LIMIT "+a.add(limit+1), a)
+	if err != nil {
+		return err
+	}
+	var next *string
+	if len(traces) > limit {
+		traces = traces[:limit]
+		next = cursor(traces[limit-1].Start, traces[limit-1].TraceID)
+	}
+	if err := m.traceStats(ctx, q.projects, traces); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traces": traces, "nextCursor": next})
+	return nil
+}
+
+// queryTraces lists root spans of observe.spans t matching cond (ORDER BY and LIMIT included) as traces.
+func (m *Module) queryTraces(ctx context.Context, q *query, cond string, a args) ([]TraceSummary, error) {
+	sql := `SELECT t.project_id::text, encode(t.trace_id, 'hex'), t.name, t.service, t.start_time, t.duration_ns / 1e6::float8, 0::bigint, 0::bigint, '{}'::text[]
+		FROM observe.spans t WHERE ` + cond
+	rows, _ := m.db(ctx).Query(ctx, sql, a...)
+	traces, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
+	if err != nil {
+		return nil, fmt.Errorf("query traces: %w", err)
+	}
+	for i := range traces {
+		traces[i].Project = q.slugs[traces[i].ProjectID]
+	}
+	return traces, nil
+}
+
+// traceFilter is the WHERE condition of the trace list on root spans t.
+func (q *query) traceFilter(a *args) string {
+	cond := q.base(a, "start_time") + " AND t.parent_span_id IS NULL"
 	if s := q.qs.Get("service"); s != "" {
 		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + " AND s.service = " + a.add(s) + ")"
 	}
@@ -600,40 +665,9 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 		cond += " AND t.name ILIKE " + a.add(db.Contains(s))
 	}
 	if len(q.qs["attr"]) > 0 {
-		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + q.attrConds(&a, "s") + ")"
+		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + q.attrConds(a, "s") + ")"
 	}
-	limit, after, afterID := q.page()
-	if after != nil {
-		id, err := hex.DecodeString(afterID)
-		if err != nil {
-			q.bad["cursor"] = "is invalid"
-		}
-		cond += " AND (t.start_time, t.trace_id) < (" + a.add(*after) + ", " + a.add(id) + ")"
-	}
-	if err := q.err(); err != nil {
-		return err
-	}
-	ctx := r.Context()
-	sql := `SELECT t.project_id::text, encode(t.trace_id, 'hex'), t.name, t.service, t.start_time, t.duration_ns / 1e6::float8, 0::bigint, 0::bigint, '{}'::text[]
-		FROM observe.spans t WHERE ` + cond + " ORDER BY t.start_time DESC, t.trace_id DESC LIMIT " + a.add(limit+1)
-	rows, _ := m.db(ctx).Query(ctx, sql, a...)
-	traces, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
-	if err != nil {
-		return fmt.Errorf("query traces: %w", err)
-	}
-	var next *string
-	if len(traces) > limit {
-		traces = traces[:limit]
-		next = cursor(traces[limit-1].Start, traces[limit-1].TraceID)
-	}
-	for i := range traces {
-		traces[i].Project = q.slugs[traces[i].ProjectID]
-	}
-	if err := m.traceStats(ctx, q.projects, traces); err != nil {
-		return err
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traces": traces, "nextCursor": next})
-	return nil
+	return cond
 }
 
 // traceStats fills span and error counts and services of the listed traces.
@@ -810,11 +844,59 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 	if len(list) == 0 {
 		return errMetricNotFound
 	}
+	compare := q.qs.Get("compare")
+	if compare != "" && compare != "previous" {
+		q.bad["compare"] = "must be previous"
+		return q.err()
+	}
 	out, err := m.metricSeries(ctx, q, list[0], q.qs.Get("agg"), q.qs.Get("groupBy"), q.qs.Get("service"), q.qs["attr"])
 	if err != nil {
 		return err
 	}
+	if compare != "" {
+		if err := m.comparePrevious(ctx, q, list[0], out); err != nil {
+			return err
+		}
+	}
 	kernel.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+const maxCompare = 5
+
+// comparePrevious fills out.Previous: the same query over the range of equal length before q's,
+// bucketed on the current buckets shifted back (so the points line up after shifting forward).
+// ponytail: a group outside the previous range's top maxGroups gets an empty series.
+func (m *Module) comparePrevious(ctx context.Context, q *query, info MetricInfo, out *MetricSeries) error {
+	d := q.to.Sub(q.from)
+	prev := *q
+	prev.from, prev.to = q.from.Add(-d), q.to.Add(-d)
+	prev.origin = q.from.Truncate(q.step).Add(-d)
+	if !q.origin.IsZero() {
+		prev.origin = q.origin.Add(-d)
+	}
+	ps, err := m.metricSeries(ctx, &prev, info, out.Agg, out.GroupBy, q.qs.Get("service"), q.qs["attr"])
+	if err != nil {
+		return err
+	}
+	out.Previous = []Series{}
+	for _, s := range out.Series[:min(len(out.Series), maxCompare)] {
+		p := Series{Group: s.Group, Points: make([]Point, len(s.Points))}
+		for j := range p.Points {
+			p.Points[j].T = s.Points[j].T
+		}
+		for _, x := range ps.Series {
+			if (x.Group == nil) != (s.Group == nil) || (x.Group != nil && *x.Group != *s.Group) {
+				continue
+			}
+			for j, pt := range x.Points {
+				if j < len(p.Points) {
+					p.Points[j].Value = pt.Value
+				}
+			}
+		}
+		out.Previous = append(out.Previous, p)
+	}
 	return nil
 }
 

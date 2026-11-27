@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { memo, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { useParams } from "react-router";
@@ -44,6 +44,60 @@ import type { LogPage, Span, TraceDetail } from "./types";
 const validTrace = (s: string | undefined) =>
   s && /^[0-9a-f]{32}$/.test(s) ? s : null;
 
+/** One waterfall row; memoized, so selecting a span re-renders only the two rows that change. */
+const SpanRow = memo(function SpanRow({ span: s, depth, t0, total, current }: { span: Span; depth: number; t0: number; total: number; current: boolean }) {
+  const left = ((Date.parse(s.start) - t0) / total) * 100;
+  const width = Math.max((s.durationMs / total) * 100, 0.3);
+  return (
+    <li className="[contain-intrinsic-size:auto_41px] [content-visibility:auto]">
+      <button
+        type="button"
+        aria-current={current || undefined}
+        data-span={s.spanId}
+        className={`grid w-full cursor-pointer grid-cols-1 gap-1 border-0 border-b border-line px-4 py-2 text-left text-ink focus-visible:outline-offset-[-2px] sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:items-center sm:gap-4 ${current ? "bg-accent-soft" : "bg-transparent hover:bg-surface-2"}`}
+      >
+        <span
+          className="flex min-w-0 items-center gap-2 pl-[calc(var(--indent)*6px)] sm:pl-[calc(var(--indent)*12px)]"
+          style={{ "--indent": `${Math.min(depth, 12)}` } as CSSProperties}
+        >
+          <span
+            className="truncate text-sm font-semibold"
+            title={s.name}
+          >
+            {s.name}
+          </span>
+          <span className="max-w-[40%] min-w-0 shrink-0 truncate text-sm text-ink-2" title={s.service}>
+            {s.service}
+          </span>
+          {s.statusCode === 2 && (
+            <TriangleAlert
+              aria-label="Error"
+              className="size-4 shrink-0 text-danger"
+            />
+          )}
+        </span>
+        <span className="flex items-center gap-3">
+          <span
+            className="relative h-3 flex-1 rounded-badge bg-surface-3"
+            aria-hidden
+          >
+            <span
+              className={`absolute inset-y-0 rounded-badge ${s.statusCode === 2 ? "bg-danger" : "bg-chart-1"}`}
+              style={{
+                left: `${Math.min(left, 99.7)}%`,
+                width: `${Math.min(width, 100 - Math.min(left, 99.7))}%`,
+              }}
+            />
+          </span>
+          <span className="w-16 shrink-0 text-right text-sm text-ink-2 tabular-nums">
+            {fmtDuration(s.durationMs)}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+});
+
 /** Trace detail: waterfall, the selected span (`?span=` in the URL) and the trace's logs. */
 export function TracePage() {
   const o = useObserve();
@@ -53,13 +107,17 @@ export function TracePage() {
   const res = useApi<TraceDetail>(
     traceId && o.api(`/traces/${traceId}`, { from: null, to: null }),
   );
-  const spans = res.data?.spans ?? [];
-  const t0 = spans.length
-    ? Math.min(...spans.map((s) => Date.parse(s.start)))
-    : 0;
-  const t1 = spans.length
-    ? Math.max(...spans.map((s) => Date.parse(s.end)))
-    : 0;
+  // Once per trace, not per click (a trace has up to 10,000 spans).
+  const { spans, tree, t0, t1 } = useMemo(() => {
+    const spans = res.data?.spans ?? [];
+    let t0 = Infinity;
+    let t1 = -Infinity;
+    for (const s of spans) {
+      t0 = Math.min(t0, Date.parse(s.start));
+      t1 = Math.max(t1, Date.parse(s.end));
+    }
+    return spans.length ? { spans, tree: spanTree(spans), t0, t1 } : { spans, tree: [], t0: 0, t1: 0 };
+  }, [res.data]);
   const logs = useApi<LogPage>(
     traceId && spans.length
       ? o.api("/logs", {
@@ -108,7 +166,6 @@ export function TracePage() {
       </div>
     );
 
-  const tree = spanTree(spans);
   const root = tree[0]?.span;
   const selected = spans.find((s) => s.spanId === params.get("span")) ?? root;
   const errors = spans.filter((s) => s.statusCode === 2).length;
@@ -187,60 +244,14 @@ export function TracePage() {
           spans.length >= 10000 ? "Showing the first 10,000 spans." : undefined
         }
       >
-        <ul className="m-0 list-none p-0" aria-label="Spans">
-          {tree.map(({ span: s, depth }) => {
-            const left = ((Date.parse(s.start) - t0) / total) * 100;
-            const width = Math.max((s.durationMs / total) * 100, 0.3);
-            const current = s.spanId === selected?.spanId;
-            return (
-              <li key={s.spanId}>
-                <button
-                  type="button"
-                  aria-current={current || undefined}
-                  onClick={() => set({ span: s.spanId }, true)}
-                  className={`grid w-full cursor-pointer grid-cols-1 gap-1 border-0 border-b border-line px-4 py-2 text-left text-ink focus-visible:outline-offset-[-2px] sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:items-center sm:gap-4 ${current ? "bg-accent-soft" : "bg-transparent hover:bg-surface-2"}`}
-                >
-                  <span
-                    className="flex min-w-0 items-center gap-2 pl-[calc(var(--indent)*6px)] sm:pl-[calc(var(--indent)*12px)]"
-                    style={{ "--indent": `${Math.min(depth, 12)}` } as CSSProperties}
-                  >
-                    <span
-                      className="truncate text-sm font-semibold"
-                      title={s.name}
-                    >
-                      {s.name}
-                    </span>
-                    <span className="max-w-[40%] min-w-0 shrink-0 truncate text-sm text-ink-2" title={s.service}>
-                      {s.service}
-                    </span>
-                    {s.statusCode === 2 && (
-                      <TriangleAlert
-                        aria-label="Error"
-                        className="size-4 shrink-0 text-danger"
-                      />
-                    )}
-                  </span>
-                  <span className="flex items-center gap-3">
-                    <span
-                      className="relative h-3 flex-1 rounded-badge bg-surface-3"
-                      aria-hidden
-                    >
-                      <span
-                        className={`absolute inset-y-0 rounded-badge ${s.statusCode === 2 ? "bg-danger" : "bg-chart-1"}`}
-                        style={{
-                          left: `${Math.min(left, 99.7)}%`,
-                          width: `${Math.min(width, 100 - Math.min(left, 99.7))}%`,
-                        }}
-                      />
-                    </span>
-                    <span className="w-16 shrink-0 text-right text-sm text-ink-2 tabular-nums">
-                      {fmtDuration(s.durationMs)}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
+        {/* One click handler for all rows (data-span), so the memoized rows take no callback. */}
+        <ul className="m-0 list-none p-0" aria-label="Spans" onClick={(e: MouseEvent) => {
+          const id = (e.target as HTMLElement).closest<HTMLElement>("[data-span]")?.dataset.span;
+          if (id) set({ span: id }, true);
+        }}>
+          {tree.map(({ span: s, depth }) => (
+            <SpanRow key={s.spanId} span={s} depth={depth} t0={t0} total={total} current={s.spanId === selected?.spanId} />
+          ))}
         </ul>
       </Panel>
       {selected && <SpanDetails span={selected} filterHref={filterHref} />}
@@ -280,7 +291,7 @@ export function TracePage() {
                 key={l.id}
                 log={l}
                 open={openLog === l.id}
-                onToggle={() => setOpenLog(openLog === l.id ? null : l.id)}
+                onToggle={(id) => setOpenLog(openLog === id ? null : id)}
                 filterHref={filterHref}
               />
             ))}

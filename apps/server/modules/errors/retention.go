@@ -26,6 +26,9 @@ func (m *Module) runRetention(ctx context.Context) error {
 	defer t.Stop()
 	for {
 		ev, is, rel, err := m.retain(ctx, time.Now().AddDate(0, 0, -days))
+		if err == nil {
+			err = m.orgRetain(ctx, days)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -42,35 +45,67 @@ func (m *Module) runRetention(ctx context.Context) error {
 	}
 }
 
-// retain deletes what is older than cutoff, in batches, and returns the deleted counts.
-func (m *Module) retain(ctx context.Context, cutoff time.Time) (events, issues, releases int64, err error) {
+// orgRetain applies the shorter retention of orgs that have one (core/usage) to their projects.
+func (m *Module) orgRetain(ctx context.Context, globalDays int) error {
+	rules, err := m.deps.Usage.Retention(ctx, "errors", globalDays)
+	if err != nil {
+		return err
+	}
+	for _, r := range rules {
+		if len(r.ProjectIDs) == 0 {
+			continue // retain without projects would apply the cutoff to every org
+		}
+		if _, _, _, err := m.retain(ctx, time.Now().AddDate(0, 0, -r.Days), r.ProjectIDs...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// retain deletes what is older than cutoff, in batches, and returns the deleted counts. With
+// projects, only theirs (an org's shorter retention); events are then found through
+// events_project_idx: an event's timestamp is never more than a minute after its arrival.
+func (m *Module) retain(ctx context.Context, cutoff time.Time, projects ...string) (events, issues, releases int64, err error) {
+	var args []any
+	scope, evScope := "", "received_at < $1"
+	if projects != nil {
+		args = []any{projects}
+		scope = " AND project_id = ANY($3::uuid[])"
+		evScope = "project_id = ANY($3::uuid[]) AND timestamp < $1::timestamptz + interval '1 minute' AND received_at < $1"
+	}
 	if events, err = m.deleteBatches(ctx, `DELETE FROM errors.events WHERE ctid = ANY(ARRAY(
-		SELECT ctid FROM errors.events WHERE received_at < $1 LIMIT $2))`, cutoff); err != nil {
+		SELECT ctid FROM errors.events WHERE `+evScope+` LIMIT $2))`, cutoff, args...); err != nil {
 		return
 	}
 	if issues, err = m.deleteBatches(ctx, `DELETE FROM errors.issues WHERE ctid = ANY(ARRAY(
-		SELECT ctid FROM errors.issues i WHERE last_seen < $1
-			AND NOT EXISTS (SELECT 1 FROM errors.events e WHERE e.issue_id = i.id) LIMIT $2))`, cutoff); err != nil {
+		SELECT ctid FROM errors.issues i WHERE last_seen < $1`+scope+`
+			AND NOT EXISTS (SELECT 1 FROM errors.events e WHERE e.issue_id = i.id) LIMIT $2))`, cutoff, args...); err != nil {
 		return
 	}
 	if releases, err = m.deleteBatches(ctx, `DELETE FROM errors.releases WHERE ctid = ANY(ARRAY(
-		SELECT ctid FROM errors.releases WHERE last_seen < $1 LIMIT $2))`, cutoff); err != nil {
+		SELECT ctid FROM errors.releases WHERE last_seen < $1`+scope+` LIMIT $2))`, cutoff, args...); err != nil {
 		return
 	}
 	if _, err = m.deleteBatches(ctx, `DELETE FROM errors.user_reports WHERE ctid = ANY(ARRAY(
-		SELECT ctid FROM errors.user_reports WHERE created_at < $1 LIMIT $2))`, cutoff); err != nil {
+		SELECT ctid FROM errors.user_reports WHERE created_at < $1`+scope+` LIMIT $2))`, cutoff, args...); err != nil {
 		return
 	}
-	if _, err = m.deps.Pool.Exec(ctx, `DELETE FROM errors.filter_stats WHERE day < $1::date`, cutoff); err != nil {
+	if projects != nil {
+		_, err = m.deps.Pool.Exec(ctx, `DELETE FROM errors.filter_stats WHERE day < $1::date AND project_id = ANY($2::uuid[])`, cutoff, projects)
+	} else {
+		_, err = m.deps.Pool.Exec(ctx, `DELETE FROM errors.filter_stats WHERE day < $1::date`, cutoff)
+	}
+	if err != nil {
 		err = fmt.Errorf("retention delete filter stats: %w", err)
 	}
 	return
 }
 
-func (m *Module) deleteBatches(ctx context.Context, sql string, cutoff time.Time) (int64, error) {
+// deleteBatches runs sql ($1 = cutoff, $2 = batch size, then extra) until a batch deletes less.
+func (m *Module) deleteBatches(ctx context.Context, sql string, cutoff time.Time, extra ...any) (int64, error) {
 	var total int64
 	for {
-		tag, err := m.deps.Pool.Exec(ctx, sql, cutoff, retentionBatch)
+		tag, err := m.deps.Pool.Exec(ctx, sql, append([]any{cutoff, retentionBatch}, extra...)...)
 		if err != nil {
 			return total, fmt.Errorf("retention delete: %w", err)
 		}

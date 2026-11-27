@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsRight, Ellipsis, FileText } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -32,12 +32,19 @@ const typing = (ev: KeyboardEvent) => {
 };
 
 /** One event of the issue, chosen by ?event=<id> (default: the latest), with a switcher, older/newer navigation and its facts. */
-export function EventViewer({ issueId: number, shortId, title }: { issueId: string; shortId: string; title: string }) {
+/** The shown event (?event=, default latest) of an issue; called by the issue page next to the issue's own request, so both load at once. */
+export function useEventDetail(issueId: string | null) {
+  const e = useErrors();
+  const [params] = useSearchParams();
+  const selected = validEvent(params.get("event"));
+  return useApi<EventDetail>(issueId && selected && e.issueApi(issueId, `/events/${selected}`));
+}
+
+export function EventViewer({ issueId: number, shortId, title, event: res }: { issueId: string; shortId: string; title: string; event: ReturnType<typeof useEventDetail> }) {
   const e = useErrors();
   const copy = useCopy();
   const { params, set } = useParam();
   const selected = validEvent(params.get("event"));
-  const res = useApi<EventDetail>(selected && e.issueApi(number, `/events/${selected}`));
   const go = (id: string) => set({ event: id === "latest" ? null : id });
   const d = res.data;
   const ev = d?.event;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ChartLine, LayoutGrid } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -15,7 +15,8 @@ import { Sparkline } from "@a31labs/rax/sparkline";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { dashboardMarkdown } from "./ai";
-import { fmtDuration, fmtPercent, LinesChart, LoadError, TimeRangePicker, useApi, useObserve } from "./lib";
+import { fmtDuration, fmtPercent, LinesChart, LoadError, metricChart, TimeRangePicker, useApi, useObserve } from "./lib";
+import { Switch } from "@a31labs/rax/switch";
 import type { DashboardSummary, DashDetail, DashFigure, DashInstance, DashPanel, DashUnit, MetricSeries, ServiceSummary } from "./types";
 
 // Built-in dashboards (GET /dashboards): templates the server ships, shown for the hosts and services
@@ -198,8 +199,11 @@ export function DashboardPage() {
   const sel = (i: Pick<DashInstance, "project" | "key" | "value">) => JSON.stringify([i.project, i.key, i.value]);
   const current = { project: project ?? "", key, value };
   if (!instances.some((i) => sel(i) === sel(current))) instances.push({ ...current, summary: [] });
-  const [data, setData] = useState<Record<string, MetricSeries>>({});
-  const report = useCallback((panel: string, s: MetricSeries) => setData((m) => (m[panel] === s ? m : { ...m, [panel]: s })), []);
+  // Read only by Copy for AI: a ref, so a panel's data arriving does not re-render the page and every other panel.
+  // Keyed by instance too: after switching instance, Copy for AI never reads the previous instance's series.
+  const inst = `${project ?? ""}|${key}|${value}`;
+  const data = useRef<Record<string, MetricSeries>>({});
+  const report = useCallback((panel: string, s: MetricSeries) => void (data.current[`${inst}|${panel}`] = s), [inst]);
   const title = d?.title ?? "Dashboard";
   const missing = d?.panels.filter((p) => !p.metric) ?? [];
   return (
@@ -214,7 +218,7 @@ export function DashboardPage() {
             {value && <Copyable value={value} what={d?.instance.toLowerCase() ?? "name"} display={<span className="sr-only">{value}</span>} />}
             {d && (
               <CopyForAI
-                getText={() => dashboardMarkdown(d, value, d.panels.map((p) => ({ panel: p, series: data[p.id] })), o.aiContext({ [key]: value }))}
+                getText={() => dashboardMarkdown(d, value, d.panels.map((p) => ({ panel: p, series: data.current[`${inst}|${p.id}`] })), o.aiContext({ [key]: value }))}
               />
             )}
           </div>
@@ -238,6 +242,19 @@ export function DashboardPage() {
           />
         </Field>
         <TimeRangePicker range={o.range} />
+        <Switch
+          label="Compare to previous period"
+          checked={params.get("compare") === "previous"}
+          onCheckedChange={(v) =>
+            setParams((prev) => {
+              const n = new URLSearchParams(prev);
+              if (v) n.set("compare", "previous");
+              else n.delete("compare");
+              return n;
+            })
+          }
+          className="lg:pb-2"
+        />
       </div>
       {detail.error && <LoadError title="Could not load the dashboard" error={detail.error} retry={detail.reload} />}
       {d && missing.length > 0 && missing.length < d.panels.length && (
@@ -254,7 +271,7 @@ export function DashboardPage() {
         <Skeleton width="100%" className="h-72" />
       ) : (
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-          {d?.panels.filter((p) => p.metric).map((p) => <DashChart key={`${id}/${key}/${value}/${p.id}`} panel={p} project={project} onData={report} />)}
+          {d?.panels.filter((p) => p.metric).map((p) => <DashChart key={`${id}/${key}/${value}/${p.id}`} panel={p} project={project} from={o.range.from} to={o.range.to} onData={report} />)}
         </div>
       )}
     </div>
@@ -270,18 +287,21 @@ const alertFilters = (p: DashPanel, env: string | null) => {
   return f.toString();
 };
 
-function DashChart({ panel: p, project, onData }: { panel: DashPanel; project: string | null; onData: (panel: string, s: MetricSeries) => void }) {
+type DashChartProps = { panel: DashPanel; project: string | null; from: string; to: string; onData: (panel: string, s: MetricSeries) => void };
+
+/** The page's range comes in as `from`/`to`: the panel's own useObserve range would stay anchored at its mount, so Refresh and auto-refresh never reached it. */
+const DashChart = memo(function DashChart({ panel: p, project, from, to, onData }: DashChartProps) {
   const o = useObserve();
   const [params] = useSearchParams();
   const q = { name: p.metric, agg: p.agg, groupBy: p.groupBy, service: p.service, attr: p.attr };
-  const res = useApi<MetricSeries>(o.api("/metrics/query", { ...q, project }));
+  // Stacked areas show parts of a whole: a previous period would stack onto them, so they never compare.
+  const compare = params.get("compare") === "previous" && p.kind !== "stacked" ? "previous" : null;
+  const res = useApi<MetricSeries>(o.api("/metrics/query", { ...q, project, compare, from, to }));
   const s = res.stale;
   useEffect(() => {
     if (res.data) onData(p.id, res.data);
   }, [res.data, onData, p.id]);
-  const keys = s?.series.map((_, i) => `s${i}`) ?? [];
-  const config = Object.fromEntries((s?.series ?? []).map((x, i) => [`s${i}`, { label: x.group ?? (p.groupBy ? "(none)" : p.title) }]));
-  const rows = s?.series[0]?.points.map((pt, j) => ({ t: pt.t, ...Object.fromEntries(keys.map((k, i) => [k, s.series[i]!.points[j]?.value ?? null])) })) ?? [];
+  const { rows, config, dashed } = metricChart(s, (g) => g ?? (p.groupBy ? "(none)" : p.title));
   const fmt = (v: number) => fmtDash(v, p.unit);
   return (
     <Panel
@@ -312,8 +332,8 @@ function DashChart({ panel: p, project, onData }: { panel: DashPanel; project: s
       ) : s.series.length === 0 ? (
         <EmptyState title="No data points in this range" description="Widen the time range." />
       ) : (
-        <LinesChart rows={rows} config={config} interval={s.interval} label={`${p.title}: ${p.metric}, ${p.agg}`} format={fmt} height={200} stacked={p.kind === "stacked"} yWidth={p.unit === "bytes" || p.unit === "bytes/s" ? 96 : 72} />
+        <LinesChart rows={rows} config={config} dashed={dashed} interval={s.interval} label={`${p.title}: ${p.metric}, ${p.agg}`} format={fmt} height={200} stacked={p.kind === "stacked"} yWidth={p.unit === "bytes" || p.unit === "bytes/s" ? 96 : 72} />
       )}
     </Panel>
   );
-}
+});

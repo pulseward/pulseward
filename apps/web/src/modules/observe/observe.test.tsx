@@ -196,6 +196,55 @@ describe("logs page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Remove user=ada" }));
     await waitFor(() => expect(at()).not.toContain("attr="));
   });
+
+  it("groups the histogram by a field and exports with the filters", async () => {
+    const calls = mockApi({
+      [`${API}/logs`]: { logs: [log], nextCursor: null },
+      [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
+      [`${API}/services`]: { services: [] },
+      [`${API}/logs/top`]: {
+        field: "http.route",
+        interval: 60,
+        total: 5,
+        values: [{ value: "/pay", count: 3 }, { value: null, count: 1 }],
+        other: 1,
+        buckets: [{ t: "2026-11-22T09:00:00Z", counts: [3, 1], other: 1 }],
+      },
+    });
+    open("/acme/web/observe/logs?q=boom&groupBy=http.route");
+    const value = await screen.findByRole("link", { name: /\/pay/ });
+    const top = new URL(calls.find((c) => c.startsWith(`${API}/logs/top?`))!, "http://x").searchParams;
+    expect([top.get("field"), top.get("q"), top.get("project")]).toEqual(["http.route", "boom", "web"]);
+    // A value adds its condition to the search; a missing attribute excludes the key.
+    expect(new URL(value.getAttribute("href")!, "http://x").searchParams.get("q")).toBe('boom http.route="/pay"');
+    expect(new URL(screen.getByRole("link", { name: /not set/ }).getAttribute("href")!, "http://x").searchParams.get("q")).toBe("boom -http.route:*");
+    expect(screen.getByText("Other values")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Export" }));
+    const csv = new URL((await screen.findByRole("menuitem", { name: "CSV" })).getAttribute("href")!, "http://x");
+    expect([csv.pathname, csv.searchParams.get("format"), csv.searchParams.get("q"), csv.searchParams.get("project")]).toEqual([`${API}/logs/export`, "csv", "boom", "web"]);
+  });
+
+  it("opens a linked record by key and shows the lines around it", async () => {
+    const before = { ...log, id: "0", body: "card checked", timestamp: "2026-11-22T09:59:59Z" };
+    const calls = mockApi({
+      [`${API}/logs`]: { logs: [], nextCursor: null },
+      [`${API}/logs/histogram`]: { interval: 60, buckets: [] },
+      [`${API}/services`]: { services: [] },
+      [`${API}/logs/context`]: { log, before: [before], after: [], moreBefore: false, moreAfter: false, window: 3600 },
+    });
+    open(`/acme/web/observe/logs?log=1&at=${encodeURIComponent(log.timestamp)}`);
+    expect(await screen.findByRole("list", { name: "Linked log record" })).toBeTruthy();
+    const ctx = new URL(calls.find((c) => c.startsWith(`${API}/logs/context?`))!, "http://x").searchParams;
+    expect([ctx.get("id"), ctx.get("at"), ctx.get("before"), ctx.get("after"), ctx.has("from")]).toEqual(["1", log.timestamp, "0", "0", false]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Show context" }));
+    const lines = await screen.findByRole("list", { name: "Surrounding lines" });
+    const link = within(lines).getByRole("link", { name: /card checked/ });
+    expect(new URL(link.getAttribute("href")!, "http://x").searchParams.get("log")).toBe("0");
+    expect(within(lines).getByText("payment failed").closest("[aria-current]")).toBeTruthy();
+    expect(screen.getByText(/No earlier lines from this source within an hour/)).toBeTruthy();
+  });
 });
 
 describe("all projects", () => {
@@ -419,14 +468,14 @@ describe("saved views and live tail", () => {
 describe("alerts page", () => {
   it("lists rules org-wide and creates one from a list page's filters in the project", async () => {
     const rule = {
-      id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5,
+      id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5, critical: 10, level: "critical",
       windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: ["c1"], state: "firing", lastValue: 7, lastError: "",
       lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z",
     };
     const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] }, "/api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }, { id: "c2", name: "Pager", type: "alphorn" }] } });
     open("/acme/web/observe/alerts?signal=logs&filters=service%3Dapi");
-    expect(await screen.findByText("Firing")).toBeTruthy();
-    expect(screen.getByRole("link", { name: /count of logs \(severity=error\) >= 5 in 5 min/, hidden: true }).getAttribute("href")).toContain("/observe/logs?");
+    expect(await screen.findByText("Critical")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /count of logs \(severity=error\) >= 5 warning, >= 10 critical in 5 min/, hidden: true }).getAttribute("href")).toContain("/observe/logs?");
     expect(screen.getAllByText("Ops Slack").length).toBeGreaterThan(0); // the rule's channel by name
     // The form opened prefilled from the link, without the template step.
     const dialog = await screen.findByRole("dialog");
@@ -435,6 +484,27 @@ describe("alerts page", () => {
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "Pager (alphorn)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"') && c.includes('"channels":["c2"]'))).toBe(true));
+  });
+
+  it("shows a rule's history with links to the list over each window", async () => {
+    const rule = {
+      id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5, critical: null, level: "",
+      windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: ["c1"], state: "ok", lastValue: 0, lastError: "",
+      lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z",
+    };
+    mockApi({
+      [`${API}/alerts`]: { rules: [rule] },
+      [`${API}/alerts/r1/history`]: { entries: [{ id: "h1", at: "2026-11-22T10:10:00Z", kind: "firing", level: "warning", value: 7, threshold: 5 }], nextCursor: null },
+      "/api/v1/orgs/acme/notify/channels": { channels: [] },
+    });
+    open("/acme/web/observe/alerts");
+    await userEvent.click(await screen.findByRole("button", { name: "History" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Firing: warning")).toBeTruthy();
+    const href = within(dialog).getAllByRole("link")[0]!.getAttribute("href")!;
+    expect(href).toContain("/observe/logs?");
+    expect(href).toContain("from=2026-11-22T10%3A05%3A00.000Z");
+    expect(href).toContain("severity=error");
   });
 
   it("creates a rule from a template in a picked project without a project filter", async () => {

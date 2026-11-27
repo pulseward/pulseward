@@ -7,6 +7,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { SessionCtx, TenantCtx, type Role } from "@/kernel/context";
 import { channelTypeLabel, CHANNEL_TYPES, MANAGE, NotificationsPage, VIEW, type Channel, type Delivery } from "./notifications";
+import { SILENCES, type Silence } from "./silences";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -175,5 +176,68 @@ describe("notification channels", () => {
       recipients: ["ops@example.com", "oncall@example.com", "team@example.com"],
     });
     expect(screen.getByText("Email · 2 recipients")).toBeTruthy();
+  });
+});
+
+describe("silences", () => {
+  const active: Silence = {
+    id: "s1",
+    name: "Deploy",
+    startsAt: "2026-11-22T10:00:00Z",
+    endsAt: "2099-11-22T12:00:00Z",
+    sources: ["errors"],
+    projectIds: [],
+    state: "active",
+    createdBy: { id: "u1", name: "Ada" },
+    createdAt: "2026-11-22T10:00:00Z",
+    endedAt: null,
+    endedBy: null,
+  };
+
+  it("shows the active silence, ends it and marks silenced deliveries", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [channel] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [delivery("silenced", { silenceId: "s1", silenceName: "Deploy" })] }],
+      [`GET ${BASE}/silences`]: [200, { silences: [active] }],
+      [`POST ${BASE}/silences/s1/end`]: [200, { silence: { ...active, state: "ended" } }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW, MANAGE, SILENCES]);
+    expect(await screen.findByText("Notifications are silenced")).toBeTruthy();
+    const log = await screen.findByRole("table", { name: "Delivery log" });
+    expect(await within(log).findByText("Silenced")).toBeTruthy();
+    expect(within(log).getByText("by “Deploy”")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Silences" });
+    expect(within(table).getByText("Errors, whole organization")).toBeTruthy();
+    await userEvent.click(within(table).getByRole("button", { name: "End now" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === `${BASE}/silences/s1/end`)).toBe(true));
+  });
+
+  it("creates a silence with a quick duration and shows field errors", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`GET ${BASE}/silences`]: [200, { silences: [] }],
+      [`POST ${BASE}/silences`]: [422, { error: { code: "invalid", message: "Some fields are invalid.", fields: { endsAt: "must be at most 30 days ahead" } } }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW, MANAGE, SILENCES]);
+    await userEvent.click(await screen.findByRole("button", { name: "New silence" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Name or reason"), "Migration");
+    await userEvent.click(within(dialog).getByRole("button", { name: "4 hours" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Start silence" }));
+    expect(await within(dialog).findByText("must be at most 30 days ahead")).toBeTruthy();
+    const body = calls.find((c) => c.method === "POST")!.body as { endsAt: string };
+    expect(body).toMatchObject({ name: "Migration", startsAt: null, sources: [], projectIds: [] });
+    const hours = (new Date(body.endsAt).getTime() - Date.now()) / 3600_000;
+    expect(hours).toBeGreaterThan(3.9);
+    expect(hours).toBeLessThan(4.1);
+  });
+
+  it("members see silences without managing them", async () => {
+    mockApi({ [`GET ${BASE}/channels`]: [200, { channels: [] }], [`GET ${BASE}/silences`]: [200, { silences: [active] }] });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications", [VIEW], "member");
+    expect(await screen.findByText("Notifications are silenced")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New silence" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "End now" })).toBeNull();
   });
 });

@@ -109,6 +109,15 @@ docker compose exec -T postgres psql -U pulseward -d pulseward -c "
 
 Rough planning: disk is about daily ingest volume times retention days, plus room for one extra day and a dump. Ingest is rate limited per project (`PULSEWARD_*_RATE_LIMIT`), which also caps how fast a noisy app can fill the disk. Watch free disk space on the host: PostgreSQL stops accepting writes when the disk is full.
 
+### Per organization: retention and monthly limits
+
+On the instance admin page (Account > Instance users, table Organizations) an instance admin can give each organization:
+
+- **A shorter retention** per product, in days. It applies as min(organization value, the variable above): a longer value has no effect. The hourly housekeeping deletes that organization's older rows from the partitions still kept for others (in batches), so the space is reused rather than returned to the OS until the partitions are dropped by the global retention.
+- **Monthly limits** (calendar month, UTC): error events, Observe bytes (logs, traces and metrics together, counted as the uncompressed request body) and security events, plus a maximum number of Uptime monitors. Once a monthly limit is reached, ingest answers `429` with the code `quota_exceeded` and `Retry-After` (the time to the next month, at most 15 minutes, so SDKs retry soon after a raised limit) and stores nothing; existing monitors keep running, new ones are refused with `409`. With several instances an organization can overshoot a limit by about 20 seconds of its traffic per instance, since instances share their counts every 10 seconds.
+
+Without limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
+
 ## Health endpoints
 
 - `GET /healthz`: 200 while the process serves HTTP (liveness).

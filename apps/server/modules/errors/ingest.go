@@ -319,6 +319,13 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 		w.Header().Set("X-Sentry-Rate-Limits", secs+"::organization")
 		return "", errRateLimited
 	}
+	if ok, wait := m.deps.Usage.Admit(proj.OrgID, "errors"); !ok {
+		// Sentry's own reason for a spent quota; the SDKs pause sending for Retry-After.
+		secs := ratelimit.RetryAfter(wait)
+		w.Header().Set("Retry-After", secs)
+		w.Header().Set("X-Sentry-Rate-Limits", secs+"::organization:usage_exceeded")
+		return "", kernel.QuotaExceeded("error event")
+	}
 	var raw map[string]any
 	if err := json.Unmarshal(payload, &raw); err != nil || raw == nil {
 		return "", errBadEvent
@@ -343,5 +350,6 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 	if err := m.save(r.Context(), proj.ID, &n, data); err != nil {
 		return "", err
 	}
+	m.deps.Usage.Record(proj.OrgID, proj.ID, "errors", kernel.UnitEvents, 1) // stored or sampled (issue hourly cap)
 	return n.EventID, nil
 }

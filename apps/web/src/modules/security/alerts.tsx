@@ -13,7 +13,7 @@ import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
 import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
-import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
+import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { capitalize, severityRank, useApi, useSecurity } from "./lib";
 import type { AlertEvent, AlertRule, Severity } from "./types";
@@ -47,6 +47,7 @@ export function AlertsPage() {
           </Button>
         }
       />
+      <SilenceHint />
       <NoChannels channels={channels} />
       <DataTable
         label="Alert rules"

@@ -12,6 +12,13 @@ const dateTimeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", ti
 /** Date and time to the minute with the year, for schedules and ranges. */
 export const fmtDateTime = (iso: string) => dateTimeFmt.format(new Date(iso));
 
+/** A `datetime-local` input value (the viewer's wall clock) from an ISO instant, and back. */
+export const toLocalInput = (iso: string) => {
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+export const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
+
 /** "brute_force_ip" -> "Brute force ip": a key or enum value as a label. */
 /** `s` cut to `n` characters with an ellipsis (chip labels, which never wrap). */
 export const clip = (s: string, n = 40) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);

@@ -4,6 +4,25 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Alert silences**: Organization settings > Notifications holds back notifications of the whole organization, some products or some projects for a time window (1 hour, 4 hours, until tomorrow 09:00 or a custom start and end, at most 30 days), for every product at once. Silenced notifications show in the delivery log as "Silenced" with the silence's name; tests are always sent. A silence can be ended early, an upcoming one deleted. Needs the new permission "Silence notifications" (admins by default); every member sees active silences.
+- **Log context**: a log record's "Show context" lists the lines of the same service and instance around it (within an hour), with earlier and later lines on request; each line opens its record.
+- **Log permalinks**: "Copy link" on a log record gives a URL that opens exactly that record, even when it is not on the first page.
+- **Exports in Observe**: logs and traces export as CSV or JSON with the current filters (up to 10,000 rows, newest first).
+- **Group by field**: the log histogram and the trace list count logs or spans by any attribute, service, severity, span name or status: the top 10 values with exact counts and a stacked chart over time; a value filters the list by it.
+- **Warning and critical levels for Observe alerts**: a rule can have a warning threshold, a critical threshold or both. Rising from warning to critical notifies again at once as critical; falling back to warning stays quiet until the rule resolves. Existing rules keep their threshold as the warning level.
+- **Alert history**: every Observe alert rule keeps its transitions (firing, escalated, back to warning, no data, resolved) with value and threshold for 90 days; each entry links to the logs, traces or metrics it was evaluated on.
+- **Auto-refresh**: Observe pages with a time range refresh every 30 seconds, minute or 5 minutes on request (relative ranges only, paused while the tab is hidden or the live tail runs).
+- **Compare to previous period**: the Metrics page and dashboards draw the period before the selected range as dashed lines next to the current one.
+- **Usage**: every organization's usage is metered per product, project and month (error events, Observe bytes of logs, traces and metrics, security events, Uptime monitors and checks run) and shown to admins under Organization settings > Usage.
+- **Per-organization limits and retention**: instance admins set monthly limits (error events, Observe GB, security events, number of monitors) and a shorter retention per product for each organization on the instance admin page. At a limit, ingest answers 429 `quota_exceeded` and new monitors are refused; the org overview warns from 80 %. Without limits nothing changes.
+
+### Changed
+
+- **Observe alert notifications**: titles now name the level ("Warning: <rule>", "Critical: <rule>", "Escalated to critical: <rule>") instead of "Alert firing: <rule>", a rising level sends the new event `alert.escalated` (severity critical), and webhook data carries `critical` and `level`. Adjust webhook or Alphorn filters that match the old title.
+- **Faster pages**: long lists and detail pages re-render only what changes (monitor list, check log, trace waterfall with up to 10,000 spans, logs, issue list, dashboards), the issue page loads its event together with the issue, a monitor's chart loads with the monitor, overview panels and the setup banner share one request, and switching the project filter reloads only the environments.
+
 ## [0.4.2] - 2026-11-27
 
 ### Fixed

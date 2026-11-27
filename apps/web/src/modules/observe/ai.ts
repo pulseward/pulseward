@@ -66,7 +66,9 @@ export function spanTree(spans: Span[]) {
   const children = new Map<string, Span[]>();
   for (const s of spans) {
     const p = s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : "";
-    children.set(p, [...(children.get(p) ?? []), s]);
+    const list = children.get(p);
+    if (list) list.push(s);
+    else children.set(p, [s]);
   }
   const out: { span: Span; depth: number }[] = [];
   const walk = (parent: string, depth: number) => {

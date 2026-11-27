@@ -265,6 +265,7 @@ export function CommandPalette() {
       ["roles", "Roles", "tenancy.org.view", "permissions"],
       ["notifications", "Notifications", "notify.channels.view", "channels slack webhook"],
       ["audit", "Audit log", "audit.log.view", "history"],
+      ["usage", "Usage", "usage.org.view", "quota limits retention"],
     ];
     for (const [path, label, permission, keywords] of orgSettings) {
       if (can(permission))

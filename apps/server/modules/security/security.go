@@ -47,6 +47,9 @@ type Module struct {
 // New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 30), PULSEWARD_SECURITY_RATE_LIMIT (events
 // per second and project, default 1000) and PULSEWARD_SECURITY_STORE_IP (default true; false never stores raw IPs, whatever a project sets).
 func New(deps kernel.Deps) *Module {
+	if deps.Usage == nil {
+		deps.Usage = kernel.NopUsage{} // tests and unwired setups
+	}
 	m := &Module{
 		deps:      deps,
 		retention: config.Int("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention, 1),
@@ -99,6 +102,7 @@ func (m *Module) Run(ctx context.Context) error {
 		m.runDetect(ctx)
 		close(done)
 	}()
+	go partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "security", m.retention, "project_id = ANY($1::uuid[])")
 	err := m.runPartitions(ctx)
 	<-done
 	return err

@@ -36,15 +36,16 @@ var migrations embed.FS
 const defaultRetention = 30 // days of raw check results
 
 type Module struct {
-	deps      kernel.Deps
-	tenancy   kernel.Tenancy // permission checks beyond the route's (importing notification channels)
-	retention int
-	baseURL   string
-	sealer    sealer
-	checks    *checker
-	slots     chan struct{}
-	wg        sync.WaitGroup // running checks and subscriber mails
-	lateWarn  atomic.Int64   // unix time of the last "checks run late" warning
+	deps        kernel.Deps
+	tenancy     kernel.Tenancy // permission checks beyond the route's (importing notification channels)
+	retention   int
+	orgRetainAt time.Time // last per-org retention run (housekeeping goroutine only)
+	baseURL     string
+	sealer      sealer
+	checks      *checker
+	slots       chan struct{}
+	wg          sync.WaitGroup // running checks and subscriber mails
+	lateWarn    atomic.Int64   // unix time of the last "checks run late" warning
 
 	ownHost string    // host of PULSEWARD_BASE_URL, never a page domain
 	marker  string    // identifies this instance to "Check domain"
@@ -57,6 +58,9 @@ type Module struct {
 // PULSEWARD_UPTIME_ALLOW_PRIVATE (true also checks private and loopback targets; off by default)
 // and PULSEWARD_BASE_URL (links in alerts).
 func New(deps kernel.Deps) *Module {
+	if deps.Usage == nil {
+		deps.Usage = kernel.NopUsage{} // tests and unwired setups
+	}
 	s := newSealer()
 	base := envconfig.BaseURL()
 	var own string

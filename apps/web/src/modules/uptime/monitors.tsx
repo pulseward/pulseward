@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { BellMinus, BellPlus, ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -38,14 +38,18 @@ export type ListFilters = { q: string; status: string[]; type: string; tags: str
 /** The filter state of the monitor list, kept in the URL (shareable, back button works). */
 export function useListFilters() {
   const [params, setParams] = useSearchParams();
-  const f: ListFilters = {
-    q: params.get("q") ?? "",
-    status: splitList(params.get("status")),
-    type: params.get("type") ?? "",
-    tags: splitList(params.get("tag")),
-    group: params.get("group") ?? "group",
-    sort: params.get("sort") ?? "status",
-  };
+  // Same object while the URL stays: the list memoizes filtering and sections on it.
+  const f = useMemo<ListFilters>(
+    () => ({
+      q: params.get("q") ?? "",
+      status: splitList(params.get("status")),
+      type: params.get("type") ?? "",
+      tags: splitList(params.get("tag")),
+      group: params.get("group") ?? "group",
+      sort: params.get("sort") ?? "status",
+    }),
+    [params],
+  );
   const set = (key: string, value: string | string[]) =>
     setParams(
       (p) => {
@@ -89,7 +93,11 @@ export function sections(all: Monitor[], shown: Monitor[], f: ListFilters): Sect
     const by = new Map<string, Monitor[]>();
     for (const m of sorted) {
       const keys = f.group === "project" ? [m.project] : m.tags.length ? m.tags.map((t) => t.name) : ["(no tag)"];
-      for (const k of keys) by.set(k, [...(by.get(k) ?? []), m]);
+      for (const k of keys) {
+        const rows = by.get(k);
+        if (rows) rows.push(m);
+        else by.set(k, [m]);
+      }
     }
     return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, rows]) => ({ key: k, title: k, rows }));
   }
@@ -116,8 +124,8 @@ export function MonitorsPage() {
   const res = useApi<{ monitors: Monitor[] }>(u.api("/monitors"));
   usePoll(res.reload);
   const all = useMemo(() => res.data?.monitors ?? [], [res.data]);
-  const shown = filterMonitors(all, f);
-  const secs = sections(all, shown, f);
+  const shown = useMemo(() => filterMonitors(all, f), [all, f]);
+  const secs = useMemo(() => sections(all, shown, f), [all, shown, f]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // Changing a filter or the scope clears the selection, so bulk actions never hit hidden monitors.
   const scope = [u.api("/monitors"), f.q, f.status, f.type, f.tags].join("|");
@@ -135,16 +143,39 @@ export function MonitorsPage() {
   const canManage = u.can("uptime.monitors.manage");
   const canSelect = (m: Monitor) => u.canIn(m.project, "uptime.monitors.manage");
 
-  const statusCounts = Object.fromEntries(STATUS_CHIPS.map((c) => [c, filterMonitors(all, { ...f, status: [c] }).length])) as Record<Chip, number>;
+  // One pass: the other filters applied, then counted per chip (maintenance = in a window, like the status filter).
+  const statusCounts = useMemo(() => {
+    const counts = Object.fromEntries(STATUS_CHIPS.map((c) => [c, 0])) as Record<Chip, number>;
+    for (const m of filterMonitors(all, { ...f, status: [] })) {
+      const c = chipOf(m);
+      if (c !== "maintenance" && c in counts) counts[c]++;
+      if (m.inMaintenance) counts.maintenance++;
+    }
+    return counts;
+  }, [all, f]);
   const tagOptions = [...new Map(all.flatMap((m) => m.tags).map((t) => [t.name, t])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const visibleIds = [...new Set(secs.flatMap((s) => (collapsed.has(s.key) ? [] : s.rows.filter(canSelect).map((m) => m.id))))];
-  const toggle = (id: string) =>
-    setSelected((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
+  // Stable callbacks for the memoized rows.
+  const toggle = useCallback(
+    (id: string) =>
+      setSelected((s) => {
+        const n = new Set(s);
+        if (n.has(id)) n.delete(id);
+        else n.add(id);
+        return n;
+      }),
+    [],
+  );
+  const [, setParams] = useSearchParams();
+  const addTag = useCallback(
+    (t: string) =>
+      setParams((p) => {
+        p.set("tag", [...new Set([...splitList(p.get("tag")), t])].join(","));
+        return p;
+      }),
+    [setParams],
+  );
+  const open = useCallback((h: string) => void navigate(h), [navigate]);
 
   const bulk = (action: "pause" | "resume" | "check" | "delete") =>
     act.run(async () => {
@@ -382,9 +413,9 @@ export function MonitorsPage() {
                           showProject={!u.project}
                           selectable={canSelect(m)}
                           selected={selected.has(m.id)}
-                          onToggle={() => toggle(m.id)}
-                          onTag={(t) => set("tag", [...new Set([...f.tags, t])])}
-                          onOpen={(h) => navigate(h)}
+                          onToggle={toggle}
+                          onTag={addTag}
+                          onOpen={open}
                         />
                       ))}
                     </ul>
@@ -419,13 +450,14 @@ export function MonitorsPage() {
   );
 }
 
-function MonitorRow(p: {
+/** Memoized: typing in the search, selecting or collapsing re-renders only the rows that change (each has a heartbeat bar and sparkline). */
+const MonitorRow = memo(function MonitorRow(p: {
   m: Monitor;
   href: string;
   showProject: boolean;
   selectable: boolean;
   selected: boolean;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
   onTag: (t: string) => void;
   onOpen: (href: string) => void;
 }) {
@@ -440,7 +472,7 @@ function MonitorRow(p: {
         p.onOpen(href);
       }}
     >
-      <span className="flex w-5 items-center">{p.selectable && <Checkbox aria-label={`Select ${m.name}`} checked={p.selected} onCheckedChange={p.onToggle} />}</span>
+      <span className="flex w-5 items-center">{p.selectable && <Checkbox aria-label={`Select ${m.name}`} checked={p.selected} onCheckedChange={() => p.onToggle(m.id)} />}</span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="flex min-w-0 flex-wrap items-center gap-2">
           <StatusBadge status={shownStatus(m)} />
@@ -471,7 +503,7 @@ function MonitorRow(p: {
       </span>
     </li>
   );
-}
+});
 
 /** Placeholder rows behind the setup of an empty list: only the fields MonitorRow reads. */
 const EXAMPLES = (

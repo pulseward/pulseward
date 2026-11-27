@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Spinner } from "@a31labs/rax/spinner";
@@ -9,21 +9,42 @@ import { NotFound, TwoFactorRequired } from "./pages";
 import { lastOrgKey, moduleEnabled, store } from "./routing";
 import { projectsWith, ScopeCtx, type Scope } from "./scope";
 
-async function loadScope(org: string, project: string | undefined, signal: AbortSignal): Promise<Scope> {
-  const opts = { signal };
-  const o = await api<Scope["org"]>(orgPath(org), opts); // first: answers 404 and two_factor_required
+type OrgPart = Omit<Scope, "environments">;
+
+function loadEnvironments(org: string, project: string | undefined, signal: AbortSignal) {
   const query = project ? `?project=${encodeURIComponent(project)}` : "";
-  const [p, a, e] = await Promise.all([
-    api<{ projects: Scope["projects"] }>(`${orgPath(org)}/projects`, opts),
-    api<{ permissions: string[]; projects: Record<string, string[]> }>(`${orgPath(org)}/access`, opts),
-    // Org-wide: 404 when the user may see no project (or not the selected one): no environments then.
-    api<{ environments: Tenant[] }>(`${orgPath(org)}/environments${query}`, opts).catch((err: unknown) => {
-      if (err instanceof ApiError && err.status === 404) return { environments: [] };
+  // Org-wide: 404 when the user may see no project (or not the selected one): no environments then.
+  return api<{ environments: Tenant[] }>(`${orgPath(org)}/environments${query}`, { signal }).then(
+    (e) => e.environments,
+    (err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) return [];
       throw err;
-    }),
-  ]);
-  if (project && !p.projects.some((x) => x.slug === project)) throw new ApiError(404, "not_found", "Not found");
-  return { org: o, projects: p.projects, environments: e.environments, permissions: a.permissions, projectPermissions: a.projects };
+    },
+  );
+}
+
+function loadOrgPart(org: string, signal: AbortSignal): Promise<OrgPart> {
+  const opts = { signal };
+  const o = api<Scope["org"]>(orgPath(org), opts);
+  const p = api<{ projects: Scope["projects"] }>(`${orgPath(org)}/projects`, opts);
+  const a = api<{ permissions: string[]; projects: Record<string, string[]> }>(`${orgPath(org)}/access`, opts);
+  p.catch(() => {}); // read after the org (its 404 and two_factor_required win); no unhandled rejection meanwhile
+  a.catch(() => {});
+  return o.then(async (data) => {
+    const [pp, aa] = await Promise.all([p, a]);
+    return { org: data, projects: pp.projects, permissions: aa.permissions, projectPermissions: aa.projects };
+  });
+}
+
+/** All requests at once. `base` (the same org's last scope) skips org, projects and access when only the project filter changed. */
+async function loadScope(org: string, project: string | undefined, signal: AbortSignal, base?: OrgPart): Promise<Scope> {
+  const reuse = base && (!project || base.projects.some((x) => x.slug === project));
+  const part = reuse ? base : loadOrgPart(org, signal);
+  const envs = loadEnvironments(org, project, signal);
+  envs.catch(() => {});
+  const s = await part;
+  if (project && !s.projects.some((x) => x.slug === project)) throw new ApiError(404, "not_found", "Not found");
+  return { ...s, environments: await envs };
 }
 
 /**
@@ -39,11 +60,16 @@ export function OrgScope() {
   // Bumped by refresh(): reloads in place, the current scope stays visible until the new one arrives.
   const [version, setVersion] = useState(0);
 
+  // The last loaded scope: switching the project filter within it reloads only the environments.
+  const last = useRef<{ org: string; version: number; scope: Scope } | null>(null);
+
   useEffect(() => {
     const ac = new AbortController();
-    loadScope(org, project, ac.signal).then(
+    const base = last.current?.org === org && last.current.version === version ? last.current.scope : undefined;
+    loadScope(org, project, ac.signal, base).then(
       (scope) => {
         store.set(lastOrgKey, org);
+        last.current = { org, version, scope };
         setState({ key, scope });
       },
       (error) => {
@@ -78,16 +104,14 @@ export function OrgScope() {
     };
   }, [scope, project, env]);
 
-  const framed = (children?: ReactNode) =>
-    scope && tenant ? (
-      <ScopeCtx value={scope}>
-        <TenantCtx value={tenant}>
-          <Frame>{children}</Frame>
-        </TenantCtx>
-      </ScopeCtx>
-    ) : (
-      <Frame>{children}</Frame>
-    );
+  // Always the same element tree, empty contexts while loading: a changing root would remount the frame (sidebar state, org picker request).
+  const framed = (children?: ReactNode) => (
+    <ScopeCtx value={tenant ? scope! : null}>
+      <TenantCtx value={tenant}>
+        <Frame>{children}</Frame>
+      </TenantCtx>
+    </ScopeCtx>
+  );
 
   if (!fresh) return framed(<div className="grid place-items-center py-16"><Spinner /></div>);
   const e = state.error;

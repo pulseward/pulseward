@@ -343,3 +343,13 @@ func (m *Module) OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.P
 	})
 	return o, ps, err
 }
+
+// Orgs lists every organization of the instance by name, for instance administration (core/usage;
+// wired from cmd/pulseward, not part of kernel.Tenancy).
+func (m *Module) Orgs(ctx context.Context) ([]kernel.Org, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT id::text, slug, name FROM tenancy.organizations ORDER BY name, slug`)
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (kernel.Org, error) {
+		var o kernel.Org
+		return o, r.Scan(&o.ID, &o.Slug, &o.Name)
+	})
+}

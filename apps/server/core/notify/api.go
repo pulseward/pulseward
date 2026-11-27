@@ -27,6 +27,7 @@ import (
 //	DELETE /notify/channels/{id}           -> 204                         manage, audit notify.channel.deleted
 //	POST   /notify/channels/{id}/test      -> {ok, error?, deliveryId}    manage, audit notify.channel.tested
 //	GET    /notify/deliveries?channel=&status=&source=  -> {deliveries} (newest 100) manage
+//	/notify/silences...                                  silences.go
 //
 // Input is {name, type, enabled?, url?, secret?, recipients?}: url is required on create and kept when
 // empty on update; secret (Generic webhook signing secret, Alphorn API key) is kept when absent,
@@ -42,6 +43,11 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.Org("DELETE", "/notify/channels/{id}", manage, m.deleteChannel)
 	r.Org("POST", "/notify/channels/{id}/test", manage, m.testChannel)
 	r.Org("GET", "/notify/deliveries", manage, m.listDeliveries)
+	const silences = "notify.silences.manage"
+	r.Org("GET", "/notify/silences", view, m.listSilences)
+	r.Org("POST", "/notify/silences", silences, m.createSilence)
+	r.Org("POST", "/notify/silences/{id}/end", silences, m.endSilence)
+	r.Org("DELETE", "/notify/silences/{id}", silences, m.deleteSilence)
 }
 
 // listChannelNames is what alert rule editors of every module need: names and types, nothing about
@@ -412,6 +418,8 @@ type deliveryJSON struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	SentAt        *time.Time `json:"sentAt"`
 	NextAttemptAt time.Time  `json:"nextAttemptAt"`
+	SilenceID     *string    `json:"silenceId"`   // status silenced: the silence that held it back
+	SilenceName   *string    `json:"silenceName"` // null when that silence was deleted
 }
 
 func (m *Module) listDeliveries(w http.ResponseWriter, r *http.Request) error {
@@ -419,8 +427,9 @@ func (m *Module) listDeliveries(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	args := []any{kernel.OrgFrom(ctx).ID}
 	sql := `SELECT d.id::text, d.channel_id::text, c.name, c.type, d.source, d.event, d.severity, d.title, d.url, d.status, d.attempts,
-		d.last_error, d.created_at, d.sent_at, d.next_attempt_at
-		FROM notify.deliveries d JOIN notify.channels c ON c.id = d.channel_id WHERE d.org_id = $1`
+		d.last_error, d.created_at, d.sent_at, d.next_attempt_at, d.silence_id::text, s.name
+		FROM notify.deliveries d JOIN notify.channels c ON c.id = d.channel_id LEFT JOIN notify.silences s ON s.id = d.silence_id
+		WHERE d.org_id = $1`
 	bad := map[string]string{}
 	if v := q.Get("channel"); v != "" {
 		if !uuidRe.MatchString(v) {
@@ -430,8 +439,8 @@ func (m *Module) listDeliveries(w http.ResponseWriter, r *http.Request) error {
 		sql += fmt.Sprintf(" AND d.channel_id = $%d", len(args))
 	}
 	if v := q.Get("status"); v != "" {
-		if v != "pending" && v != "sent" && v != "failed" {
-			bad["status"] = "must be pending, sent or failed"
+		if v != "pending" && v != "sent" && v != "failed" && v != "silenced" {
+			bad["status"] = "must be pending, sent, failed or silenced"
 		}
 		args = append(args, v)
 		sql += fmt.Sprintf(" AND d.status = $%d", len(args))

@@ -55,4 +55,7 @@ type Deps struct {
 	// Mail sends email through the instance's SMTP server (core/mail). Never nil: main sets
 	// kernel.NopMailer until a real one is wired; check Enabled before offering email features.
 	Mail Mailer
+	// Usage meters ingest and enforces per-org quotas and retention (core/usage). May be nil in
+	// tests: modules set kernel.NopUsage{} in New then.
+	Usage Usage
 }

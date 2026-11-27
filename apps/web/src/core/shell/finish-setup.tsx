@@ -9,8 +9,45 @@ import { ChannelPicker, useChannels } from "@/kernel/channels";
 import { useTenant } from "@/kernel/context";
 import { useAction } from "@/kernel/data";
 import { textLink } from "@/kernel/entity-link";
-import type { ModuleDef } from "@/kernel/module";
+import type { ModuleDef, Summary } from "@/kernel/module";
 import { withFilters } from "./routing";
+
+const summaries = new Map<string, { promise: Promise<Summary>; ctl: AbortController; users: number }>();
+
+/**
+ * `module.summary`, shared by callers asking at the same time (the project overview's panel and its
+ * setup banner): one request while it is in flight, aborted only once every caller aborted.
+ */
+export function loadSummary(m: ModuleDef, org: string, signal: AbortSignal, project?: string): Promise<Summary> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  const key = `${m.id}|${org}|${project ?? ""}`;
+  let e = summaries.get(key);
+  if (!e || e.ctl.signal.aborted) {
+    // An aborted entry is never joined: its request is cancelled even if it has not settled yet.
+    const ctl = new AbortController();
+    const promise = m.summary!(org, ctl.signal, project);
+    const entry = { promise, ctl, users: 0 };
+    e = entry;
+    summaries.set(key, entry);
+    const drop = () => summaries.get(key) === entry && summaries.delete(key);
+    promise.then(drop, drop);
+  }
+  const entry = e;
+  entry.users++;
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (--entry.users > 0) return;
+      entry.ctl.abort();
+      if (summaries.get(key) === entry) summaries.delete(key);
+    },
+    { once: true },
+  );
+  return new Promise((resolve, reject) => {
+    entry.promise.then(resolve, reject);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
 
 /** Per product: data arrived (or its app connected), and whether the project has an alert rule (null = not the user's to manage). */
 type Status = { data: boolean | null; alert: boolean | null };
@@ -34,8 +71,10 @@ export function useFinishSetup(products: ModuleDef[], project: string | null) {
     const ctl = new AbortController();
     void Promise.all(
       products.map(async (m): Promise<[string, Status]> => {
-        const data = m.summary ? await m.summary(org.slug, ctl.signal, project).then((s) => s.setUp, () => null) : null;
-        const alert = managed.includes(m.id) ? await m.alerts!.has(org.slug, project).catch(() => null) : null;
+        const [data, alert] = await Promise.all([
+          m.summary ? loadSummary(m, org.slug, ctl.signal, project).then((s) => s.setUp, () => null) : null,
+          managed.includes(m.id) ? m.alerts!.has(org.slug, project).catch(() => null) : null,
+        ]);
         return [m.id, { data, alert }];
       }),
     ).then((rows) => !ctl.signal.aborted && setStatus(Object.fromEntries(rows)));
