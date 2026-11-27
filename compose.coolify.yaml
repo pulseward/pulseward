@@ -33,7 +33,7 @@ services:
 
   pulseward:
     # The published release line (PULSEWARD_VERSION=0.2 etc. to move on); a redeploy pulls patch releases.
-    image: pulseward/pulseward:${PULSEWARD_VERSION:-0.1}
+    image: pulseward/pulseward:${PULSEWARD_VERSION:-0.2}
     pull_policy: always
     restart: unless-stopped
     depends_on:
