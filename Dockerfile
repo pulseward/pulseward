@@ -1,6 +1,6 @@
 # Build stages run on the builder's platform; only the Go binary is compiled for the target, so an
 # arm64 image needs no emulation (add linux/arm64 to the release workflow's platforms).
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+FROM --platform=$BUILDPLATFORM node:25-bookworm-slim AS web
 WORKDIR /src
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
