@@ -33,8 +33,10 @@ import (
 // are 32 lowercase hex.
 //
 //	GET    /overview                      -> Overview
-//	GET    /issues?status=&level=&q=&sort=&order=asc|desc -> {issues: Issue[], nextCursor}
+//	GET    /issues?status=&level=&q=&sort=&order=asc|desc&trend= -> {issues: Issue[], nextCursor, total}
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
+//	       total (first page only): matching issues, counted up to 10001 (= more than 10000)
+//	       trend: 24h | 14d adds Issue.trend, events per UTC hour / day of the listed issues
 //	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, trace:, <tag>:, free
 //	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status;
 //	       trace:<id> without is: and status lists every status (the Observe trace page links here)
@@ -42,7 +44,7 @@ import (
 //	PATCH  /issues/{issue}, PATCH/DELETE /issues: issue_actions.go
 //	DELETE /issues/{issue}                -> 204, audit errors.issue.deleted  errors.settings.manage
 //	GET    /issues/{issue}/events         -> {events: EventSummary[], nextCursor}
-//	GET    /issues/{issue}/events/{id}    -> {event: Event, prevEventId, nextEventId}
+//	GET    /issues/{issue}/events/{id}    -> {event: Event, prevEventId, nextEventId, position (1 = latest), eventCount (stored events; env applies)}
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
 //	GET    /events?q=                     -> {events: (EventSummary + project, issueNumber, issueTitle)[], nextCursor}
 //	       q: substring of the issue title, the message or the exception value
@@ -418,10 +420,12 @@ var issueSorts = map[string]struct {
 	"users":     {"i.user_count", "i.user_count", false}, // all environments, like the shown count
 }
 
-func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
+// issueFilter is the issue list's filter (status, level, q, and the route's projects) as a WHERE
+// clause over issues i, shared by the list, its total and bulk actions by filter (issue_actions.go).
+// With ?env the caller's FROM must already join issue_environments (issueSQL or filterFrom).
+// Invalid parameters go into bad.
+func issueFilter(r *http.Request, a *args, bad map[string]string) string {
 	qs := r.URL.Query()
-	env := qs.Get("env")
-	bad := map[string]string{}
 	status := cmp.Or(qs.Get("status"), "unresolved")
 	if status != "all" && !slices.Contains(statuses, status) {
 		bad["status"] = "must be unresolved, resolved, ignored or all"
@@ -429,6 +433,55 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	level := qs.Get("level")
 	if level != "" && !slices.Contains(levels, level) {
 		bad["level"] = "must be fatal, error, warning, info or debug"
+	}
+	sq, qErr := parseSearch(qs.Get("q"))
+	if qErr != "" {
+		bad["q"] = qErr
+	}
+	if len(bad) > 0 {
+		return ""
+	}
+	if sq.status != "" {
+		status = sq.status
+	} else if sq.trace && qs.Get("status") == "" {
+		status = "all" // the trace page links here: every issue of the trace
+	}
+	pa := a.add(kernel.ProjectIDs(r.Context()))
+	sql := " WHERE i.project_id = ANY(" + pa + ")"
+	if status != "all" {
+		sql += " AND i.status = " + a.add(status)
+	}
+	if level != "" {
+		sql += " AND i.level = " + a.add(level)
+	}
+	pr, _ := kernel.PrincipalFrom(r.Context())
+	sql += sq.where(a, pa, qs.Get("env"), pr.UserID)
+	if sq.text != "" {
+		p := a.add(db.Contains(sq.text))
+		sql += " AND (i.title ILIKE " + p + " OR i.culprit ILIKE " + p + ")"
+	}
+	return sql
+}
+
+// filterFrom is "errors.issues i", joined to env's rows like the list (only issues seen there).
+func filterFrom(a *args, env string) string {
+	if env == "" {
+		return "errors.issues i"
+	}
+	return "errors.issues i" + envJoin(a, env, true)
+}
+
+// maxBulkFilter caps a list total and a bulk action by filter: more matching issues answer a
+// total of maxBulkFilter+1 and need another run of the action.
+const maxBulkFilter = 10000
+
+func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
+	qs := r.URL.Query()
+	env := qs.Get("env")
+	bad := map[string]string{}
+	trend := qs.Get("trend")
+	if trend != "" && trend != "24h" && trend != "14d" {
+		bad["trend"] = "must be 24h or 14d"
 	}
 	sortKey := cmp.Or(qs.Get("sort"), "lastSeen")
 	s, ok := issueSorts[sortKey]
@@ -440,37 +493,11 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 		bad["order"] = "must be asc or desc"
 	}
 	limit, after := page(qs, s.isTime, bad)
-	if len(bad) > 0 {
-		return kernel.Invalid(bad)
-	}
-
-	sq, qErr := parseSearch(qs.Get("q"))
-	if qErr != "" {
-		bad["q"] = qErr
-	}
-	if len(bad) > 0 {
-		return kernel.Invalid(bad)
-	}
-	if sq.status != "" {
-		status = sq.status
-	} else if sq.trace && qs.Get("status") == "" {
-		status = "all" // the trace page links here: every issue of the trace
-	}
-
 	var a args
-	pa := a.add(kernel.ProjectIDs(r.Context()))
-	sql := issueSQL(&a, env, true) + " WHERE i.project_id = ANY(" + pa + ")"
-	if status != "all" {
-		sql += " AND i.status = " + a.add(status)
-	}
-	if level != "" {
-		sql += " AND i.level = " + a.add(level)
-	}
-	pr, _ := kernel.PrincipalFrom(r.Context())
-	sql += sq.where(&a, pa, env, pr.UserID)
-	if sq.text != "" {
-		p := a.add(db.Contains(sq.text))
-		sql += " AND (i.title ILIKE " + p + " OR i.culprit ILIKE " + p + ")"
+	sql := issueSQL(&a, env, true)
+	sql += issueFilter(r, &a, bad)
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
 	}
 	col := s.col
 	if env != "" {
@@ -489,7 +516,65 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 		v := map[string]any{"lastSeen": last.LastSeen, "firstSeen": last.FirstSeen, "events": last.EventCount, "users": last.UserCount}[sortKey]
 		next = cursor(v, last.ID)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"issues": list, "nextCursor": next})
+	if trend != "" {
+		if err := m.trends(r.Context(), list, trend, env); err != nil {
+			return err
+		}
+	}
+	res := map[string]any{"issues": list, "nextCursor": next}
+	if after == nil { // the first page counts the matches, up to maxBulkFilter+1
+		var ca args
+		csql := "SELECT count(*) FROM (SELECT 1 FROM " + filterFrom(&ca, env) + issueFilter(r, &ca, bad) +
+			fmt.Sprintf(" LIMIT %d) t", maxBulkFilter+1)
+		var total int64
+		if err := m.deps.Pool.QueryRow(r.Context(), csql, ca...).Scan(&total); err != nil {
+			return fmt.Errorf("count issues: %w", err)
+		}
+		res["total"] = total
+	}
+	kernel.WriteJSON(w, http.StatusOK, res)
+	return nil
+}
+
+// trends sets each listed issue's Trend: its events per UTC hour of the last 24 (trend 24h) or
+// per UTC day of the last 14 (14d), oldest first, in env if set. One query for the page's issues
+// over events_issue_idx (issue_id, timestamp).
+// ponytail: bounded by the page (max 100 issues) times PULSEWARD_ERRORS_ISSUE_HOURLY_CAP stored
+// events per hour; sampled events beyond the cap are not counted.
+func (m *Module) trends(ctx context.Context, list []Issue, trend, env string) error {
+	if len(list) == 0 {
+		return nil
+	}
+	unit, n, step := "hour", 24, time.Hour
+	if trend == "14d" {
+		unit, n, step = "day", 14, 24*time.Hour
+	}
+	start := time.Now().UTC().Truncate(step).Add(-time.Duration(n-1) * step) // Truncate works on UTC days
+	ids := make([]string, len(list))
+	at := map[string]int{}
+	for i := range list {
+		ids[i], at[list[i].ID] = list[i].ID, i
+		list[i].Trend = make([]int64, n)
+	}
+	a := args{ids, start}
+	sql := "SELECT issue_id::text, date_trunc('" + unit + "', timestamp, 'UTC'), count(*) FROM errors.events" +
+		" WHERE issue_id = ANY($1::uuid[]) AND timestamp >= $2"
+	if env != "" {
+		sql += " AND environment = " + a.add(env)
+	}
+	rows, _ := m.deps.Pool.Query(ctx, sql+" GROUP BY 1, 2", a...)
+	var id string
+	var t time.Time
+	var c int64
+	_, err := pgx.ForEachRow(rows, []any{&id, &t, &c}, func() error {
+		if b := int(t.Sub(start) / step); b >= 0 && b < n {
+			list[at[id]].Trend[b] = c
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("query trends: %w", err)
+	}
 	return nil
 }
 
@@ -756,18 +841,24 @@ func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
 			(SELECT replace(event_id::text, '-', '') FROM errors.events WHERE ` + cond + ` AND (timestamp, id) < (cur.timestamp, cur.id)
 				ORDER BY timestamp DESC, id DESC LIMIT 1),
 			(SELECT replace(event_id::text, '-', '') FROM errors.events WHERE ` + cond + ` AND (timestamp, id) > (cur.timestamp, cur.id)
-				ORDER BY timestamp, id LIMIT 1)
-		FROM cur`
+				ORDER BY timestamp, id LIMIT 1),
+			n.newer + 1, n.total
+		FROM cur, LATERAL (SELECT count(*) FILTER (WHERE (timestamp, id) > (cur.timestamp, cur.id)) AS newer, count(*) AS total
+			FROM errors.events WHERE ` + cond + `) n`
+	// ponytail: counts the issue's stored events per request over events_issue_idx; cache or cap
+	// the count if issues with hundreds of thousands of stored events make it slow.
 	var data []byte
 	var prev, next *string
-	err = m.deps.Pool.QueryRow(ctx, sql, a...).Scan(&data, &prev, &next)
+	var position, count int64
+	err = m.deps.Pool.QueryRow(ctx, sql, a...).Scan(&data, &prev, &next, &position, &count)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return errEventNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("query event: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"event": json.RawMessage(data), "prevEventId": prev, "nextEventId": next})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"event": json.RawMessage(data), "prevEventId": prev, "nextEventId": next,
+		"position": position, "eventCount": count})
 	return nil
 }
 

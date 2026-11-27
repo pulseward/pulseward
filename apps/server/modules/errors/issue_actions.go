@@ -20,6 +20,9 @@ import (
 //	PATCH  /issues/{issue} IssueUpdate           -> {issue: Issue}        errors.issues.manage
 //	PATCH  /issues {issues, ...IssueUpdate}      -> {updated: n}          errors.issues.manage
 //	DELETE /issues?issues=WEB-1,API-2            -> {deleted: n}          errors.settings.manage
+//	PATCH  /issues?all=true&<list filter> {...IssueUpdate}, DELETE /issues?all=true&<list filter>
+//	       act on the issues matching the list's filter (status, level, q, env, project) instead of
+//	       short IDs: at most maxBulkFilter (10000) per request, the most recently seen first
 //
 // IssueUpdate is {status?, statusDetails?, assignee?}: assignee is a user ID or "me", "" unassigns,
 // absent keeps it. The assignee must be able to see the issue's project (errors.overview.view).
@@ -36,8 +39,8 @@ import (
 //	          hour of the week before (at least 10); without details ignored forever
 //
 // Each status change is recorded in the issue's activity (IssueDetail.activity). A bulk call takes
-// 1 to 100 short IDs, possibly of several projects; unknown ones and those in projects where the
-// user lacks the route's permission are skipped. Deletes are audited (errors.issue.deleted per
+// 1 to 100 short IDs, possibly of several projects, or all=true and the list filter; unknown
+// ones and those in projects where the user lacks the route's permission are skipped. Deletes are audited (errors.issue.deleted per
 // issue); triage is not.
 
 const maxBulk = 100
@@ -347,6 +350,33 @@ func checkIssues(ids []string, bad map[string]string) {
 	}
 }
 
+// bulkTargets returns the issues a bulk call names by project: the short IDs ids, or with
+// ?all=true those matching the list filter (issueFilter), at most maxBulkFilter.
+func (m *Module) bulkTargets(r *http.Request, ids []string, bad map[string]string) (map[kernel.Project][]int64, error) {
+	ctx := r.Context()
+	if r.URL.Query().Get("all") != "true" {
+		checkIssues(ids, bad)
+		return resolveShortIDs(ctx, ids), nil
+	}
+	var a args
+	sql := "SELECT i.project_id::text, i.number FROM " + filterFrom(&a, r.URL.Query().Get("env")) + issueFilter(r, &a, bad)
+	if len(bad) > 0 {
+		return nil, nil
+	}
+	rows, _ := m.deps.Pool.Query(ctx, sql+fmt.Sprintf(" ORDER BY i.last_seen DESC, i.id DESC LIMIT %d", maxBulkFilter), a...)
+	out := map[kernel.Project][]int64{}
+	var pid string
+	var n int64
+	if _, err := pgx.ForEachRow(rows, []any{&pid, &n}, func() error {
+		p := projectByID(ctx, pid)
+		out[p] = append(out[p], n)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("match issues: %w", err)
+	}
+	return out, nil
+}
+
 func (m *Module) bulkUpdate(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Issues []string `json:"issues"`
@@ -357,11 +387,13 @@ func (m *Module) bulkUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	bad := map[string]string{}
-	checkIssues(body.Issues, bad)
+	byProject, err := m.bulkTargets(r, body.Issues, bad)
+	if err != nil {
+		return err
+	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-	byProject := resolveShortIDs(ctx, body.Issues)
 	if len(byProject) == 0 && body.Status != nil { // nothing to update, still answer a bad status
 		if _, err := m.validate(ctx, kernel.Project{}, issueUpdate{Status: body.Status, StatusDetails: body.StatusDetails}, bad); err != nil {
 			return err
@@ -380,11 +412,13 @@ func (m *Module) bulkUpdate(w http.ResponseWriter, r *http.Request) error {
 	}
 	var n int64
 	for p, numbers := range byProject {
-		c, err := m.apply(ctx, p, numbers, body.issueUpdate, sets[p])
-		if err != nil {
-			return err
+		for chunk := range slices.Chunk(numbers, maxBulk) { // apply's per-issue work stays bounded per statement
+			c, err := m.apply(ctx, p, chunk, body.issueUpdate, sets[p])
+			if err != nil {
+				return err
+			}
+			n += c
 		}
-		n += c
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"updated": n})
 	return nil
@@ -396,24 +430,33 @@ func (m *Module) bulkDelete(w http.ResponseWriter, r *http.Request) error {
 		ids = strings.Split(q, ",")
 	}
 	bad := map[string]string{}
-	checkIssues(ids, bad)
+	byProject, err := m.bulkTargets(r, ids, bad)
+	if err != nil {
+		return err
+	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
 	ctx := r.Context()
 	var deleted []kernel.AuditEvent
-	for p, numbers := range resolveShortIDs(ctx, ids) {
+	for p, numbers := range byProject {
 		// ponytail: one statement cascades all events of up to 100 issues; batch if huge issues make it slow.
-		rows, _ := m.deps.Pool.Query(ctx, `DELETE FROM errors.issues WHERE project_id = $1 AND number = ANY($2) RETURNING id::text, number, title`,
-			p.ID, numbers)
-		var id, title string
-		var n int64
-		if _, err := pgx.ForEachRow(rows, []any{&id, &n, &title}, func() error {
-			deleted = append(deleted, kernel.AuditEvent{Action: "errors.issue.deleted", OrgID: p.OrgID, ProjectID: p.ID,
-				TargetType: "issue", TargetID: id, Meta: map[string]any{"number": n, "title": title}})
-			return nil
-		}); err != nil {
-			return fmt.Errorf("delete issues: %w", err)
+		for chunk := range slices.Chunk(numbers, maxBulk) {
+			done := len(deleted)
+			rows, _ := m.deps.Pool.Query(ctx, `DELETE FROM errors.issues WHERE project_id = $1 AND number = ANY($2) RETURNING id::text, number, title`,
+				p.ID, chunk)
+			var id, title string
+			var n int64
+			if _, err := pgx.ForEachRow(rows, []any{&id, &n, &title}, func() error {
+				deleted = append(deleted, kernel.AuditEvent{Action: "errors.issue.deleted", OrgID: p.OrgID, ProjectID: p.ID,
+					TargetType: "issue", TargetID: id, Meta: map[string]any{"number": n, "title": title}})
+				return nil
+			}); err != nil {
+				for _, d := range deleted[:done] { // earlier chunks are gone: they stay audited
+					m.deps.Audit.Record(ctx, d)
+				}
+				return fmt.Errorf("delete issues: %w", err)
+			}
 		}
 	}
 	for _, d := range deleted {

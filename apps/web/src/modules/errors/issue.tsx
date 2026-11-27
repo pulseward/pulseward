@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
-import { Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, CircleAlert, Clock, FileText, History, Layers, ListChecks, Tag, Tags, UserRound, Users } from "lucide-react";
+import { Activity, CircleAlert, Clock, History, Layers, ListChecks, Tag, Tags, UserRound, Users } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button, ButtonLink } from "@a31labs/rax/button";
@@ -10,28 +10,25 @@ import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Timeline } from "@a31labs/rax/timeline";
-import { api, ApiError, withQuery } from "@/kernel/api";
-import { useTenant } from "@/kernel/context";
+import { api, ApiError } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { eventOnlyMarkdown, issueMarkdown } from "./ai";
-import { ClientPanel } from "./client";
+import { issueMarkdown } from "./ai";
 import { CommentsPanel } from "./comments";
-import { EventSections } from "./event";
+import { EventViewer, validEvent } from "./event-viewer";
 import { IssueFeedbackPanel } from "./feedback";
+import { MergedPanel } from "./merged";
 import { AssigneeSelect, detailsText, StatusMenus, type StatusChange } from "./triage";
-import { EventsChart, fmt, LevelBadge, LoadError, personName, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors, useParam } from "./lib";
-import type { Activity as ActivityEntry, ErrorEvent, EventDetail, IssueDetail } from "./types";
+import { EventsChart, fmt, LevelBadge, LoadError, personName, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import type { Activity as ActivityEntry, EventDetail, IssueDetail } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
 // crafted link (e.g. an encoded "../") can never point a request at another endpoint.
 const validIssue = (s: string | undefined) => (s && /^[a-z0-9][a-z0-9-]*-[1-9]\d*$/i.test(s) ? s.toUpperCase() : null);
-const validEvent = (s: string | null) => (s === null ? "latest" : /^([0-9a-f]{32}|latest|oldest)$/.test(s) ? s : null);
 
 export function IssuePage() {
   const e = useErrors();
@@ -152,21 +149,26 @@ export function IssuePage() {
       </StatGrid>
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-3">
-        <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
+        {/* phones: one column ordered chart, assignee, activity, event, the rest (the columns are display: contents) */}
+        <div className="contents lg:col-span-2 lg:flex lg:min-w-0 lg:flex-col lg:gap-6">
           <Panel icon={<Activity />} title="Events, last 30 days">
             <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
           </Panel>
-          <EventViewer issueId={number} shortId={shortId} title={issue.title} />
+          <div className="order-1 flex min-w-0 flex-col gap-6 lg:order-none">
+            <EventViewer issueId={number} shortId={shortId} title={issue.title} />
+          </div>
         </div>
-        <div className="flex min-w-0 flex-col gap-6">
+        <div className="contents lg:flex lg:min-w-0 lg:flex-col lg:gap-6">
           <Panel icon={<UserRound />} title="Assignee">
             <AssigneeSelect issue={issue} issueId={number} onChanged={res.reload} />
           </Panel>
           <Panel icon={<ListChecks />} title="Activity">
             {detail.activity.length ? <Timeline items={detail.activity.map(activityItem)} /> : <p className="m-0 text-ink-2">No status changes yet.</p>}
           </Panel>
+          <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none">
           <CommentsPanel issueId={number} project={issue.project} />
           <IssueFeedbackPanel issueId={number} />
+          <MergedPanel key={number} issue={issue} />
           <Panel icon={<Tag />} title="Releases">
             <KeyValueList
               items={[
@@ -187,7 +189,7 @@ export function IssuePage() {
               <div className="flex flex-col gap-5">
                 {tags.map((t) => (
                   <section key={t.key} className="flex flex-col gap-2">
-                    <h3 className="m-0 truncate font-mono text-base font-semibold">{t.key}</h3>
+                    <h3 className="m-0 truncate font-mono text-base font-semibold" title={t.key}>{t.key}</h3>
                     <BarList
                       label={`Top values of ${t.key}`}
                       showShare
@@ -207,6 +209,7 @@ export function IssuePage() {
               <p className="m-0 text-ink-2">No tags.</p>
             )}
           </Panel>
+          </div>
         </div>
       </div>
 
@@ -222,64 +225,6 @@ export function IssuePage() {
         }}
       />
     </div>
-  );
-}
-
-/** One event of the issue, chosen by ?event=<id> (default: the latest), with oldest/older/newer/latest navigation. */
-export function EventViewer({ issueId: number, shortId, title }: { issueId: string; shortId: string; title: string }) {
-  const e = useErrors();
-  const { params, set } = useParam();
-  const selected = validEvent(params.get("event"));
-  const res = useApi<EventDetail>(selected && e.issueApi(number, `/events/${selected}`));
-  const go = (id: string) => set({ event: id === "latest" ? null : id });
-  const d = res.data;
-  const ev = d?.event;
-
-  return (
-    <>
-      <Panel icon={<FileText />} title="Event" actions={ev && <CopyForAI size="sm" label="Copy event for AI" getText={() => eventOnlyMarkdown(shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase(), shortId, title, ev)} />}>
-        <div className="flex flex-col gap-4">
-          <nav aria-label="Events" className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={!d?.prevEventId} onClick={() => go("oldest")}>
-              <ChevronsLeft aria-hidden size={16} /> Oldest
-            </Button>
-            <Button size="sm" disabled={!d?.prevEventId} onClick={() => go(d!.prevEventId!)}>
-              <ChevronLeft aria-hidden size={16} /> Older
-            </Button>
-            <Button size="sm" disabled={!d?.nextEventId} onClick={() => go(d!.nextEventId!)}>
-              Newer <ChevronRight aria-hidden size={16} />
-            </Button>
-            <Button size="sm" disabled={!d?.nextEventId} onClick={() => go("latest")}>
-              Latest <ChevronsRight aria-hidden size={16} />
-            </Button>
-          </nav>
-          {!selected || res.error ? (
-            <Alert tone="danger" title={!selected || (res.error instanceof ApiError && res.error.status === 404) ? "Event not found" : "Could not load the event"}>
-              {res.error?.message}{" "}
-              <Button size="sm" onClick={() => go("latest")}>
-                Show the latest event
-              </Button>
-            </Alert>
-          ) : !ev ? (
-            <Skeleton width="60%" />
-          ) : (
-            <KeyValueList
-              items={[
-                { key: "Event ID", value: <Copyable value={ev.eventId} what="event ID" mono /> },
-                { key: "Time", value: <RelativeTime date={ev.timestamp} /> },
-                ...(ev.environment ? [{ key: "Environment", value: <Link to={e.href("/issues", { env: ev.environment })} className={textLink} title="Issues in this environment">{ev.environment}</Link> }] : []),
-                ...(traceId(ev) ? [{ key: "Trace", value: <TraceLink traceId={traceId(ev)!} project={shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase()} /> }] : []),
-                ...(ev.release ? [{ key: "Release", value: <ReleaseLink e={e} version={ev.release} project={shortId.slice(0, shortId.lastIndexOf("-")).toLowerCase()} /> }] : []),
-                ...(ev.transaction ? [{ key: "Transaction", value: ev.transaction, mono: true }] : []),
-                ...(ev.serverName ? [{ key: "Server", value: ev.serverName, mono: true }] : []),
-              ]}
-            />
-          )}
-        </div>
-      </Panel>
-      {ev && <ClientPanel event={ev} />}
-      {ev && <EventSections key={ev.eventId} event={ev} />}
-    </>
   );
 }
 
@@ -312,32 +257,4 @@ function activityItem(a: ActivityEntry, i: number) {
     default:
       return item("Back from ignored", `Unresolved again: ${unignoredBy[a.data.reason ?? ""] ?? "its ignore condition was met"}.`, "warn");
   }
-}
-
-/** The event's trace ID (contexts.trace.trace_id), if it carries one. */
-const traceId = (ev: ErrorEvent) => {
-  const id = (ev.contexts?.trace as { trace_id?: unknown } | undefined)?.trace_id;
-  return typeof id === "string" && /^[0-9a-f]{32}$/i.test(id) ? id.toLowerCase() : null;
-};
-
-/** The trace ID with copy, linking to the Observe trace where the user may see Observe, else to the issues of the trace. */
-function TraceLink({ traceId, project }: { traceId: string; project: string }) {
-  const e = useErrors();
-  const t = useTenant();
-  const observe = (t.moduleEnabled?.("observe") ?? true) && e.canIn(project, "observe.overview.view");
-  const href = observe
-    ? withQuery(`/${e.org.slug}/observe/traces/${traceId}`, { project: e.project?.slug, env: e.environment })
-    : e.href("/issues", { q: `trace:${traceId}` });
-  return (
-    <Copyable
-      value={traceId}
-      what="trace ID"
-      mono
-      display={
-        <Link to={href} className={`break-all ${textLink}`} title={observe ? "Open the trace in Observe" : "Issues of this trace"}>
-          {traceId}
-        </Link>
-      }
-    />
-  );
 }

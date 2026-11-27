@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { CircleAlert } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -8,16 +8,18 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
+import { Sparkline } from "@a31labs/rax/sparkline";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
 import { capitalize, errorText, fmt, LevelBadge, LEVELS, personName, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { SearchHelp } from "./search-help";
 import { BulkActions } from "./triage";
 import type { Issue } from "./types";
 
 /** Title with short ID (it names the project) and culprit below; both truncate. */
 export function IssueTitle({ issue }: { issue: Issue }) {
   return (
-    <span className="flex max-w-64 min-w-0 flex-col sm:max-w-sm lg:max-w-md xl:max-w-xl 2xl:max-w-2xl">
+    <span className="flex max-w-44 min-w-0 flex-col sm:max-w-sm lg:max-w-md xl:max-w-xl 2xl:max-w-2xl">
       <span className="truncate" title={issue.title}>
         {issue.title}
       </span>
@@ -33,12 +35,28 @@ export const issueColumns: Column<Issue>[] = [
   { id: "issue", header: "Issue", cell: (i) => <IssueTitle issue={i} />, sortValue: (i) => i.title },
   // fatal first when sorted descending
   { id: "level", header: "Level", cell: (i) => <LevelBadge level={i.level} />, sortValue: (i) => LEVELS.length - LEVELS.indexOf(i.level), firstSort: "desc", hideable: true },
-  { id: "events", hideBelow: "sm", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount), sortValue: (i) => i.eventCount, firstSort: "desc", hideable: true },
+  { id: "events", header: "Events", numeric: true, cell: (i) => fmt(i.eventCount), sortValue: (i) => i.eventCount, firstSort: "desc", hideable: true },
   { id: "users", hideBelow: "md", header: "Users", numeric: true, cell: (i) => fmt(i.userCount), sortValue: (i) => i.userCount, firstSort: "desc", hideable: true },
-  { id: "assignee", hideBelow: "lg", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate">{personName(i.assignee)}</span>, sortValue: (i) => (i.assignee ? personName(i.assignee) : null), hideable: true },
-  { id: "lastSeen", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} />, sortValue: (i) => i.lastSeen, firstSort: "desc", hideable: true },
+  { id: "assignee", hideBelow: "lg", header: "Assignee", cell: (i) => i.assignee && <span className="block max-w-40 truncate" title={personName(i.assignee)}>{personName(i.assignee)}</span>, sortValue: (i) => (i.assignee ? personName(i.assignee) : null), hideable: true },
+  { id: "lastSeen", hideBelow: "sm", header: "Last seen", cell: (i) => <RelativeTime date={i.lastSeen} />, sortValue: (i) => i.lastSeen, firstSort: "desc", hideable: true },
   { id: "firstSeen", hideBelow: "md", header: "First seen", cell: (i) => <RelativeTime date={i.firstSeen} />, sortValue: (i) => i.firstSeen, firstSort: "desc", hideable: true },
 ];
+
+/** The list's Trend column (`?trend=24h|14d`): events per hour or day, from the issues API. */
+const trendColumn = (trend: string): Column<Issue> => ({
+  id: "trend",
+  hideBelow: "md",
+  header: "Trend",
+  hideable: true,
+  cell: (i) =>
+    i.trend && (
+      <Sparkline
+        data={i.trend}
+        area
+        label={`Events per ${trend === "14d" ? "day, last 14 days" : "hour, last 24 hours"}: ${fmt(i.trend.reduce((a, b) => a + b, 0))} in total, at most ${fmt(Math.max(...i.trend))}`}
+      />
+    ),
+});
 
 /** Sort keys of the issues API (`sort`, with `order`); the issue list sorts by these columns on the server. */
 const SORTS: Record<string, string> = { lastSeen: "last seen", firstSeen: "first seen", events: "events", users: "users" };
@@ -58,6 +76,7 @@ export function IssuesPage() {
   const level = params.get("level") ?? "";
   const sort = params.get("sort") ?? "lastSeen";
   const order = params.get("order") === "asc" ? "asc" : "desc";
+  const trend = params.get("trend") === "14d" ? "14d" : "24h";
 
   const set = (key: string, value: string, fallback: string) =>
     setParams((p) => {
@@ -68,15 +87,26 @@ export function IssuesPage() {
 
   const [query, setQuery, q] = useUrlSearch();
 
-  const listPath = e.api("/issues", { status, level, q, sort, order: order === "asc" ? order : "" });
+  const filter = { status, level, q };
+  const listPath = e.api("/issues", { ...filter, sort, order: order === "asc" ? order : "", trend });
   const list = useCursorList<Issue>(listPath, "issues");
+  const total = list.data?.total as number | undefined; // first page: matches up to MAX_BULK + 1
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [allMatching, setAllMatching] = useState(false);
   // A new filter, search or scope clears the selection, so bulk actions never hit hidden issues.
-  const [selectedFor, setSelectedFor] = useState(listPath);
-  if (selectedFor !== listPath) {
-    setSelectedFor(listPath);
+  const selectKey = e.api("/issues", filter);
+  const [selectedFor, setSelectedFor] = useState(selectKey);
+  if (selectedFor !== selectKey) {
+    setSelectedFor(selectKey);
     setSelected(new Set());
+    setAllMatching(false);
   }
+  const select = (s: Set<string>) => {
+    setSelected(s);
+    setAllMatching(false);
+  };
+  const inputRef = useRef<HTMLInputElement>(null);
+  const columns = [...serverColumns.slice(0, 1), trendColumn(trend), ...serverColumns.slice(1)];
   const canTriage = e.can("errors.issues.manage");
 
   return (
@@ -98,7 +128,8 @@ export function IssuesPage() {
           />
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search text, is:resolved, release:1.2, browser:Chrome">
+      <FilterBar query={query} onQueryChange={setQuery} inputRef={inputRef} placeholder="Search text, is:resolved, release:1.2, browser.name:Chrome">
+        <SearchHelp query={query} onQueryChange={setQuery} inputRef={inputRef} />
         <SegmentedControl
           label="Status"
           value={status}
@@ -112,11 +143,20 @@ export function IssuesPage() {
           onValueChange={(v) => set("level", v, "")}
           items={[{ value: "", label: "All levels" }, ...LEVELS.map((l) => ({ value: l, label: capitalize(l) }))]}
         />
+        <SegmentedControl
+          label="Trend"
+          value={trend}
+          onValueChange={(v) => set("trend", v, "24h")}
+          items={[
+            { value: "24h", label: "24h", title: "Trend over the last 24 hours" },
+            { value: "14d", label: "14d", title: "Trend over the last 14 days" },
+          ]}
+        />
       </FilterBar>
       <DataTable
         label="Issues"
         rows={list.rows}
-        columns={serverColumns}
+        columns={columns}
         getRowId={(i) => shortId(i.project, i.number)}
         manual={{
           sort: { id: sort, desc: order === "desc" },
@@ -135,7 +175,7 @@ export function IssuesPage() {
         }}
         selectable={canTriage}
         selected={selected}
-        onSelectedChange={setSelected}
+        onSelectedChange={select}
         state={list.state}
         error={errorText(list.error, "q")}
         onRetry={list.reload}
@@ -149,7 +189,16 @@ export function IssuesPage() {
         }
       />
       {list.moreError && <Alert tone="danger">{list.moreError}</Alert>}
-      <BulkActions selected={selected} onClear={() => setSelected(new Set())} onDone={list.reload} />
+      <BulkActions
+        selected={selected}
+        onClear={() => select(new Set())}
+        onDone={list.reload}
+        matching={
+          total !== undefined && list.rows.length > 0 && selected.size === list.rows.length && total > list.rows.length
+            ? { total, all: allMatching, onAllChange: setAllMatching, filter }
+            : undefined
+        }
+      />
     </div>
   );
 }
