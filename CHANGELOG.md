@@ -4,6 +4,14 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- **Alphorn notifications** lead with the severity emoji and the project, like Slack, Discord, Teams, Google Chat and email (e.g. "🔴 [Web] Down: API health"). Priority, tags and payload stay the same.
+
+### Fixed
+
+- **Chart axes** size to their labels, so values such as "500 ms" or "11.4 MiB/s" are no longer cut off on the left.
+
 ## [0.5.2] - 2026-11-27
 
 ### Added

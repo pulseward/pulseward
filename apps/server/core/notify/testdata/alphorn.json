@@ -1,5 +1,5 @@
 {
-  "title": "New issue WEB-42: TypeError: a \u003c b \u0026 c",
+  "title": "🔴 [Web] New issue WEB-42: TypeError: a \u003c b \u0026 c",
   "message": "app.js in run\nLevel: error\nEnvironment: production\nEvents: 3\nhttps://pw.example/acme/errors/issues/WEB-42",
   "priority": 4,
   "tags": [

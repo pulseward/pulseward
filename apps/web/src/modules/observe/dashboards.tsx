@@ -333,7 +333,7 @@ const DashChart = memo(function DashChart({ panel: p, project, from, to, onData 
       ) : s.series.length === 0 ? (
         <EmptyState title="No data points in this range" description="Widen the time range." />
       ) : (
-        <LinesChart rows={rows} config={config} dashed={dashed} interval={s.interval} label={`${p.title}: ${p.metric}, ${p.agg}`} format={fmt} height={200} stacked={p.kind === "stacked"} yWidth={p.unit === "bytes" || p.unit === "bytes/s" ? 96 : 72} />
+        <LinesChart rows={rows} config={config} dashed={dashed} interval={s.interval} label={`${p.title}: ${p.metric}, ${p.agg}`} format={fmt} height={200} stacked={p.kind === "stacked"} />
       )}
     </Panel>
   );
