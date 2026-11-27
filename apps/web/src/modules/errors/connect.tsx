@@ -5,7 +5,9 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
+import { ConnectStatus } from "@/kernel/setup-guide";
 import { ConnectKey, useConnectKey } from "@/kernel/connect-key";
+import { errors } from ".";
 import prompt from "./INTEGRATION_PROMPT.md?raw";
 
 /** The integration prompt with this server's URL filled in. */
@@ -147,48 +149,50 @@ export function ConnectPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
-      <Panel
-        icon={<KeyRound />}
-        title="1. Get the DSN"
-        description="Apps keep the official Sentry SDK for their platform; only the DSN points here. A DSN belongs to one project and may ship in a browser bundle: it can only send events."
-      >
-        <div className="flex flex-col gap-4">
-          <ConnectKey k={k} label="DSN" defaultName="Sentry SDK" value={(key) => dsnFor(key, origin)} />
-          <CodeBlock title="2. Set it in your app (.env)" language="shell" code={envFile(ingest ? dsnFor(ingest, origin) : dsnFor("<key>", origin))} />
-        </div>
-      </Panel>
-      <Panel icon={<Code />} title="3. Initialize the SDK" description="Without a DSN the SDK stays disabled, so local runs and tests send nothing. Leave tracing off: traces belong in Observe.">
-        <Tabs value={tab} onValueChange={setTab} items={SNIPPETS.map(({ value, label }) => ({ value, label }))}>
-          {SNIPPETS.map((s) => (
-            <TabPanel key={s.value} value={s.value} className="pt-4">
-              <CodeBlock title={s.label} language={s.value === "python" ? "python" : "ts"} code={s.code} />
-            </TabPanel>
-          ))}
-        </Tabs>
-      </Panel>
-      <Panel
-        icon={<FileCode />}
-        title="4. Source maps and releases (optional)"
-        description="Source maps give readable stack traces of minified code; releases add commits and deploys to the release page and make 'Resolve in next release' work before the first event. An upload key is a secret: set it in CI only, never in the app or the repo."
-      >
-        <div className="flex flex-col gap-4">
-          {k.project && <ConnectKey k={k} kind="upload" picker={false} label="upload key" defaultName="Source maps (CI)" value={(key) => key} />}
-          <CodeBlock title="CI environment" language="shell" code={uploadEnv(origin, upload ?? "<upload key>", k.org.slug, k.project?.slug ?? "<project>")} />
-        </div>
-      </Panel>
-      <Panel icon={<MessageSquareText />} title="5. More signals (optional)" description="Both arrive as Errors data: feedback on the Feedback page, CSP reports as issues.">
-        <Tabs value={extra} onValueChange={setExtra} items={EXTRAS.map(({ value, label }) => ({ value, label }))}>
-          {EXTRAS.map((s) => (
-            <TabPanel key={s.value} value={s.value} className="pt-4">
-              <CodeBlock title={s.title} language={s.value === "csp" ? "shell" : "ts"} code={s.code(ingest ?? "<key>", origin)} />
-            </TabPanel>
-          ))}
-        </Tabs>
-      </Panel>
-      <AiPromptPanel
-        description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It finds every runtime and error handler, sets up the official Sentry SDK with the DSN from an env var, wires releases and source maps, and reports what it changed."
-        text={integrationPrompt(origin)}
-      />
+      <ConnectStatus module={errors}>
+        <Panel
+          icon={<KeyRound />}
+          title="1. Get the DSN"
+          description="Apps keep the official Sentry SDK for their platform; only the DSN points here. A DSN belongs to one project and may ship in a browser bundle: it can only send events."
+        >
+          <div className="flex flex-col gap-4">
+            <ConnectKey k={k} label="DSN" defaultName="Sentry SDK" value={(key) => dsnFor(key, origin)} />
+            <CodeBlock title="2. Set it in your app (.env)" language="shell" code={envFile(ingest ? dsnFor(ingest, origin) : dsnFor("<key>", origin))} />
+          </div>
+        </Panel>
+        <Panel icon={<Code />} title="3. Initialize the SDK" description="Without a DSN the SDK stays disabled, so local runs and tests send nothing. Leave tracing off: traces belong in Observe.">
+          <Tabs value={tab} onValueChange={setTab} items={SNIPPETS.map(({ value, label }) => ({ value, label }))}>
+            {SNIPPETS.map((s) => (
+              <TabPanel key={s.value} value={s.value} className="pt-4">
+                <CodeBlock title={s.label} language={s.value === "python" ? "python" : "ts"} code={s.code} />
+              </TabPanel>
+            ))}
+          </Tabs>
+        </Panel>
+        <Panel
+          icon={<FileCode />}
+          title="4. Source maps and releases (optional)"
+          description="Source maps give readable stack traces of minified code; releases add commits and deploys to the release page and make 'Resolve in next release' work before the first event. An upload key is a secret: set it in CI only, never in the app or the repo."
+        >
+          <div className="flex flex-col gap-4">
+            {k.project && <ConnectKey k={k} kind="upload" picker={false} label="upload key" defaultName="Source maps (CI)" value={(key) => key} />}
+            <CodeBlock title="CI environment" language="shell" code={uploadEnv(origin, upload ?? "<upload key>", k.org.slug, k.project?.slug ?? "<project>")} />
+          </div>
+        </Panel>
+        <Panel icon={<MessageSquareText />} title="5. More signals (optional)" description="Both arrive as Errors data: feedback on the Feedback page, CSP reports as issues.">
+          <Tabs value={extra} onValueChange={setExtra} items={EXTRAS.map(({ value, label }) => ({ value, label }))}>
+            {EXTRAS.map((s) => (
+              <TabPanel key={s.value} value={s.value} className="pt-4">
+                <CodeBlock title={s.title} language={s.value === "csp" ? "shell" : "ts"} code={s.code(ingest ?? "<key>", origin)} />
+              </TabPanel>
+            ))}
+          </Tabs>
+        </Panel>
+        <AiPromptPanel
+          description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It finds every runtime and error handler, sets up the official Sentry SDK with the DSN from an env var, wires releases and source maps, and reports what it changed."
+          text={integrationPrompt(origin)}
+        />
+      </ConnectStatus>
     </div>
   );
 }

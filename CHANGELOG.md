@@ -4,6 +4,16 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Sidebar footer**: the bottom of the sidebar links the Pulseward website, the GitHub repository and the release notes of the running version (which moves there from the user menu).
+- **Interface settings**: the sliders button in the sidebar footer sets light or dark mode and a compact density (smaller controls and table rows), saved in the browser.
+
+### Changed
+
+- **Connect pages say whether anything is left to do**: once a product (or the whole setup on the organization's Connect page) is done, the page opens with a confirmation above the setup instructions, which can be folded away. Without a selected project, Finish setup lists every project with its open steps.
+- **Quieter server log**: requests the browser abandons (a reload, a closed tab) are no longer logged as errors.
+
 ## [0.5.1] - 2026-11-27
 
 ### Added

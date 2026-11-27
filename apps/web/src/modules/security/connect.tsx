@@ -10,7 +10,9 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Steps } from "@a31labs/rax/steps";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
+import { ConnectStatus } from "@/kernel/setup-guide";
 import { ConnectKey, useConnectKey } from "@/kernel/connect-key";
+import { security } from ".";
 import prompt from "@pulseward/security/INTEGRATION_PROMPT.md?raw";
 import { fmt, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { Coverage, CoverageCheck } from "./types";
@@ -208,28 +210,30 @@ export function ConnectPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
-      <Panel
-        icon={<KeyRound />}
-        title="1. Get a Security key"
-        description="Node.js apps (Next.js, Express, Fastify, Hono on Node, Bun, Deno or Workers) send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. Other backends (PHP, Python, Go, ...) post the same events over HTTP. The key is a secret: server side only, never in a browser app."
-      >
-        <div className="flex flex-col gap-4">
-          <ConnectKey k={k} label="Security key" defaultName="Security SDK" value={(key) => key} />
-          <CodeBlock title="2. Set these in your app (.env)" language="shell" code={code.env} />
-          <p className="m-0 text-sm text-ink-2">
-            The SDK posts batches to /v1/events and polls /v1/policy every minute. Without endpoint and key it runs local-only: detection and blocking still work. Browser apps (Angular, React, Vue) report from their backend.
-          </p>
-        </div>
-      </Panel>
-      <Panel icon={<Code />} title="3. Wire it into your app">
-        <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
-          {TABS.map((t) => (
-            <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={code[t.value]} title={t.label} language={t.language} />
-            </TabPanel>
-          ))}
-        </Tabs>
-      </Panel>
+      <ConnectStatus module={security}>
+        <Panel
+          icon={<KeyRound />}
+          title="1. Get a Security key"
+          description="Node.js apps (Next.js, Express, Fastify, Hono on Node, Bun, Deno or Workers) send security events with the Pulseward security SDK (@pulseward/security), which also detects and blocks locally and pulls the policy from here. Other backends (PHP, Python, Go, ...) post the same events over HTTP. The key is a secret: server side only, never in a browser app."
+        >
+          <div className="flex flex-col gap-4">
+            <ConnectKey k={k} label="Security key" defaultName="Security SDK" value={(key) => key} />
+            <CodeBlock title="2. Set these in your app (.env)" language="shell" code={code.env} />
+            <p className="m-0 text-sm text-ink-2">
+              The SDK posts batches to /v1/events and polls /v1/policy every minute. Without endpoint and key it runs local-only: detection and blocking still work. Browser apps (Angular, React, Vue) report from their backend.
+            </p>
+          </div>
+        </Panel>
+        <Panel icon={<Code />} title="3. Wire it into your app">
+          <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
+            {TABS.map((t) => (
+              <TabPanel key={t.value} value={t.value} className="pt-4">
+                <CodeBlock code={code[t.value]} title={t.label} language={t.language} />
+              </TabPanel>
+            ))}
+          </Tabs>
+        </Panel>
+      </ConnectStatus>
       <CoveragePanel s={s} />
       <AiPromptPanel
         description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...): the SDK for Node.js apps, plain HTTP for PHP, Python, Go and others. It finds the sign-in flows, permission checks, admin actions and API routes, wires the reporting in monitor mode, adds tests and reports what it changed."

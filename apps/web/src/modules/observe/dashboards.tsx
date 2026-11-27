@@ -138,39 +138,40 @@ export function DashboardsPage() {
         description="Built in and set up by themselves: they appear for the hosts and services whose metrics arrive."
       />
       {res.error && <LoadError title="Could not load the dashboards" error={res.error} retry={res.reload} />}
-      {/* Sections side by side on wide screens: most have one or two instances. */}
-      <div className="grid items-start gap-8 lg:grid-cols-2">
-      {svc.length > 0 && (
-        <section className="flex flex-col gap-3" aria-label="Services">
-          <div>
-            <h2 className="m-0 text-base font-semibold">Services</h2>
-            <p className="m-0 text-sm text-ink-2">Requests, errors and latency from spans, over the selected range.</p>
-          </div>
-          <CardGrid>
-            {svc.map((s) => (
-              <Card
-                key={`${s.project}/${s.name}`}
-                title={s.name}
-                description={o.allProjects ? s.project : undefined}
-                href={o.href(`/services/${encodeURIComponent(s.name)}`)}
-                meta={
-                  <div className="flex w-full flex-col gap-3">
-                    <FigureRow label="Requests" value={`${num(s.rate)}/s`} />
-                    <FigureRow label="Errors" value={fmtPercent(s.errorRate)} tone={s.errorRate >= 0.05 ? "danger" : s.errorRate > 0 ? "warn" : undefined} />
-                    <FigureRow label="Latency p95" value={fmtDuration(s.p95Ms)} />
-                  </div>
-                }
-              />
-            ))}
-          </CardGrid>
-        </section>
-      )}
+      {/* One tile grid like a dashboard: every service and instance a tile leading to its page. Wider
+          than CardGrid's 260px so the figure labels next to their sparklines are not cut. */}
       {loading ? (
         <Skeleton width="100%" className="h-40" />
       ) : (
-        list && <DashboardSections dashboards={list} />
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(320px,100%),1fr))] gap-4">
+          {svc.map((s) => (
+            <Card
+              key={`svc/${s.project}/${s.name}`}
+              title={s.name}
+              description={o.allProjects ? `Service · ${s.project}` : "Service"}
+              href={o.href(`/services/${encodeURIComponent(s.name)}`)}
+              meta={
+                <div className="flex w-full flex-col gap-3">
+                  <FigureRow label="Requests" value={`${num(s.rate)}/s`} />
+                  <FigureRow label="Errors" value={fmtPercent(s.errorRate)} tone={s.errorRate >= 0.05 ? "danger" : s.errorRate > 0 ? "warn" : undefined} />
+                  <FigureRow label="Latency p95" value={fmtDuration(s.p95Ms)} />
+                </div>
+              }
+            />
+          ))}
+          {list?.flatMap((d) =>
+            d.instances.map((i) => (
+              <Card
+                key={`${d.id}/${i.project}/${i.key}/${i.value}`}
+                title={i.value}
+                description={o.allProjects ? `${d.title} · ${i.project}` : d.title}
+                href={instanceHref(o, d.id, i)}
+                meta={<Figures summary={i.summary} />}
+              />
+            )),
+          )}
+        </div>
       )}
-      </div>
       {list && list.length === 0 && svc.length === 0 && !services.error && (
         <Panel>
           <EmptyState

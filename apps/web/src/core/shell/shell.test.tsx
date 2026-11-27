@@ -118,8 +118,20 @@ describe("navigation", () => {
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
   });
 
+  it("shows the version in the sidebar footer and switches to the compact density", async () => {
+    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/version": [200, { version: "0.5.1" }] });
+    open("/beta");
+    await screen.findByRole("heading", { name: "Beta" });
+    expect((await screen.findByRole("link", { name: "Version 0.5.1, release notes" })).getAttribute("href")).toBe("https://github.com/pulseward/pulseward/releases/tag/v0.5.1");
+    await userEvent.click(screen.getAllByRole("button", { name: "Interface settings" })[0]!);
+    await userEvent.click(await screen.findByRole("button", { name: "Compact" }));
+    expect(document.documentElement.dataset.density).toBe("compact");
+    await userEvent.click(screen.getByRole("button", { name: "Default" }));
+    expect(document.documentElement.dataset.density).toBeUndefined();
+  });
+
   it("opens the account pages from the user menu", async () => {
-    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/version": [200, { version: "0.5.0" }] });
+    mockApi(acme(["errors.overview.view"]));
     open("/beta");
     await screen.findByRole("heading", { name: "Beta" }); // the shell re-renders until the org has loaded
     await userEvent.click(screen.getByRole("button", { name: "Account: Ada" }));
@@ -127,7 +139,6 @@ describe("navigation", () => {
     expect(screen.getByRole("menuitem", { name: "Security" }).getAttribute("href")).toBe("/account/security");
     expect(screen.getByRole("menuitem", { name: "API tokens" }).getAttribute("href")).toBe("/account/tokens");
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Pulseward 0.5.0" }).getAttribute("href")).toBe("https://github.com/pulseward/pulseward/releases/tag/v0.5.0");
   });
 
   it("makes the org overview actionable: products, their figures and projects link to the views", async () => {
@@ -164,8 +175,8 @@ describe("navigation", () => {
     open("/beta/connect?project=web");
     expect(await screen.findByRole("heading", { name: "Connect" })).toBeTruthy();
     const main = within(screen.getByRole("main"));
-    // MCP is the default way: token, then the short prompt naming org and project.
-    expect(main.getByRole("button", { name: /Create setup token/ })).toBeTruthy();
+    // MCP is the default way: token, then the short prompt naming org and project (after the setup status loaded).
+    expect(await main.findByRole("button", { name: /Create setup token/ })).toBeTruthy();
     expect(main.getByText(/get_setup_guide with org "beta" and project "web"/)).toBeTruthy();
     await userEvent.click(main.getByRole("tab", { name: "Copy a prompt" }));
     expect(await main.findByRole("button", { name: "Copy setup prompt" })).toBeTruthy();
@@ -174,6 +185,21 @@ describe("navigation", () => {
     expect(main.getByText("Connect Uptime")).toBeTruthy();
     expect(main.getAllByRole("link", { name: "Open its setup" })[0]!.getAttribute("href")).toBe("/beta/errors/connect?project=web");
     expect(screen.getByRole("link", { name: "Connect" }).getAttribute("href")).toBe("/beta/connect?project=web");
+  });
+
+  it("says first when the setup is complete, above the instructions, and lists each project's status", async () => {
+    mockApi({ ...acme(["errors.overview.view", "notify.channels.view"]), "/api/v1/orgs/beta/notify/channels": [200, { channels: [{ id: "c1", name: "Ops", type: "email", enabled: true }] }] });
+    open("/beta/connect");
+    const main = within(await screen.findByRole("main"));
+    expect(await main.findByText("Setup complete")).toBeTruthy();
+    expect(main.getByRole("button", { name: /Create setup token/ })).toBeTruthy();
+    await userEvent.click(main.getByRole("button", { name: "Hide setup instructions" }));
+    expect(main.queryByRole("button", { name: /Create setup token/ })).toBeNull();
+    await userEvent.click(main.getByRole("button", { name: "Show setup instructions" }));
+    expect(main.getByRole("button", { name: /Create setup token/ })).toBeTruthy();
+    // Without a project, Finish setup lists every project with its status, linking to its checklist.
+    expect(await main.findAllByText("Everything set up")).toHaveLength(2);
+    expect(main.getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/beta/connect?project=web");
   });
 
   it("creates a setup token for this organization only and shows the MCP command", async () => {

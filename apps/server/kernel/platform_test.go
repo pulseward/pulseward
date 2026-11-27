@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -291,6 +292,7 @@ func TestRouterLogsInternalErrors(t *testing.T) {
 	if err := p.Add(demo{func(r *Router) {
 		r.Public("GET", "/boom", func(http.ResponseWriter, *http.Request) error { return errors.New("db exploded") })
 		r.Public("GET", "/bad", func(http.ResponseWriter, *http.Request) error { return Errorf(400, "bad", "Bad input.") })
+		r.Public("GET", "/gone", func(http.ResponseWriter, *http.Request) error { return fmt.Errorf("query: %w", context.Canceled) })
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +312,11 @@ func TestRouterLogsInternalErrors(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/demo/bad", nil))
 	if rec.Code != 400 || buf.Len() != 0 {
 		t.Errorf("client error: status %d, log %q (want 400, nothing logged)", rec.Code, buf.String())
+	}
+	// A client that closed the request (a reload) is not a server error.
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/v1/demo/gone", nil))
+	if buf.Len() != 0 {
+		t.Errorf("cancelled request logged: %q", buf.String())
 	}
 }
 

@@ -348,7 +348,7 @@ func (r *Router) run(h HandlerFunc) http.Handler {
 			return
 		}
 		var apiErr *APIError
-		if !errors.As(err, &apiErr) {
+		if !errors.As(err, &apiErr) && !clientGone(err) {
 			r.p.Deps.Log.Error("handler failed", "module", r.info.ID, "route", req.Pattern, "err", err)
 		}
 		WriteError(w, err)
@@ -401,7 +401,9 @@ func (p *Platform) session(next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			p.Deps.Log.Error("authenticate", "err", err)
+			if !clientGone(err) {
+				p.Deps.Log.Error("authenticate", "err", err)
+			}
 			WriteError(w, err)
 			return
 		}
@@ -458,8 +460,16 @@ func (p *Platform) tenantErr(w http.ResponseWriter, err error) {
 			"This organization does not allow the way you signed in. Sign out and sign in with a method it allows (ask an admin which)."))
 		return
 	}
-	p.Deps.Log.Error("tenancy", "err", err)
+	if !clientGone(err) {
+		p.Deps.Log.Error("tenancy", "err", err)
+	}
 	WriteError(w, err)
+}
+
+// clientGone reports an error caused by the client closing the request (a reload, a closed tab):
+// nothing went wrong on the server, so it is not logged.
+func clientGone(err error) bool {
+	return errors.Is(err, context.Canceled)
 }
 
 func (p *Platform) key(module string, kind KeyKind, extract func(*http.Request) string, next http.Handler) http.Handler {
