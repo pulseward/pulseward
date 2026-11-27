@@ -744,12 +744,24 @@ func TestPolicyAndActions(t *testing.T) {
 	}
 	// "Require new sign-in" carries since; an account entry also covers the identifiers seen with
 	// it (a sign-in event with user ID and email hash).
+	// Only this project's successful sign-ins pair identifiers: not other events, not other projects.
 	e.send(p, ev("auth.login.succeeded", map[string]any{"ip": "192.0.2.10", "actor": map[string]any{"id": "u-someone", "emailHash": accountKey("someone@example.com")}}))
+	e.send(p, ev("admin.action", map[string]any{"actor": map[string]any{"id": "u-admin", "emailHash": accountKey("someone@example.com")}}))
+	other := e.project(p.org, p.owner)
+	e.send(other, ev("auth.login.succeeded", map[string]any{"actor": map[string]any{"id": "u-elsewhere", "emailHash": accountKey("someone@example.com")}}))
+	time.Sleep(5 * time.Millisecond)
+	if code, _, body := e.do("POST", p.papi("/actions"), owner, map[string]any{"type": "step_up", "kind": "account", "value": "u-later"}); code != 201 {
+		t.Fatalf("second step up: %d %s", code, body)
+	}
+	if code, _, body := e.do("POST", p.papi("/actions"), owner, map[string]any{"type": "allow", "kind": "account", "value": "u-someone"}); code != 201 {
+		t.Fatalf("allow: %d %s", code, body)
+	}
 	var stepUp policyDoc
 	_, _, body = e.do("GET", "/ingest/security/v1/policy", auth, nil)
 	_ = json.Unmarshal(body, &stepUp)
-	if len(stepUp.StepUp) != 2 || stepUp.StepUp[0].Since == nil || stepUp.StepUp[0].Value != accountKey("someone@example.com") ||
-		stepUp.StepUp[1].Value != "u-someone" || stepUp.StepUp[1].Since == nil || len(stepUp.Blocklist) != 1 {
+	if len(stepUp.StepUp) != 3 || stepUp.StepUp[0].Value != accountKey("someone@example.com") || stepUp.StepUp[1].Value != "u-later" ||
+		stepUp.StepUp[2].Value != "u-someone" || stepUp.StepUp[2].Since == nil || !stepUp.StepUp[2].Since.Equal(*stepUp.StepUp[0].Since) ||
+		!stepUp.StepUp[1].Since.After(*stepUp.StepUp[0].Since) || len(stepUp.Blocklist) != 1 || len(stepUp.Allowlist) != 1 {
 		t.Errorf("step up entries: %s", body)
 	}
 	if code, _, body := e.do("POST", p.papi("/actions"), owner, map[string]any{"type": "block", "kind": "cidr", "value": "10.0.0.0/4"}); code != 422 {
