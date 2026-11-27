@@ -16,29 +16,21 @@ const (
 	// send never outlives its claim and another instance never sends the message twice.
 	lease   = 3 * time.Minute
 	history = 7 * 24 * time.Hour
-	// reloadEvery: settings saved on another instance apply here within this.
-	reloadEvery = 30 * time.Second
 )
 
 // backoff is the wait after failed attempt n (1-based): 1m, 4m, 16m, 64m.
 func backoff(n int) time.Duration { return time.Minute << (2 * (n - 1)) }
 
 func (m *Module) runWorker(ctx context.Context) {
+	if !m.Enabled() {
+		return
+	}
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
-	var cleaned, loaded time.Time
+	var cleaned time.Time
 	for {
-		// Another instance may have saved new settings on the admin page.
-		if !m.env && time.Since(loaded) > reloadEvery {
-			if err := m.Reload(ctx); err != nil && ctx.Err() == nil {
-				m.deps.Log.Error("load mail settings", "err", err)
-			}
-			loaded = time.Now()
-		}
-		if m.Enabled() {
-			if err := m.deliverDue(ctx); err != nil && ctx.Err() == nil {
-				m.deps.Log.Error("deliver mail", "err", err)
-			}
+		if err := m.deliverDue(ctx); err != nil && ctx.Err() == nil {
+			m.deps.Log.Error("deliver mail", "err", err)
 		}
 		if time.Since(cleaned) > time.Hour {
 			if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM mail.outbox WHERE created_at < $1 AND status <> 'pending'`,
@@ -75,14 +67,10 @@ func (m *Module) deliverDue(ctx context.Context) error {
 			return err
 		}
 		msg, err := m.open(payload)
-		c := m.cfg()
-		switch {
-		case err != nil:
+		if err != nil {
 			err = &sendError{msg: "cannot decrypt the message (was PULSEWARD_SECRET_KEY changed?)", permanent: true}
-		case c.Host == "": // switched off on the admin page meanwhile
-			err = &sendError{msg: "email was switched off", permanent: true}
-		default:
-			err = deliver(ctx, c, []outgoing{{msg.To, build(c.From, msg, time.Now())}})[0]
+		} else {
+			err = deliver(ctx, m.cfg, []outgoing{{msg.To, build(m.cfg.From, msg, time.Now())}})[0]
 		}
 		m.finish(ctx, id, tag, attempts, err)
 	}
