@@ -388,13 +388,40 @@ func (m *Module) notification(mon monitor, event string, inc incidentInfo) kerne
 	case "up":
 		n.Event, n.Severity, n.Title = "monitor.up", kernel.SeverityResolved, "Recovered: "+mon.Name
 		if inc.ResolvedAt != nil {
-			n.Body = fmt.Sprintf("Back up after %s %s.", inc.ResolvedAt.Sub(inc.StartedAt).Round(time.Second), inc.Kind)
+			d := humanDuration(inc.ResolvedAt.Sub(inc.StartedAt))
+			n.Title = "Recovered after " + d + ": " + mon.Name
+			n.Body = fmt.Sprintf("Back up after %s %s.", d, inc.Kind)
+			n.Fields = append(n.Fields, [2]string{capitalize(inc.Kind) + " for", d}, since)
 		}
 	default:
 		n.Event, n.Severity, n.Title, n.Body = "test", kernel.SeverityInfo, "Test alert from Pulseward Uptime", "Alerts of this project's monitors arrive like this."
 		delete(n.Data, "incident")
 	}
 	return n
+}
+
+// humanDuration reads like "45s", "4m 12s", "2h 5m", "3d 4h": the largest unit and the next one.
+func humanDuration(d time.Duration) string {
+	s := int64(d.Round(time.Second) / time.Second)
+	units := []int64{86400, 3600, 60, 1}
+	names := []string{"d", "h", "m", "s"}
+	for i, u := range units {
+		if s >= u || u == 1 {
+			out := fmt.Sprintf("%d%s", s/u, names[i])
+			if i < 3 && s%u/units[i+1] > 0 {
+				out += fmt.Sprintf(" %d%s", s%u/units[i+1], names[i+1])
+			}
+			return out
+		}
+	}
+	return ""
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // nonNil returns s, or an empty slice for nil (JSON [] instead of null).

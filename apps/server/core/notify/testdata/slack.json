@@ -2,7 +2,7 @@
   "blocks": [
     {
       "text": {
-        "text": "*\u003chttps://pw.example/acme/errors/issues/WEB-42|New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c\u003e*\napp.js in run",
+        "text": "*\u003chttps://pw.example/acme/errors/issues/WEB-42|🔴 [Web] New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c\u003e*\napp.js in run",
         "type": "mrkdwn"
       },
       "type": "section"
@@ -27,12 +27,12 @@
     {
       "elements": [
         {
-          "text": "Pulseward · Acme · web",
+          "text": "Pulseward · Acme · web · 2026-11-22 11:00 UTC",
           "type": "mrkdwn"
         }
       ],
       "type": "context"
     }
   ],
-  "text": "New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c"
+  "text": "🔴 [Web] New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c"
 }

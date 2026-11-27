@@ -24,10 +24,10 @@
         }
       ],
       "footer": {
-        "text": "Pulseward · Acme · web"
+        "text": "Pulseward · Acme · web · 2026-11-22 11:00 UTC"
       },
       "timestamp": "2026-11-22T11:00:00Z",
-      "title": "New issue WEB-42: TypeError: a \u003c b \u0026 c",
+      "title": "🔴 [Web] New issue WEB-42: TypeError: a \u003c b \u0026 c",
       "url": "https://pw.example/acme/errors/issues/WEB-42"
     }
   ]
