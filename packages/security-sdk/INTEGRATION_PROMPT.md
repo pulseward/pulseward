@@ -182,7 +182,7 @@ Finish with a report containing:
 5. Env vars added and where to set them.
 6. Existing abuse/rate-limit code left in place, and a proposal for migrating it to the SDK.
 7. Open questions and risks (IP trust, Edge runtime, endpoints you were unsure about, events you could not wire).
-8. A verification list: how to trigger each event class once in development (a wrong password, a sign-in, a sign-up, a password reset, a forbidden page or API call, an admin action, a rate limit, a wrong 2FA code, a password or email change), so the user can watch Pulseward's "Integration coverage" panel (Security > Connect) turn each class green. Mark classes the app does not have.
+8. A verification list: how to trigger each event class once in development (a wrong password, a sign-in, a sign-up, a password reset, a forbidden page or API call, an unknown URL (`access.not_found`), a sign-in or reset for an email without an account (`reason: "unknown_user"`), an admin action, a rate limit, a wrong 2FA code, a password or email change, a reused refresh token (`auth.token.reused`)), so the user can watch Pulseward's "Integration coverage" panel (Security > Connect) turn each class green. Mark classes the app does not have.
 9. Last, as the final lines: **Finish in Pulseward**: open Pulseward → Connect (with the project selected) → "Finish setup" (what is still open, and the recommended alert rules with one click); or, with the Pulseward MCP tools connected (see above), say "finish the Pulseward setup" and you create the alert rules.
 
 ## 8. Apps without the Node.js SDK (HTTP)

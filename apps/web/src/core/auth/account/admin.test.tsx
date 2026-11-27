@@ -21,6 +21,10 @@ const u = (id: string, name: string, extra: Partial<AdminUser> = {}): AdminUser 
   ...extra,
 });
 
+const noMail = { enabled: false, env: false, host: "", port: 0, username: "", hasPassword: false, from: "", tls: "" };
+
+const geo = { mode: "download", databases: [{ type: "DBIP-City-Lite", built: "2026-11-01T00:00:00Z" }], running: false };
+
 function renderAs(user: typeof me) {
   render(
     <ToastProvider>
@@ -42,6 +46,8 @@ describe("instance users", () => {
     vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
       calls.push(`${init?.method ?? "GET"} ${input}`);
       if (init?.method === "POST") return new Response(null, { status: 204 });
+      if (input.endsWith("/admin/mail")) return new Response(JSON.stringify(noMail), { status: 200 });
+      if (input.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
       return new Response(JSON.stringify({ users: [u("u1", "Ada", { instanceAdmin: true }), u("u2", "Bob")], truncated: false }), { status: 200 });
     });
     renderAs(me);
@@ -58,5 +64,35 @@ describe("instance users", () => {
     renderAs({ ...me, instanceAdmin: false });
     expect(screen.getByText(/Only instance administrators/)).toBeTruthy();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("email settings", () => {
+  const stub = (mail: object, calls: { method: string; url: string; body?: unknown }[] = []) =>
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(init.body as string) : undefined });
+      if (url.endsWith("/admin/mail")) return new Response(JSON.stringify(mail), { status: 200 });
+      if (url.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
+      return new Response(JSON.stringify({ users: [], truncated: false }), { status: 200 });
+    });
+
+  it("saves an SMTP server", async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    stub(noMail, calls);
+    renderAs(me);
+    await userEvent.type(await screen.findByLabelText("SMTP server"), "smtp.example.com");
+    await userEvent.type(screen.getByLabelText("Sender"), "pw@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ host: "smtp.example.com", port: 587, from: "pw@example.com" }));
+  });
+
+  it("is read-only when set by the environment", async () => {
+    stub({ enabled: true, env: true, host: "smtp.env.example.com", port: 587, username: "u", hasPassword: true, from: "pw@example.com", tls: "starttls" });
+    renderAs(me);
+    expect(await screen.findByText("Set by the environment")).toBeTruthy();
+    expect((screen.getByLabelText("SMTP server") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Send test email/ })).toBeTruthy();
+    expect(await screen.findByText("DBIP-City-Lite")).toBeTruthy();
   });
 });

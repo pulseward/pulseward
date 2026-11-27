@@ -26,6 +26,7 @@ type coverageCheck struct {
 	Key, Label, Hint string
 	Optional         bool
 	types            []string // exact types; one ending in "." matches by prefix ("" = any event)
+	reason           string   // also requires attributes.reason (the events list cannot filter on it)
 }
 
 var coverageChecks = []coverageCheck{
@@ -40,9 +41,17 @@ var coverageChecks = []coverageCheck{
 	{Key: "two_factor", Label: "Two-factor", Hint: "auth.2fa.*: wrong codes, lockouts.", Optional: true, types: []string{"auth.2fa."}},
 	{Key: "account_changes", Label: "Account changes", Hint: "auth.password.changed, auth.email.changed, auth.passkey.added: account takeover.", Optional: true,
 		types: []string{"auth.password.changed", "auth.email.changed", "auth.passkey.added"}},
+	{Key: "not_found", Label: "Unknown routes", Hint: "access.not_found from the not-found handler: probing and scanner detection.", types: []string{"access.not_found"}},
+	{Key: "unknown_user", Label: "Unknown accounts", Hint: "reason \"unknown_user\" on auth events for emails without an account: account enumeration. The link lists all auth events.", Optional: true,
+		types: []string{"auth."}, reason: "unknown_user"},
+	{Key: "token_reused", Label: "Token reuse", Hint: "auth.token.reused when a rotated refresh or session token comes back: stolen sessions.", Optional: true,
+		types: []string{"auth.token.reused"}},
 }
 
-func (c coverageCheck) matches(typ string) bool {
+func (c coverageCheck) matches(typ, reason string) bool {
+	if c.reason != "" && c.reason != reason {
+		return false
+	}
 	for _, t := range c.types {
 		if t == typ || strings.HasSuffix(t, ".") && strings.HasPrefix(typ, t) || t == "" {
 			return true
@@ -90,19 +99,27 @@ func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
 		byID[p.ID] = pc
 		out.Projects = append(out.Projects, pc)
 	}
-	// ponytail: one GROUP BY over 7 days of events; bounded by the distinct types per project.
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT project_id::text, type, max(timestamp), count(*) FROM security.events
-		WHERE project_id = ANY($1) AND timestamp >= $2 GROUP BY 1, 2`, ids, since)
-	var pid, typ string
+	var reasons []string
+	for _, c := range coverageChecks {
+		if c.reason != "" {
+			reasons = append(reasons, c.reason)
+		}
+	}
+	// ponytail: one GROUP BY over 7 days of events; bounded by the distinct types per project
+	// times the checks' reasons (other reasons collapse into "").
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT project_id::text, type,
+		CASE WHEN attributes->>'reason' = ANY($3) THEN attributes->>'reason' ELSE '' END, max(timestamp), count(*)
+		FROM security.events WHERE project_id = ANY($1) AND timestamp >= $2 GROUP BY 1, 2, 3`, ids, since, reasons)
+	var pid, typ, reason string
 	var last time.Time
 	var n int
-	_, err := pgx.ForEachRow(rows, []any{&pid, &typ, &last, &n}, func() error {
+	_, err := pgx.ForEachRow(rows, []any{&pid, &typ, &reason, &last, &n}, func() error {
 		pc := byID[pid]
 		if pc == nil {
 			return nil
 		}
 		for i, c := range coverageChecks {
-			if !c.matches(typ) {
+			if !c.matches(typ, reason) {
 				continue
 			}
 			it := &pc.Checks[i]

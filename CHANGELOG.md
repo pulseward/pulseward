@@ -4,6 +4,16 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Email settings on the instance admin page**: SMTP server, login, encryption and sender are set under Account > Admin > Email (password stored encrypted, re-entered when the server changes) and apply without a restart. `PULSEWARD_SMTP_*` still works and then makes the page read-only, for automated rollouts.
+- **IP geolocation out of the box**: without `PULSEWARD_GEOIP_DB`, Pulseward downloads DB-IP's free City and ASN Lite databases and updates them monthly; the instance admin page shows their date and checks for an update on demand. `PULSEWARD_GEOIP_DB=off` turns it off, a file list there uses your own databases as before.
+- **More security detections**: credential stuffing, scanners, account enumeration, sign-up and reset floods, account takeover, token reuse, bulk exports, forged webhooks and a critical "sign-in after an attack" finding; blocked countries per project; lockout protection (automatic account blocks spare IPs the account signed in from); apps without Node.js (PHP, Python, ...) integrate over plain HTTP (Connect page tabs and prompt); the integration check also shows unknown routes, unknown-account sign-ins and token reuse
+
+### Changed
+
+- **Security groups IPv6 by /64**: rules, filters and IP profiles treat a /64 as one address (as the SDK does), and automatic blocks of an IPv6 attacker cover its /64; scanner and enumeration findings are high, so they are blocked automatically in enforce mode
+
 ## [0.2.1] - 2026-11-27
 
 ### Changed

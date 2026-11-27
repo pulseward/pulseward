@@ -261,6 +261,7 @@ Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-conn
 | `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP | 30 in 10 min, block 15 min |
 | `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` and the Express, Fastify and Hono middleware report them as `access.scanner` on every path; cross-site subresource loads (`Sec-Fetch-Site: cross-site` with `Sec-Fetch-Mode: no-cors` or `cors`, e.g. an `<img>` another site embeds) are reported with `attributes.embedded: true` but counted neither by the local rule nor by the platform's scanner rule, so another site cannot get its visitors blocked or flagged) | 3 in 10 min, block 1 h |
 | `enumeration` | auth events with `reason: "unknown_user"` per IP | 10 in 10 min, block 1 h |
+| `compromise_after_attack` | platform only (the SDK does not evaluate it): a successful sign-in from an IP with an open `brute_force_ip`, `credential_stuffing` or `multi_app` finding | 1 in 1 h, critical, platform blocks the IP |
 | `signup_flood` | `auth.signup` per IP; blocks only where `rules` names it | 10 per h, block 1 h |
 | `reset_flood` | reset and magic link requests per account and per IP; blocks only where `rules` names it | 5 per h, block 1 h |
 

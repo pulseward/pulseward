@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -94,5 +95,27 @@ func (m *Module) setDisabled(w http.ResponseWriter, r *http.Request, disable boo
 	}
 	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: action, TargetType: "user", TargetID: target})
 	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// adminGeoIP shows the geolocation databases (downloaded DB-IP Lite, PULSEWARD_GEOIP_DB files, or off).
+func (m *Module) adminGeoIP(w http.ResponseWriter, r *http.Request) error {
+	if err := m.requireInstanceAdmin(r); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, clientinfo.Status())
+	return nil
+}
+
+// adminGeoIPCheck looks for a new edition right away (download mode; 409 otherwise).
+func (m *Module) adminGeoIPCheck(w http.ResponseWriter, r *http.Request) error {
+	if err := m.requireInstanceAdmin(r); err != nil {
+		return err
+	}
+	if !clientinfo.CheckNow() {
+		return kernel.Errorf(http.StatusConflict, "geoip_env", "Geolocation is set by PULSEWARD_GEOIP_DB on this instance.")
+	}
+	m.audit(r.Context(), principal(r).UserID, kernel.AuditEvent{Action: "auth.geoip.checked", TargetType: "instance"})
+	kernel.WriteJSON(w, http.StatusAccepted, clientinfo.Status())
 	return nil
 }

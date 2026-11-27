@@ -420,6 +420,9 @@ func TestStepFor(t *testing.T) {
 // TestAmplification checks the memory factors charged per body byte: reading plus decoding a
 // realistic log export allocates at most protoFactor (protobuf) or jsonFactor (JSON) times its size.
 func TestAmplification(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector inflates allocations")
+	}
 	var recs []*logspb.LogRecord
 	for i := range 5000 {
 		recs = append(recs, &logspb.LogRecord{TimeUnixNano: ns(testNow), SeverityNumber: 9, SeverityText: "INFO",

@@ -45,7 +45,7 @@ services:
       PULSEWARD_BASE_URL: ${PULSEWARD_BASE_URL:?set PULSEWARD_BASE_URL to https://<your domain>}
       # Coolify's Traefik is the one proxy in front: client IPs from X-Forwarded-For.
       PULSEWARD_TRUST_PROXY: "true"
-      # Optional email (empty = off). See .env.example.
+      # Optional email for automated rollouts; empty = set it on the admin page. See .env.example.
       PULSEWARD_SMTP_HOST: ${PULSEWARD_SMTP_HOST:-}
       PULSEWARD_SMTP_PORT: ${PULSEWARD_SMTP_PORT:-}
       PULSEWARD_SMTP_USERNAME: ${PULSEWARD_SMTP_USERNAME:-}

@@ -506,6 +506,13 @@ func TestRules(t *testing.T) {
 				ev("auth.2fa.disabled", map[string]any{"ip": "198.51.100.7", "actor": map[string]any{"id": "victim"}}),
 			}
 		}},
+		{"compromise_after_attack", func() []map[string]any { // brute_force_ip opens first, then a sign-in from that IP succeeds
+			var out []map[string]any
+			for i := range 20 {
+				out = append(out, failedLogin("203.0.113.21", fmt.Sprintf("guess%d@x", i%2)))
+			}
+			return append(out, ev("auth.login.succeeded", map[string]any{"ip": "203.0.113.21", "actor": map[string]any{"emailHash": hashOf("guess0@x")}}))
+		}},
 		{"token_reuse", func() []map[string]any {
 			return []map[string]any{ev("auth.token.reused", map[string]any{"ip": "198.51.100.8", "actor": map[string]any{"id": "copied"}})}
 		}},
@@ -608,6 +615,27 @@ func TestTakeoverQuiet(t *testing.T) {
 		ev("auth.passkey.added", map[string]any{"actor": map[string]any{"id": "newbie"}}))
 	if f := e.findings(p, "rule=account_takeover"); len(f) != 0 {
 		t.Fatalf("takeover without a new sign-in: %+v", f)
+	}
+}
+
+// A sign-in after an attack is critical; without an open attack finding on its IP it raises nothing.
+func TestCompromiseAfterAttack(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	login := func(ip string) map[string]any {
+		return ev("auth.login.succeeded", map[string]any{"ip": ip, "actor": map[string]any{"id": "owner"}})
+	}
+	e.send(p, login("203.0.113.22"))
+	if f := e.findings(p, "rule=compromise_after_attack"); len(f) != 0 {
+		t.Fatalf("raised without an attack: %+v", f)
+	}
+	for i := range 20 {
+		e.send(p, failedLogin("203.0.113.23", fmt.Sprintf("g%d@x", i%2)))
+	}
+	e.send(p, login("203.0.113.23"))
+	f := e.findings(p, "rule=compromise_after_attack")
+	if len(f) != 1 || f[0].Severity != "critical" || f[0].SubjectKind != "ip" {
+		t.Fatalf("findings: %+v", f)
 	}
 }
 
@@ -952,8 +980,8 @@ func TestKnownIPScoped(t *testing.T) {
 	for range 20 {
 		e.send(b, failedLogin("203.0.113.150", "z@x"))
 	}
-	// A successful sign-in in a: no rule fires there, so a has no finding with the address.
-	e.send(a, ev("auth.login.succeeded", map[string]any{"ip": "203.0.113.150", "actor": map[string]any{"emailHash": hashOf("y@x")}}))
+	// A sign-out in a: no rule fires there (a sign-in would raise compromise_after_attack), so a has no finding with the address.
+	e.send(a, ev("auth.logout", map[string]any{"ip": "203.0.113.150", "actor": map[string]any{"emailHash": hashOf("y@x")}}))
 	type ov struct{ TopIps []ipRow }
 	if got := get[ov](e, a.api("/overview?project="+a.slug), a.owner).TopIps; len(got) != 1 || got[0].IP != "" || got[0].Total != 1 {
 		t.Errorf("project a sees b's finding IP: %+v", got)
@@ -999,7 +1027,9 @@ func TestAccountByEmail(t *testing.T) {
 func TestCoverage(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.project("", ""), e.project("", "")
-	e.send(a, failedLogin("203.0.113.20", "c@a"), ev("auth.password_reset.requested", nil), ev("auth.password_reset.requested", nil))
+	unknown := ev("auth.password_reset.requested", map[string]any{"attributes": map[string]any{"reason": "unknown_user"}})
+	e.send(a, failedLogin("203.0.113.20", "c@a"), ev("auth.password_reset.requested", map[string]any{"attributes": map[string]any{"reason": "other"}}), unknown,
+		ev("access.not_found", map[string]any{"route": "/nope"}), ev("auth.token.reused", nil), ev("access.denied", map[string]any{"attributes": map[string]any{"reason": "unknown_user"}}))
 	type cov struct {
 		Projects []struct {
 			Project string
@@ -1021,7 +1051,9 @@ func TestCoverage(t *testing.T) {
 		return out
 	}
 	got := seen(get[cov](e, a.api("/coverage"), a.owner), a.slug)
-	if got["events"] != 3 || got["login_failed"] != 1 || got["password_reset"] != 2 || len(got) != 3 {
+	// unknown_user counts only auth events with that reason (not the access.denied one).
+	if got["events"] != 6 || got["login_failed"] != 1 || got["password_reset"] != 2 || got["not_found"] != 1 || got["unknown_user"] != 1 ||
+		got["token_reused"] != 1 || got["access_denied"] != 1 || len(got) != 7 {
 		t.Errorf("coverage of a: %v", got)
 	}
 	// b sees only its own (empty) project; a's org answers 404.

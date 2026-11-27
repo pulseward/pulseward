@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pulseward/pulseward/apps/server/core/mail"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -96,6 +97,20 @@ func (f *fakeMailer) SendNow(_ context.Context, m kernel.Mail) error {
 }
 func (f *fakeMailer) Status() (string, string) {
 	return "smtp.example.com:587", "Pulseward <pw@example.com>"
+}
+func (f *fakeMailer) Settings() mail.Settings {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.enabled {
+		return mail.Settings{}
+	}
+	return mail.Settings{Enabled: true, Host: "smtp.example.com", Port: 587, From: "Pulseward <pw@example.com>", TLS: "starttls"}
+}
+func (f *fakeMailer) Save(_ context.Context, in mail.SettingsInput) (mail.Settings, error) {
+	f.mu.Lock()
+	f.enabled = in.Host != ""
+	f.mu.Unlock()
+	return f.Settings(), nil
 }
 
 func (f *fakeMailer) all() []kernel.Mail {

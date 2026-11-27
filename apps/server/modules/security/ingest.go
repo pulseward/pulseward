@@ -258,7 +258,9 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 	if err != nil {
 		return policyDoc{}, fmt.Errorf("load policy entries: %w", err)
 	}
-	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, kind, value FROM security.actions WHERE (project_id = $1 OR org_id = $2) AND kind IN ('ip', 'account')
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, CASE kind WHEN 'cidr' THEN 'ip' ELSE kind END, CASE kind WHEN 'cidr' THEN host(value::cidr) ELSE value END
+		FROM security.actions WHERE (project_id = $1 OR org_id = $2)
+		AND (kind IN ('ip', 'account') OR (kind = 'cidr' AND family(value::cidr) = 6 AND masklen(value::cidr) = 64)) -- an IPv6 /64 block clears as its IP group
 		AND ((type = 'clear' AND expires_at > now()) OR (type = 'block' AND revoked_at > now() - interval '1 day')) ORDER BY created_at, id`, projectID, orgID)
 	if doc.Clear, err = pgx.CollectRows(rows, pgx.RowToStructByPos[clearEntry]); err != nil {
 		return policyDoc{}, fmt.Errorf("load policy clears: %w", err)
