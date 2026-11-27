@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-27
+
 ### Added
 
 - **Sidebar footer**: the bottom of the sidebar links the Pulseward website, the GitHub repository and the release notes of the running version (which moves there from the user menu).
