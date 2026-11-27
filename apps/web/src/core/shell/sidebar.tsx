@@ -227,7 +227,7 @@ function Picker({ name, icon, value, items, selected }: { name: string; icon: Re
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
           {/* The icon gives way on phones, so "All projects" fits next to the other top bar buttons. */}
           <span className="contents max-sm:hidden">{icon}</span>
-          <span className="max-w-48 truncate">{value}</span>
+          <span className="max-w-48 truncate" title={value}>{value}</span>
           <ChevronDown aria-hidden />
         </Button>
       }

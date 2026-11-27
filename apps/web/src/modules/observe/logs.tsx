@@ -417,7 +417,7 @@ export function LogRow({
           />
         )}
         <span className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-start sm:gap-3">
-          <span className="flex shrink-0 items-center gap-2">
+          <span className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1">
             <time
               dateTime={l.timestamp}
               className="text-sm whitespace-nowrap text-ink-2 tabular-nums"
@@ -426,7 +426,7 @@ export function LogRow({
             </time>
             <SeverityBadge n={l.severityNumber} text={l.severityText} />
             {o.allProjects && <Badge tone="neutral">{l.project}</Badge>}
-            <span className="max-w-32 truncate text-sm text-ink-2">
+            <span className="max-w-32 truncate text-sm text-ink-2" title={l.service}>
               {l.service}
             </span>
           </span>

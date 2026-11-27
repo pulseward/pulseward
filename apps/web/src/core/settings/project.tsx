@@ -235,9 +235,9 @@ export function ApiKeysPage() {
   const columns: Column<ApiKey>[] = [
     { id: "name", header: "Name", cell: (k) => k.name, sortValue: (k) => k.name },
     { id: "module", header: "Product", cell: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, sortValue: (k) => modules.find((m) => m.id === k.module)?.label ?? k.module, hideable: true },
-    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>), sortValue: (k) => k.kind, hideable: true },
-    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} />, sortValue: (k) => k.prefix, hideable: true },
-    { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc", hideable: true },
+    { id: "kind", header: "Type", cell: (k) => (k.kind === "upload" ? <Badge tone="warn">Upload (secret)</Badge> : <Badge>Ingest</Badge>), sortValue: (k) => k.kind, hideable: true, hideBelow: "sm" },
+    { id: "prefix", header: "Key", cell: (k) => <Copyable value={k.prefix} what="key prefix" mono display={<code className="font-mono">{k.prefix}…</code>} />, sortValue: (k) => k.prefix, hideable: true, hideBelow: "md" },
+    { id: "created", header: "Created", cell: (k) => <RelativeTime date={k.createdAt} />, sortValue: (k) => k.createdAt, firstSort: "desc", hideable: true, hideBelow: "lg" },
     {
       id: "used",
       header: "Last used",
@@ -245,6 +245,7 @@ export function ApiKeysPage() {
       sortValue: (k) => k.lastUsedAt,
       firstSort: "desc",
       hideable: true,
+      hideBelow: "md",
     },
     {
       id: "status",

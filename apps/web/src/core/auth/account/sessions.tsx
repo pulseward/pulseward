@@ -38,6 +38,7 @@ export function SessionsPage() {
     {
       id: "device",
       header: "Device",
+      wrap: true,
       cell: (r) => (
         <span className="flex flex-wrap items-center gap-2">
           <span className="break-all">{r.userAgent || "Unknown device"}</span>
@@ -46,9 +47,9 @@ export function SessionsPage() {
       ),
       sortValue: (r) => r.userAgent,
     },
-    { id: "method", header: "Signed in with", cell: (r) => methodLabel(r.method), sortValue: (r) => methodLabel(r.method), hideable: true },
+    { id: "method", header: "Signed in with", cell: (r) => methodLabel(r.method), sortValue: (r) => methodLabel(r.method), hideable: true, hideBelow: "md" },
     { id: "lastSeen", header: "Last active", cell: (r) => <RelativeTime date={r.lastSeenAt} />, sortValue: (r) => r.lastSeenAt, firstSort: "desc", hideable: true },
-    { id: "created", header: "Signed in", cell: (r) => <RelativeTime date={r.createdAt} />, sortValue: (r) => r.createdAt, firstSort: "desc", hideable: true },
+    { id: "created", header: "Signed in", cell: (r) => <RelativeTime date={r.createdAt} />, sortValue: (r) => r.createdAt, firstSort: "desc", hideable: true, hideBelow: "md" },
     {
       id: "actions",
       header: "Actions",

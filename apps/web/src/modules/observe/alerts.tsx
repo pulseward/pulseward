@@ -151,10 +151,11 @@ export function AlertsPage() {
   };
 
   const columns: Column<AlertRule>[] = withProject(o, [
-    { id: "name", header: "Rule", sortValue: (r) => r.name, cell: (r) => <span className="block max-w-56 truncate">{r.name}</span> },
+    { id: "name", header: "Rule", sortValue: (r) => r.name, cell: (r) => <span className="block max-w-56 truncate" title={r.name}>{r.name}</span> },
     {
       id: "condition",
       header: "Condition",
+      hideBelow: "md",
       hideable: true,
       sortValue: (r) => condition(r),
       cell: (r) => (
@@ -187,9 +188,9 @@ export function AlertsPage() {
           <Badge tone="ok">OK</Badge>
         ),
     },
-    { id: "channels", header: "Channels", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate">{r.channels.map(channelName).join(", ")}</span> },
-    { id: "value", header: "Last value", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? (r.lastEvalAt ? <span className="text-ink-2">No data</span> : "–") : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
-    { id: "fired", header: "Last fired", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
+    { id: "channels", header: "Channels", hideBelow: "lg", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate" title={r.channels.map(channelName).join(", ")}>{r.channels.map(channelName).join(", ")}</span> },
+    { id: "value", header: "Last value", hideBelow: "lg", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? (r.lastEvalAt ? <span className="text-ink-2">No data</span> : "–") : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
+    { id: "fired", header: "Last fired", hideBelow: "md", hideable: true, sortValue: (r) => r.lastFiredAt, firstSort: "desc", cell: (r) => (r.lastFiredAt ? <RelativeTime date={r.lastFiredAt} /> : <span className="text-ink-2">Never</span>) },
     {
       id: "actions",
       header: "Actions",

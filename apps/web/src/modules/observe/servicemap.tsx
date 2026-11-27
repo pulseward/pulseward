@@ -203,6 +203,7 @@ function MapGraph({ map, href }: { map: ServiceMap; href: (name: string) => stri
                 }}
                 aria-label={`Service ${n}`}
               >
+                <title>{n}</title>
                 <rect
                   x={p.x}
                   y={p.y}

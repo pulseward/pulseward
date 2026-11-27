@@ -192,7 +192,7 @@ export function AlertsPage() {
           <span className="truncate" title={r.name}>
             {r.name}
           </span>
-          <span className="truncate text-sm font-normal text-ink-2">{r.triggers.map(triggerText).join(" · ")}</span>
+          <span className="truncate text-sm font-normal text-ink-2" title={r.triggers.map(triggerText).join(" · ")}>{r.triggers.map(triggerText).join(" · ")}</span>
         </span>
       ),
     },
@@ -204,8 +204,8 @@ export function AlertsPage() {
       hideable: true,
       cell: (r) => (
         <span className="flex max-w-56 flex-col text-sm">
-          <span className="truncate">{r.projects.length ? r.projects.join(", ") : "All projects"}</span>
-          {filterText(r.filters) && <span className="truncate text-ink-2">{filterText(r.filters)}</span>}
+          <span className="truncate" title={r.projects.length ? r.projects.join(", ") : undefined}>{r.projects.length ? r.projects.join(", ") : "All projects"}</span>
+          {filterText(r.filters) && <span className="truncate text-ink-2" title={filterText(r.filters)}>{filterText(r.filters)}</span>}
         </span>
       ),
     },
@@ -217,11 +217,11 @@ export function AlertsPage() {
       cell: (r) => (
         <span className="flex max-w-48 flex-col text-sm" onClick={(ev) => ev.stopPropagation()}>
           {r.channels.map((id) => (
-            <Link key={id} to={`${settings}?channel=${id}#deliveries`} className={`truncate ${textLink}`}>
+            <Link key={id} to={`${settings}?channel=${id}#deliveries`} className={`truncate ${textLink}`} title={channels.name(id)}>
               {channels.name(id)}
             </Link>
           ))}
-          {r.legacyTargets > 0 && <span className="text-danger">{r.legacyTargets} old webhook(s) not migrated</span>}
+          {r.legacyTargets > 0 && <span className="text-danger-ink">{r.legacyTargets} old webhook(s) not migrated</span>}
         </span>
       ),
     },
@@ -513,7 +513,7 @@ function RuleDrawer({
               <div key={t.type} className="flex flex-col gap-3">
                 <Checkbox label={t.label} checked={triggers[t.type].on} onCheckedChange={(c) => setTrigger(t.type, { on: c })} />
                 {triggers[t.type].on && t.params.length > 0 && (
-                  <div className="grid grid-cols-2 gap-3 pl-7">
+                  <div className="grid grid-cols-1 gap-3 pl-7 sm:grid-cols-2">
                     {t.params.map((p) => (
                       <Field key={p} label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]} error={triggerError(t.type, p)}>
                         {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: 0.1 } : { min: 1 })}
@@ -595,12 +595,14 @@ function RuleDrawer({
                       <span className="text-sm text-ink-2">Tags (incl. browser, os, country, url, user). An empty value matches any value.</span>
                       {filters.tags.map((t, i) => (
                         <div key={i} className="flex items-start gap-2">
-                          <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0 flex-1">
+                          <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
+                          <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0">
                             <Input mono value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
                           </Field>
-                          <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0 flex-1">
+                          <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0">
                             <Input mono value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
                           </Field>
+                          </div>
                           <IconButton
                             label={`Remove tag ${i + 1}`}
                             icon={<Trash2 />}

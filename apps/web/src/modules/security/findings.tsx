@@ -33,7 +33,7 @@ export function findingColumns(s: Sec): Column<Finding>[] {
           <span className="truncate" title={f.title}>
             {f.title}
           </span>
-          <span className="truncate text-sm font-normal text-ink-2">
+          <span className="truncate text-sm font-normal text-ink-2" title={`${f.projects.join(", ") || f.project} · ${f.rule}`}>
             {f.projects.join(", ") || f.project} · {f.rule}
           </span>
         </span>

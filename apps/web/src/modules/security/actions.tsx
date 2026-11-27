@@ -138,6 +138,8 @@ function actionState(a: Action): [tone: "info" | "idle" | "danger" | "ok", label
   return a.active ? [a.type === "block" ? "danger" : "ok", "Active"] : ["idle", "Expired"];
 }
 
+const expiresText = (a: Action) => (a.type === "lock_suggested" || a.type === "clear" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never");
+
 export function actionStatus(a: Action) {
   const [tone, label] = actionState(a);
   return <Badge tone={tone}>{label}</Badge>;
@@ -203,12 +205,26 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
           <Copyable value={a.value} what="range" mono />
         ),
     },
-    { id: "status", header: "Status", cell: actionStatus, sortValue: (a) => actionState(a)[1], hideable: true },
+    {
+      id: "status",
+      header: "Status",
+      wrap: true,
+      // Expiry and reason have their own columns from md/lg; below that they would be unreachable (no detail view).
+      cell: (a) => (
+        <span className="flex flex-col gap-1">
+          {actionStatus(a)}
+          <span className="text-sm text-ink-2 md:hidden">Expires {expiresText(a)}</span>
+          {a.reason && <span className="line-clamp-3 text-sm text-ink-2 lg:hidden">{a.reason}</span>}
+        </span>
+      ),
+      sortValue: (a) => actionState(a)[1],
+      hideable: true,
+    },
     {
       id: "expires",
       hideBelow: "md",
       header: "Expires",
-      cell: (a) => (a.type === "lock_suggested" || a.type === "clear" ? "–" : a.expiresAt ? fmtTime(a.expiresAt) : "Never"),
+      cell: expiresText,
       // "Never" sorts after every date; recorded-only actions have no expiry
       sortValue: (a) => (a.type === "lock_suggested" || a.type === "clear" ? null : (a.expiresAt ?? "9999")),
       firstSort: "desc",

@@ -20,6 +20,7 @@ import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError } from "@/kernel/api";
 import { ChannelPicker, useChannels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
+import { usePhone } from "@/kernel/media";
 import { fmtMs, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
 import type { CheckResult, Monitor, MonitorConfig, MonitorType, Tag } from "./types";
 
@@ -127,6 +128,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
   const base = monitor ?? cloneOf;
   const initialType = (base?.type ?? (TYPES.includes(params.get("type") as MonitorType) ? params.get("type") : "http")) as MonitorType;
   const [type, setType] = useState<MonitorType>(initialType);
+  const phone = usePhone();
   const defaultProject = useDefaultProject("uptime.monitors.manage");
   const [project, setProject] = useState(cloneOf?.project ?? defaultProject);
   const [name, setName] = useState(cloneOf ? `${cloneOf.name} (copy)` : (monitor?.name ?? ""));
@@ -287,7 +289,13 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
       <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
         <Panel title="General">
           <div className="flex flex-col gap-5">
-            {!monitor && !cloneOf && (
+            {!monitor && !cloneOf && phone && (
+              // 18 tiles with descriptions were a long scroll before Name on phones.
+              <Field label="Type" hint={TYPE_HELP[type]}>
+                <Select value={type} onValueChange={(v) => setType(v as MonitorType)} items={TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))} />
+              </Field>
+            )}
+            {!monitor && !cloneOf && !phone && (
               <TileGroup
                 label="Type"
                 value={type}
@@ -741,7 +749,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
 
         {test && (
           <Alert tone={test.status === "up" ? "ok" : test.status === "degraded" ? "warn" : "danger"} title="Test result" aria-live="polite">
-            <span className="inline-flex flex-wrap items-center gap-2">
+            <span className="inline-flex flex-wrap items-center gap-2 break-words [overflow-wrap:anywhere]">
               <StatusBadge status={test.status} /> {fmtMs(test.responseMs)} {test.message && `· ${test.message}`}
               {test.tlsInfo && ` · certificate ${test.tlsInfo.valid ? "valid" : "invalid"} until ${new Date(test.tlsInfo.notAfter).toLocaleDateString()}`}
             </span>

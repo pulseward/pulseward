@@ -40,11 +40,11 @@ export function MonitorsSummary({ org, project }: { org: string; project: string
   return (
     <div className="flex flex-col gap-2">
       {problems.length > 0 && (
-        <p className="m-0 truncate text-sm text-ink-2">
+        <p className="m-0 text-sm text-ink-2">
           {problems.slice(0, 3).map((m, i) => (
             <span key={m.id}>
               {i > 0 && ", "}
-              <Link to={href(m)} className={m.status === "down" ? "text-danger hover:underline" : "text-warn hover:underline"}>
+              <Link to={href(m)} className={m.status === "down" ? "text-danger-ink hover:underline" : "text-warn-ink hover:underline"}>
                 {m.name}
               </Link>{" "}
               ({m.status})

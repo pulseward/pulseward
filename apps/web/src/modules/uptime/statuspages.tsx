@@ -41,8 +41,8 @@ export function StatusPagesPage() {
       sortValue: (p) => p.title,
       cell: (p) => (
         <span className="flex max-w-64 min-w-0 flex-col">
-          <span className="truncate">{p.title}</span>
-          <span className="truncate text-sm font-normal text-ink-2">{p.domain || `/status/${p.slug}`}</span>
+          <span className="truncate" title={p.title}>{p.title}</span>
+          <span className="truncate text-sm font-normal text-ink-2" title={p.domain || `/status/${p.slug}`}>{p.domain || `/status/${p.slug}`}</span>
         </span>
       ),
     },
@@ -223,7 +223,7 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
                     return (
                       <div className="flex min-w-0 flex-1 flex-col gap-2">
                         <div className="flex items-center gap-1">
-                          <span className="min-w-0 flex-1 truncate text-sm text-ink-2">Monitor: {nameOf(p.monitorId)}</span>
+                          <span className="min-w-0 flex-1 truncate text-sm text-ink-2" title={nameOf(p.monitorId)}>Monitor: {nameOf(p.monitorId)}</span>
                           <IconButton label={`Remove ${p.displayName}`} icon={<Trash2 />} variant="ghost" size="sm" onClick={() => setPicked((ps) => ps.filter((x) => x.monitorId !== p.monitorId))} />
                         </div>
                         <div className="grid gap-3 sm:grid-cols-2">

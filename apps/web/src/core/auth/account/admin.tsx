@@ -257,7 +257,7 @@ export function InstanceAdminPage() {
       ),
       sortValue: (u) => u.name,
     },
-    { id: "email", header: "Email", cell: (u) => <Copyable value={u.email} what="email" />, sortValue: (u) => u.email, hideable: true },
+    { id: "email", header: "Email", cell: (u) => <Copyable value={u.email} what="email" />, sortValue: (u) => u.email, hideable: true, hideBelow: "md" },
     {
       id: "status",
       header: "Status",
@@ -271,6 +271,7 @@ export function InstanceAdminPage() {
       cell: (u) => (u.twoFactorEnabled ? <Badge tone="ok">Enabled</Badge> : <Badge tone="idle">Off</Badge>),
       sortValue: (u) => (u.twoFactorEnabled ? 1 : 0),
       hideable: true,
+      hideBelow: "md",
     },
     {
       id: "seen",
@@ -279,8 +280,9 @@ export function InstanceAdminPage() {
       sortValue: (u) => u.lastSeenAt,
       firstSort: "desc",
       hideable: true,
+      hideBelow: "sm",
     },
-    { id: "created", header: "Created", cell: (u) => <RelativeTime date={u.createdAt} />, sortValue: (u) => u.createdAt, firstSort: "desc", hideable: true },
+    { id: "created", header: "Created", cell: (u) => <RelativeTime date={u.createdAt} />, sortValue: (u) => u.createdAt, firstSort: "desc", hideable: true, hideBelow: "lg" },
     {
       id: "actions",
       header: "Actions",

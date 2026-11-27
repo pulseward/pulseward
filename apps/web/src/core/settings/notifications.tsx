@@ -138,7 +138,7 @@ export function NotificationsPage() {
           <span className="truncate" title={c.name}>
             {c.name}
           </span>
-          <span className="truncate text-sm font-normal text-ink-2">
+          <span className="truncate text-sm font-normal text-ink-2" title={destination(c) || undefined}>
             {channelTypeLabel(c.type)}
             {destination(c) && ` · ${destination(c)}`}
           </span>
@@ -172,7 +172,7 @@ export function NotificationsPage() {
           <span className="flex flex-wrap gap-x-3" onClick={(ev) => ev.stopPropagation()}>
             {shown.map(([n, label, status]) =>
               canManage ? (
-                <Link key={status} to={logHref(c.id, status)} className={status === "failed" ? "font-semibold text-danger underline underline-offset-2" : textLink}>
+                <Link key={status} to={logHref(c.id, status)} className={status === "failed" ? "font-semibold text-danger-ink underline underline-offset-2" : textLink}>
                   {n} {label}
                 </Link>
               ) : (
@@ -194,11 +194,12 @@ export function NotificationsPage() {
       id: "status",
       header: "Status",
       sortValue: (d) => d.status,
+      wrap: true, // the error is read in full on touch screens too, no hover title
       cell: (d) => (
         <span className="flex flex-col items-start gap-1">
           <DeliveryStatus d={d} />
           {d.lastError && (
-            <span className="max-w-56 truncate text-sm text-ink-2" title={d.lastError}>
+            <span className="max-w-56 text-sm [overflow-wrap:anywhere] text-ink-2">
               {d.lastError}
             </span>
           )}
@@ -221,7 +222,7 @@ export function NotificationsPage() {
               {d.title}
             </span>
           )}
-          <span className="truncate font-mono text-sm font-normal text-ink-2">
+          <span className="truncate font-mono text-sm font-normal text-ink-2" title={`${d.source} · ${d.event}`}>
             {d.source} · {d.event}
           </span>
         </span>

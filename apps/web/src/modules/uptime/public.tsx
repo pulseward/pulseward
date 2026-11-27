@@ -122,7 +122,7 @@ export function StatusPageView({ page, historyHref }: { page: PublicPage; histor
         </Panel>
       )}
       {historyHref && (
-        <Link to={historyHref} className={`${textLink} self-start text-sm`}>
+        <Link to={historyHref} className={`${textLink} self-start text-sm pointer-coarse:py-2`}>
           {past.length > 0 ? "All past incidents" : "Past incidents"}
         </Link>
       )}
@@ -243,7 +243,7 @@ export function PublicHistoryPage() {
             {head.logoUrl && <img src={head.logoUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-auto max-w-40 object-contain" />}
             <h1 className="m-0 min-w-0 flex-1 text-2xl font-bold break-words">{head.title}</h1>
           </header>
-          <Link to=".." className={`${textLink} self-start text-sm`}>
+          <Link to=".." className={`${textLink} self-start text-sm pointer-coarse:py-2`}>
             Back to the current status
           </Link>
           <Panel title="Incident history" description="Every incident and announcement, newest first.">
@@ -299,7 +299,7 @@ export function PublicStatusPage() {
         <>
           <StatusPageView page={page} historyHref="history" />
           {page.subscribe && <Subscribe slug={slug} />}
-          <a href={`${publicApi}/status-pages/${slug}/feed.atom`} className="inline-flex items-center gap-1 self-start text-sm text-ink-2 hover:underline">
+          <a href={`${publicApi}/status-pages/${slug}/feed.atom`} className="inline-flex items-center gap-1 self-start text-sm text-ink-2 hover:underline pointer-coarse:py-2">
             <Rss aria-hidden size={14} /> Atom feed of incidents
           </a>
         </>

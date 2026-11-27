@@ -28,7 +28,7 @@ export function SetupOverlay({ active, href, prompt, title, description, classNa
   children: ReactNode;
 }) {
   const buttons = (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap justify-center gap-2">
       <ButtonLink href={href} variant="primary">
         <Plug aria-hidden /> Start setup
       </ButtonLink>
@@ -36,7 +36,7 @@ export function SetupOverlay({ active, href, prompt, title, description, classNa
     </div>
   );
   return (
-    <div className="relative h-full">
+    <div className={`relative h-full ${active && !title ? "min-h-24" : ""}`}>{/* min-h: the centred buttons may wrap to two rows over a compact phone grid */}
       <div className={`${className ?? ""} ${active ? "pointer-events-none opacity-40 grayscale select-none" : ""}`} inert={active} aria-hidden={active || undefined}>
         {children}
       </div>

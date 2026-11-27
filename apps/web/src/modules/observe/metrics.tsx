@@ -93,11 +93,11 @@ export function MetricsPage() {
   const fmtValue = (v: number) => `${v.toLocaleString(undefined, { maximumFractionDigits: 3 })}${unit}`;
 
   const columns: Column<MetricInfo>[] = [
-    { id: "name", header: "Metric", sortValue: (m) => m.name, cell: (m) => <span className="block max-w-72 truncate font-mono text-sm">{m.name}</span> },
+    { id: "name", header: "Metric", sortValue: (m) => m.name, cell: (m) => <span className="block max-w-72 truncate font-mono text-sm" title={m.name}>{m.name}</span> },
     { id: "type", header: "Type", hideable: true, sortValue: (m) => m.type, cell: (m) => <Badge tone="neutral">{typeLabel[m.type]}</Badge> },
     { id: "unit", header: "Unit", hideable: true, sortValue: (m) => m.unit, cell: (m) => m.unit || "–" },
-    ...(o.allProjects ? [{ id: "projects", header: "Projects", hideable: true, sortValue: (m: MetricInfo) => m.projects.join(", "), cell: (m: MetricInfo) => <span className="block max-w-40 truncate">{m.projects.join(", ")}</span> }] : []),
-    { id: "services", header: "Services", hideable: true, sortValue: (m) => m.services.join(", "), cell: (m) => <span className="block max-w-56 truncate">{m.services.join(", ")}</span> },
+    ...(o.allProjects ? [{ id: "projects", header: "Projects", hideable: true, sortValue: (m: MetricInfo) => m.projects.join(", "), cell: (m: MetricInfo) => <span className="block max-w-40 truncate" title={m.projects.join(", ")}>{m.projects.join(", ")}</span> }] : []),
+    { id: "services", header: "Services", hideable: true, sortValue: (m) => m.services.join(", "), cell: (m) => <span className="block max-w-56 truncate" title={m.services.join(", ")}>{m.services.join(", ")}</span> },
     { id: "lastSeen", header: "Last seen", hideable: true, sortValue: (m) => m.lastSeen, firstSort: "desc", cell: (m) => <RelativeTime date={m.lastSeen} /> },
   ];
 

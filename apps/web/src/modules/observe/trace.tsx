@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { useParams } from "react-router";
@@ -201,8 +201,8 @@ export function TracePage() {
                   className={`grid w-full cursor-pointer grid-cols-1 gap-1 border-0 border-b border-line px-4 py-2 text-left text-ink focus-visible:outline-offset-[-2px] sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:items-center sm:gap-4 ${current ? "bg-accent-soft" : "bg-transparent hover:bg-surface-2"}`}
                 >
                   <span
-                    className="flex min-w-0 items-center gap-2"
-                    style={{ paddingLeft: `${Math.min(depth, 12) * 12}px` }}
+                    className="flex min-w-0 items-center gap-2 pl-[calc(var(--indent)*6px)] sm:pl-[calc(var(--indent)*12px)]"
+                    style={{ "--indent": `${Math.min(depth, 12)}` } as CSSProperties}
                   >
                     <span
                       className="truncate text-sm font-semibold"
@@ -210,7 +210,7 @@ export function TracePage() {
                     >
                       {s.name}
                     </span>
-                    <span className="shrink-0 truncate text-sm text-ink-2">
+                    <span className="max-w-[40%] min-w-0 shrink-0 truncate text-sm text-ink-2" title={s.service}>
                       {s.service}
                     </span>
                     {s.statusCode === 2 && (

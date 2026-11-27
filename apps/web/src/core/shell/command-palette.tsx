@@ -348,7 +348,7 @@ export function CommandPalette() {
   shown.forEach((e, i) => {
     if (e.group !== shown[i - 1]?.group) {
       list.push(
-        <li key={`g:${e.group}`} role="presentation" className="px-3 pt-3 pb-1 text-xs font-medium text-ink-3 first:pt-1">
+        <li key={`g:${e.group}`} role="presentation" className="px-3 pt-3 pb-1 text-xs font-medium text-ink-2 first:pt-1">
           {e.group}
         </li>,
       );
@@ -369,7 +369,7 @@ export function CommandPalette() {
         </span>
         <span className="min-w-0 flex-1 truncate">
           <span className="font-medium text-ink">{e.label}</span>
-          {e.hint && <span className="ml-2 text-ink-3">{e.hint}</span>}
+          {e.hint && <span className="ml-2 text-ink-2">{e.hint}</span>}
         </span>
         {on && <CornerDownLeft aria-hidden className="size-4 shrink-0 text-ink-3" />}
       </li>,
@@ -386,7 +386,7 @@ export function CommandPalette() {
           setOpen(true);
         }}
         aria-label={`Quick menu (${shortcut})`}
-        className="flex items-center gap-2 rounded-ctl border border-line px-2 py-1 text-sm text-ink-3 hover:bg-surface-2 hover:text-ink"
+        className="flex h-[var(--rax-h-ctl-sm)] min-w-[var(--rax-h-ctl-sm)] items-center justify-center gap-2 rounded-ctl border border-line px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink"
       >
         <Search aria-hidden className="size-4" />
         <span className="hidden lg:inline">Jump to…</span>
@@ -424,7 +424,7 @@ export function CommandPalette() {
             <Kbd>↑</Kbd>
             <Kbd>↓</Kbd> navigate <Kbd>↵</Kbd> open <Kbd>Esc</Kbd> close
           </span>
-          <span className="flex items-center gap-1">
+          <span className="hidden items-center gap-1 sm:flex">
             Open anywhere with <Kbd>{shortcut}</Kbd>
           </span>
         </div>

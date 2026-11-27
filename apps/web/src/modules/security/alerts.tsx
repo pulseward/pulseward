@@ -59,9 +59,9 @@ export function AlertsPage() {
         empty={{ title: "No alert rules", description: "Get notified when findings at or above a severity open, escalate or resolve." }}
         columns={[
           { id: "name", header: "Rule", cell: (r) => r.name, sortValue: (r) => r.name },
-          { id: "severity", header: "From severity", cell: (r) => capitalize(r.minSeverity), sortValue: (r) => severityRank(r.minSeverity), firstSort: "desc", hideable: true },
-          { id: "events", header: "Events", cell: (r) => eventsText(r.events), sortValue: (r) => eventsText(r.events), hideable: true },
-          { id: "channels", header: "Channels", cell: (r) => r.channels.map(name).join(", "), sortValue: (r) => r.channels.map(name).join(", "), hideable: true },
+          { id: "severity", hideBelow: "sm", header: "From severity", cell: (r) => capitalize(r.minSeverity), sortValue: (r) => severityRank(r.minSeverity), firstSort: "desc", hideable: true },
+          { id: "events", hideBelow: "md", header: "Events", cell: (r) => eventsText(r.events), sortValue: (r) => eventsText(r.events), hideable: true },
+          { id: "channels", hideBelow: "lg", header: "Channels", cell: (r) => r.channels.map(name).join(", "), sortValue: (r) => r.channels.map(name).join(", "), hideable: true },
           { id: "state", header: "State", cell: (r) => (r.enabled ? <Badge tone="ok">Active</Badge> : <Badge tone="idle">Disabled</Badge>), sortValue: (r) => (r.enabled ? "Active" : "Disabled"), hideable: true },
           {
             id: "actions",
