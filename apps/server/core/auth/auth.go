@@ -153,6 +153,9 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("POST", "/auth/admin/users/{id}/disable", m.adminDisableUser)
 	r.User("POST", "/auth/admin/users/{id}/enable", m.adminEnableUser)
 	r.User("GET", "/auth/admin/mail", m.adminMail)
+	r.User("PUT", "/auth/admin/mail", m.adminMailSave)
+	r.User("GET", "/auth/admin/geoip", m.adminGeoIP)
+	r.User("POST", "/auth/admin/geoip/check", m.adminGeoIPCheck)
 	r.User("POST", "/auth/admin/mail/test", m.adminMailTest)
 	return nil
 }

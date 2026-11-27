@@ -271,7 +271,7 @@ export function CoveragePanel({ s }: { s: Sec }) {
     <Panel
       icon={<ListChecks />}
       title="Integration coverage"
-      description="What your app reported in the last 7 days. Trigger each flow once (a wrong password, a sign-up, a password reset, a forbidden page), then refresh."
+      description="What your app reported in the last 7 days. Trigger each flow once (a wrong password, a sign-in with an unknown email, a sign-up, a password reset, a forbidden page, an unknown URL), then refresh."
       actions={<IconButton label="Refresh" icon={<RefreshCw aria-hidden />} onClick={res.reload} />}
     >
       {res.error ? (

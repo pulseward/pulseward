@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/core/mail"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -30,6 +31,8 @@ var (
 type mailAdmin interface {
 	Status() (host, from string)
 	SendNow(ctx context.Context, m kernel.Mail) error
+	Settings() mail.Settings
+	Save(ctx context.Context, in mail.SettingsInput) (mail.Settings, error)
 }
 
 // SetMail wires core/mail for the admin page; called once at startup.
@@ -156,17 +159,52 @@ func (m *Module) sendReset(ctx context.Context, email string) error {
 // oneLine keeps a user-chosen name on one line in mail text.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// adminMail is the instance's SMTP status for the admin page: {enabled, host, from}.
+// adminMail is the instance's SMTP configuration for the admin page (mail.Settings, never the
+// password) plus openSignup.
 func (m *Module) adminMail(w http.ResponseWriter, r *http.Request) error {
 	if err := m.requireInstanceAdmin(r); err != nil {
 		return err
 	}
-	// openSignup: without email, open sign-up cannot verify addresses (the page warns).
-	out := map[string]any{"enabled": m.deps.Mail.Enabled(), "host": "", "from": "", "openSignup": m.cfg.OpenSignup}
-	if m.mail != nil && m.deps.Mail.Enabled() {
-		out["host"], out["from"] = m.mail.Status()
+	var s mail.Settings
+	if m.mail != nil {
+		s = m.mail.Settings()
 	}
-	kernel.WriteJSON(w, http.StatusOK, out)
+	// openSignup: without email, open sign-up cannot verify addresses (the page warns).
+	kernel.WriteJSON(w, http.StatusOK, struct {
+		mail.Settings
+		OpenSignup bool `json:"openSignup"`
+	}{s, m.cfg.OpenSignup})
+	return nil
+}
+
+// adminMailSave sets the SMTP server (409 mail_env while PULSEWARD_SMTP_* sets it). Whoever controls
+// it reads every reset link, so a stale session confirms first.
+func (m *Module) adminMailSave(w http.ResponseWriter, r *http.Request) error {
+	if err := m.requireInstanceAdmin(r); err != nil {
+		return err
+	}
+	p := principal(r)
+	if err := m.requireRecentAuth(r.Context(), p.SessionID); err != nil {
+		return err
+	}
+	var in mail.SettingsInput
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if m.mail == nil {
+		return kernel.Errorf(http.StatusConflict, "mail_unavailable", "Email is not available on this instance.")
+	}
+	before := m.mail.Settings()
+	s, err := m.mail.Save(r.Context(), in)
+	if err != nil {
+		return err
+	}
+	meta := map[string]any{"enabled": s.Enabled, "host": s.Host}
+	if before.Host != s.Host {
+		meta["previousHost"] = before.Host
+	}
+	m.audit(r.Context(), p.UserID, kernel.AuditEvent{Action: "auth.mail.updated", TargetType: "instance", Meta: meta})
+	kernel.WriteJSON(w, http.StatusOK, s)
 	return nil
 }
 
@@ -178,7 +216,7 @@ func (m *Module) adminMailTest(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p := principal(r)
 	if m.mail == nil || !m.deps.Mail.Enabled() {
-		return kernel.Errorf(http.StatusConflict, "mail_disabled", "Email is not configured: set PULSEWARD_SMTP_HOST and PULSEWARD_SMTP_FROM.")
+		return kernel.Errorf(http.StatusConflict, "mail_disabled", "Email is not configured: save an SMTP server first.")
 	}
 	if !m.allowAccount("mailtest:user:"+p.UserID, limitMailTest) {
 		return errRateLimited

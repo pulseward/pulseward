@@ -49,7 +49,7 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 	}
 	body, err := format(ch.Type, msg, deliveryID)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errPermanent, err)
+		return fmt.Errorf("%w: %w", errPermanent, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sec.URL, bytes.NewReader(body))
 	if err != nil {

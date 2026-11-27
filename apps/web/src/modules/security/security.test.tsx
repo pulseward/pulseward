@@ -207,7 +207,7 @@ describe("integration coverage", () => {
         projects: [
           {
             project: "web",
-            checks: [check("events", "", "2026-11-22T10:00:00Z", 3), check("password_reset", "auth.password_reset.*", "2026-11-22T10:00:00Z", 2), check("signup", "auth.signup", null), check("two_factor", "auth.2fa.*", null, 0, true)],
+            checks: [check("events", "", "2026-11-22T10:00:00Z", 3), check("password_reset", "auth.password_reset.*", "2026-11-22T10:00:00Z", 2), check("signup", "auth.signup", null), check("two_factor", "auth.2fa.*", null, 0, true), check("unknown_user", "auth.*", "2026-11-22T10:00:00Z", 1, true)],
           },
         ],
       },
@@ -217,7 +217,10 @@ describe("integration coverage", () => {
     const link = screen.getByRole("link", { name: /2 in 7 days/ });
     expect(new URL(link.getAttribute("href")!, "http://x").searchParams.get("type")).toBe("auth.password_reset.*");
     expect(screen.getAllByText("Not seen in 7 days.", { exact: false })).toHaveLength(2);
-    expect(screen.getByText("(if your app has it)")).toBeTruthy();
+    expect(screen.getAllByText("(if your app has it)")).toHaveLength(2);
+    // A check matched by attributes.reason links to its closest type filter.
+    const reason = screen.getByRole("link", { name: /1 in 7 days/ });
+    expect(new URL(reason.getAttribute("href")!, "http://x").searchParams.get("type")).toBe("auth.*");
   });
 });
 

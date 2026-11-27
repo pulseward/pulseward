@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -7,14 +7,20 @@ import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
 import { FilterBar } from "@a31labs/rax/filter-bar";
+import { Field } from "@a31labs/rax/field";
+import { Input } from "@a31labs/rax/input";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { Panel } from "@a31labs/rax/panel";
+import { PasswordInput } from "@a31labs/rax/password-input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Select } from "@a31labs/rax/select";
 import { Send } from "lucide-react";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { useSession } from "@/kernel/context";
+import { fmtDateTime } from "@/kernel/format";
+import { useReauth } from "./reauth";
 
 export type AdminUser = {
   id: string;
@@ -29,52 +35,187 @@ export type AdminUser = {
   disabledAt: string | null;
 };
 
-/** The instance's SMTP server (PULSEWARD_SMTP_*): host and sender, and a test email to the admin's own address. */
+type MailSettings = {
+  enabled: boolean;
+  env: boolean;
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+  from: string;
+  tls: string;
+  openSignup?: boolean;
+};
+
+const tlsItems = [
+  { value: "", label: "Automatic (TLS on 465, else STARTTLS)" },
+  { value: "starttls", label: "STARTTLS" },
+  { value: "tls", label: "TLS" },
+  { value: "none", label: "None (local relay only)" },
+];
+
+/**
+ * The instance's SMTP server: set here, or by PULSEWARD_SMTP_* (then read-only, for automated
+ * rollouts). Test email to the admin's own address.
+ */
 function EmailPanel({ email }: { email: string }) {
-  const res = useApi<{ enabled: boolean; host: string; from: string; openSignup?: boolean }>("/api/v1/auth/admin/mail");
+  const res = useApi<MailSettings>("/api/v1/auth/admin/mail");
+  const mail = res.data;
+  return (
+    <Panel title="Email" description="Invitations, password reset links, address verification and Email notification channels go out through this SMTP server.">
+      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
+      {mail && <EmailForm key={JSON.stringify(mail)} mail={mail} email={email} onSaved={res.reload} />}
+    </Panel>
+  );
+}
+
+function EmailForm({ mail, email, onSaved }: { mail: MailSettings; email: string; onSaved: () => void }) {
+  const [host, setHost] = useState(mail.host);
+  const [port, setPort] = useState(mail.enabled ? String(mail.port) : "587");
+  const [tls, setTls] = useState(mail.enabled ? mail.tls : "");
+  const [username, setUsername] = useState(mail.username);
+  const [password, setPassword] = useState("");
+  const [from, setFrom] = useState(mail.from);
   const [result, setResult] = useState<{ ok: boolean; error?: string } | null>(null);
   const act = useAction();
-  const mail = res.data;
-  const send = () => void act.run(async () => setResult(await api<{ ok: boolean; error?: string }>("/api/v1/auth/admin/mail/test", { method: "POST" })));
+  const test = useAction();
+  const reauth = useReauth();
+  const locked = mail.env;
+
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    setResult(null);
+    void act.run(() =>
+      reauth.guard(async () => {
+        await api("/api/v1/auth/admin/mail", { method: "PUT", body: { host, port: Number(port) || 0, tls, username, password, from } });
+        onSaved();
+      }),
+    );
+  };
+  const send = () => void test.run(async () => setResult(await api<{ ok: boolean; error?: string }>("/api/v1/auth/admin/mail/test", { method: "POST" })));
+
   return (
-    <Panel
-      title="Email"
-      description="Invitations, password reset links and Email notification channels go out through this SMTP server."
-      actions={
-        mail?.enabled && (
-          <Button size="sm" onClick={send} loading={act.busy}>
-            <Send aria-hidden /> Send test email
-          </Button>
-        )
-      }
-    >
-      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
-      {mail && !mail.enabled && mail.openSignup && (
-        <Alert tone="warn" title="Open sign-up cannot verify addresses" className="mb-4">
+    <form onSubmit={save} className="flex flex-col gap-4" noValidate>
+      {locked && (
+        <Alert tone="info" title="Set by the environment">
+          This instance reads its SMTP server from the PULSEWARD_SMTP_* environment variables. Change them there and restart.
+        </Alert>
+      )}
+      {!mail.enabled && mail.openSignup && (
+        <Alert tone="warn" title="Open sign-up cannot verify addresses">
           PULSEWARD_OPEN_SIGNUP is on, but without email nobody can prove an address is theirs: anyone can register someone else&apos;s address and accept the
           invitations sent to it, also past an organization&apos;s allowed email domains. Configure SMTP (then invitations need a verified address) or turn open
           sign-up off.
         </Alert>
       )}
-      {mail && !mail.enabled && (
+      {!mail.enabled && !locked && (
         <p className="text-ink-2">
-          Not configured. Set PULSEWARD_SMTP_HOST and PULSEWARD_SMTP_FROM (plus username and password for your provider, see .env.example) and restart. Until then
-          invitations show a link to pass on, "Forgot password?" is hidden and Email notification channels are not offered.
+          Not configured. Until it is, invitations show a link to pass on, &quot;Forgot password?&quot; is hidden and Email notification channels are not offered.
+          Any SMTP provider works (Resend, Brevo, Postmark, Amazon SES, your own server); the sender must be verified there.
         </p>
       )}
-      {mail?.enabled && (
+      {act.message && <Alert tone="danger">{act.message}</Alert>}
+      <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
+        <Field label="SMTP server" error={act.field("host")}>
+          <Input value={host} onChange={(e) => setHost(e.target.value)} placeholder="smtp.example.com" disabled={locked} autoComplete="off" />
+        </Field>
+        <Field label="Port" error={act.field("port")}>
+          <Input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" disabled={locked} />
+        </Field>
+      </div>
+      <Field label="Encryption" error={act.field("tls")}>
+        <Select value={tls} onValueChange={(v) => setTls(v)} items={tlsItems} disabled={locked} />
+      </Field>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Username" error={act.field("username")}>
+          <Input value={username} onChange={(e) => setUsername(e.target.value)} disabled={locked} autoComplete="off" />
+        </Field>
+        <Field label="Password" error={act.field("password")} hint={mail.hasPassword && !locked ? "Stored. Leave empty to keep it." : undefined}>
+          <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} disabled={locked} autoComplete="new-password" />
+        </Field>
+      </div>
+      <Field label="Sender" error={act.field("from")} hint='"alerts@example.com" or "Pulseward <alerts@example.com>"'>
+        <Input value={from} onChange={(e) => setFrom(e.target.value)} disabled={locked} />
+      </Field>
+      {test.message && <Alert tone="danger">{test.message}</Alert>}
+      {result && (
+        <Alert tone={result.ok ? "ok" : "danger"} title={result.ok ? "Test email sent" : "Test email failed"}>
+          {result.ok ? `Check the inbox of ${email}.` : result.error}
+        </Alert>
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        {mail.enabled && (
+          <Button onClick={send} loading={test.busy}>
+            <Send aria-hidden /> Send test email
+          </Button>
+        )}
+        {!locked && (
+          <Button variant="primary" type="submit" loading={act.busy}>
+            {host.trim() === "" && mail.enabled ? "Turn off email" : "Save"}
+          </Button>
+        )}
+      </div>
+      {reauth.dialog}
+    </form>
+  );
+}
+
+type GeoStatus = {
+  mode: "download" | "env" | "off";
+  databases: { type: string; built: string }[];
+  checkedAt?: string;
+  error?: string;
+  running: boolean;
+};
+
+/** IP geolocation: DB-IP Lite downloaded monthly by default, or the files of PULSEWARD_GEOIP_DB (read-only here). */
+function GeoPanel() {
+  const res = useApi<GeoStatus>("/api/v1/auth/admin/geoip");
+  const act = useAction();
+  const geo = res.data;
+  const check = () =>
+    void act.run(async () => {
+      await api("/api/v1/auth/admin/geoip/check", { method: "POST" });
+      setTimeout(res.reload, 3000);
+    });
+  return (
+    <Panel
+      title="IP geolocation"
+      description="Countries, cities and networks of client IPs in Errors, Security and on IP pages."
+      actions={
+        geo?.mode === "download" && (
+          <Button size="sm" onClick={check} loading={act.busy || geo.running}>
+            Check for update
+          </Button>
+        )
+      }
+    >
+      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
+      {act.message && <Alert tone="danger">{act.message}</Alert>}
+      {geo && (
         <div className="flex flex-col gap-4">
-          <KeyValueList
-            items={[
-              { key: "SMTP server", value: mail.host, mono: true },
-              { key: "Sender", value: mail.from },
-            ]}
-          />
-          {act.message && <Alert tone="danger">{act.message}</Alert>}
-          {result && (
-            <Alert tone={result.ok ? "ok" : "danger"} title={result.ok ? "Test email sent" : "Test email failed"}>
-              {result.ok ? `Check the inbox of ${email}.` : result.error}
+          {geo.mode === "download" && (
+            <p className="text-ink-2">
+              Pulseward downloads the free DB-IP Lite databases (CC BY 4.0) from db-ip.com and updates them monthly. Set PULSEWARD_GEOIP_DB=off to turn this off,
+              or to your own .mmdb files (e.g. MaxMind GeoLite2) to use those.
+            </p>
+          )}
+          {geo.mode === "env" && (
+            <Alert tone="info" title="Set by the environment">
+              This instance uses the databases named in PULSEWARD_GEOIP_DB. Update those files and restart to load new ones.
             </Alert>
+          )}
+          {geo.mode === "off" && <p className="text-ink-2">Turned off by PULSEWARD_GEOIP_DB=off. Geo fields stay empty.</p>}
+          {geo.error && <Alert tone="warn" title="Last update failed">{geo.error}</Alert>}
+          {geo.mode !== "off" && (
+            <KeyValueList
+              items={[
+                ...(geo.databases.length
+                  ? geo.databases.map((d) => ({ key: d.type || "Database", value: `Built ${fmtDateTime(d.built)}` }))
+                  : [{ key: "Databases", value: geo.running ? "Downloading..." : "None loaded yet" }]),
+                ...(geo.checkedAt ? [{ key: "Last check", value: <RelativeTime date={geo.checkedAt} /> }] : []),
+              ]}
+            />
           )}
         </div>
       )}
@@ -82,7 +223,7 @@ function EmailPanel({ email }: { email: string }) {
   );
 }
 
-/** /account/admin: for instance admins, the SMTP status with a test email and the instance's users (disable, enable, password reset link). */
+/** /account/admin: for instance admins, the SMTP settings with a test email and the instance's users (disable, enable, password reset link). */
 export function InstanceAdminPage() {
   const { user } = useSession();
   const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
@@ -167,6 +308,7 @@ export function InstanceAdminPage() {
         {version && ` Pulseward version ${version}.`}
       </p>
       <EmailPanel email={user.email} />
+      <GeoPanel />
       {data?.truncated && <Alert tone="warn">Showing the newest 1000 users.</Alert>}
       <DataTable
         label="Users"

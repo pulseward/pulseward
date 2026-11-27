@@ -48,7 +48,7 @@ export function findingColumns(s: Sec): Column<Finding>[] {
   ];
 }
 
-const RULES = ["brute_force_ip", "brute_force_account", "credential_stuffing", "distributed_attack", "multi_app", "impossible_travel", "new_country", "api_hammering", "probing", "scanner", "enumeration", "signup_flood", "reset_flood", "account_takeover", "token_reuse", "bulk_export", "webhook_forgery", "admin_burst", "sensitive_admin_action", "sdk_detection"];
+const RULES = ["brute_force_ip", "brute_force_account", "credential_stuffing", "distributed_attack", "multi_app", "impossible_travel", "new_country", "api_hammering", "probing", "scanner", "enumeration", "signup_flood", "reset_flood", "account_takeover", "compromise_after_attack", "token_reuse", "bulk_export", "webhook_forgery", "admin_burst", "sensitive_admin_action", "sdk_detection"];
 
 export function FindingsPage() {
   const s = useSecurity();

@@ -1,6 +1,6 @@
 // Package clientinfo derives what is known about a client from its IP address and user agent:
-// geolocation from MaxMind-format databases (PULSEWARD_GEOIP_DB) and browser, OS and device from
-// the user agent. Shared by every module that records client events (Errors, Security).
+// geolocation from MaxMind-format databases (DB-IP Lite downloaded monthly by Run, or the files
+// named by PULSEWARD_GEOIP_DB) and browser, OS and device from the user agent. Shared by every module that records client events (Errors, Security).
 package clientinfo
 
 import (
@@ -44,22 +44,48 @@ const (
 
 var (
 	geoOnce sync.Once
+	geoMu   sync.RWMutex // guards geoDBs: Run swaps in new databases and closes the old ones
 	geoDBs  []*maxminddb.Reader
 	uaCache = newLRU(cacheSize)
 )
 
+// withDBs runs f with the current databases; they stay open until f returns.
+func withDBs(f func([]*maxminddb.Reader)) {
+	geoOnce.Do(func() {
+		if v := os.Getenv(envGeoIPDB); v != "off" {
+			install(openDBs(v))
+		}
+	})
+	geoMu.RLock()
+	defer geoMu.RUnlock()
+	f(geoDBs)
+}
+
+// install replaces the databases and closes the previous ones (no lookup holds them then).
+func install(dbs []*maxminddb.Reader) {
+	geoMu.Lock()
+	defer geoMu.Unlock()
+	for _, db := range geoDBs {
+		if !slices.Contains(dbs, db) {
+			_ = db.Close()
+		}
+	}
+	geoDBs = dbs
+}
+
 // Lookup returns the geolocation of ip (none for private, loopback and other non-public
 // addresses) and the parsed user agent. Either may be zero.
 func Lookup(ip netip.Addr, userAgent string) Info {
-	geoOnce.Do(func() { geoDBs = openDBs(os.Getenv(envGeoIPDB)) })
 	info := parseUA(userAgent)
 	if ip.IsValid() {
 		ip = ip.Unmap()
 		info.IP = ip.String()
 		if public(ip) {
-			for _, db := range geoDBs {
-				geo(db, ip, &info)
-			}
+			withDBs(func(dbs []*maxminddb.Reader) {
+				for _, db := range dbs {
+					geo(db, ip, &info)
+				}
+			})
 		}
 	}
 	return info
@@ -93,14 +119,15 @@ type Source struct {
 // Attribution returns the providers of the configured databases (from their metadata), or nil
 // without a database.
 func Attribution() []Source {
-	geoOnce.Do(func() { geoDBs = openDBs(os.Getenv(envGeoIPDB)) })
 	var out []Source
-	for _, db := range geoDBs {
-		s := sourceOf(db.Metadata.DatabaseType, db.Metadata.Description["en"])
-		if !slices.Contains(out, s) {
-			out = append(out, s)
+	withDBs(func(dbs []*maxminddb.Reader) {
+		for _, db := range dbs {
+			s := sourceOf(db.Metadata.DatabaseType, db.Metadata.Description["en"])
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
 		}
-	}
+	})
 	return out
 }
 

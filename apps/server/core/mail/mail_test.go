@@ -24,6 +24,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -431,10 +433,11 @@ func TestDeliverErrors(t *testing.T) {
 	}
 }
 
-func TestOutbox(t *testing.T) {
-	dsn := dbtest.URL(t)
+// freshPool returns a pool on the test database with a newly migrated mail schema.
+func freshPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	ctx := context.Background()
-	pool, err := db.Open(ctx, dsn)
+	pool, err := db.Open(ctx, dbtest.URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,10 +450,15 @@ func TestOutbox(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m0 := New(kernel.Deps{}, Config{})
-	if err := db.Migrate(ctx, pool, "mail", m0.Migrations()); err != nil {
+	if err := db.Migrate(ctx, pool, "mail", New(kernel.Deps{}, Config{}).Migrations()); err != nil {
 		t.Fatal(err)
 	}
+	return pool
+}
+
+func TestOutbox(t *testing.T) {
+	ctx := context.Background()
+	pool := freshPool(t)
 	f, cfg := newFakeSMTP(t, &fakeSMTP{})
 	m := New(kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler)}, cfg)
 	if err := m.Send(ctx, kernel.Mail{To: []string{"x"}, Subject: "s", Text: "t"}); err == nil {
@@ -527,5 +535,61 @@ func TestLeaseOutlastsOneSend(t *testing.T) {
 func TestBackoff(t *testing.T) {
 	if backoff(1) != time.Minute || backoff(4) != 64*time.Minute {
 		t.Error(backoff(1), backoff(4))
+	}
+}
+
+// TestSettings: the admin page's SMTP settings are validated, stored with a sealed password that
+// never follows a host change, picked up by other instances (Reload), and locked by the environment.
+func TestSettings(t *testing.T) {
+	ctx := context.Background()
+	pool := freshPool(t)
+	deps := kernel.Deps{Pool: pool, Log: slog.New(slog.DiscardHandler)}
+	base := Config{helo: "pw.example.com", key: make([]byte, 32)}
+	m := New(deps, base)
+	if m.Enabled() {
+		t.Fatal("enabled without settings")
+	}
+	var apiErr *kernel.APIError
+	if _, err := m.Save(ctx, SettingsInput{Host: "smtp.example.com:587", From: "nope", Username: "u"}); !errors.As(err, &apiErr) ||
+		apiErr.Fields["host"] == "" || apiErr.Fields["from"] == "" || apiErr.Fields["password"] == "" {
+		t.Fatalf("invalid input: %v", err)
+	}
+	s, err := m.Save(ctx, SettingsInput{Host: "smtp.example.com", Port: 465, Username: "u", Password: "SECRET", From: "Pulseward <pw@example.com>"})
+	if err != nil || !s.Enabled || s.TLS != "tls" || !s.HasPassword || s.From != "Pulseward <pw@example.com>" {
+		t.Fatalf("save: %+v %v", s, err)
+	}
+	var stored []byte
+	pool.QueryRow(ctx, `SELECT password FROM mail.settings`).Scan(&stored)
+	if len(stored) == 0 || strings.Contains(string(stored), "SECRET") {
+		t.Fatal("password not sealed")
+	}
+	other := New(deps, base) // another instance
+	if err := other.Reload(ctx); err != nil || other.cfg().Password != "SECRET" || other.cfg().Port != 465 {
+		t.Fatalf("reload: %+v %v", other.cfg(), err)
+	}
+	// Same server and login: the stored password stays. Another server: it must be entered again.
+	if _, err := m.Save(ctx, SettingsInput{Host: "smtp.example.com", Port: 465, Username: "u", From: "pw@example.com"}); err != nil || m.cfg().Password != "SECRET" {
+		t.Fatalf("keep password: %v", err)
+	}
+	if _, err := m.Save(ctx, SettingsInput{Host: "evil.example.com", Username: "u", From: "pw@example.com"}); !errors.As(err, &apiErr) || apiErr.Fields["password"] == "" {
+		t.Fatalf("password followed the host: %v", err)
+	}
+	if _, err := m.Save(ctx, SettingsInput{Host: "smtp.example.com", Username: "u", Password: "p", From: "pw@example.com", TLS: "none"}); !errors.As(err, &apiErr) || apiErr.Fields["tls"] == "" {
+		t.Fatalf("clear-text password accepted: %v", err)
+	}
+	if s, err := m.Save(ctx, SettingsInput{}); err != nil || s.Enabled || m.Enabled() {
+		t.Fatalf("switch off: %+v %v", s, err)
+	}
+	if err := other.Reload(ctx); err != nil || other.Enabled() {
+		t.Fatalf("reload after off: %v", err)
+	}
+	envCfg := base
+	envCfg.Host, envCfg.Port, envCfg.From, envCfg.TLS = "smtp.env.example.com", 587, &mail.Address{Address: "pw@example.com"}, "starttls"
+	locked := New(deps, envCfg)
+	if _, err := locked.Save(ctx, SettingsInput{Host: "x.example.com", From: "pw@example.com"}); !errors.Is(err, errEnvManaged) {
+		t.Fatalf("env not locked: %v", err)
+	}
+	if s := locked.Settings(); !s.Env || s.Host != "smtp.env.example.com" {
+		t.Fatalf("env settings: %+v", s)
 	}
 }

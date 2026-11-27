@@ -19,6 +19,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/core/mcp"
 	"github.com/pulseward/pulseward/apps/server/core/notify"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/httpserver"
@@ -128,6 +129,9 @@ func run(log *slog.Logger) error {
 		log.Info("migrations applied")
 		return nil
 	}
+	if err := ml.Reload(ctx); err != nil {
+		log.Error("load mail settings", "err", err) // email stays off; the admin page can fix it
+	}
 	if err := p.Register(); err != nil {
 		return err
 	}
@@ -137,6 +141,7 @@ func run(log *slog.Logger) error {
 		return webui.CustomHosts(h, webui.FS, p.ClaimHost, cfg.TrustProxy, log)
 	}
 	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux, cfg, hosts))
+	go clientinfo.Run(ctx, log) // keeps the DB-IP Lite databases current unless PULSEWARD_GEOIP_DB is set
 	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() {
@@ -163,7 +168,7 @@ func run(log *slog.Logger) error {
 // newServer serves HTTP/1.1 and cleartext HTTP/2 (h2c, prior knowledge), so gRPC clients such as
 // OTLP/gRPC exporters reach the server directly; behind a TLS proxy, HTTP/2 comes via ALPN there.
 func newServer(addr string, h http.Handler) *http.Server {
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, Protocols: new(http.Protocols)}
+	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, Protocols: new(http.Protocols)}
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
 	return srv

@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"io/fs"
+	"net/netip"
 	"os"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
@@ -103,12 +104,30 @@ func (m *Module) Run(ctx context.Context) error {
 	return err
 }
 
-// ipHash is the keyed hash an IP is stored and looked up by (32 hex).
+// ipHash is the keyed hash an IP is stored and looked up by (32 hex). IPv6 is hashed by its /64
+// (one host usually controls a whole /64; the SDK keys it the same way), so rotating addresses
+// inside it never evades an IP rule. Events hashed before this by their full IPv6 address keep
+// their old hash; rule windows are minutes to hours, so only IP profiles of older IPv6 events
+// split into two hashes.
 func (m *Module) ipHash(ip string) string {
 	if ip == "" {
 		return ""
 	}
 	h := hmac.New(sha256.New, m.ipKey)
-	h.Write([]byte(ip))
+	h.Write([]byte(ipGroup(ip)))
 	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// ipGroup is the grouping key of an IP: IPv4 (also IPv4-mapped IPv6) canonical, IPv6 its /64 prefix.
+// A value that is no address is returned as given.
+func ipGroup(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap().WithZone("")
+	if a.Is4() {
+		return a.String()
+	}
+	return netip.PrefixFrom(a, 64).Masked().String()
 }

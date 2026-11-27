@@ -7,6 +7,10 @@ updates:
     groups:
       go:
         patterns: ["*"]
+    ignore:
+      # Majors only by hand: they need code changes and would sit open forever.
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: npm # pnpm workspace (apps/web, packages/security-sdk)
     directory: /
@@ -16,6 +20,10 @@ updates:
       npm-minor:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # Majors only by hand: they need code changes and would sit open forever.
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
@@ -24,17 +32,25 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # Majors only by hand: they need code changes and would sit open forever.
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker # Dockerfile base images
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Majors only by hand: they need code changes and would sit open forever.
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
     ignore:
-      # A Postgres major upgrade needs a data migration: bump it by hand.
-      - dependency-name: postgres
+      # Majors by hand (a Postgres major also needs a data migration).
+      - dependency-name: "*"
         update-types: [version-update:semver-major]

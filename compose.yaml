@@ -47,7 +47,7 @@ services:
       PULSEWARD_BASE_URL: ${PULSEWARD_BASE_URL:-http://localhost:${PULSEWARD_PORT:-8080}}
       # true behind exactly one proxy (the caddy profile, Coolify's Traefik): client IPs from X-Forwarded-For.
       PULSEWARD_TRUST_PROXY: ${PULSEWARD_TRUST_PROXY:-false}
-      # Optional email (set them in a .env next to this file; empty = off). See .env.example.
+      # Optional email for automated rollouts (in a .env next to this file); empty = set it on the admin page. See .env.example.
       PULSEWARD_SMTP_HOST: ${PULSEWARD_SMTP_HOST:-}
       PULSEWARD_SMTP_PORT: ${PULSEWARD_SMTP_PORT:-}
       PULSEWARD_SMTP_USERNAME: ${PULSEWARD_SMTP_USERNAME:-}

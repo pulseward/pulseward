@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"regexp"
 	"strings"
 	"sync"
@@ -79,14 +80,14 @@ var platformRules = []*platformRule{
 	},
 	{
 		Name: "impossible_travel", Title: "Impossible travel", Severity: "medium", Subject: "account", Unit: "countries",
-		Description: "Successful sign-ins of one account from different countries within the window (needs PULSEWARD_GEOIP_DB).",
+		Description: "Successful sign-ins of one account from different countries within the window (needs IP geolocation, on by default).",
 		Match:       func(e *event) bool { return e.Type == "auth.login.succeeded" && e.Country != "" },
 		Where:       "type = 'auth.login.succeeded' AND country <> ''", Measure: "count(DISTINCT country)",
 		Default: ruleConfig{true, 2, 7200, 0},
 	},
 	{
 		Name: "new_country", Title: "Sign-in from a new country", Severity: "low", Subject: "account", Unit: "new country",
-		Description: "A successful sign-in from a country the account has not signed in from within the window (needs PULSEWARD_GEOIP_DB).",
+		Description: "A successful sign-in from a country the account has not signed in from within the window (needs IP geolocation, on by default).",
 		Match:       func(e *event) bool { return e.Type == "auth.login.succeeded" && e.Country != "" },
 		Where:       "type = 'auth.login.succeeded' AND country <> ''",
 		Measure:     "(count(*) FILTER (WHERE country <> $4::text) > 0 AND count(*) FILTER (WHERE country = $4::text AND id <> $5::uuid) = 0)::int",
@@ -107,7 +108,7 @@ var platformRules = []*platformRule{
 		Measure:     "count(*)", Default: ruleConfig{true, 30, 600, 900}, // shared with the SDK: same defaults
 	},
 	{
-		Name: "scanner", Title: "Vulnerability scanner", Severity: "medium", Subject: "ip", Unit: "scanner requests",
+		Name: "scanner", Title: "Vulnerability scanner", Severity: "high", Subject: "ip", Unit: "scanner requests",
 		Description: "Requests for files no app serves (/.env, /.git/, ...) from one IP, reported as access.scanner or with such a route.",
 		// Embedded hits (a cross-site page loading scanner URLs as subresources) are kept as events
 		// but never counted: a third-party page could otherwise open findings against its visitors.
@@ -119,7 +120,7 @@ var platformRules = []*platformRule{
 		Default: ruleConfig{true, 3, 600, 3600}, // shared with the SDK: same defaults
 	},
 	{
-		Name: "enumeration", Title: "Account enumeration", Severity: "medium", Subject: "ip", Unit: "unknown accounts",
+		Name: "enumeration", Title: "Account enumeration", Severity: "high", Subject: "ip", Unit: "unknown accounts",
 		Description: "Sign-ins, resets or links requested for accounts that do not exist (attributes.reason unknown_user) from one IP.",
 		Match:       func(e *event) bool { return strings.HasPrefix(e.Type, "auth.") && e.reason() == "unknown_user" },
 		Where:       "type LIKE 'auth.%' AND attributes->>'reason' = 'unknown_user'", Measure: "count(*)",
@@ -150,6 +151,19 @@ var platformRules = []*platformRule{
 			AND NOT EXISTS (SELECT 1 FROM security.events o WHERE o.org_id = $1 AND o.{col} = $2 AND o.type = 'auth.login.succeeded'
 				AND o.timestamp < events.timestamp AND o.timestamp > now() - interval '30 days'
 				AND (o.ip_hash = events.ip_hash OR (events.country <> '' AND o.country = events.country)))) > 0)::int`,
+		Default: ruleConfig{true, 1, 3600, 0},
+	},
+	{
+		// Subject is the attacker's IP, not the account: the auto block then stops the IP. An
+		// account block would lock out the owner, and its exceptKnownIps would even spare the
+		// attacker, whose successful sign-in made the IP known to the account.
+		Name: "compromise_after_attack", Title: "Sign-in after an attack", Severity: "critical", Subject: "ip", Unit: "successful sign-ins",
+		Description: "A successful sign-in from an IP with an open brute force, credential stuffing or cross-app attack finding: the attack likely succeeded.",
+		Match:       func(e *event) bool { return e.Type == "auth.login.succeeded" && e.Outcome == "succeeded" },
+		Where:       "type = 'auth.login.succeeded' AND outcome = 'succeeded'",
+		// Only sign-ins at or after the attack's first event count, so an earlier sign-in of the owner from a shared IP does not.
+		Measure: `count(*) FILTER (WHERE EXISTS (SELECT 1 FROM security.findings f WHERE f.org_id = $1 AND f.subject_kind = 'ip' AND f.subject = $2
+			AND f.rule IN ('brute_force_ip', 'credential_stuffing', 'multi_app') AND f.status IN ('open', 'acknowledged') AND f.first_seen <= events.timestamp))`,
 		Default: ruleConfig{true, 1, 3600, 0},
 	},
 	{
@@ -494,6 +508,11 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org
 			return nil, nil
 		}
 		kind, value = "ip", ip
+		// IPv6 is grouped by /64 (ipGroup), so the block covers the /64 too: else the attacker's
+		// next address in it walks past.
+		if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().Is6() {
+			kind, value = "cidr", netip.PrefixFrom(a.Unmap(), 64).Masked().String()
+		}
 	}
 	// A user ID names a person only within one app ("42" in app A is someone else in app B), so
 	// only IPs and email hashes are blocked org-wide, and only when the org opted in (a project's

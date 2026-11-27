@@ -106,12 +106,18 @@ func TestAdminMail(t *testing.T) {
 
 	admin.must(200, `"enabled":false`, "GET", "/api/v1/auth/admin/mail", nil)
 	admin.must(409, "mail_disabled", "POST", "/api/v1/auth/admin/mail/test", nil)
-	e.mail.mu.Lock()
-	e.mail.enabled = true
-	e.mail.mu.Unlock()
+	smtp := map[string]any{"host": "smtp.example.com", "from": "pw@example.com"}
+	user.must(404, "", "PUT", "/api/v1/auth/admin/mail", smtp)
+	e.pool.Exec(context.Background(), `UPDATE auth.sessions SET created_at = now() - interval '1 hour', reauth_at = NULL`)
+	admin.must(403, "reauth_required", "PUT", "/api/v1/auth/admin/mail", smtp)
+	admin.must(200, `"ok"`, "POST", "/api/v1/account/reauth", map[string]string{"password": pw})
+	admin.must(200, `"enabled":true`, "PUT", "/api/v1/auth/admin/mail", smtp)
+	if !e.audit.has("auth.mail.updated") {
+		t.Error("settings change not audited")
+	}
 	user.must(404, "", "GET", "/api/v1/auth/admin/mail", nil)
 	user.must(404, "", "POST", "/api/v1/auth/admin/mail/test", nil)
-	admin.must(200, `"host":"smtp.example.com:587"`, "GET", "/api/v1/auth/admin/mail", nil)
+	admin.must(200, `"host":"smtp.example.com","port":587`, "GET", "/api/v1/auth/admin/mail", nil)
 	admin.must(200, `"ok":true`, "POST", "/api/v1/auth/admin/mail/test", nil)
 	if got := e.mail.all(); len(got) != 1 || got[0].To[0] != "admin@example.com" {
 		t.Fatalf("sent %+v", got)

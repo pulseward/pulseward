@@ -119,7 +119,7 @@ export function OverviewPage() {
           label="Countries"
           icon={<Globe />}
           title="Countries"
-          description={d?.countries.length ? "Events by the country of their IP." : "Needs PULSEWARD_GEOIP_DB on the server."}
+          description={d?.countries.length ? "Events by the country of their IP." : "Needs IP geolocation (instance admin page)."}
           rows={d?.countries ?? []}
           columns={[
             { id: "country", header: "Country", cell: (c) => countryName(c.country), sortValue: (c) => countryName(c.country) },

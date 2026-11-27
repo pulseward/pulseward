@@ -9,7 +9,7 @@ Running a Pulseward installation: backups, restores, upgrades, disk usage, healt
 | PostgreSQL database `pulseward` (user `pulseward`) | volume `pulseward-host_pgdata` | yes, with `pg_dump` |
 | `PULSEWARD_SECRET_KEY` | file `/var/lib/pulseward/secret-key` in volume `pulseward-host_app-data`, generated on first start (unless you set the variable yourself) | **yes**, once and after any change |
 | Database password | volume `pulseward-host_db-auth`, generated on first start | no: a dump carries no role passwords, a fresh install generates a new one |
-| GeoIP databases (`PULSEWARD_GEOIP_DB`) | wherever you mounted them | optional, re-downloadable |
+| GeoIP databases | `/var/lib/pulseward/geoip` (downloaded), or the files of `PULSEWARD_GEOIP_DB` | optional, re-downloadable |
 | Your configuration (environment, Compose overrides) | your files | yes |
 
 The secret key encrypts two-factor secrets, notification channel URLs and secrets, uptime monitor credentials and header values, and keys the IP hashes of security events. A database restored without its key works, but every one of those secrets is unreadable: users must set up 2FA again, channels and monitor credentials must be re-entered. Keep a copy of the key apart from the database dumps (for example in a password manager).
