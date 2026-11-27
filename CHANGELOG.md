@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-27
+
 ### Added
 
 - **Version in the dashboard**: the user menu (top right) shows the running Pulseward version, linked to its release notes.
