@@ -466,7 +466,7 @@ const MonitorRow = memo(function MonitorRow(p: {
   const spark = beats.map((b) => b.ms).filter((x): x is number => x !== null);
   return (
     <li
-      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 hover:bg-surface-2 lg:grid-cols-[auto_minmax(0,1.4fr)_4.5rem_minmax(0,1fr)_15rem] ${p.selected ? "bg-accent-soft" : ""}`}
+      className={`grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-b border-line px-4 py-3 hover:bg-surface-2 lg:grid-cols-[auto_minmax(0,1.4fr)_4.5rem_minmax(0,1fr)_15rem] ${p.selected ? "bg-accent-soft" : ""}`}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest("a,button,input,label,[role=checkbox]") || window.getSelection()?.toString()) return;
         p.onOpen(href);

@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/update"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -30,6 +31,9 @@ var guide string
 
 //go:embed reference.md
 var reference string
+
+//go:embed debug.md
+var debugReference string
 
 const (
 	maxRequest  = 1 << 20   // JSON-RPC request body
@@ -79,9 +83,18 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.UserOrToken("GET", "/reference", m.getReference)
 	// The same catalog as OpenAPI for the API explorer (Scalar) on that page.
 	r.UserOrToken("GET", "/openapi.json", m.getOpenAPI)
-	// The server version, for signed-in users only (not advertised to scanners).
-	r.UserOrToken("GET", "/version", func(w http.ResponseWriter, _ *http.Request) error {
-		kernel.WriteJSON(w, http.StatusOK, map[string]string{"version": config.Version})
+	// The server version, for signed-in users only (not advertised to scanners); instance admins
+	// also get the newest release from the update check.
+	r.UserOrToken("GET", "/version", func(w http.ResponseWriter, r *http.Request) error {
+		out := map[string]any{"version": config.Version}
+		if p, _ := kernel.PrincipalFrom(r.Context()); p.InstanceAdmin {
+			if rel := update.Latest(); rel != nil {
+				out["latest"] = rel.Version
+				out["latestUrl"] = rel.URL
+				out["updateAvailable"] = update.Newer(rel.Version, config.Version)
+			}
+		}
+		kernel.WriteJSON(w, http.StatusOK, out)
 		return nil
 	})
 	return nil
@@ -176,7 +189,7 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 		return map[string]any{
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{}, "prompts": map[string]any{}},
-			"serverInfo":      map[string]any{"name": serverName, "title": "Pulseward", "version": "1"},
+			"serverInfo":      map[string]any{"name": serverName, "title": "Pulseward", "version": config.Version},
 			"instructions":    instructions,
 		}, nil
 	case "ping":
@@ -184,18 +197,31 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 	case "tools/list":
 		return map[string]any{"tools": toolList}, nil
 	case "prompts/list":
-		return map[string]any{"prompts": []any{setupPrompt}}, nil
+		return map[string]any{"prompts": []any{setupPrompt, fixPrompt, checkPrompt}}, nil
 	case "prompts/get":
 		var in struct {
 			Name      string            `json:"name"`
 			Arguments map[string]string `json:"arguments"`
 		}
-		if err := json.Unmarshal(req.Params, &in); err != nil || in.Name != "setup" {
+		if err := json.Unmarshal(req.Params, &in); err != nil {
+			return nil, &rpcError{-32602, "unknown prompt"}
+		}
+		var def map[string]any
+		var text string
+		a := in.Arguments
+		switch in.Name {
+		case "setup":
+			def, text = setupPrompt, setupRequest(a["org"], a["project"])
+		case "fix":
+			def, text = fixPrompt, fixRequest(a["target"], a["org"])
+		case "check":
+			def, text = checkPrompt, checkRequest(a["org"], a["project"])
+		default:
 			return nil, &rpcError{-32602, "unknown prompt"}
 		}
 		return map[string]any{
-			"description": setupPrompt["description"],
-			"messages":    []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": setupRequest(in.Arguments["org"], in.Arguments["project"])}}},
+			"description": def["description"],
+			"messages":    []any{map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": text}}},
 		}, nil
 	case "tools/call":
 		var in struct {
@@ -245,6 +271,59 @@ func setupRequest(org, project string) string {
 	return "Set up Pulseward for the app in this repository" + where + ", using the Pulseward MCP tools. Call get_setup_guide" + args +
 		" first and follow it: integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules)." +
 		" Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
+}
+
+// fixPrompt and checkPrompt start the debugging workflows of debug.md (Claude Code:
+// /mcp__pulseward__fix WEB-42 acme, /mcp__pulseward__check acme web). Arguments go in that order.
+var fixPrompt = map[string]any{
+	"name": "fix", "title": "Fix a problem from Pulseward",
+	"description": "Investigate one problem from Pulseward (an Errors issue, trace, finding, monitor or incident), fix its cause in this repository and record the outcome in Pulseward.",
+	"arguments": []any{
+		map[string]any{"name": "target", "description": "Errors short ID (WEB-42), trace:<id>, finding:<id>, monitor:<id>, incident:<id> or a dashboard URL", "required": true},
+		map[string]any{"name": "org", "description": "Organization slug (optional)"},
+	},
+}
+
+var checkPrompt = map[string]any{
+	"name": "check", "title": "Check Pulseward for open work",
+	"description": "Look through every product for what is open (regressions, new errors, firing alerts, security findings, failing monitors), report it and work through it.",
+	"arguments": []any{
+		map[string]any{"name": "org", "description": "Organization slug (optional)"},
+		map[string]any{"name": "project", "description": "Project slug (optional)"},
+	},
+}
+
+// targetRe limits the fix target to an ID, a prefixed ID or a URL without spaces or quotes, so the
+// argument cannot smuggle text into the request.
+var targetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:/._?=&%#-]{0,299}$`)
+
+// fixRequest and checkRequest are the requests the prompts send. The web copies the same text as a
+// command (kernel/mcp.ts mcpFixCommand, mcpCheckCommand): arguments and their order change together.
+func fixRequest(target, org string) string {
+	what := "the problem I will name"
+	if targetRe.MatchString(target) {
+		what = fmt.Sprintf("%q", target)
+	}
+	in := ""
+	if slugRe.MatchString(org) {
+		in = fmt.Sprintf(" in the organization %q", org)
+	}
+	return "Investigate and fix " + what + " from Pulseward" + in + " in this repository, using the Pulseward MCP tools." +
+		` Call get_api_reference with topic "debug" first and follow its "Fix one problem" steps: find the root cause in Pulseward's data and the code,` +
+		" fix it with a test, then propose the Pulseward side (comment, resolve) and apply it after my OK."
+}
+
+func checkRequest(org, project string) string {
+	where := " for the app in this repository"
+	if slugRe.MatchString(org) {
+		where = fmt.Sprintf(" in the organization %q", org)
+		if slugRe.MatchString(project) {
+			where += fmt.Sprintf(", project %q", project)
+		}
+	}
+	return "Check Pulseward" + where + " for open work, using the Pulseward MCP tools." +
+		` Call get_api_reference with topic "debug" first and follow its "Check for open work" steps: list what is open in every product and what to do about it,` +
+		" then work through it: fix code problems in this repository one by one, and apply the Pulseward changes after my OK on the list."
 }
 
 func toolResult(text string, isErr bool) map[string]any {

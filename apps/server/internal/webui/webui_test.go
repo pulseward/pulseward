@@ -46,9 +46,10 @@ func TestCustomHosts(t *testing.T) {
 	req.Host = "status.example.com"
 	rec = httptest.NewRecorder()
 	rec.Header().Set("X-Frame-Options", "DENY")
+	rec.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	rec.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
 	CustomHosts(next, fsys, claim, false, slog.New(slog.DiscardHandler)).ServeHTTP(rec, req)
-	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Content-Security-Policy") != "default-src 'self'" {
+	if rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("X-Robots-Tag") != "" || rec.Header().Get("Content-Security-Policy") != "default-src 'self'" {
 		t.Errorf("framing headers: %v", rec.Header())
 	}
 	for path, want := range map[string]string{"/assets/a.js": "next", "/favicon.svg": "next", "/api/v1/x/public/p": "next"} {

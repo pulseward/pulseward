@@ -36,7 +36,7 @@ export function SetupOverlay({ active, href, prompt, title, description, classNa
       <ButtonLink href={href} variant="primary">
         <Plug aria-hidden /> Start setup
       </ButtonLink>
-      {prompt && <CopyForAI label="Set up with AI" max={Infinity} getText={prompt} />}
+      {prompt && <CopyForAI label="Set up with AI" prompt getText={prompt} />}
     </div>
   );
   return (

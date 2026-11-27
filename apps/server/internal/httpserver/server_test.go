@@ -67,6 +67,9 @@ func TestSecurityHeaders(t *testing.T) {
 		if got := rec.Header().Get("X-Frame-Options"); got != frame {
 			t.Errorf("%s: X-Frame-Options %q, want %q", path, got, frame)
 		}
+		if got, want := rec.Header().Get("X-Robots-Tag") != "", frame != ""; got != want {
+			t.Errorf("%s: X-Robots-Tag set %v, want %v", path, got, want)
+		}
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Referrer-Policy") != "same-origin" {
 			t.Errorf("%s: headers %v", path, rec.Header())
 		}

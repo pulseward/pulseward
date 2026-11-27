@@ -25,7 +25,6 @@ import { CodeBlock } from "@a31labs/rax/code-block";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
-import { EmptyState } from "@a31labs/rax/empty-state";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { Menu } from "@a31labs/rax/menu";
@@ -44,18 +43,17 @@ import {
   YAxis,
 } from "recharts";
 import { api, ApiError } from "@/kernel/api";
-import { useAction } from "@/kernel/data";
+import { DetailFallback, useAction } from "@/kernel/data";
 import { useChannels } from "@/kernel/channels";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { monitorMarkdown } from "./ai";
+import { changesMarkdown, monitorMarkdown } from "./ai";
 import {
   CertBadge,
   fmtInterval,
   fmtMs,
   fmtPct,
   HeartbeatBar,
-  LoadError,
   shownStatus,
   StatusBadge,
   TagPill,
@@ -142,33 +140,22 @@ export function MonitorPage() {
   const action = useAction();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  if (!id || (res.error instanceof ApiError && res.error.status === 404))
+  if (!res.data)
     return (
-      <div className="flex flex-col gap-6">
-        <PageHeader icon={<Radio />} title="Monitor" />
-        <Panel>
-          <EmptyState
-            title="Monitor not found"
-            description="It may have been deleted, or it belongs to a project you cannot see."
-            action={
-              <ButtonLink href={u.href("")} variant="primary">
-                Back to monitors
-              </ButtonLink>
-            }
-          />
-        </Panel>
-      </div>
-    );
-  if (res.error && !cur)
-    return (
-      <div className="flex flex-col gap-6">
-        <PageHeader icon={<Radio />} title="Monitor" />
-        <LoadError
-          title="Could not load the monitor"
-          error={res.error}
-          retry={res.reload}
-        />
-      </div>
+      <DetailFallback
+        res={
+          id
+            ? res
+            : {
+                error: new ApiError(404, "not_found", "Not found"),
+                reload: res.reload,
+              }
+        }
+        header={<PageHeader icon={<Radio />} title="Monitor" />}
+        what="monitor"
+        description="It may have been deleted, or it belongs to a project you cannot see."
+        back={{ label: "Back to monitors", href: u.href("") }}
+      />
     );
   const m = res.data?.monitor;
   const stats = res.data?.stats;
@@ -401,7 +388,7 @@ export function MonitorPage() {
                 loaded={!!chart.data}
               />
               {m.type === "heartbeat" && m.pushPath && <PushPanel m={m} />}
-              {m.type === "change" && <ChangesPanel id={m.id} />}
+              {m.type === "change" && <ChangesPanel monitor={m} />}
               {m.tlsInfo && <CertPanel m={m} />}
               <Panel
                 title="Last 90 days"
@@ -541,7 +528,9 @@ const ResponseChart = memo(function ResponseChart({
   data?: Chart;
   loaded: boolean;
 }) {
-  const { set } = useParam();
+  const { params, set } = useParam();
+  const problems = new URLSearchParams(params);
+  problems.set("checks", "problems");
   const points = useMemo(() => chart?.points ?? [], [chart]);
   const bucket = chart?.bucketSeconds ?? 0;
   const data = useMemo(
@@ -665,9 +654,19 @@ const ResponseChart = memo(function ResponseChart({
           />
           <figcaption className="text-sm text-ink-2">
             Average {fmtMs(avg)} ·{" "}
-            {failing > 0
-              ? `${failing} failed checks in this range`
-              : "no failed checks in this range"}{" "}
+            {failing > 0 ? (
+              <Link
+                to={{ search: problems.toString() }}
+                className={textLink}
+                onClick={() =>
+                  document.getElementById("check-log")?.scrollIntoView()
+                }
+              >
+                {failing} failed checks in this range
+              </Link>
+            ) : (
+              "no failed checks in this range"
+            )}{" "}
             · status strip {bucketLabel(bucket)}
             {bucket ? " (worst status per bucket)" : ""}
           </figcaption>
@@ -816,20 +815,16 @@ function BadgePanel({
   onChange: () => void;
 }) {
   const u = useUptime();
-  const [busy, setBusy] = useState(false);
+  const action = useAction();
   const base = `${window.location.origin}/api/v1/uptime/badge/${m.badgeToken}`;
-  const toggle = async (enabled: boolean) => {
-    setBusy(true);
-    try {
+  const toggle = (enabled: boolean) =>
+    action.run(async () => {
       await api(`${u.apiBase}/monitors/${m.id}/badge`, {
         method: "POST",
         body: { enabled },
       });
       onChange();
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   if (!m.badgeToken && !canManage) return null;
   return (
     <Panel
@@ -841,10 +836,11 @@ function BadgePanel({
           <Switch
             label="Public badges"
             checked={!!m.badgeToken}
-            disabled={busy}
+            disabled={action.busy}
             onCheckedChange={(v) => void toggle(v)}
           />
         )}
+        {action.message && <Alert tone="danger">{action.message}</Alert>}
         {m.badgeToken && (
           <div className="grid gap-4 sm:grid-cols-2">
             {[
@@ -963,13 +959,11 @@ function PushPanel({ m }: { m: Monitor }) {
             language="sh"
             code={`# at the end of the job\ncurl -fsS -m 10 --retry 3 ${url}\n\n# run time, exit status and output (Healthchecks.io style)\ncurl -fsS -m 10 ${url}/start\n./job.sh > /tmp/job.log 2>&1\ncurl -fsS -m 10 --data-binary @/tmp/job.log ${url}/$?\n\n# a log line without changing the status\ncurl -fsS -m 10 --data-raw "step 1 done" ${url}/log`}
           />
-          <p className="m-0 text-sm text-ink-2">
-            With an uptime ingest key instead of the token:{" "}
-            <span className="font-mono break-all">{`${origin}/ingest/uptime/v1/heartbeat/${m.id}`}</span>{" "}
-            with{" "}
-            <span className="font-mono">Authorization: Bearer &lt;key&gt;</span>
-            .
-          </p>
+          <CopyField
+            showLabel
+            label="With an uptime ingest key instead of the token (Authorization: Bearer <key>)"
+            value={`${origin}/ingest/uptime/v1/heartbeat/${m.id}`}
+          />
         </div>
       </Panel>
       <DataTable
@@ -992,10 +986,10 @@ function PushPanel({ m }: { m: Monitor }) {
 }
 
 /** What a content change monitor saw change, newest first, the newest diff open. */
-function ChangesPanel({ id }: { id: string }) {
+function ChangesPanel({ monitor }: { monitor: Monitor }) {
   const u = useUptime();
   const res = useApi<{ changes: ContentChange[] }>(
-    u.api(`/monitors/${id}/changes`),
+    u.api(`/monitors/${monitor.id}/changes`),
   );
   usePoll(res.reload);
   const changes = res.data?.changes ?? [];
@@ -1004,6 +998,7 @@ function ChangesPanel({ id }: { id: string }) {
     <Panel
       title="Changes"
       description="Each time the compared content changed, with the changed lines (- before, + after). The last 100 are kept."
+      actions={changes.length > 0 && <CopyForAI size="sm" getText={() => changesMarkdown(monitor, changes)} />}
     >
       {res.error ? (
         <Alert tone="danger">{res.error.message}</Alert>
@@ -1065,7 +1060,7 @@ const checkColumns: Column<CheckResult>[] = [
     hideable: true,
     cell: (r) =>
       r.message && (
-        <span className="block max-w-xl truncate" title={r.message}>
+        <span className="block max-w-xl min-w-48 py-1 break-words whitespace-normal">
           {r.message}
         </span>
       ),
@@ -1116,8 +1111,9 @@ const CheckLog = memo(function CheckLog({
     [res.data, extra],
   );
   const next = extra ? extra.next : (res.data?.nextCursor ?? null);
+  const older = useAction();
   return (
-    <div className="flex flex-col gap-2">
+    <div id="check-log" className="flex flex-col gap-2">
       <DataTable
         title="Check log"
         description={`Every check, newest first (raw results are kept for the retention period). ${filter === "all" ? "" : "Only failed and degraded checks."}`}
@@ -1145,23 +1141,24 @@ const CheckLog = memo(function CheckLog({
           description: "Results appear after the first check.",
         }}
       />
+      {older.error && <Alert tone="danger">{older.error.message}</Alert>}
       {next && (
         <div className="flex flex-wrap items-center gap-3">
           <Button
-            onClick={async () => {
-              const page = await api<{
-                results: CheckResult[];
-                nextCursor: string | null;
-              }>(
-                `${path}${path.includes("?") ? "&" : "?"}before=${encodeURIComponent(next)}`,
-              );
-              setMore({
-                for: path,
-                base: extra?.base ?? res.data?.results ?? [],
-                rows: [...(extra?.rows ?? []), ...page.results],
-                next: page.nextCursor,
-              });
-            }}
+            loading={older.busy}
+            onClick={() =>
+              void older.run(async () => {
+                const page = await api<ResultsPage>(
+                  `${path}${path.includes("?") ? "&" : "?"}before=${encodeURIComponent(next)}`,
+                );
+                setMore({
+                  for: path,
+                  base: extra?.base ?? res.data?.results ?? [],
+                  rows: [...(extra?.rows ?? []), ...page.results],
+                  next: page.nextCursor,
+                });
+              })
+            }
           >
             Load older checks
           </Button>

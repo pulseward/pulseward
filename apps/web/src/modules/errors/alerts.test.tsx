@@ -27,13 +27,14 @@ function mockApi(replies: Record<string, Reply>) {
   return calls;
 }
 
-function open(path: string, permissions: string[] = [MANAGE, "notify.channels.view"], project: TenantContext["project"] = null) {
+function open(path: string, permissions: string[] = [MANAGE, "notify.channels.view"], project: TenantContext["project"] = null, extra: Partial<TenantContext> = {}) {
   const tenant: TenantContext = {
     org: { id: "o1", slug: "acme", name: "Acme", role: "admin" },
     project,
     environment: null,
     can: (p) => permissions.includes(p),
     refresh: () => {},
+    ...extra,
   };
   const router = createMemoryRouter([{ path: "/:org/errors", children: errors.routes }], { initialEntries: [path] });
   render(
@@ -159,6 +160,29 @@ describe("alerts", () => {
       channels: ["c1"],
       cooldownMinutes: 0,
     });
+  });
+
+  it("limits a rule to projects from the unfiltered view, never sending an empty selection as all", async () => {
+    const web = { id: "p1", slug: "web", name: "Web" };
+    const api = { id: "p2", slug: "api", name: "API" };
+    const calls = mockApi({
+      [`GET ${API}/rules`]: { body: { rules: [] } },
+      [`GET ${CHANNELS}`]: { body: { channels: [channel] } },
+      [`POST ${API}/rules`]: { body: { rule } },
+    });
+    open("/acme/errors/alerts?rule=new", undefined, null, { projects: [web, api], projectsWith: (p) => (p === MANAGE ? [web] : []) });
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Custom/ }));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Web only");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "#ops (slack)" }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "All projects (also ones added later)" }));
+    expect(within(dialog).queryByRole("checkbox", { name: "API" })).toBeNull(); // only projects where rules may be managed
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
+    expect(await within(dialog).findByText("Pick at least one project.")).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Web" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ projects: ["web"] }));
   });
 
   it("runs a dry run and mutes a saved rule", async () => {

@@ -83,13 +83,21 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" loading={busy} disabled={!project || !value.trim()} onClick={() => void submit()}>
+          <Button variant="primary" type="submit" form="security-action-form" loading={busy} disabled={!project || !value.trim()}>
             Save action
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <form
+        id="security-action-form"
+        className="flex flex-col gap-4"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (project && value.trim() && !busy) void submit();
+        }}
+      >
         {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
         {(projects.length > 1 || orgWide) && (
           <Field label="Project" hint={project === ALL ? "Applies to every project of the organization, including projects created later." : undefined}>
@@ -126,7 +134,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
         <Field label="Reason" error={err?.fields.reason}>
           <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why, for the actions log" />
         </Field>
-      </div>
+      </form>
     </Dialog>
   );
 }
@@ -214,7 +222,11 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
         <span className="flex flex-col gap-1">
           {actionStatus(a)}
           <span className="text-sm text-ink-2 md:hidden">Expires {expiresText(a)}</span>
-          {a.reason && <span className="line-clamp-3 text-sm text-ink-2 lg:hidden">{a.reason}</span>}
+          {a.reason && (
+            <span className="line-clamp-3 text-sm text-ink-2 lg:hidden" title={a.reason}>
+              {a.reason}
+            </span>
+          )}
         </span>
       ),
       sortValue: (a) => actionState(a)[1],
@@ -254,7 +266,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
       hideable: true,
       cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)} aria-label={`Open finding ${a.findingId}`}>Open</Link> : "–"),
     },
-    { id: "reason", hideBelow: "lg", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64">{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
+    { id: "reason", hideBelow: "lg", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64" title={a.reason || undefined}>{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
     { id: "revoke", header: "Revoke", actions: true, cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
   ];
 }

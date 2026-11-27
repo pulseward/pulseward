@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { CopyForAI, MAX_AI_TEXT, md, TRUNCATED, truncate } from "./copy-for-ai";
+import { CopyForAI, MAX_AI_TEXT, md, TRUNCATED, truncate, UNTRUSTED_NOTE } from "./copy-for-ai";
 import { Copyable } from "./copy";
 
 afterEach(() => {
@@ -33,8 +33,22 @@ describe("CopyForAI", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
     const text = writeText.mock.calls[0]![0];
     expect(text.length).toBe(MAX_AI_TEXT);
+    expect(text.startsWith(`${UNTRUSTED_NOTE}\n\nxxx`)).toBe(true);
     expect(text.endsWith(`\n${TRUNCATED}`)).toBe(true);
     expect(await screen.findByText("Copied for AI")).toBeTruthy();
+  });
+
+  it("copies our own prompts as they are: no note, no cap", async () => {
+    const user = userEvent.setup();
+    const writeText = mockClipboard();
+    const long = "p".repeat(MAX_AI_TEXT + 500);
+    render(
+      <ToastProvider>
+        <CopyForAI prompt label="Copy setup prompt" getText={() => long} />
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: /Copy setup prompt/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(long));
   });
 
   it("falls back to execCommand when the clipboard API fails", async () => {

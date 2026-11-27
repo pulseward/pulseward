@@ -53,8 +53,8 @@ export function SearchHelp({ query, onQueryChange, inputRef }: { query: string; 
     if (t.endsWith(":") && !toks.some((x) => matches(x, t))) inputRef.current?.focus(); // the value comes next
   };
   return (
-    <Popover aria-label="Search syntax" trigger={<IconButton label="Search syntax" icon={<CircleHelp aria-hidden />} variant="ghost" />}>
-      <div className="flex w-[28rem] max-w-[calc(100vw-48px)] flex-col gap-3 text-sm">
+    <Popover aria-label="Search syntax" className="w-[28rem] max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto" trigger={<IconButton label="Search syntax" icon={<CircleHelp aria-hidden />} variant="ghost" />}>
+      <div className="flex flex-col gap-3 text-sm">
         <p className="m-0 font-semibold">Search syntax</p>
         {SEARCH_SYNTAX.map((g) => {
           const on = g.tokens.filter((t) => toks.some((x) => matches(x, t)));

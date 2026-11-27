@@ -38,7 +38,7 @@ export function OverviewPage() {
           <StatGrid separate>
             <Stat label="Unresolved issues" {...stat(d?.unresolved, e.href("/issues"))} hint="need attention" icon={<CircleAlert />} iconTone="danger" />
             <Stat label="New issues" {...stat(d?.newIssues24h, e.href("/issues", { status: "all", sort: "firstSeen", q: "age:-24h" }))} hint="last 24 hours" icon={<Sparkles />} iconTone="warn" />
-            <Stat label="Events" {...stat(d?.events24h, e.href("/events"))} hint="last 24 hours" icon={<Activity />} />
+            <Stat label="Events" {...stat(d?.events24h, e.href("/events"))} hint="last 24 hours, opens the newest events" icon={<Activity />} />
           </StatGrid>
           <Panel icon={<Activity />} title="Events, last 24 hours">
             <EventsChart buckets={d?.hourly} unit="hour" label="Events, last 24 hours" />

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
-import { ButtonLink } from "@a31labs/rax/button";
-import { Link, Navigate, useLocation, useParams } from "react-router";
+import { Button, ButtonLink } from "@a31labs/rax/button";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { usePhone } from "@/kernel/media";
 import { textLink } from "@/kernel/entity-link";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Plug, Settings } from "lucide-react";
@@ -197,7 +197,7 @@ function SetupWithAI({ project, fresh }: { project: { slug: string; name: string
       <ButtonLink href={`/${org.slug}/connect?way=mcp${project ? `&project=${project.slug}` : ""}`} variant="ghost" title="Let an AI assistant set Pulseward up through MCP">
         <Plug aria-hidden /> Connect via MCP
       </ButtonLink>
-      <CopyForAI label="Copy AI setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
+      <CopyForAI label="Copy AI setup prompt" prompt getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
     </>
   );
 }
@@ -357,13 +357,27 @@ export function NotFound() {
 }
 
 export function TwoFactorRequired() {
-  const { user } = useSession();
+  const session = useSession();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  // Same as the user menu's Sign out.
+  const signOut = async () => {
+    setBusy(true);
+    await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {}); // signed out either way
+    await session.refresh();
+    navigate("/login");
+  };
   // 2FA on, but this session never passed it (it is older than the 2FA): a new sign-in does.
-  if (user?.twoFactorEnabled) {
+  if (session.user?.twoFactorEnabled) {
     return (
       <EmptyState
         title="Sign in again"
         description="This organization requires two-factor authentication. Your session started before you enabled it: sign out and sign in again with your code."
+        action={
+          <Button variant="primary" loading={busy} onClick={() => void signOut()}>
+            Sign out
+          </Button>
+        }
       />
     );
   }

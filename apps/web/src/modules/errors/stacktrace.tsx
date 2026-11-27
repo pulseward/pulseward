@@ -9,7 +9,7 @@ import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
-import { useCopy } from "@/kernel/copy";
+import { Copyable, useCopy } from "@/kernel/copy";
 import type { ErrorEvent, Frame, Stacktrace } from "./types";
 
 export type FrameMode = "app" | "full" | "raw";
@@ -183,9 +183,15 @@ function FrameBody({ f }: { f: Frame }) {
   const first = (f.lineno ?? pre.length + 1) - pre.length;
   const lines = hasContext ? [...pre, f.contextLine!, ...(f.postContext ?? [])] : [];
   const vars = f.vars && Object.keys(f.vars).length > 0 ? f.vars : null;
-  if (!hasContext && !vars) return <p className="m-0 text-ink-2">No source context or variables for this frame.</p>;
+  const loc = frameLocation(f);
   return (
     <div className="flex flex-col gap-4">
+      {loc && (
+        <div className="text-sm">
+          <Copyable value={loc} what="file location" mono />
+        </div>
+      )}
+      {!hasContext && !vars && <p className="m-0 text-ink-2">No source context or variables for this frame.</p>}
       {hasContext && (
         <div className="overflow-x-auto rounded-ctl border border-line bg-surface-2 py-2 font-mono text-sm" tabIndex={0} aria-label="Source context">
           {lines.map((line, i) => {

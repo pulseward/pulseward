@@ -101,7 +101,7 @@ export function LoginPage() {
       <AuthForm title="Sign in" onSubmit={submit}>
         {a.message && <Alert tone="danger">{a.message}</Alert>}
         <Field label="Email" error={a.fields.email}>
-          <Input type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Input type="email" autoComplete="username" autoFocus required value={email} onChange={(e) => setEmail(e.target.value)} />
         </Field>
         <Field label="Password" error={a.fields.password}>
           <Input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
@@ -165,7 +165,7 @@ function SignupFields({ a, v, set }: { a: ReturnType<typeof useAction>; v: { nam
     <>
       {a.message && <Alert tone="danger">{a.message}</Alert>}
       <Field label="Name" error={a.fields.name}>
-        <Input autoComplete="name" required value={v.name} onChange={(e) => set("name", e.target.value)} />
+        <Input autoComplete="name" autoFocus required value={v.name} onChange={(e) => set("name", e.target.value)} />
       </Field>
       <Field label="Email" error={a.fields.email}>
         <Input type="email" autoComplete="email" required value={v.email} onChange={(e) => set("email", e.target.value)} />
@@ -305,7 +305,7 @@ export function ResetPasswordPage() {
     <AuthForm title="Choose a new password" onSubmit={submit}>
       {a.message && <Alert tone="danger">{a.message}</Alert>}
       <Field label="New password" hint="12 to 256 characters." error={a.fields.password}>
-        <Input type="password" autoComplete="new-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+        <Input type="password" autoComplete="new-password" autoFocus required value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
       <Button type="submit" variant="primary" loading={a.busy}>
         Change password

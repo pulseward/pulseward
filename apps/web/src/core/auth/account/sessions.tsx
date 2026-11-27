@@ -1,12 +1,12 @@
-import { useState } from "react";
 import { useNavigate } from "react-router";
+import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
-import { useApi } from "@/kernel/data";
+import { useAction, useApi } from "@/kernel/data";
 
 type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; method: string };
 
@@ -17,11 +17,10 @@ export function SessionsPage() {
   const session = useSession();
   const navigate = useNavigate();
   const res = useApi<{ sessions: Session[] }>("/api/v1/account/sessions");
-  const [busy, setBusy] = useState<string | null>(null);
+  const act = useAction();
 
-  async function revoke(s: Session) {
-    setBusy(s.id);
-    try {
+  const revoke = (s: Session) =>
+    void act.run(async () => {
       await api(`/api/v1/account/sessions/${s.id}`, { method: "DELETE" });
       if (s.current) {
         await session.refresh();
@@ -29,10 +28,7 @@ export function SessionsPage() {
         return;
       }
       res.reload();
-    } finally {
-      setBusy(null);
-    }
-  }
+    }, s.id);
 
   const columns: Column<Session>[] = [
     {
@@ -55,7 +51,7 @@ export function SessionsPage() {
       header: "Actions",
       actions: true,
       cell: (r) => (
-        <Button size="sm" variant="ghost" loading={busy === r.id} onClick={() => revoke(r)}>
+        <Button size="sm" variant="ghost" loading={act.running === r.id} onClick={() => revoke(r)}>
           {r.current ? "Sign out" : "Revoke"}
         </Button>
       ),
@@ -63,7 +59,9 @@ export function SessionsPage() {
   ];
 
   return (
-    <DataTable
+    <div className="flex flex-col gap-3">
+      {act.message && <Alert tone="danger">{act.message}</Alert>}
+      <DataTable
       title="Sessions"
       description="Devices signed in to your account. Revoke any you do not recognise."
       label="Sessions"
@@ -73,6 +71,7 @@ export function SessionsPage() {
       state={res.state}
       error={res.error?.message}
       onRetry={res.reload}
-    />
+      />
+    </div>
   );
 }

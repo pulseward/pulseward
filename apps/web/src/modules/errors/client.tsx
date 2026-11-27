@@ -54,7 +54,7 @@ function TraceLink({ traceId, project }: { traceId: string; project: string }) {
 }
 
 /** An external link icon for http(s) values (never other schemes). */
-function OpenLink({ url, what }: { url: string; what: string }) {
+export function OpenLink({ url, what }: { url: string; what: string }) {
   const href = httpUrl(url);
   return href ? (
     <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 text-ink-2 hover:text-ink" aria-label={`Open ${what} in a new tab`} title={`Open ${what} in a new tab`}>

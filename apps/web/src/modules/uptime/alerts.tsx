@@ -177,6 +177,7 @@ function RuleForm({ title, description, rule, path, onSaved, canReset }: { title
                 <Send aria-hidden size={16} /> Send test
               </Button>
             )}
+            {u.project && ids.length === 0 && <span className="self-center text-sm text-ink-2">Pick a channel to send a test.</span>}
             {canReset && (
               <Button onClick={() => setConfirmReset(true)} disabled={busy !== null}>
                 Use organization defaults

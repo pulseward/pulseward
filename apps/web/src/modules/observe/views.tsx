@@ -65,7 +65,7 @@ export function SavedViews({ page }: { page: SavedView["page"] }) {
           <ul className="m-0 flex list-none flex-col gap-1 p-0" aria-label="Saved views">
             {views.map((v) => (
               <li key={v.id} className="flex items-center gap-2">
-                <Link to={`${o.href(`/${page}`).split("?")[0]}?${v.query}`} className="min-w-0 flex-1 truncate text-accent-text hover:underline">
+                <Link to={`${o.href(`/${page}`).split("?")[0]}?${v.query}`} className="min-w-0 flex-1 truncate text-accent-text hover:underline" title={v.name}>
                   {v.name}
                 </Link>
                 {(v.mine ? canManage : canModerate) && <IconButton label={`Delete ${v.name}`} icon={<Trash2 aria-hidden />} onClick={() => setDeleting(v)} />}

@@ -1,7 +1,7 @@
 import type { SVGProps } from "react";
 
 /** One stroke on a 24 grid: the shield's right wall turns inward and becomes the heartbeat, the tail leaves an opening. */
-const MARK = "M16 19a14 14 0 0 1-4 3C7 20 4 16.5 4 11V5l8-3 8 3v6h-3.5l-2 4.5-3-9-2 4.5H8";
+const MARK = "M16 19a14 14 0 0 1-4 3C7 20 4 16.5 4 11V5l8-3 8 3v6h-3l-2 4-2.75-8-2.25 4H8.5";
 
 type MarkProps = Omit<SVGProps<SVGSVGElement>, "children"> & { size?: number };
 

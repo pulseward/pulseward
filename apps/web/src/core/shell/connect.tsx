@@ -6,7 +6,7 @@ import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { SetupToken } from "@/core/auth/routes";
 import { useTenant } from "@/kernel/context";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { mcpSetupPrompt } from "@/kernel/mcp";
+import { mcpCheckCommand, mcpSetupPrompt } from "@/kernel/mcp";
 import { SetupDone, SetupSteps, StepLink, type SetupStep } from "@/kernel/setup-guide";
 import { useParam } from "@/kernel/url-state";
 import { modules } from "@/modules";
@@ -54,7 +54,7 @@ export function ConnectPage() {
       description: (
         <div className="flex flex-col items-start gap-2">
           <CodeBlock code={request} wrap />
-          <CopyForAI label="Copy prompt" max={Infinity} getText={() => request} />
+          <CopyForAI label="Copy prompt" prompt getText={() => request} />
           <span>
             In Claude Code you can type <code className="font-mono">/mcp__pulseward__setup</code> instead.
           </span>
@@ -64,6 +64,20 @@ export function ConnectPage() {
     {
       label: "Answer its questions",
       description: "It looks at your app, proposes a plan and asks before it creates anything. Then it sets up one product at a time. Finish setup below shows what is still open.",
+    },
+    {
+      label: "Later: let it work through what is open",
+      description: (
+        <div className="flex flex-col items-start gap-2">
+          <span>
+            In Claude Code, this command looks through every product for regressions, new errors, firing alerts, security findings and failing monitors, fixes the causes in your
+            repository and asks once before it resolves or comments anything in Pulseward. &quot;Fix with AI&quot; on an issue, trace, finding or incident does the same for one
+            problem. For regular use, create a token without the 7-day expiry under{" "}
+            <StepLink to="/account/tokens">Account &gt; API tokens</StepLink>.
+          </span>
+          <CodeBlock code={mcpCheckCommand(org.slug, project?.slug)} />
+        </div>
+      ),
     },
   ];
   return (
@@ -98,7 +112,7 @@ export function ConnectPage() {
                     <Bot aria-hidden size={18} className="shrink-0" /> Paste it into the coding assistant working in your app.
                   </p>
                   <div className="shrink-0">
-                    <CopyForAI label="Copy setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
+                    <CopyForAI label="Copy setup prompt" prompt getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
                   </div>
                 </div>
               )}

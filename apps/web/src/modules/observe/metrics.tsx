@@ -155,6 +155,7 @@ export function MetricsPage() {
         <Panel
           icon={<ChartLine />}
           title={metric.name}
+          actions={<Copyable value={metric.name} what="metric name" display={<span className="sr-only">{metric.name}</span>} />}
           description={[metric.description, `${typeLabel[metric.type]}${metric.temporality ? `, ${metric.temporality}` : ""}${metric.monotonic ? ", monotonic" : ""}`].filter(Boolean).join(" · ")}
         >
           <div className="flex flex-col gap-3">
@@ -218,7 +219,7 @@ function Exemplars({ rows, format }: { rows: Exemplar[]; format: (v: number) => 
               {timeFmt.format(new Date(e.time))}
             </time>
             <span className="tabular-nums">{e.value === null ? "–" : format(e.value)}</span>
-            <span className="text-ink-2">{e.service}</span>
+            {e.service && <FilterLink to={o.href(`/services/${encodeURIComponent(e.service)}`)}>{e.service}</FilterLink>}
             {e.traceId ? (
               <Copyable
                 value={e.traceId}

@@ -93,8 +93,8 @@ func contentSecurityPolicy(fsys fs.FS) string {
 }
 
 // securityHeaders: the CSP above, no MIME sniffing, no referrer to other sites (reset links carry
-// their token in the path), and no framing (clickjacking) except public status pages, which sites
-// may embed.
+// their token in the path), and no framing (clickjacking) and no search indexing except public
+// status pages, which sites may embed and search engines may list.
 func securityHeaders(next http.Handler, csp string) http.Handler {
 	framed := csp + "; frame-ancestors 'none'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +106,7 @@ func securityHeaders(next http.Handler, csp string) http.Handler {
 		} else {
 			h.Set("X-Frame-Options", "DENY")
 			h.Set("Content-Security-Policy", framed)
+			h.Set("X-Robots-Tag", "noindex, nofollow")
 		}
 		next.ServeHTTP(w, r)
 	})

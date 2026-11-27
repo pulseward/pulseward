@@ -50,8 +50,9 @@ func CustomHosts(next http.Handler, fsys fs.FS, claim ClaimFunc, trustProxy bool
 			h := w.Header()
 			h.Set("Content-Type", "text/html; charset=utf-8")
 			h.Set("Cache-Control", "no-cache")
-			// Public pages may be embedded like /status/*: undo httpserver's framing ban.
+			// Public pages may be embedded and indexed like /status/*: undo httpserver's bans.
 			h.Del("X-Frame-Options")
+			h.Del("X-Robots-Tag")
 			if csp := h.Get("Content-Security-Policy"); csp != "" {
 				h.Set("Content-Security-Policy", strings.TrimSuffix(csp, "; frame-ancestors 'none'"))
 			}

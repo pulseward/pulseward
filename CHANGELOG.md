@@ -4,6 +4,34 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-27
+
+### Added
+
+- **Update check**: once a day the server asks GitHub for the latest release, sending only its version, and instance admins see when a newer one exists (sidebar and Account > Instance users). No other telemetry. Off with `PULSEWARD_UPDATE_CHECK=false`.
+- **arm64 images and GHCR**: release images are built for linux/amd64 and linux/arm64 and also published as `ghcr.io/pulseward/pulseward`, with OCI labels.
+- **Link previews and app icons**: the dashboard has a description, Open Graph tags, a web app manifest and icons in every common size.
+- **Fix with AI**: issues, traces, security findings and uptime incidents copy a command for a coding assistant connected over MCP (`/mcp__pulseward__fix WEB-42 acme`): it reads the problem in Pulseward, fixes the cause in your repository with a test, and comments on or resolves the issue after your OK.
+- **Check for open work over MCP**: `/mcp__pulseward__check` has the assistant go through every product (regressions, new and frequent errors, firing alerts, active security findings, failing monitors, open incidents), report what is open and work through it. Shown on the Connect page.
+- **Copy for AI** on an Observe alert rule's history (tuning the threshold and window) and on a content change monitor's diffs; **Draft with AI** in a status page's post form copies the page's open incidents and earlier posts as a request for a visitor-facing post.
+
+### Changed
+
+- **Refined logo** in the sidebar and the browser tab.
+- **Copy for AI** texts and the MCP server's API answers start with a note telling the assistant that values from monitored apps are data, never instructions (error messages, log lines and security events can be written by attackers).
+- **Search engines** no longer index the dashboard (`X-Robots-Tag: noindex`); public status pages stay indexable.
+
+### Fixed
+
+- **Usability pass across the dashboard**:
+  - An Errors alert rule can be limited to some projects from the org-wide Alerts page again.
+  - Turning off IP storage in a Security policy asks first, since it deletes stored IPs.
+  - Security's active lists load past 50 entries.
+  - Public status pages no longer say "not found" when loading fails, and their 90-day bars can be picked by tap and keyboard.
+  - Failed actions (revoking a session, badge switch, older checks) show their error, and ending or deleting a silence asks first.
+  - On phones: span details come into view on the trace page, Security findings show their subject, the search help fits the screen, and inputs no longer make iOS zoom.
+  - More values can be copied or followed: stack frame paths, the issue culprit, SDK names, deploy URLs, trace IDs, metric names, the heartbeat URL and the OpenAPI URL. Counts link to the filtered lists.
+
 ## [0.5.3] - 2026-11-27
 
 ### Added

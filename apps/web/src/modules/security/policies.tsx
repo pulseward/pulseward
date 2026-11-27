@@ -5,6 +5,7 @@ import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { CodeBlock } from "@a31labs/rax/code-block";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable } from "@a31labs/rax/data-table";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
@@ -17,7 +18,7 @@ import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
-import { fmtSeconds, LoadError, useApi, useCursorList, useSecurity } from "./lib";
+import { fmtSeconds, LoadError, LoadMore, useApi, useCursorList, useSecurity } from "./lib";
 import type { Action, PolicyResponse, RuleConfig } from "./types";
 
 const WHERE = { sdk: "In the app (SDK)", platform: "Platform", both: "SDK and platform" } as const;
@@ -54,9 +55,12 @@ export function PoliciesPage() {
         columns={actionColumns(s, () => (entries.reload(), res.reload()))}
         getRowId={(a) => a.id}
         state={entries.state}
+        error={entries.error?.message}
+        onRetry={entries.reload}
         pageSize={1000}
         empty={{ title: "Nothing listed", description: "Block an IP or account here or from a finding." }}
       />
+      <LoadMore list={entries} />
       <Panel title="What the SDKs receive" description={`GET /ingest/security/v1/policy, version ${res.data.settings.version}. The SDKs poll every minute with an ETag and keep the last policy when Pulseward is unreachable.`}>
         <CodeBlock title="Policy" language="json" code={JSON.stringify(res.data.document, null, 2)} />
       </Panel>
@@ -87,6 +91,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [countries, setCountries] = useState(data.settings.blockCountries.join(", "));
   const [storeIp, setStoreIp] = useState(data.settings.storeIp);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
+  const [confirmIp, setConfirmIp] = useState(false);
   const act = useAction();
   const { busy, error: err } = act;
   // Rule table cells have no Field of their own: their errors are listed in the alert.
@@ -116,7 +121,8 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         description="Monitor: the SDKs detect and report but never block on their own rules. Enforce: they block in real time. Manual blocks apply in both modes."
         footer={
           edit && (
-            <Button variant="primary" loading={busy} onClick={() => void save()}>
+            // Turning IP storage off deletes the stored IPs for good: confirm first.
+            <Button variant="primary" loading={busy} onClick={() => (data.settings.storeIp && !storeIp && data.instanceStoreIp ? setConfirmIp(true) : void save())}>
               Save policy
             </Button>
           )
@@ -132,6 +138,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
             label="Mode"
             value={mode}
             onValueChange={(v) => edit && setMode(v)}
+            disabled={!edit}
             items={[
               { value: "monitor", label: "Monitor" },
               { value: "enforce", label: "Enforce" },
@@ -174,6 +181,17 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           </Field>
         </div>
       </Panel>
+      <ConfirmDialog
+        open={confirmIp}
+        onOpenChange={setConfirmIp}
+        title="Stop storing IP addresses?"
+        description="Saving removes the IP addresses already stored in this project's events. This cannot be undone. Findings and blocks keep their IP."
+        confirmLabel="Remove IPs and save"
+        onConfirm={() => {
+          setConfirmIp(false);
+          void save();
+        }}
+      />
       <DataTable
         label="Detection rules"
         title="Detection rules"

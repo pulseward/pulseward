@@ -114,7 +114,7 @@ export function ServiceMapPage() {
       {res.error && <LoadError title="Could not load the service map" error={res.error} retry={res.reload} />}
       <Panel icon={<Network />} title="Dependencies" description="Arrows point from caller to callee; red ones carry errors. Select a service to open it.">
         {!m ? (
-          <Skeleton width="100%" className="h-[240px]" />
+          res.error ? <p className="m-0 text-sm text-ink-2">The map could not be loaded.</p> : <Skeleton width="100%" className="h-[240px]" />
         ) : m.nodes.length === 0 && m.edges.length === 0 ? (
           <EmptyState title="No spans in this range" description="The map appears once services send traces." />
         ) : (
@@ -148,7 +148,7 @@ function MapGraph({ map, href }: { map: ServiceMap; href: (name: string) => stri
   return (
     <div className="overflow-x-auto">
       <svg
-        role="img"
+        role="group"
         aria-label={`Service map: ${names.length} services, ${map.edges.length} dependencies`}
         width={width + pad * 2}
         height={height + pad * 2}

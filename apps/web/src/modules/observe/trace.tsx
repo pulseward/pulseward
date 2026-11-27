@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type CSSProperties, type MouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { useParams } from "react-router";
@@ -21,6 +21,7 @@ import { ApiError, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { spanTree, traceMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { FixWithAI } from "@/kernel/fix-with-ai";
 import { Copyable } from "@/kernel/copy";
 import {
   AttrList,
@@ -118,6 +119,17 @@ export function TracePage() {
     }
     return spans.length ? { spans, tree: spanTree(spans), t0, t1 } : { spans, tree: [], t0: 0, t1: 0 };
   }, [res.data]);
+  // A span picked by click (not `?span=` on load) whose details sit below the viewport, as on
+  // phones under a long waterfall: bring the details into view.
+  const details = useRef<HTMLDivElement>(null);
+  const clicked = useRef(false);
+  const spanParam = params.get("span");
+  useEffect(() => {
+    if (!clicked.current) return;
+    clicked.current = false;
+    const el = details.current;
+    if (el && el.getBoundingClientRect().top > window.innerHeight) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [spanParam]);
   const logs = useApi<LogPage>(
     traceId && spans.length
       ? o.api("/logs", {
@@ -197,6 +209,7 @@ export function TracePage() {
                   <Bug aria-hidden className="size-4" /> Errors in this trace
                 </ButtonLink>
               )}
+            <FixWithAI org={o.org.slug} target={`trace:${traceId}`} />
             <CopyForAI
               getText={() =>
                 traceMarkdown(
@@ -247,14 +260,20 @@ export function TracePage() {
         {/* One click handler for all rows (data-span), so the memoized rows take no callback. */}
         <ul className="m-0 list-none p-0" aria-label="Spans" onClick={(e: MouseEvent) => {
           const id = (e.target as HTMLElement).closest<HTMLElement>("[data-span]")?.dataset.span;
-          if (id) set({ span: id }, true);
+          if (!id || id === spanParam) return;
+          clicked.current = true;
+          set({ span: id }, true);
         }}>
           {tree.map(({ span: s, depth }) => (
             <SpanRow key={s.spanId} span={s} depth={depth} t0={t0} total={total} current={s.spanId === selected?.spanId} />
           ))}
         </ul>
       </Panel>
-      {selected && <SpanDetails span={selected} filterHref={filterHref} />}
+      {selected && (
+        <div ref={details}>
+          <SpanDetails span={selected} filterHref={filterHref} />
+        </div>
+      )}
       <Panel
         flush
         icon={<ScrollText />}

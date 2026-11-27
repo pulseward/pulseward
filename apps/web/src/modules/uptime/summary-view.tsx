@@ -50,7 +50,14 @@ export function MonitorsSummary({ org, project }: { org: string; project: string
               ({m.status})
             </span>
           ))}
-          {problems.length > 3 && ` +${problems.length - 3} more`}
+          {problems.length > 3 && (
+            <>
+              {" "}
+              <Link to={`/${org}/uptime?status=down,degraded${project ? `&project=${encodeURIComponent(project)}` : ""}`} className="hover:underline">
+                +{problems.length - 3} more
+              </Link>
+            </>
+          )}
         </p>
       )}
       <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label="Monitors by status">

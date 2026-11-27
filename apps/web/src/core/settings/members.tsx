@@ -14,6 +14,7 @@ import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { Textarea } from "@a31labs/rax/textarea";
 import { ApiError, api, orgPath } from "@/kernel/api";
 import { useSession, useTenant, type Role } from "@/kernel/context";
@@ -424,7 +425,8 @@ function GrantsDialog({ member, onClose }: { member: Member; onClose: () => void
         <Field label="Scope" hint="Organization-wide grants apply to every project.">
           <Select value={scope} onValueChange={setScope} items={scopes} />
         </Field>
-        <ErrorAlert message={act.message ?? catalog.error?.message ?? grants.error?.message} />
+        <ErrorAlert message={act.message ?? catalog.error?.message ?? grants.error?.message ?? mine.error?.message ?? projects.error?.message} />
+        {!ready && !(catalog.error || grants.error || mine.error) && <Skeleton width="100%" className="h-48" />}
         {ready &&
           catalog.data!.groups.map((g) => {
             const perms = g.permissions.filter((p) => scope === ORG_WIDE || p.scope === "project");

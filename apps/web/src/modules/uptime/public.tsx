@@ -12,8 +12,8 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
-import { api } from "@/kernel/api";
-import { useAction, useCursorList } from "@/kernel/data";
+import { api, ApiError } from "@/kernel/api";
+import { LoadError, useAction, useCursorList } from "@/kernel/data";
 import { fmtDateTime } from "@/kernel/format";
 import { hostedPage } from "@/kernel/hosted";
 import { fmtPct, StatusBadge, textLink, UptimeBars } from "./lib";
@@ -222,6 +222,8 @@ const notFound = (
     <EmptyState title="Status page not found" description="Check the address, or the page is not published." />
   </Panel>
 );
+// Only a 404 means the page does not exist: during an outage a visitor must not read "not found".
+const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
 
 /** Public incident history (archive) of a status page: /status/:slug/history, or /history on its custom domain. */
 export function PublicHistoryPage() {
@@ -233,8 +235,10 @@ export function PublicHistoryPage() {
   }, [head?.title]);
   return (
     <PublicFrame>
-      {!valid || list.error ? (
+      {!valid || isNotFound(list.error) ? (
         notFound
+      ) : list.error && !head ? (
+        <LoadError title="Could not load the incident history" error={list.error} retry={list.reload} />
       ) : !head ? (
         <Skeleton width="100%" className="h-64" />
       ) : (
@@ -273,7 +277,7 @@ export function PublicHistoryPage() {
 export function PublicStatusPage() {
   const { slug, valid } = usePublicSlug();
   const [page, setPage] = useState<PublicPage | null>(null);
-  const [error, setError] = useState<string | null>(valid ? null : "Not found");
+  const [error, setError] = useState<Error | null>(null);
   const [n, setN] = useState(0);
   useEffect(() => {
     if (!valid) return;
@@ -284,7 +288,7 @@ export function PublicStatusPage() {
         setError(null);
         document.title = p.title;
       },
-      (e: Error) => !ac.signal.aborted && setError(e.message),
+      (e: Error) => !ac.signal.aborted && setError(e),
     );
     const t = setTimeout(() => setN((x) => x + 1), 60_000);
     return () => {
@@ -303,8 +307,12 @@ export function PublicStatusPage() {
             <Rss aria-hidden size={14} /> Atom feed of incidents
           </a>
         </>
-      ) : error ? (
+      ) : !valid || isNotFound(error) ? (
         notFound
+      ) : error ? (
+        <Alert tone="warn" title="Could not load this status page, retrying every minute">
+          {error.message}
+        </Alert>
       ) : (
         <Skeleton width="100%" className="h-64" />
       )}

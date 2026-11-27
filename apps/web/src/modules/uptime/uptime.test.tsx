@@ -6,8 +6,8 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { uptime } from "./index";
-import { monitorMarkdown } from "./ai";
-import { HeartbeatBar } from "./lib";
+import { changesMarkdown, monitorMarkdown, statusPostMarkdown } from "./ai";
+import { HeartbeatBar, UptimeBars } from "./lib";
 import { filterMonitors, sections } from "./monitors";
 import { MonitorsSummary } from "./summary-view";
 import type { Monitor, PublicPage } from "./types";
@@ -277,6 +277,32 @@ describe("uptime", () => {
     expect(screen.getByText("Atom feed of incidents")).toBeTruthy();
   });
 
+  it("picks a day of the uptime bars by keyboard", async () => {
+    render(<UptimeBars days={[{ day: "2026-10-01", uptime: 100 }, { day: "2026-10-02", uptime: null }]} label="API" />);
+    screen.getByRole("slider").focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(screen.getByText("2026-10-02: no data")).toBeTruthy();
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(screen.getByText("2026-10-01: 100.00%")).toBeTruthy();
+  });
+
+  it("says not found on a public page only for a 404", async () => {
+    mockApi({
+      "GET /api/v1/uptime/public/status-pages/acme": { status: 503, body: { error: { code: "unavailable", message: "Service unavailable" } } },
+      "GET /api/v1/uptime/public/status-pages/acme/history": { status: 503, body: { error: { code: "unavailable", message: "Service unavailable" } } },
+    });
+    open("/status/acme");
+    expect(await screen.findByText(/Could not load this status page, retrying/)).toBeTruthy();
+    expect(screen.queryByText("Status page not found")).toBeNull();
+    cleanup();
+    open("/status/acme/history");
+    expect(await screen.findByText("Could not load the incident history")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    cleanup();
+    open("/status/gone");
+    expect(await screen.findByText("Status page not found")).toBeTruthy();
+  });
+
   it("serves only the status page at / on a custom domain, with subscription links", async () => {
     const meta = document.createElement("meta");
     meta.name = "pulseward-page";
@@ -317,5 +343,23 @@ describe("uptime", () => {
     expect(text).toContain("# Uptime monitor: API health");
     expect(text).toContain("Authorization (values withheld)");
     expect(text).toContain("| 2026-11-22T10:05:00Z | down | 120 ms | boom |");
+  });
+
+  it("builds the content changes text with the diffs", () => {
+    const text = changesMarkdown({ name: "Pricing", project: "web", target: "https://example.com/pricing" }, [
+      { id: "c1", detectedAt: "2026-11-27T10:00:00Z", added: 1, removed: 1, diff: "-old price\n+new price", sizeBytes: 100 },
+    ]);
+    expect(text).toContain("- **URL**: https://example.com/pricing");
+    expect(text).toContain("## 2026-11-27T10:00:00Z: 1 added, 1 removed");
+    expect(text).toContain("-old price\n+new price");
+  });
+
+  it("drafts a status post from the page's open incidents only, by display name", () => {
+    const page = { title: "Acme status", monitors: [{ monitorId: "m1", displayName: "Website", group: "" }] };
+    const incident = { id: "i1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60 };
+    const text = statusPostMarkdown(page, [incident, { ...incident, id: "i2", monitorId: "other" }, { ...incident, id: "i3", resolvedAt: "2026-11-27T10:05:00Z" }], []);
+    expect(text).toContain("| Website | down | 2026-11-27T10:00:00Z |");
+    expect(text).not.toContain("web-prod-01");
+    expect(text.match(/\| Website \| down/g)).toHaveLength(1);
   });
 });

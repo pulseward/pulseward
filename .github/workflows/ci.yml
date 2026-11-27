@@ -54,5 +54,32 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: pulseward:ci
+          build-args: VERSION=ci-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Smoke test (the image starts and reports its version)
+        run: |
+          got="$(docker run --rm pulseward:ci version)"
+          [ "$got" = "ci-$GITHUB_SHA" ] || { echo "version: got '$got', want 'ci-$GITHUB_SHA'"; exit 1; }
+
+  secrets:
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.24.3
+      GITLEAKS_SHA256: 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c # linux_x64 tarball
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0 # the whole history
+          persist-credentials: false
+      # The binary, not gitleaks-action (which needs a paid license for organization repositories).
+      - name: Install gitleaks
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "$GITLEAKS_SHA256  $f" | sha256sum -c -
+          tar -xzf "$f" gitleaks
+      - name: Scan the history (config .gitleaks.toml, findings redacted)
+        run: ./gitleaks git --redact --no-banner .

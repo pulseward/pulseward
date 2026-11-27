@@ -16,7 +16,7 @@ export function AiPromptPanel({ description, text }: { description: string; text
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="m-0 min-w-0 text-sm text-ink-2">{description}</p>
         <div className="shrink-0">
-          <CopyForAI label="Copy setup prompt" max={Infinity} getText={() => text} />
+          <CopyForAI label="Copy setup prompt" prompt getText={() => text} />
         </div>
       </div>
       <p className="m-0 mt-3 text-sm text-ink-2">

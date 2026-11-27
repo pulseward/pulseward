@@ -11,6 +11,7 @@ import { Input } from "@a31labs/rax/input";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { orgPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
@@ -294,6 +295,7 @@ function EntryDrawer({
       description={e ? new Date(e.createdAt).toLocaleString() : undefined}
       footer={e && <CopyForAI getText={() => auditEntryText(e, orgName)} />}
     >
+      {!e && res.state === "loading" && <Skeleton width="100%" className="h-64" />}
       {!e && res.state === "error" && <ErrorAlert message={res.error?.message} />}
       {!e && res.state === "ready" && <ErrorAlert message="This entry does not exist or is outside the retention period." />}
       {e && (

@@ -16,7 +16,7 @@ import { profileMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
 import { findingColumns } from "./findings";
-import { AccountLink, countryName, FilterLink, fmt, IpLink, useApi, useSecurity, type Sec } from "./lib";
+import { AccountLink, countryName, FilterLink, fmt, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
 import { EmptyState } from "@a31labs/rax/empty-state";
 
@@ -27,7 +27,19 @@ export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Rec
       <Stat label="Events" {...link(st.events)} icon={<List />} />
       <Stat label="Failed sign-ins" {...link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
       <Stat label="Sign-ins" {...link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
-      <Stat label="Denied or blocked" value={fmt(st.denied + st.blocked)} hint={`${fmt(st.denied)} denied, ${fmt(st.blocked)} blocked`} icon={<Ban />} iconTone="warn" />
+      <Stat
+        label="Denied or blocked"
+        value={fmt(st.denied + st.blocked)}
+        hint={
+          <>
+            <FilterLink to={link(0, { outcome: "denied" }).href}>{`${fmt(st.denied)} denied`}</FilterLink>
+            {", "}
+            <FilterLink to={link(0, { outcome: "blocked" }).href}>{`${fmt(st.blocked)} blocked`}</FilterLink>
+          </>
+        }
+        icon={<Ban />}
+        iconTone="warn"
+      />
     </StatGrid>
   );
 }
@@ -137,15 +149,15 @@ export function IpPage() {
         rows={p.accounts}
         columns={[
           { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} />, sortValue: (a) => a.account },
-          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => fmt(a.failed), sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
-          { id: "total", header: "Events", numeric: true, cell: (a) => fmt(a.total), sortValue: (a) => a.total, firstSort: "desc", hideable: true },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { range: "30d", ip: p.ip || p.ipHash, account: a.account, outcome: "failed" })}>{fmt(a.failed)}</FilterLink>, sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
+          { id: "total", header: "Events", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { range: "30d", ip: p.ip || p.ipHash, account: a.account })}>{fmt(a.total)}</FilterLink>, sortValue: (a) => a.total, firstSort: "desc", hideable: true },
         ]}
         getRowId={(a) => a.account}
         pageSize={1000}
         empty={{ title: "No accounts", description: "No event from this IP named an account." }}
       />
       <Related s={s} p={p} navigate={navigate} reload={res.reload} />
-      <RecentEvents s={s} events={events.data?.events} />
+      <RecentEvents s={s} events={events} />
       {draft && <ActionDialog s={s} projects={s.projectsWith("security.actions.manage", p.stats.projects)} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
     </div>
   );
@@ -215,15 +227,15 @@ export function AccountPage() {
         columns={[
           { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} />, sortValue: (r) => r.ip || r.ipHash },
           { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–"), sortValue: (r) => (r.country ? countryName(r.country) : null), hideable: true },
-          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => fmt(r.failed), sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
-          { id: "total", header: "Events", numeric: true, cell: (r) => fmt(r.total), sortValue: (r) => r.total, firstSort: "desc", hideable: true },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { range: "30d", account, ip: r.ip || r.ipHash, outcome: "failed" })}>{fmt(r.failed)}</FilterLink>, sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
+          { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { range: "30d", account, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink>, sortValue: (r) => r.total, firstSort: "desc", hideable: true },
         ]}
         getRowId={(r) => r.ipHash}
         pageSize={1000}
         empty={{ title: "No IPs", description: "No event of this account had an IP." }}
       />
       <Related s={s} p={p} navigate={navigate} reload={res.reload} />
-      <RecentEvents s={s} events={events.data?.events} />
+      <RecentEvents s={s} events={events} />
       {draft && <ActionDialog s={s} projects={s.projectsWith("security.actions.manage", p.stats.projects)} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
     </div>
   );
@@ -249,10 +261,11 @@ export function Related({ s, p, navigate, reload }: { s: Sec; p: IpProfile | Acc
   );
 }
 
-function RecentEvents({ s, events }: { s: Sec; events: SecurityEvent[] | undefined }) {
+function RecentEvents({ s, events: res }: { s: Sec; events: { data?: { events: SecurityEvent[] }; error?: Error; reload: () => void } }) {
+  const events = res.data?.events;
   return (
     <Panel flush title="Recent events" description="The last 50 in the last 30 days.">
-      {!events ? <ListSkeleton /> : events.length === 0 ? <EmptyState title="No events" description="Nothing in the last 30 days." /> : <EventList s={s} events={events} label="Recent events" />}
+      {res.error ? <LoadError title="Could not load recent events" error={res.error} retry={res.reload} /> : !events ? <ListSkeleton /> : events.length === 0 ? <EmptyState title="No events" description="Nothing in the last 30 days." /> : <EventList s={s} events={events} label="Recent events" />}
     </Panel>
   );
 }

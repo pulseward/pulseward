@@ -18,7 +18,7 @@ import (
 // Push monitors (type heartbeat). A job calls its push URL; GET, HEAD and POST all work:
 //
 //	/api/v1/uptime/heartbeat/{token}[/{action}]          the token alone authorizes
-//	/api/push/{token}                                    Uptime Kuma's push URL layout (drop-in)
+//	/api/push/{token}                                    Uptime Kuma's push URL layout
 //	/ingest/uptime/v1/heartbeat/{monitorId}[/{action}]   with an uptime ingest key (Bearer or ?key=)
 //
 // Actions (Healthchecks.io-compatible): none = success, start (the next success records the run

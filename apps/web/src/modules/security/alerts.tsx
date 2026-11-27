@@ -144,13 +144,21 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" loading={busy} onClick={() => void save()} className="ml-auto">
+          <Button variant="primary" type="submit" form="security-rule-form" loading={busy} className="ml-auto">
             {rule ? "Save rule" : "Create rule"}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-4">
+      <form
+        id="security-rule-form"
+        className="flex flex-col gap-4"
+        noValidate
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
         {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
         <Field label="Name" error={err?.fields.name}>
           <Input value={name} onChange={(e) => setName(e.target.value)} />
@@ -172,7 +180,7 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
           <ChannelPicker channels={channels} value={picked} onChange={setPicked} />
         </FieldGroup>
         <Switch label="Enabled" checked={enabled} onCheckedChange={setEnabled} />
-      </div>
+      </form>
     </Drawer>
   );
 }

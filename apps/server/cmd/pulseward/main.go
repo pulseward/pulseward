@@ -24,6 +24,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/httpserver"
+	"github.com/pulseward/pulseward/apps/server/internal/update"
 	"github.com/pulseward/pulseward/apps/server/internal/webui"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 	errorsmodule "github.com/pulseward/pulseward/apps/server/modules/errors"
@@ -147,7 +148,8 @@ func run(log *slog.Logger) error {
 		return webui.CustomHosts(h, webui.FS, p.ClaimHost, cfg.TrustProxy, log)
 	}
 	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux, cfg, hosts))
-	go clientinfo.Run(ctx, log) // keeps the DB-IP Lite databases current unless PULSEWARD_GEOIP_DB is set
+	go clientinfo.Run(ctx, log)             // keeps the DB-IP Lite databases current unless PULSEWARD_GEOIP_DB is set
+	go update.Run(ctx, log, config.Version) // daily latest-release check unless PULSEWARD_UPDATE_CHECK=false
 	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	go func() {

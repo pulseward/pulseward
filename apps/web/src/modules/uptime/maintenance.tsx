@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Plus, Trash2, Wrench } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { NumberInput } from "@a31labs/rax/number-input";
@@ -22,7 +22,7 @@ import { api } from "@/kernel/api";
 import { fmtDateTime, fromLocalInput, numOrNull, numText, toLocalInput } from "@/kernel/format";
 import { withProjectColumn } from "@/kernel/project-column";
 import { useAction } from "@/kernel/data";
-import { ProjectField, useApi, useDefaultProject, useUptime } from "./lib";
+import { ProjectField, textLink, useApi, useDefaultProject, useUptime } from "./lib";
 import type { MaintenanceWindow, Monitor } from "./types";
 
 const toLocal = toLocalInput;
@@ -70,7 +70,9 @@ export function MaintenancePage() {
       sortValue: (w) => w.title,
       cell: (w) => (
         <span className="flex max-w-64 min-w-0 flex-col">
-          <span className="truncate">{w.title}</span>
+          <span className="truncate" title={w.title}>
+            {w.title}
+          </span>
         </span>
       ),
     },
@@ -88,7 +90,21 @@ export function MaintenancePage() {
       header: "Monitors",
       sortValue: (w) => (w.monitorIds.length === 0 ? "All monitors" : w.monitorIds.map((id) => names.get(id) ?? id).join(", ")),
       hideable: true,
-      cell: (w) => (w.monitorIds.length === 0 ? "All monitors" : <span className="block max-w-64 truncate" title={w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}>{w.monitorIds.map((id) => names.get(id) ?? id).join(", ")}</span>),
+      cell: (w) =>
+        w.monitorIds.length === 0 ? (
+          "All monitors"
+        ) : (
+          <span className="block max-w-64 whitespace-normal">
+            {w.monitorIds.map((id, i) => (
+              <span key={id}>
+                {i > 0 && ", "}
+                <Link to={u.href(`/monitors/${id}`)} className={textLink}>
+                  {names.get(id) ?? id}
+                </Link>
+              </span>
+            ))}
+          </span>
+        ),
     },
   ]);
   return (
@@ -265,7 +281,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
             )}
             {repeat === "cron" ? (
               <Field label="Cron expression" hint="minute hour day month weekday" error={f.cron}>
-                <Input mono value={cron} onChange={(e) => setCron(e.target.value)} />
+                <Input mono value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 2 * * 0" />
               </Field>
             ) : (
               <Field label="Starts at" error={f.cron}>
@@ -273,7 +289,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
               </Field>
             )}
             <Field label="Time zone" hint="IANA name; daylight saving time is followed." error={f.timezone}>
-              <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+              <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Europe/Vienna" />
             </Field>
             <Field label="Duration" hint="minutes" error={f.durationMinutes}>
               <NumberInput min={1} value={numOrNull(duration)} onValueChange={(v) => setDuration(numText(v))} />

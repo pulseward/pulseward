@@ -4,8 +4,8 @@ Three automated paths, all in `.github/`:
 
 | What | Trigger | Result |
 | --- | --- | --- |
-| CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push |
-| Server image (`release.yml`) | a published GitHub release with tag `vX.Y.Z` | Docker Hub `pulseward/pulseward:X.Y.Z`, `:X.Y`, `:latest` (linux/amd64) |
+| CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push and a smoke test (`docker run <image> version`), gitleaks secret scan over the full history (`.gitleaks.toml`) |
+| Server image (`release.yml`) | a published GitHub release with tag `vX.Y.Z` | Docker Hub `pulseward/pulseward:X.Y.Z`, `:X.Y`, `:latest` and the same tags on `ghcr.io/pulseward/pulseward` (linux/amd64, linux/arm64) |
 | Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` (provenance only once the repository is public) |
 | Dependencies (`dependabot.yml`) | weekly | grouped PRs for Go, npm, Actions, Docker images (no Postgres major) |
 
@@ -18,7 +18,8 @@ Three automated paths, all in `.github/`:
    - In GitHub, Settings > Secrets and variables > Actions:
      - Variables: `DOCKERHUB_USERNAME` = the Docker Hub user the token belongs to (for an organization access token, the org name).
      - Secrets: `DOCKERHUB_TOKEN` = the token.
-3. **npm** (security SDK). The npm organization `pulseward` must exist (npmjs.com > Add organization, free for public packages) with your account as owner. Trusted publishing needs the package to exist, so the first version goes up by hand:
+3. **GitHub Container Registry** (server image): nothing to store; the workflow pushes with its own `GITHUB_TOKEN` (`packages: write`). After the first release, open the package `pulseward` under the `pulseward` org's Packages, set its visibility to *Public* (new GHCR packages start private) and connect it to the repository (Package settings > Manage Actions access: the repository with *Write*), so later releases can push.
+4. **npm** (security SDK). The npm organization `pulseward` must exist (npmjs.com > Add organization, free for public packages) with your account as owner. Trusted publishing needs the package to exist, so the first version goes up by hand:
    ```sh
    npm login                         # an account that can publish to the pulseward org (2FA on)
    pnpm install
@@ -38,7 +39,8 @@ Three automated paths, all in `.github/`:
 2. GitHub > Releases > Draft a new release, tag `vX.Y.Z` (new tag on `main`), notes, Publish.
    (CLI: `gh release create vX.Y.Z --generate-notes`.)
 3. Nothing to raise for Coolify: `compose.coolify.yaml` uses `latest` by default, so the next redeploy after the image is pushed runs the new release.
-4. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest`. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
+4. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest` to Docker Hub and the same tags to `ghcr.io/pulseward/pulseward`, each for linux/amd64 and linux/arm64. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
+   Check: `docker buildx imagetools inspect ghcr.io/pulseward/pulseward:X.Y.Z` lists both platforms; `docker inspect` shows the OCI labels (title, description, url, source, documentation, licenses, vendor; set in `release.yml` and the Dockerfile's `LABEL`, keep both in sync).
    The image is built with `VERSION=X.Y.Z` (`pulseward version`, `GET /api/v1/version`).
 
 The server applies its migrations on start, so updating an installation is pulling the new image and restarting.
@@ -71,4 +73,4 @@ Keep the volumes: `app-data` holds the generated `PULSEWARD_SECRET_KEY`; without
 
 ## arm64
 
-The Dockerfile cross-compiles the Go binary and runs no command in the final stage, so arm64 needs no emulation: add `linux/arm64` to `platforms` in `release.yml`.
+The Dockerfile cross-compiles the Go binary and runs no command in the final stage, so the arm64 image needs no emulation (no QEMU step in `release.yml`). Keep it that way: a `RUN` in the final stage would execute on the target platform and need QEMU.

@@ -123,11 +123,19 @@ describe("navigation", () => {
     open("/beta");
     await screen.findByRole("heading", { name: "Beta" });
     expect((await screen.findByRole("link", { name: "Version 0.5.1, release notes" })).getAttribute("href")).toBe("https://github.com/pulseward/pulseward/releases/tag/v0.5.1");
+    expect(screen.queryByRole("link", { name: /is available/ })).toBeNull();
     await userEvent.click(screen.getAllByRole("button", { name: "Interface settings" })[0]!);
     await userEvent.click(await screen.findByRole("button", { name: "Compact" }));
     expect(document.documentElement.dataset.density).toBe("compact");
     await userEvent.click(screen.getByRole("button", { name: "Default" }));
     expect(document.documentElement.dataset.density).toBeUndefined();
+  });
+
+  it("points instance admins to a newer release", async () => {
+    const url = "https://github.com/pulseward/pulseward/releases/tag/v0.6.0";
+    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/version": [200, { version: "0.5.1", latest: "0.6.0", latestUrl: url, updateAvailable: true }] });
+    open("/beta");
+    expect((await screen.findByRole("link", { name: "Version 0.6.0 is available, release notes" })).getAttribute("href")).toBe(url);
   });
 
   it("opens the account pages from the user menu", async () => {

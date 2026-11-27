@@ -2,6 +2,7 @@ import { Alert } from "@a31labs/rax/alert";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Panel } from "@a31labs/rax/panel";
 import { Progress } from "@a31labs/rax/progress";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { Link } from "react-router";
 import { orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
@@ -25,7 +26,7 @@ export function UsagePage() {
   const { org } = useTenant();
   const res = useApi<OrgUsage>(`${orgPath(org.slug)}/usage?months=6`);
   const data = res.data;
-  if (!data) return res.state === "error" ? <Alert tone="danger">{res.error?.message}</Alert> : null;
+  if (!data) return res.state === "error" ? <Alert tone="danger">{res.error?.message}</Alert> : <Skeleton width="100%" className="h-64" />;
 
   const byProject = new Map<string, Totals>();
   const byMonth = new Map<string, Totals>();

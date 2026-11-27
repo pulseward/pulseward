@@ -28,3 +28,10 @@
   .rax-panel__actions { flex-wrap: wrap; flex-shrink: 1; }
   .rax-tracker { gap: min(2px, 100% / (3 * var(--rax-tracker-n, 1))); }
 }
+/* iOS zooms into inputs below 16px on focus; rax inputs use --rax-fs (15px) or --rax-fs-sm (mono).
+   Remove with rax > 0.8.3. */
+@layer rax {
+  @media (pointer: coarse) {
+    :is(.rax-input, .rax-input--mono, .rax-textarea, .rax-select, .rax-combobox__input, .rax-tags__input, .rax-tags--mono .rax-tags__input) { font-size: 16px; }
+  }
+}

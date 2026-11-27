@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { dashboardMarkdown, logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
+import { alertHistoryMarkdown, dashboardMarkdown, logMarkdown, servicesMarkdown, spanTree, traceMarkdown } from "./ai";
 import { fmtDash } from "./dashboards";
 import { clientFields } from "./client";
 import { observe, otlpConnection } from "./index";
@@ -155,6 +155,14 @@ describe("copy for AI", () => {
     expect(md).toContain("POST /checkout [api] 100.00 ms ERROR\n  SELECT [db] 20.00 ms\n  POST payments [db] 50.00 ms");
     expect(md).toContain("## Spans with errors");
     expect(md).toContain("## Correlated logs");
+  });
+
+  it("lists an alert rule's transitions with its settings", () => {
+    const rule = { id: "r1", project: "web", name: "Errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">", threshold: 10, critical: null, windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: [], state: "firing", level: "warning", lastValue: 12, lastError: "" } as unknown as Parameters<typeof alertHistoryMarkdown>[0];
+    const md = alertHistoryMarkdown(rule, "count > 10 over 5 min", [{ id: "h1", at: "2026-11-27T10:00:00Z", kind: "firing", level: "warning", value: 12, threshold: 10 }]);
+    expect(md).toContain("# Alert rule history: Errors");
+    expect(md).toContain("- **Condition**: count > 10 over 5 min");
+    expect(md).toContain("| 2026-11-27T10:00:00Z | firing | warning | 12 | 10 |");
   });
 
   it("renders tables", () => {
