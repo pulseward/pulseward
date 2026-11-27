@@ -32,8 +32,8 @@ services:
       start_period: 30s
 
   pulseward:
-    # The published release line (PULSEWARD_VERSION=0.2 etc. to move on); a redeploy pulls patch releases.
-    image: pulseward/pulseward:${PULSEWARD_VERSION:-0.2}
+    # The published release line (PULSEWARD_VERSION=0.4 etc. to move on); a redeploy pulls patch releases.
+    image: pulseward/pulseward:${PULSEWARD_VERSION:-0.4}
     pull_policy: always
     restart: unless-stopped
     depends_on:
