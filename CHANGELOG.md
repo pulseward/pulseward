@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Version in the dashboard**: the user menu (top right) shows the running Pulseward version, linked to its release notes.
+
 ### Changed
 
 - **Coolify**: `compose.coolify.yaml` runs `latest` by default, so a redeploy moves to every new release; set `PULSEWARD_VERSION=X.Y` to stay on a release line.

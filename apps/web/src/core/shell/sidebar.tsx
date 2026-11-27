@@ -239,6 +239,7 @@ function UserMenu() {
   const session = useSession();
   const navigate = useNavigate();
   const user = session.user;
+  const version = useApi<{ version: string }>(user ? "/api/v1/version" : null).data?.version;
   if (!user) return null;
   const signOut = async () => {
     await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {}); // signed out either way
@@ -255,6 +256,8 @@ function UserMenu() {
         { label: "Security", href: "/account/security" },
         { label: "API tokens", href: "/account/tokens" },
         { label: "Sign out", onSelect: () => void signOut() },
+        // The running version, linked to its release notes (builds between releases to the release list).
+        ...(version ? [{ label: `Pulseward ${version}`, href: releaseURL(version) }] : []),
       ]}
       trigger={
         <button type="button" aria-label={`Account: ${user.name || user.email}`} className="rounded-full p-0.5 hover:bg-surface-2">
@@ -263,4 +266,11 @@ function UserMenu() {
       }
     />
   );
+}
+
+const releases = "https://github.com/pulseward/pulseward/releases";
+
+/** A release build's version ("0.5.0") opens its release notes; dev and git describe builds the list. */
+export function releaseURL(version: string): string {
+  return /^\d+\.\d+\.\d+$/.test(version) ? `${releases}/tag/v${version}` : releases;
 }
