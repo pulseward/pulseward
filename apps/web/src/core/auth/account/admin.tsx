@@ -13,12 +13,14 @@ import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { Panel } from "@a31labs/rax/panel";
 import { PasswordInput } from "@a31labs/rax/password-input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { Select } from "@a31labs/rax/select";
 import { Send } from "lucide-react";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { useSession } from "@/kernel/context";
+import { textLink } from "@/kernel/entity-link";
 import { fmtDateTime } from "@/kernel/format";
 import { OrgLimitsTable } from "@/core/usage/admin";
 import { useReauth } from "./reauth";
@@ -65,6 +67,7 @@ function EmailPanel({ email }: { email: string }) {
   return (
     <Panel title="Email" description="Invitations, password reset links, address verification and Email notification channels go out through this SMTP server.">
       {res.error && <Alert tone="danger">{res.error.message}</Alert>}
+      {!mail && !res.error && <Skeleton width="100%" className="h-48" />}
       {mail && <EmailForm key={JSON.stringify(mail)} mail={mail} email={email} onSaved={res.reload} />}
     </Panel>
   );
@@ -193,6 +196,7 @@ function GeoPanel() {
     >
       {res.error && <Alert tone="danger">{res.error.message}</Alert>}
       {act.message && <Alert tone="danger">{act.message}</Alert>}
+      {!geo && !res.error && <Skeleton width="100%" className="h-24" />}
       {geo && (
         <div className="flex flex-col gap-4">
           {geo.mode === "download" && (
@@ -224,11 +228,15 @@ function GeoPanel() {
   );
 }
 
+/** GET /api/v1/version as an instance admin sees it (core/shell's SidebarFooter reads the same). */
+type VersionInfo = { version: string; latest?: string; latestUrl?: string; updateAvailable?: boolean };
+
 /** /account/admin: for instance admins, the SMTP settings with a test email and the instance's users (disable, enable, password reset link). */
 export function InstanceAdminPage() {
   const { user } = useSession();
   const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
-  const version = useApi<{ version: string }>(user?.instanceAdmin ? "/api/v1/version" : null).data?.version;
+  const versionInfo = useApi<VersionInfo>(user?.instanceAdmin ? "/api/v1/version" : null).data;
+  const version = versionInfo?.version;
   const data = res.data;
   const [query, setQuery] = useState("");
   const [toggling, setToggling] = useState<AdminUser | null>(null);
@@ -310,6 +318,15 @@ export function InstanceAdminPage() {
         What happened to a member's account shows up in each organization's audit log.
         {version && ` Pulseward version ${version}.`}
       </p>
+      {versionInfo?.updateAvailable && versionInfo.latestUrl && (
+        <Alert tone="info" title={`Pulseward ${versionInfo.latest} is available`}>
+          This instance runs {version}.{" "}
+          <a href={versionInfo.latestUrl} target="_blank" rel="noreferrer" className={textLink}>
+            Read the release notes
+          </a>{" "}
+          before upgrading.
+        </Alert>
+      )}
       <EmailPanel email={user.email} />
       <GeoPanel />
       <OrgLimitsTable />
@@ -354,6 +371,7 @@ export function InstanceAdminPage() {
           </Button>
         }
       >
+        {reset && !reset.url && !reset.error && <Skeleton width="100%" className="h-10" />}
         {reset?.error && <Alert tone="danger">{reset.error}</Alert>}
         {reset?.url && <CopyField showLabel label="Reset link" value={reset.url} />}
         {reset?.user.disabledAt && <Alert tone="warn">This user is disabled. Enable them in the list so they can sign in.</Alert>}

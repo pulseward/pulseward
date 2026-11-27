@@ -13,6 +13,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
 import { DetailFallback } from "@/kernel/data";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { FixWithAI } from "@/kernel/fix-with-ai";
 import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
@@ -36,6 +37,8 @@ export function findingColumns(s: Sec): Column<Finding>[] {
           <span className="truncate text-sm font-normal text-ink-2" title={`${f.projects.join(", ") || f.project} · ${f.rule}`}>
             {f.projects.join(", ") || f.project} · {f.rule}
           </span>
+          {/* The Subject column is hidden below md: show the attacked IP or account here instead. */}
+          <span className="truncate text-sm font-normal md:hidden">{subject(s, f)}</span>
         </span>
       ),
       sortValue: (f) => f.title,
@@ -76,7 +79,7 @@ export function FindingsPage() {
           const ip = /^[0-9.]+$|:/.test(q);
           set({ ip: ip && q ? q : null, account: !ip && q ? q : null }, true); // typing replaces the history entry
         }}
-        placeholder="IP, user ID or email hash"
+        placeholder="IP, user ID, email or email hash"
       >
         <MultiSelect
           aria-label="Status"
@@ -177,7 +180,12 @@ export function FindingPage() {
         icon={<ShieldAlert />}
         title={f.title}
         breadcrumbs={crumbs}
-        actions={<CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions)} />}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <FixWithAI org={s.org.slug} target={`finding:${f.id}`} />
+            <CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions)} />
+          </div>
+        }
       />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Panel title="Details" className="xl:col-span-2">

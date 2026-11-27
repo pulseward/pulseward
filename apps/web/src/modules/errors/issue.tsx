@@ -17,6 +17,7 @@ import { api, ApiError } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { FixWithAI } from "@/kernel/fix-with-ai";
 import { issueMarkdown } from "./ai";
 import { CommentsPanel } from "./comments";
 import { EventViewer, useEventDetail, validEvent } from "./event-viewer";
@@ -98,6 +99,7 @@ export function IssuePage() {
         breadcrumbs={[{ label: "Issues", href: e.href("/issues") }, { label: shortId }]}
         actions={
           <div className="flex flex-wrap gap-2">
+            <FixWithAI org={e.org.slug} target={shortId} />
             <CopyForAI getText={copyIssue} />
             {e.canIn(issue.project, "errors.issues.manage") &&
               (issue.status === "unresolved" ? (
@@ -132,7 +134,11 @@ export function IssuePage() {
         <h2 className="m-0 line-clamp-3 text-lg font-bold break-words" title={issue.title}>
           {issue.title}
         </h2>
-        {issue.culprit && <p className="m-0 font-mono text-sm break-all text-ink-2">{issue.culprit}</p>}
+        {issue.culprit && (
+          <p className="m-0 text-sm text-ink-2">
+            <Copyable value={issue.culprit} what="culprit" mono />
+          </p>
+        )}
         {!!issue.sampledEvents && (
           <p className="m-0 text-sm text-ink-2">
             Sampled: {fmt(issue.sampledEvents)} {issue.sampledEvents === 1 ? "event was" : "events were"} counted but not stored, because the issue exceeded the

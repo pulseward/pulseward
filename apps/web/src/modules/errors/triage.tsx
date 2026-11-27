@@ -160,6 +160,7 @@ export function BulkActions({ selected, onClear, onDone, matching }: { selected:
             Merge
           </Button>
         )}
+        {!all && selected.size >= 2 && !oneProject && <span className="text-sm text-ink-2">Merge needs issues of one project.</span>}
         {e.can("errors.settings.manage") && (
           <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
             Delete

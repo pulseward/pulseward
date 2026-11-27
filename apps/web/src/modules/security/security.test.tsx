@@ -98,7 +98,29 @@ describe("security UI", () => {
     open("/acme/security/findings", { project: false });
     expect(await screen.findByText("Brute force from an IP")).toBeTruthy();
     expect(calls[0]!.url).toBe(`${ORG}/findings?status=active`);
-    expect(screen.getByRole("link", { name: "203.0.113.9" }).getAttribute("href")).toBe("/acme/ip/203.0.113.9");
+    // Twice in jsdom: the Subject column and the title cell's phone line (md:hidden).
+    expect(screen.getAllByRole("link", { name: "203.0.113.9" })[0]!.getAttribute("href")).toBe("/acme/ip/203.0.113.9");
+  });
+
+  it("asks before turning off IP storage, which deletes stored IPs", async () => {
+    const PROJECT = "/api/v1/orgs/acme/projects/web/security";
+    const policy = {
+      settings: { mode: "monitor", rules: {}, autoBlock: false, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      rules: {},
+      catalog: [],
+      document: {},
+      orgAutoBlock: false,
+      instanceStoreIp: true,
+    };
+    const calls = mockApi({ [`GET ${PROJECT}/policy`]: policy, [`PUT ${PROJECT}/policy`]: {}, [`GET ${ORG}/actions`]: { actions: [], nextCursor: null } });
+    open("/acme/security/policies");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("checkbox", { name: "Store IP addresses in plain text" }));
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(await screen.findByText("Stop storing IP addresses?")).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Remove IPs and save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"storeIp":false'));
   });
 
   it("sends the project filter when one is selected", async () => {

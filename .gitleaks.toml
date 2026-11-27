@@ -1,0 +1,23 @@
+# Secret scan config (gitleaks, CI job "secrets"): the default rules plus one narrow exception.
+# generic-api-key flags made-up fixtures in two test files: a fake DSN key ("pwk_0123456789abc...")
+# and fake webhook signing secrets ("whsec_...test...", "whsec_0123..."). Only those values in those files are
+# allowed; every other rule, and any other value there, is still reported.
+[extend]
+useDefault = true
+
+# Extends the default rule of that ID: only the allowlist is added.
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Test fixtures, not real credentials"
+condition = "AND"
+paths = [
+  '''^apps/server/core/notify/notify_test\.go$''',
+  '''^apps/server/modules/errors/ingest_test\.go$''',
+]
+regexes = [
+  '''^pwk_0123456789abcdefghij''',
+  '''^whsec_[\w-]*test''',
+  '''^whsec_0123456789abcdef$''', # an earlier revision of notify_test.go
+]

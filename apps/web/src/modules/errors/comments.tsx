@@ -28,7 +28,7 @@ function CommentForm({ initial = "", submitLabel, onSubmit, onCancel }: { initia
   return (
     <form onSubmit={(ev) => void submit(ev)} className="flex flex-col gap-2">
       <Field label={initial ? "Edit comment" : "Add a comment"} error={error}>
-        <Textarea value={body} onChange={(ev) => setBody(ev.target.value)} rows={3} maxLength={10000} />
+        <Textarea value={body} onChange={(ev) => setBody(ev.target.value)} rows={3} maxLength={10000} autoFocus={!!initial} />
       </Field>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" variant="primary" loading={busy} disabled={!body.trim()}>

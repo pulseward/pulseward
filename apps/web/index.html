@@ -4,8 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Pulseward</title>
+    <meta name="description" content="Errors, logs, traces, uptime and app security in one open source binary on Postgres." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Pulseward" />
+    <meta property="og:title" content="Pulseward" />
+    <meta property="og:description" content="Errors, logs, traces, uptime and app security in one open source binary on Postgres." />
+    <meta name="twitter:card" content="summary" />
+    <meta name="theme-color" content="#17150f" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
     <!-- Same as modeScript from @a31labs/rax/theme-toggle: applies the saved mode before first paint. The server's CSP allows inline scripts of the built index.html by hash (internal/httpserver). -->
     <!-- rax modeScript, but dark until the user picks a mode. Storing it keeps the theme toggle in sync. Also applies the compact density (user menu). -->
     <script>var m="dark";try{m=localStorage.getItem("rax-mode");if(m!=="light"){m="dark";localStorage.setItem("rax-mode",m)}}catch(e){m="dark"}document.documentElement.setAttribute("data-mode",m);try{if(localStorage.getItem("pulseward:density")==="compact")document.documentElement.setAttribute("data-density","compact")}catch(e){}</script>

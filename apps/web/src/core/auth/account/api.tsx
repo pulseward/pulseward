@@ -10,6 +10,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
 import { useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
+import { textLink } from "@/kernel/entity-link";
 
 export type ApiRoute = { method: string; path: string; module: string; permission?: string; scope: "user" | "org" | "project" | "orgwide" };
 type Reference = { routes: ApiRoute[]; reference: string; mcpUrl: string };
@@ -79,7 +80,15 @@ export function ApiReferencePage() {
           </div>
           <p className="m-0 text-sm text-ink-2">
             The explorer lists the same routes with their parameters and sends requests as you (or with a token you enter). The OpenAPI description is at{" "}
-            <code className="font-mono">/api/v1/openapi.json</code>.
+            <Copyable
+              value={`${origin}/api/v1/openapi.json`}
+              what="OpenAPI URL"
+              display={
+                <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer" className={`font-mono ${textLink}`}>
+                  /api/v1/openapi.json
+                </a>
+              }
+            />
           </p>
           <CopyField showLabel label="Base URL" value={`${origin}/api/v1`} />
           <CodeBlock

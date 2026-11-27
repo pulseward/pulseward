@@ -209,6 +209,8 @@ describe("silences", () => {
     const table = screen.getByRole("table", { name: "Silences" });
     expect(within(table).getByText("Errors, whole organization")).toBeTruthy();
     await userEvent.click(within(table).getByRole("button", { name: "End now" }));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await userEvent.click(await screen.findByRole("button", { name: "End silence" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === `${BASE}/silences/s1/end`)).toBe(true));
   });
 

@@ -19,3 +19,11 @@ export function mcpSetupPrompt(org?: string, project?: string) {
     " Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
   );
 }
+
+/**
+ * Claude Code commands of the server's `fix` and `check` prompts (core/mcp/mcp.go fixRequest,
+ * checkRequest): arguments are positional in the prompts' order, so keep both in sync.
+ * `target`: an Errors short ID (WEB-42), `trace:<id>`, `finding:<id>`, `monitor:<id>` or `incident:<id>`.
+ */
+export const mcpFixCommand = (target: string, org: string) => `/mcp__pulseward__fix ${target} ${org}`;
+export const mcpCheckCommand = (org: string, project?: string) => `/mcp__pulseward__check ${org}${project ? ` ${project}` : ""}`;

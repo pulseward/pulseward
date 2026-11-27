@@ -24,6 +24,7 @@ import { api, ApiError, orgPath } from "@/kernel/api";
 import { numOrNull, numText } from "@/kernel/format";
 import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
+import { useTenant } from "@/kernel/context";
 import { capitalize, LEVELS, useApi, useErrors, useParam } from "./lib";
 import type { Level } from "./types";
 
@@ -338,13 +339,15 @@ function RuleDrawer({
   const e = useErrors();
   // Writes go without the view's project filter: the rule names its projects itself.
   const base = `${orgPath(e.org.slug)}/errors/alerts`;
-  const projects = useApi<{ projects: { slug: string; name: string }[] }>(`${orgPath(e.org.slug)}/projects`);
+  const manageable = useTenant().projectsWith(MANAGE);
   const members = useApi<{ members: { userId: string; name: string; email: string }[] }>(
     e.can("tenancy.members.view") ? `${orgPath(e.org.slug)}/members` : null,
   );
   const [name, setName] = useState(rule?.name ?? "");
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [scope, setScope] = useState<string[]>(rule?.projects ?? (e.project ? [e.project.slug] : []));
+  // Separate from `scope`: an empty explicit selection must not read as "all projects".
+  const [allProjects, setAllProjects] = useState(scope.length === 0);
   const [triggers, setTriggers] = useState<TriggerDraft>(() => triggerDraft(rule?.triggers ?? TEMPLATES.find((t) => t.value === "custom")!.triggers));
   // A new rule starts with a template; filters and advanced options stay collapsed until needed.
   const [picking, setPicking] = useState(!rule);
@@ -368,10 +371,14 @@ function RuleDrawer({
   // Field errors are keyed by the index in the sent triggers array.
   const sentTypes = TRIGGERS.filter((t) => triggers[t.type].on).map((t) => t.type);
 
+  // Thrown inside save and dry run (body() also renders summaries, so it must not throw).
+  const checkProjects = () => {
+    if (!allProjects && scope.length === 0) throw new ApiError(422, "invalid", "Some fields are invalid.", { projects: "pick at least one project" });
+  };
   const body = () => ({
     name,
     enabled,
-    projects: scope,
+    projects: allProjects ? [] : scope,
     triggers: TRIGGERS.filter((t) => triggers[t.type].on).map((t) => {
       const out: Trigger = { type: t.type };
       for (const p of t.params) out[p] = Number(triggers[t.type][p]);
@@ -401,6 +408,7 @@ function RuleDrawer({
   const save = (ev?: FormEvent) => {
     ev?.preventDefault();
     void run("save", async () => {
+      checkProjects();
       const res = await api<{ rule: AlertRule }>(`${base}/rules${rule ? `/${rule.id}` : ""}`, { method: rule ? "PUT" : "POST", body: body() });
       onSaved(res.rule.id);
     });
@@ -408,6 +416,7 @@ function RuleDrawer({
   const dryRun = () =>
     void run("dry", async () => {
       setDry(null);
+      checkProjects();
       setDry((await api<{ results: DryRunResult[] }>(`${base}/dry-run`, { method: "POST", body: body() })).results);
     });
   const mute = (minutes: number) =>
@@ -528,10 +537,10 @@ function RuleDrawer({
           </Section>
 
           <Section title="Projects">
-            <Checkbox label="All projects (also ones added later)" checked={scope.length === 0} onCheckedChange={(c) => setScope(c ? [] : e.project ? [e.project.slug] : [])} />
-            {scope.length > 0 && (
+            <Checkbox label="All projects (also ones added later)" checked={allProjects} onCheckedChange={setAllProjects} />
+            {!allProjects && (
               <div className="flex flex-col gap-2 pl-7">
-                {(projects.data?.projects ?? []).map((p) => (
+                {manageable.map((p) => (
                   <Checkbox
                     key={p.slug}
                     label={p.name}
@@ -597,10 +606,10 @@ function RuleDrawer({
                         <div key={i} className="flex items-start gap-2">
                           <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
                           <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0">
-                            <Input mono value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
+                            <Input mono placeholder="e.g. browser" value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
                           </Field>
                           <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0">
-                            <Input mono value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
+                            <Input mono placeholder="e.g. Chrome" value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
                           </Field>
                           </div>
                           <IconButton

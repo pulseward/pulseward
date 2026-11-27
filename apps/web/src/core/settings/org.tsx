@@ -12,6 +12,7 @@ import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { useToast } from "@a31labs/rax/toast";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { api, orgPath } from "@/kernel/api";
@@ -64,7 +65,7 @@ export function OrgGeneralPage() {
   const toast = useToast();
   const act = useAction();
 
-  if (!res.data) return res.state === "error" ? <Alert tone="danger">{res.error?.message}</Alert> : null;
+  if (!res.data) return res.state === "error" ? <Alert tone="danger">{res.error?.message}</Alert> : <Skeleton width="100%" className="h-64" />;
   const data = res.data;
 
   const submit = (e: FormEvent) => {
@@ -397,6 +398,7 @@ export function OrgRolesPage() {
         Every member holds one role. Owners hold every permission. Individual permissions can be granted on top, organization-wide or for
         one project, from the member list.
       </p>
+      {!res.data && <Skeleton width="100%" className="h-64" />}
       {(res.data?.groups ?? []).map((g) => (
         <DataTable
           key={g.module}

@@ -1,16 +1,18 @@
 name: Release image
 
 # A published GitHub release (tag vX.Y.Z) pushes pulseward/pulseward:X.Y.Z, :X.Y and :latest
-# (pre-releases only :X.Y.Z-...) to Docker Hub. Actions are pinned to commit SHAs (this job holds the
+# (pre-releases only :X.Y.Z-...) to Docker Hub and the same tags to ghcr.io/pulseward/pulseward,
+# for linux/amd64 and linux/arm64. Actions are pinned to commit SHAs (this job holds the
 # registry token); Dependabot updates the pins.
 # Needs the repository variable DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN (a Docker Hub
-# access token scoped to read/write on pulseward/pulseward only).
+# access token scoped to read/write on pulseward/pulseward only). GHCR uses the job's GITHUB_TOKEN.
 on:
   release:
     types: [published]
 
 permissions:
   contents: read
+  packages: write # push to ghcr.io/pulseward/pulseward
 
 jobs:
   image:
@@ -22,18 +24,34 @@ jobs:
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: pulseward/pulseward
+          images: |
+            pulseward/pulseward
+            ghcr.io/pulseward/pulseward
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+          # Override the defaults taken from the GitHub repository; keep in sync with the Dockerfile's LABEL.
+          labels: |
+            org.opencontainers.image.title=Pulseward
+            org.opencontainers.image.description=Errors, observability, app security and uptime in one self-hosted binary.
+            org.opencontainers.image.url=https://pulseward.dev
+            org.opencontainers.image.source=https://github.com/pulseward/pulseward
+            org.opencontainers.image.documentation=https://github.com/pulseward/pulseward#readme
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.vendor=Pulseward
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          # arm64: add linux/arm64 here (the Dockerfile cross-compiles, no QEMU needed).
-          platforms: linux/amd64
+          # The Dockerfile cross-compiles and runs no command in the final stage: no QEMU needed.
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           build-args: VERSION=${{ steps.meta.outputs.version }}

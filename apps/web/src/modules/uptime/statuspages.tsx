@@ -9,7 +9,6 @@ import { Badge } from "@a31labs/rax/badge";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
-import { EmptyState } from "@a31labs/rax/empty-state";
 import { Field } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
@@ -18,13 +17,15 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
-import { api } from "@/kernel/api";
+import { api, ApiError, withQuery } from "@/kernel/api";
 import { withProjectColumn } from "@/kernel/project-column";
-import { useAction, useCursorList } from "@/kernel/data";
+import { DetailFallback, useAction, useCursorList } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { textLink, useApi, useUptime, validId, ProjectField, useDefaultProject } from "./lib";
 import { PostView, StatusPageView } from "./public";
-import type { Monitor, PageMonitor, Post, PublicPage, StatusPage, Subscriber } from "./types";
+import type { Incident, Monitor, PageMonitor, Post, PublicPage, StatusPage, Subscriber } from "./types";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { statusPostMarkdown } from "./ai";
 
 export const MANAGE_PAGES = "uptime.statuspages.manage";
 const publicUrl = (p: Pick<StatusPage, "slug" | "domain">) => (p.domain ? `https://${p.domain}/` : `${window.location.origin}/status/${p.slug}`);
@@ -105,13 +106,15 @@ export function StatusPageEditorPage() {
   const raw = useParams().id;
   const id = raw === "new" ? null : validId(raw);
   const res = useApi<{ page: StatusPage; mailEnabled: boolean }>(id && u.api(`/status-pages/${id}`));
-  if (raw !== "new" && !id) return <EmptyState title="Status page not found" />;
-  if (id && !res.data)
+  if (raw !== "new" && !res.data)
     return (
-      <div className="flex flex-col gap-6">
-        <PageHeader icon={<Globe />} title="Status page" />
-        {res.error && <Alert tone="danger">{res.error.message}</Alert>}
-      </div>
+      <DetailFallback
+        res={id ? res : { error: new ApiError(404, "not_found", "Not found"), reload: res.reload }}
+        header={<PageHeader icon={<Globe />} title="Status page" />}
+        what="status page"
+        description="It may have been deleted, or it belongs to a project you cannot see."
+        back={{ label: "Back to status pages", href: u.href("/status-pages") }}
+      />
     );
   return <Editor key={res.data?.page.updatedAt ?? "new"} page={res.data?.page ?? null} mailEnabled={res.data?.mailEnabled ?? false} reload={res.reload} />;
 }
@@ -336,7 +339,17 @@ function Posts({ page, can, onChange: pageChanged }: { page: StatusPage; can: bo
         )}
         {can && (
           <form onSubmit={(ev) => void create(ev)} noValidate className="flex flex-col gap-4 rounded-panel border border-line p-4">
-            <h3 className="m-0 text-base font-semibold">New post</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="m-0 text-base font-semibold">New post</h3>
+              <CopyForAI
+                size="sm"
+                label="Draft with AI"
+                getText={async () => {
+                  const r = await api<{ incidents: Incident[] }>(withQuery(`${u.apiBase}/incidents`, { status: "open", project: page.project }));
+                  return statusPostMarkdown(page, r.incidents, list.rows);
+                }}
+              />
+            </div>
             <Field label="Title" error={f.title}>
               <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="Elevated error rates" />
             </Field>
@@ -427,8 +440,17 @@ export function StatusPagePreviewPage() {
           Back to the editor
         </Link>
       </Alert>
-      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
-      {res.data && <StatusPageView page={res.data} />}
+      {res.data ? (
+        <StatusPageView page={res.data} />
+      ) : (
+        <DetailFallback
+          res={id ? res : { error: new ApiError(404, "not_found", "Not found"), reload: res.reload }}
+          header={null}
+          what="status page"
+          description="It may have been deleted, or it belongs to a project you cannot see."
+          back={{ label: "Back to status pages", href: u.href("/status-pages") }}
+        />
+      )}
     </div>
   );
 }

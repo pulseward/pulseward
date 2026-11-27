@@ -101,24 +101,53 @@ const barClass = (u: number | null) =>
 
 /**
  * Daily uptime as thin bars (oldest left). Colour is backed by a text summary (aria-label) and a
- * title per day, so it is never the only carrier. A tap (touch has no hover) names the day below.
+ * title per day, so it is never the only carrier. A tap anywhere along the bar (touch has no hover,
+ * and one day is a few pixels wide on a phone) or the arrow keys pick a day, named below.
  */
 export function UptimeBars({ days, label, height = 28 }: { days: Pick<Day, "day" | "uptime">[]; label: string; height?: number }) {
-  const [picked, setPicked] = useState<Pick<Day, "day" | "uptime"> | null>(null);
+  const [picked, setPicked] = useState<number | null>(null);
   const known = days.filter((d) => d.uptime !== null);
   const bad = known.filter((d) => (d.uptime ?? 100) < 99.9).length;
   const summary = `${label}: ${known.length} of ${days.length} days with checks${bad ? `, ${bad} below 99.9%` : ", all at or above 99.9%"}`;
   const dayText = (d: Pick<Day, "day" | "uptime">) => `${d.day}: ${d.uptime === null ? "no data" : fmtPct(d.uptime)}`;
+  const day = picked === null ? undefined : days[picked];
+  const pick = (i: number) => setPicked(Math.max(0, Math.min(days.length - 1, i)));
+  const keys: Record<string, (i: number) => number> = {
+    ArrowLeft: (i) => i - 1,
+    ArrowRight: (i) => i + 1,
+    Home: () => 0,
+    End: () => days.length - 1,
+  };
   return (
     <div className="flex w-full min-w-0 flex-col gap-1">
-      <div role="img" aria-label={summary} className="flex w-full min-w-0 items-stretch gap-px" style={{ height }}>
-        {days.map((d) => (
-          <span key={d.day} title={dayText(d)} onClick={() => setPicked(d)} className={`min-w-0 flex-1 rounded-[2px] ${barClass(d.uptime)}`} />
+      <div
+        role="slider"
+        tabIndex={days.length ? 0 : -1}
+        aria-label={summary}
+        aria-valuemin={0}
+        aria-valuemax={Math.max(0, days.length - 1)}
+        aria-valuenow={picked ?? days.length - 1}
+        aria-valuetext={day ? dayText(day) : undefined}
+        className="flex w-full min-w-0 cursor-pointer touch-pan-y items-stretch gap-px"
+        style={{ height }}
+        onPointerDown={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          if (r.width > 0) pick(Math.floor(((e.clientX - r.left) / r.width) * days.length));
+        }}
+        onKeyDown={(e) => {
+          const k = keys[e.key];
+          if (!k || !days.length) return;
+          e.preventDefault();
+          pick(k(picked ?? days.length));
+        }}
+      >
+        {days.map((d, i) => (
+          <span key={d.day} title={dayText(d)} className={`min-w-0 flex-1 rounded-[2px] ${barClass(d.uptime)} ${i === picked ? "outline-2 outline-ink" : ""}`} />
         ))}
       </div>
-      {picked && (
+      {day && (
         <p className="m-0 text-xs text-ink-2" aria-live="polite">
-          {dayText(picked)}
+          {dayText(day)}
         </p>
       )}
     </div>

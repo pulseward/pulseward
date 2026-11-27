@@ -13,6 +13,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Select } from "@a31labs/rax/select";
 import { tracesMarkdown } from "./ai";
 import { SavedViews } from "./views";
+import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { alertFilters, fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import type { FieldList, ServiceSummary, TopField, TraceSummary } from "./types";
@@ -37,7 +38,7 @@ const buildTraceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[] 
         </span>
         <span className="truncate text-sm font-normal text-ink-2">
           {t.service}
-          {t.services.length > 1 && ` +${t.services.length - 1}`} · <span className="font-mono">{t.traceId.slice(0, 8)}</span>
+          {t.services.length > 1 && ` +${t.services.length - 1}`} · <Copyable value={t.traceId} what="trace ID" display={t.traceId.slice(0, 8)} mono />
         </span>
       </span>
     ),
@@ -63,6 +64,7 @@ export function TracesPage() {
   const status = params.get("status") ?? "";
   const attr = params.getAll("attr");
   const filters = { q, service, status, minDuration: /^\d+(\.\d+)?$/.test(minDuration) ? minDuration : "", attr };
+  const minBad = !/^(\d+(\.\d*)?)?$/.test(minText.trim()); // ignored by the filter above: say so
   const list = useCursorList<TraceSummary>(o.api("/traces", filters), "traces");
   const services = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
   const groupBy = params.get("groupBy") ?? "";
@@ -108,7 +110,22 @@ export function TracesPage() {
             { value: "ok", label: "Without errors" },
           ]}
         />
-        <Input aria-label="Minimum duration (ms)" placeholder="Min ms" inputMode="decimal" className="w-full sm:w-28" value={minText} onChange={(e) => setMinText(e.target.value)} />
+        <div className="flex w-full flex-col gap-1 sm:w-28">
+          <Input
+            aria-label="Minimum duration (ms)"
+            placeholder="Min ms"
+            inputMode="decimal"
+            value={minText}
+            onChange={(e) => setMinText(e.target.value)}
+            aria-invalid={minBad || undefined}
+            aria-describedby={minBad ? "traces-min-error" : undefined}
+          />
+          {minBad && (
+            <p id="traces-min-error" className="m-0 text-sm text-danger-ink">
+              Enter a number of milliseconds.
+            </p>
+          )}
+        </div>
         <GroupByPicker value={groupBy} onChange={(v) => set({ groupBy: v || null })} builtins={SPAN_FIELDS} fields={fields.stale} />
         <FilterChips items={attr.map((a) => ({ value: a, label: clip(a) }))} onRemove={(a) => setParams((p) => {
           p.delete("attr");

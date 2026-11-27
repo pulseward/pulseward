@@ -664,7 +664,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                               autoComplete="off"
                               value={h.value}
                               onChange={(e) => setHeaders((hs) => hs.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))}
-                              placeholder={h.set ? "Saved, leave empty to keep" : ""}
+                              placeholder={h.set ? "Saved, leave empty to keep" : "abc123"}
                             />
                           </Field>
                           <IconButton label={`Remove header ${i + 1}`} icon={<Trash2 />} variant="ghost" onClick={() => setHeaders((hs) => hs.filter((_, j) => j !== i))} />

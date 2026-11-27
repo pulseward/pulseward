@@ -92,7 +92,7 @@ describe("symbolicated frames", () => {
         <EventSections event={event} />
       </ToastProvider>,
     );
-    expect(screen.getByText("src/cart.ts:2:21")).toBeTruthy();
+    expect(screen.getAllByText("src/cart.ts:2:21").length).toBeGreaterThan(0);
     expect(screen.queryByText(/Minified:/)).toBeNull();
     await userEvent.click(screen.getByRole("switch", { name: "Minified locations" }));
     expect(screen.getByText("Minified: https://x.io/assets/index-abc.js:1:486")).toBeTruthy();

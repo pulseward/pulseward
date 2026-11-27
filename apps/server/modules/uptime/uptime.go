@@ -1,10 +1,9 @@
-// Package uptime is the Uptime product module. It covers Uptime Kuma's common monitor types, not
-// all of them (no Docker, MQTT, Kafka, RADIUS, game server or similar monitors; gRPC is a health
-// check only): HTTP(S), TCP, ping, DNS, TLS, gRPC health, WebSocket, SMTP, Postgres, MySQL and
-// Redis monitors, content change monitors, push (heartbeat) monitors, groups, tags, incidents,
-// alerts through kernel.Notifier, maintenance windows (once, recurring, manual), public status
-// pages (custom domains, incident history, email subscribers, Atom feed), badges, Prometheus
-// metrics and an import of Pulseward exports and Uptime Kuma 1.x backups.
+// Package uptime is the Uptime product module: HTTP(S), TCP, ping, DNS, TLS, gRPC health,
+// WebSocket, SMTP, Postgres, MySQL and Redis monitors, content change monitors, push (heartbeat)
+// monitors, groups, tags, incidents, alerts through kernel.Notifier, maintenance windows (once,
+// recurring, manual), public status pages (custom domains, incident history, email subscribers,
+// Atom feed), badges, Prometheus metrics and an import of Pulseward exports and Uptime Kuma 1.x
+// backups.
 //
 // Files: checks*.go run one check (every outbound connection through internal/safehttp),
 // scheduler.go claims due monitors and records results (state machine, incidents, alerts),

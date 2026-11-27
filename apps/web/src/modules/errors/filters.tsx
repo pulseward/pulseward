@@ -9,7 +9,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
-import { useAction } from "@/kernel/data";
+import { ListSkeleton, useAction } from "@/kernel/data";
 import { fmt, LoadError, useApi, useProjectErrors } from "./lib";
 import type { FilterName, FilterStats, InboundFilters } from "./types";
 
@@ -57,6 +57,7 @@ export function FiltersPage() {
             </Button>
           }
         >
+          {!v && <ListSkeleton rows={6} />}
           {v && (
             <div className="flex flex-col gap-5">
               {act.message && <Alert tone="danger">{act.message}</Alert>}

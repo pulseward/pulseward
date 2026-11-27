@@ -135,6 +135,7 @@ export function LogsPage() {
   const traceId = params.get("traceId") ?? "";
   const attrs = params.getAll("attr");
   const [draft, setDraft] = useState("");
+  const [attrBad, setAttrBad] = useState(false); // Enter on a filter that is not key=value, key>N or key:*
 
   const filters = { q, severity, service, traceId, attr: attrs };
   const list = useCursorList<LogRecord>(
@@ -189,6 +190,7 @@ export function LogsPage() {
   const toggle = useCallback((id: string) => setOpen((cur) => (cur === id ? null : id)), []);
   const addAttr = () => {
     const v = draft.trim();
+    setAttrBad(v !== "" && !ATTR_RE.test(v));
     if (!ATTR_RE.test(v) || attrs.includes(v)) return;
     setDraft("");
     setAttrParams([...attrs, v]);
@@ -272,7 +274,7 @@ export function LogsPage() {
           items={serviceItems(services.stale?.services, service)}
         />
         <form
-          className="flex w-full items-center gap-2 sm:w-auto"
+          className="flex w-full flex-wrap items-center gap-2 sm:w-auto"
           onSubmit={(e) => {
             e.preventDefault();
             addAttr();
@@ -283,15 +285,24 @@ export function LogsPage() {
             placeholder="key=value, key>N, key:*"
             className="min-w-0 flex-1 sm:w-44 sm:flex-none"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setAttrBad(false);
+            }}
+            aria-invalid={attrBad || undefined}
+            aria-describedby={attrBad ? "logs-attr-error" : undefined}
             mono
           />
           <IconButton
             type="submit"
             label="Add filter"
             icon={<Plus aria-hidden />}
-            disabled={!ATTR_RE.test(draft.trim())}
           />
+          {attrBad && (
+            <p id="logs-attr-error" className="m-0 w-full text-sm text-danger-ink">
+              Use key=value, key!=value, key&gt;N or key:*.
+            </p>
+          )}
         </form>
         <FilterChips
           items={[
@@ -421,7 +432,7 @@ export function LogsPage() {
                               }
                               aria-label={`Filter by ${f.key}=${v.value}`}
                             >
-                              <span className="max-w-40 truncate font-mono">
+                              <span className="max-w-40 truncate font-mono" title={v.value}>
                                 {v.value}
                               </span>{" "}
                               <span className="text-ink-2">{v.count}</span>

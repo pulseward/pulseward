@@ -3,6 +3,7 @@ import { BellOff } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
 import { Field } from "@a31labs/rax/field";
@@ -95,14 +96,13 @@ export function Silences({
   const canManage = can(SILENCES);
   const scope = useScopeText();
   const [creating, setCreating] = useState(false);
-  const act = useAction();
+  const [confirm, setConfirm] = useState<Silence | null>(null);
   const toast = useToast();
-  const change = (s: Silence, how: "end" | "delete") =>
-    void act.run(async () => {
-      await api(`${base}/silences/${s.id}${how === "end" ? "/end" : ""}`, { method: how === "end" ? "POST" : "DELETE" });
-      toast.show({ title: how === "end" ? `${silenceName(s)} ended` : `${silenceName(s)} deleted`, tone: "ok", duration: 4000 });
-      reload();
-    }, s.id);
+  const change = async (s: Silence, how: "end" | "delete") => {
+    await api(`${base}/silences/${s.id}${how === "end" ? "/end" : ""}`, { method: how === "end" ? "POST" : "DELETE" });
+    toast.show({ title: how === "end" ? `${silenceName(s)} ended` : `${silenceName(s)} deleted`, tone: "ok", duration: 4000 });
+    reload();
+  };
 
   const columns: Column<Silence>[] = [
     {
@@ -142,7 +142,7 @@ export function Silences({
       actions: true,
       cell: (s) =>
         canManage && s.state !== "ended" ? (
-          <Button size="sm" loading={act.running === s.id} onClick={() => change(s, s.state === "active" ? "end" : "delete")}>
+          <Button size="sm" onClick={() => setConfirm(s)}>
             {s.state === "active" ? "End now" : "Delete"}
           </Button>
         ) : null,
@@ -178,7 +178,20 @@ export function Silences({
         pageSize={50}
         empty={{ title: "No silences", description: "Active, upcoming and recently ended silences show up here." }}
       />
-      <ErrorAlert message={act.message} />
+      {confirm && (
+        <ConfirmDialog
+          open
+          onOpenChange={(o) => !o && setConfirm(null)}
+          title={confirm.state === "active" ? `End ${silenceName(confirm)} now?` : `Delete ${silenceName(confirm)}?`}
+          description={
+            confirm.state === "active"
+              ? "Notifications it holds back are sent again from now on."
+              : "The upcoming silence is removed and will not start."
+          }
+          confirmLabel={confirm.state === "active" ? "End silence" : "Delete silence"}
+          onConfirm={() => change(confirm, confirm.state === "active" ? "end" : "delete")}
+        />
+      )}
       {creating && (
         <SilenceDrawer
           base={base}

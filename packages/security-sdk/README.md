@@ -16,8 +16,6 @@ pnpm add @pulseward/security
 # or: yarn add @pulseward/security
 ```
 
-Inside the Pulseward monorepo use `"@pulseward/security": "workspace:*"` (run `pnpm --filter @pulseward/security build` once).
-
 ## Configure
 
 Create a **Security ingest key** in Pulseward (project settings → API keys, product Security, or the Security → Connect page) and set:

@@ -20,12 +20,12 @@ import (
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
-// Ingestion formats besides OTLP, for log shippers and Prometheus (what OpenObserve accepts too).
+// Ingestion formats besides OTLP, for log shippers and Prometheus.
 // They share export()'s admission, memory and rate limits and storage; the key is a Bearer token
 // or the password (or user name) of HTTP Basic auth, as these clients send it.
 //
 //	POST /ingest/observe/v1/json                  JSON array or NDJSON of log objects (Fluent Bit,
-//	                                              Fluentd, Vector "http" outputs; OpenObserve _json/_multi)
+//	                                              Fluentd, Vector "http" outputs)
 //	POST /ingest/observe/es/_bulk                 Elasticsearch bulk API (index/create actions;
 //	POST /ingest/observe/es/{index}/_bulk          Filebeat, Logstash, Fluent Bit "es", Vector "elasticsearch")
 //	GET  /ingest/observe/es/                      version info some ES clients check first
@@ -239,7 +239,7 @@ func parseTime(v any) (uint64, bool) {
 			return uint64(f * 1e9), true
 		case f < 1e14: // milliseconds
 			return uint64(f * 1e6), true
-		case f < 1e17: // microseconds (OpenObserve _timestamp)
+		case f < 1e17: // microseconds
 			return uint64(f * 1e3), true
 		}
 		return uint64(f), true

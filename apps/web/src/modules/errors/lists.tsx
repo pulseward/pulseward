@@ -32,7 +32,7 @@ export function eventColumns(e: ReturnType<typeof useErrors>): Column<ProjectEve
       ),
     },
     { id: "level", header: "Level", cell: (ev) => <LevelBadge level={ev.level} />, sortValue: (ev) => LEVELS.length - LEVELS.indexOf(ev.level), firstSort: "desc", hideable: true },
-    { id: "environment", hideBelow: "md", header: "Environment", cell: (ev) => ev.environment || null, sortValue: (ev) => ev.environment || null, hideable: true },
+    { id: "environment", hideBelow: "md", header: "Environment", cell: (ev) => ev.environment ? <Link to={e.href("/issues", { status: "all", env: ev.environment })} className={textLink} title="Issues in this environment">{ev.environment}</Link> : null, sortValue: (ev) => ev.environment || null, hideable: true },
     { id: "release", hideBelow: "md", header: "Release", sortValue: (ev) => ev.release || null, hideable: true, cell: (ev) => (ev.release ? <ReleaseLink e={e} version={ev.release} project={ev.project} /> : null) },
     // The user label falls back to the IP when the SDK sent no id, email or username.
     { id: "user", hideBelow: "sm", header: "User", sortValue: (ev) => ev.user || null, hideable: true, cell: (ev) => ev.user && (isIp(ev.user) ? <IpLink org={e.org.slug} ip={ev.user} /> : <UserLink org={e.org.slug} user={ev.user} className="max-w-48" />) },

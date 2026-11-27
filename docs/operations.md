@@ -81,6 +81,10 @@ Migrations run on every start and are forward-only: there is no downgrade.
    - Built from source: `git pull` (or check out the release tag), then `docker compose up -d --build --wait`.
 4. Check the version: `docker compose exec pulseward pulseward version` (signed-in users also get it from `GET /api/v1/version`; instance admins see it under Account > Instance users).
 
+### Update check
+
+Pulseward has no telemetry. The one outbound request to the Pulseward project is the update check: once a day (first a few minutes after start) the server sends `GET https://api.github.com/repos/pulseward/pulseward/releases/latest` with the header `User-Agent: pulseward/<version>` and nothing else (no instance ID, no query, no cookies, no usage data). When a newer release exists, instance admins see "Update" next to the version in the sidebar and a notice under Account > Instance users. Development builds (no release version) never ask. Turn it off with `PULSEWARD_UPDATE_CHECK=false`; the startup log says whether it is on.
+
 Rollback: stop the app, restore the pre-upgrade dump (existing-installation restore), and start the previous image tag.
 
 PostgreSQL major versions (for example 19 to 20) cannot open an older data volume: dump, start the new major on a new volume, restore. For pipelines that migrate before starting, `docker compose run --rm pulseward migrate` applies the migrations and exits.

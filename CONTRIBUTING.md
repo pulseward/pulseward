@@ -1,5 +1,3 @@
-<!-- TODO(maintainer): contributions go through a CLA (decided). Add the CLA text to the repository and a CLA bot workflow (pinned to a commit SHA) before the first external pull request, then link the CLA in the "Contributor License Agreement" section below and remove this line. -->
-
 # Contributing to Pulseward
 
 Thanks for your interest. Bug reports, ideas and pull requests are all welcome.
@@ -22,7 +20,7 @@ pnpm run db:migrate                       # creates the database if missing and 
 pnpm run dev:all                          # Go server on :8080 and the Vite dashboard on :5173
 ```
 
-Open <http://localhost:5173/setup> to create the first administrator. Every setting is an environment variable documented in [`.env.example`](.env.example). `pnpm run server:dev` and `pnpm run dev` start the server and the dashboard separately (export `.env` first: `set -a; . ./.env; set +a`).
+Open <http://localhost:5173/setup> to create the first administrator. Inside the monorepo the dashboard uses the security SDK as `"@pulseward/security": "workspace:*"`; `pnpm run build` (or `pnpm --filter @pulseward/security build`) builds its `dist/`. Every setting is an environment variable documented in [`.env.example`](.env.example). `pnpm run server:dev` and `pnpm run dev` start the server and the dashboard separately (export `.env` first: `set -a; . ./.env; set +a`).
 
 ## Checks
 
@@ -54,7 +52,9 @@ Pulseward is one Go binary on one PostgreSQL database. Each product (Errors, Obs
 
 ## Contributor License Agreement
 
-Contributions are accepted under a Contributor License Agreement (CLA), so the project can offer a commercial license in addition to the AGPL later. A bot asks you to sign it on your first pull request.
+Contributions are accepted under a Contributor License Agreement (CLA), so the project can offer a commercial license in addition to the AGPL later. You keep the copyright in your contribution; the CLA grants the project a license to use it. Read [CLA.md](CLA.md). On your first pull request the CLA Assistant bot asks you to sign it with one comment; it remembers your signature for later pull requests.
+
+Maintainer setup (once, before the first external pull request): install the [CLA Assistant](https://github.com/apps/cla-assistant) GitHub app for the `pulseward` organization, sign in at <https://cla-assistant.io>, link the `pulseward/pulseward` repository and point it at a Gist with the text of [CLA.md](CLA.md) (the hosted app reads the agreement from a Gist and stores signatures itself, so no workflow and no repository secret are needed). Then mark the CLA check as required in the branch protection of `main`. The self-hosted alternative, the `contributor-assistant/github-action` workflow, needs a token secret to store signatures in a branch or another repository.
 
 ## License
 

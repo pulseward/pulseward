@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
+import { Badge } from "@a31labs/rax/badge";
 import { Dialog } from "@a31labs/rax/dialog";
 import { FieldGroup } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
@@ -17,11 +18,15 @@ export function releaseURL(version: string): string {
   return /^\d+\.\d+\.\d+$/.test(version) ? `${releases}/tag/v${version}` : releases;
 }
 
+/** GET /api/v1/version; `latest` and `updateAvailable` only for instance admins, once the daily update check ran. */
+type VersionInfo = { version: string; latest?: string; latestUrl?: string; updateAvailable?: boolean };
+
 const iconLink = "inline-flex size-8 shrink-0 items-center justify-center rounded-ctl text-ink-3 hover:bg-surface-2 hover:text-ink";
 
 /** Bottom of the sidebar: the product with its website and running version, the source, and the interface settings. */
 export function SidebarFooter() {
-  const version = useApi<{ version: string }>("/api/v1/version").data?.version;
+  const info = useApi<VersionInfo>("/api/v1/version").data;
+  const version = info?.version;
   return (
     <div className="flex items-center gap-1 text-sm">
       <a href={website} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 rounded-ctl px-1.5 py-1 font-semibold text-ink-2 hover:bg-surface-2 hover:text-ink" title="pulseward.dev">
@@ -38,6 +43,11 @@ export function SidebarFooter() {
           title="Release notes"
         >
           {/^\d/.test(version) ? `v${version}` : version}
+        </a>
+      )}
+      {info?.updateAvailable && info.latestUrl && (
+        <a href={info.latestUrl} target="_blank" rel="noreferrer" className="shrink-0" aria-label={`Version ${info.latest} is available, release notes`} title={`Version ${info.latest} is available`}>
+          <Badge tone="accent">Update</Badge>
         </a>
       )}
       <span className="ml-auto flex shrink-0 items-center">

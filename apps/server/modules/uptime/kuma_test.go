@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Uptime Kuma parity through the real platform (see uptime_test.go for the environment).
+// Monitor types, options, Uptime Kuma backup import and push URL compatibility through the real platform (see uptime_test.go for the environment).
 
 func (e *env) create(p proj, body map[string]any) map[string]any {
 	e.t.Helper()

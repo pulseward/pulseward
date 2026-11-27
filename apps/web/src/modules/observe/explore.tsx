@@ -115,7 +115,7 @@ export function TopValues({
               label: (
                 <span className="inline-flex min-w-0 items-center gap-2">
                   {DOT[i] && <span aria-hidden className={`size-2.5 shrink-0 rounded-full ${DOT[i]}`} />}
-                  <span className="truncate font-mono">{valueLabel(v.value)}</span>
+                  <span className="truncate font-mono" title={valueLabel(v.value)}>{valueLabel(v.value)}</span>
                 </span>
               ),
               value: v.count,

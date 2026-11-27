@@ -1,5 +1,5 @@
-# Build stages run on the builder's platform; only the Go binary is compiled for the target, so an
-# arm64 image needs no emulation (add linux/arm64 to the release workflow's platforms).
+# Build stages run on the builder's platform; only the Go binary is compiled for the target, so the
+# arm64 image of the release workflow needs no emulation.
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
 WORKDIR /src
 RUN corepack enable
@@ -24,6 +24,16 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags timetzdata -t
 RUN mkdir -p /data
 
 FROM alpine:3.24
+ARG VERSION=dev
+# Kept in sync with the labels in .github/workflows/release.yml (which also sets version, revision, created).
+LABEL org.opencontainers.image.title="Pulseward" \
+      org.opencontainers.image.description="Errors, observability, app security and uptime in one self-hosted binary." \
+      org.opencontainers.image.url="https://pulseward.dev" \
+      org.opencontainers.image.source="https://github.com/pulseward/pulseward" \
+      org.opencontainers.image.documentation="https://github.com/pulseward/pulseward#readme" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.vendor="Pulseward" \
+      org.opencontainers.image.version="${VERSION}"
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=server /pulseward /usr/local/bin/pulseward
 COPY --chmod=755 scripts/docker-entrypoint.sh /usr/local/bin/

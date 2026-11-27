@@ -1,0 +1,11 @@
+Pulseward
+Copyright (C) 2026 Armin Reiter
+
+The server and dashboard are licensed under the GNU Affero General Public
+License, version 3 only (SPDX-License-Identifier: AGPL-3.0-only), see LICENSE.
+The security SDK in packages/security-sdk is licensed under the MIT License
+(SPDX-License-Identifier: MIT), see packages/security-sdk/LICENSE.
+
+Optional IP geolocation (PULSEWARD_GEOIP_DB) is not bundled. When a DB-IP Lite
+database is configured, the dashboard shows the required credit
+"IP Geolocation by DB-IP" (CC BY 4.0) where the data is displayed.

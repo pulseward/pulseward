@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import { Braces, Bug, ListTree, Monitor, MessageSquare, Package } from "lucide-react";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
+import { Copyable } from "@/kernel/copy";
 import { Panel } from "@a31labs/rax/panel";
 import { BreadcrumbsPanel } from "./breadcrumbs";
 import { RequestPanel } from "./request";
@@ -63,8 +64,8 @@ export function EventSections({ event }: { event: ErrorEvent }) {
       body: event.sdk && (
         <KeyValueList
           items={[
-            { key: "Name", value: event.sdk.name, mono: true },
-            { key: "Version", value: event.sdk.version, mono: true },
+            { key: "Name", value: event.sdk.name && <Copyable value={event.sdk.name} what="SDK name" mono /> },
+            { key: "Version", value: event.sdk.version && <Copyable value={event.sdk.version} what="SDK version" mono /> },
           ]}
         />
       ),

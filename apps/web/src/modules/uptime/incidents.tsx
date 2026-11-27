@@ -1,8 +1,6 @@
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { ButtonLink } from "@a31labs/rax/button";
 import { Siren } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
-import { EmptyState } from "@a31labs/rax/empty-state";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -14,9 +12,11 @@ import { useDebouncedParam } from "@/kernel/url-state";
 import { Copyable } from "@/kernel/copy";
 import { withProjectColumn } from "@/kernel/project-column";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { FixWithAI } from "@/kernel/fix-with-ai";
 import { incidentMarkdown } from "./ai";
-import { fmtDuration, LoadError, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
+import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
 import { ApiError } from "@/kernel/api";
+import { DetailFallback } from "@/kernel/data";
 import type { Incident, TimelineEntry } from "./types";
 
 const STATUSES = [
@@ -95,29 +95,15 @@ export function IncidentPage() {
   const u = useUptime();
   const id = validId(useParams().id);
   const res = useApi<{ incident: Incident; timeline: TimelineEntry[] }>(id && u.api(`/incidents/${id}`));
-  if (!id || (res.error instanceof ApiError && res.error.status === 404))
+  if (!res.data)
     return (
-      <div className="flex flex-col gap-6">
-        <PageHeader icon={<Siren />} title="Incident" />
-        <Panel>
-          <EmptyState
-            title="Incident not found"
-            description="It may belong to a deleted monitor or a project you cannot see."
-            action={
-              <ButtonLink href={u.href("/incidents")} variant="primary">
-                Back to incidents
-              </ButtonLink>
-            }
-          />
-        </Panel>
-      </div>
-    );
-  if (res.error)
-    return (
-      <div className="flex flex-col gap-6">
-        <PageHeader icon={<Siren />} title="Incident" />
-        <LoadError title="Could not load the incident" error={res.error} retry={res.reload} />
-      </div>
+      <DetailFallback
+        res={id ? res : { error: new ApiError(404, "not_found", "Not found"), reload: res.reload }}
+        header={<PageHeader icon={<Siren />} title="Incident" />}
+        what="incident"
+        description="It may belong to a deleted monitor or a project you cannot see."
+        back={{ label: "Back to incidents", href: u.href("/incidents") }}
+      />
     );
   const i = res.data?.incident;
   const tl = res.data?.timeline ?? [];
@@ -127,7 +113,14 @@ export function IncidentPage() {
         icon={<Siren />}
         title={i ? `${i.monitorName} ${i.kind}` : "Incident"}
         breadcrumbs={[{ label: "Incidents", href: u.href("/incidents") }, { label: i?.monitorName ?? "…" }]}
-        actions={i && <CopyForAI getText={() => incidentMarkdown(i, tl)} />}
+        actions={
+          i && (
+            <div className="flex flex-wrap gap-2">
+              <FixWithAI org={u.org.slug} target={`incident:${i.id}`} />
+              <CopyForAI getText={() => incidentMarkdown(i, tl)} />
+            </div>
+          )
+        }
       />
       {i && (
         <>

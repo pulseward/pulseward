@@ -4,6 +4,8 @@ node_modules/
 /dist/
 packages/*/dist/
 .env
+.env.*
+!.env.example
 *.log
 # Dashboard build embedded by the Go server; .gitkeep stays tracked so go:embed works on a fresh clone.
 apps/server/internal/webui/dist/*
@@ -21,3 +23,8 @@ docs/superpowers/
 *.mmdb
 !apps/server/internal/clientinfo/testdata/test.mmdb
 *.tsbuildinfo
+# Test and coverage output, keys and certificates
+coverage/
+test-results/
+playwright-report/
+*.pem

@@ -6,6 +6,7 @@ import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
+import { Combobox } from "@a31labs/rax/combobox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
@@ -24,7 +25,9 @@ import { useDefaultProject } from "@/kernel/project-field";
 import { useTenant } from "@/kernel/context";
 import { LoadMore, useApi, useCursorList, useObserve, withProject } from "./lib";
 import { fmtDateTime } from "@/kernel/format";
-import type { AlertHistoryEntry, AlertRule } from "./types";
+import { CopyForAI } from "@/kernel/copy-for-ai";
+import { alertHistoryMarkdown } from "./ai";
+import type { AlertHistoryEntry, AlertRule, MetricInfo } from "./types";
 
 export const MANAGE = "observe.alerts.manage";
 const SIGNALS = [
@@ -190,6 +193,7 @@ export function AlertsPage() {
       id: "state",
       header: "State",
       hideable: true,
+      wrap: true,
       sortValue: (r) => (!r.enabled ? -1 : r.state === "firing" ? (r.level === "critical" ? 4 : 3) : r.state === "no_data" ? 2 : r.state === "error" ? 1 : 0),
       firstSort: "desc",
       cell: (r) =>
@@ -200,9 +204,10 @@ export function AlertsPage() {
         ) : r.state === "no_data" ? (
           <Badge tone="warn">No data</Badge>
         ) : r.state === "error" ? (
-          <Badge tone="warn" title={r.lastError}>
-            Query error
-          </Badge>
+          <span className="flex flex-col items-start gap-1">
+            <Badge tone="warn">Query error</Badge>
+            {r.lastError && <span className="line-clamp-3 max-w-64 text-sm text-ink-2" title={r.lastError}>{r.lastError}</span>}
+          </span>
         ) : (
           <Badge tone="ok">OK</Badge>
         ),
@@ -323,6 +328,11 @@ function RuleDrawer({
   const errors = act.fields;
   const [sections, setSections] = useState<string[]>([]);
   const set = (p: Partial<Draft>) => setDraft((d) => ({ ...d, ...p }));
+  // The metric catalog of the rule's project (like the Metrics page), so a typo is less likely.
+  const o = useObserve();
+  const catalog = useApi<{ metrics: MetricInfo[] }>(draft.signal === "metrics" ? o.api("/metrics", { from: null, to: null, project: draft.project || null }) : null);
+  const names = (catalog.data?.metrics ?? []).map((m) => m.name);
+  const metricItems = (draft.metric && !names.includes(draft.metric) ? [draft.metric, ...names] : names).map((n) => ({ value: n, label: n }));
   const lacks = canLackData(draft.signal, draft.agg);
   const noData = draft.noData || "keep";
   const noDataLabel = NO_DATA.find((x) => x.value === noData)?.label ?? noData;
@@ -422,8 +432,15 @@ function RuleDrawer({
               <Select value={draft.signal} onValueChange={(v) => set({ signal: v, agg: v === "metrics" ? "avg" : "count" })} items={[...SIGNALS]} />
             </Field>
             {draft.signal === "metrics" && (
-              <Field label="Metric name" error={errors.metric}>
-                <Input value={draft.metric} onChange={(e) => set({ metric: e.target.value })} mono />
+              <Field label="Metric name" error={errors.metric} hint="A metric this project sends, or type any name.">
+                <Combobox
+                  value={draft.metric}
+                  onValueChange={(v) => set({ metric: v })}
+                  onCreate={(v) => set({ metric: v.trim() })}
+                  items={metricItems}
+                  placeholder="e.g. http.server.request.duration"
+                  emptyText="No matching metric"
+                />
               </Field>
             )}
             {draft.signal !== "logs" && (
@@ -535,6 +552,7 @@ function HistoryDrawer({ rule, onClose }: { rule: AlertRule; onClose: () => void
           error={list.error?.message}
           onRetry={list.reload}
           pageSize={100}
+          toolbar={<CopyForAI size="sm" getText={() => alertHistoryMarkdown(rule, condition(rule), list.rows)} />}
           empty={{ title: "No transitions yet", description: "Entries appear when the rule fires, escalates, reports no data or resolves." }}
         />
         <LoadMore list={list} />

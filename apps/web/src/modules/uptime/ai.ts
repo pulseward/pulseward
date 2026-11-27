@@ -1,6 +1,6 @@
 import { md } from "@/kernel/copy-for-ai";
 import { fmtDuration, fmtInterval, fmtMs, fmtPct, shownStatus, TYPE_LABEL } from "./lib";
-import type { CheckResult, Incident, Monitor, Stats, TimelineEntry } from "./types";
+import type { CheckResult, ContentChange, Incident, Monitor, Post, Stats, StatusPage, TimelineEntry } from "./types";
 
 // "Copy for AI" texts. Header values are never in the API responses, so they cannot leak here.
 
@@ -103,6 +103,50 @@ export function incidentMarkdown(i: Incident, timeline: TimelineEntry[]) {
     md.table(
       ["Time", "Event", "Status", "Details"],
       timeline.map((t) => [t.time, t.title, t.status, t.message]),
+    ),
+  );
+}
+
+/** What a content change monitor saw change, newest first. */
+export function changesMarkdown(m: Pick<Monitor, "name" | "project" | "target">, changes: ContentChange[]) {
+  return md.join(
+    md.heading(1, `Content changes: ${m.name}`),
+    `The changes a Pulseward content change monitor (project ${m.project}) detected on a page or file, newest first, as line diffs (- before, + after). Summarize what changed and whether it looks intentional (a release, content edit) or like a problem (an error page, defacement, a broken deploy).`,
+    md.kv([["URL", m.target]]),
+    ...changes.map((c) =>
+      md.join(
+        md.heading(2, `${c.detectedAt}: ${c.diff ? `${c.added} added, ${c.removed} removed` : `binary content, ${c.sizeBytes} bytes`}`),
+        c.diff && md.code(md.truncate(c.diff, 8000), "diff"),
+      ),
+    ),
+  );
+}
+
+/**
+ * The request to draft a status page post: the page's open incidents (monitors by their public display
+ * names) and its recent posts as the tone to match. The user pastes the answer into the post form.
+ */
+export function statusPostMarkdown(page: Pick<StatusPage, "title" | "monitors">, incidents: Incident[], posts: Post[]) {
+  const names = new Map(page.monitors.map((m) => [m.monitorId, m.displayName]));
+  const open = incidents.filter((i) => names.has(i.monitorId) && !i.resolvedAt);
+  return md.join(
+    md.heading(1, `Draft a status page post: ${page.title}`),
+    "Write a short post for the public status page below, for its visitors (customers, not engineers): a title of a few words, the impact (minor, major), the status (investigating, identified, monitoring, resolved) and a message of two or three calm, plain sentences: what is affected, since when, what we are doing. Use only the public component names below; no internal hostnames, IP addresses, error codes or blame. Match the tone of the earlier posts.",
+    md.heading(2, "Open incidents"),
+    open.length
+      ? md.table(
+          ["Component", "Kind", "Since (UTC)", "Technical cause (do not quote)"],
+          open.map((i) => [names.get(i.monitorId), i.kind, i.startedAt, i.cause]),
+        )
+      : "None right now: the post is an announcement or a follow-up.",
+    md.heading(2, "Components on the page"),
+    md.kv(page.monitors.map((m) => [m.group || "Component", m.displayName])),
+    posts.length > 0 && md.heading(2, "Earlier posts"),
+    ...posts.slice(0, 5).map((p) =>
+      md.join(
+        md.heading(3, `${p.title} (${p.impact}, ${p.createdAt})`),
+        md.kv(p.updates.map((u) => [u.status, u.body])),
+      ),
     ),
   );
 }

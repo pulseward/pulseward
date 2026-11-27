@@ -1,6 +1,6 @@
 import { md } from "@/kernel/copy-for-ai";
 import { clientFields } from "./client";
-import type { Attributes, ClientInfo, DashDetail, DashPanel, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
+import type { AlertHistoryEntry, AlertRule, Attributes, ClientInfo, DashDetail, DashPanel, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
 
 // Markdown for "Copy for AI": self-contained texts to paste into an AI assistant. Each starts with
 // one line saying what it is and asking for analysis; the kernel CopyForAI caps the length.
@@ -178,5 +178,30 @@ export function overviewMarkdown(o: Overview, c: Context) {
       ["Start", "Logs", "Error logs", "Spans", "Failed spans"],
       o.logs.map((l, i) => [l.t, l.count, l.errors, o.spans[i]?.count ?? 0, o.spans[i]?.errors ?? 0]).filter((r) => (r[1] as number) + (r[3] as number) > 0),
     ),
+  );
+}
+
+/** An alert rule's transitions, for tuning: is it flapping, are threshold, window and no-data setting right? */
+export function alertHistoryMarkdown(rule: AlertRule, condition: string, entries: AlertHistoryEntry[]) {
+  return md.join(
+    md.heading(1, `Alert rule history: ${rule.name}`),
+    `The transitions of an alert rule in Pulseward Observe (project ${rule.project}), newest first. Is the rule flapping or too noisy, or does it miss problems? Suggest a better threshold, critical level, window, cooldown and no-data setting, with reasons.`,
+    md.kv([
+      ["Condition", condition],
+      ["Signal", rule.signal],
+      ["Filters", rule.filters],
+      ["Warning threshold", rule.threshold],
+      ["Critical level", rule.critical],
+      ["Window", `${rule.windowMinutes} min`],
+      ["Cooldown", `${rule.cooldownMinutes} min`],
+      ["Without data", rule.noData],
+      ["Current state", rule.level ? `${rule.state} (${rule.level})` : rule.state],
+    ]),
+    entries.length
+      ? md.table(
+          ["Time (UTC)", "Event", "Level", "Value", "Threshold"],
+          entries.map((h) => [h.at, h.kind, h.level, h.value, h.threshold]),
+        )
+      : "No transitions recorded yet.",
   );
 }
