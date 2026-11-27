@@ -36,7 +36,8 @@ Three automated paths, all in `.github/`:
 1. Move the `Unreleased` entries of `CHANGELOG.md` under `## [X.Y.Z] - <date>`, commit, and make sure `main` is green in CI.
 2. GitHub > Releases > Draft a new release, tag `vX.Y.Z` (new tag on `main`), notes, Publish.
    (CLI: `gh release create vX.Y.Z --generate-notes`.)
-3. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest`. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
+3. After a new minor release (its image is on Docker Hub), raise the default release line in `compose.coolify.yaml` (`${PULSEWARD_VERSION:-X.Y}`), so a Coolify redeploy moves to it.
+4. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest`. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
    The image is built with `VERSION=X.Y.Z` (`pulseward version`, `GET /api/v1/version`).
 
 The server applies its migrations on start, so updating an installation is pulling the new image and restarting.
@@ -55,12 +56,12 @@ The SDK's event and policy types mirror the server (`model.go`/`ingest.go`): rel
 
 ## Deploying with Coolify
 
-Use `compose.coolify.yaml`: the published image `pulseward/pulseward:${PULSEWARD_VERSION:-0.1}` (pulled on every deploy, so a redeploy picks up patch releases), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY=true`.
+Use `compose.coolify.yaml`: the published image `pulseward/pulseward:${PULSEWARD_VERSION:-0.2}` (pulled on every deploy, so a redeploy picks up patch releases), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY=true`.
 
 1. New Resource > Private Repository (GitHub App) > this repository, branch `main`.
 2. Build pack: Docker Compose, Docker Compose location: `/compose.coolify.yaml`.
 3. On the `pulseward` service, set the domain `https://<your domain>:8080` (8080 is the container port; Traefik serves 443).
-4. Environment Variables: `PULSEWARD_BASE_URL=https://<your domain>` (required: links in alerts, DSNs, push URLs), optionally `PULSEWARD_SMTP_*` and `PULSEWARD_VERSION` (e.g. `0.2` to move to the next release line).
+4. Environment Variables: `PULSEWARD_BASE_URL=https://<your domain>` (required: links in alerts, DSNs, push URLs), optionally `PULSEWARD_SMTP_*` and `PULSEWARD_VERSION` (to pin another release line, e.g. `0.1`).
 5. Deploy. The first account created becomes the instance admin.
 
 OTLP/gRPC does not pass Traefik in this setup (HTTP/1.1 to the container); OTLP/HTTP does. Status page custom domains need the Caddy part of `compose.yaml`, or each domain added to the service in Coolify.

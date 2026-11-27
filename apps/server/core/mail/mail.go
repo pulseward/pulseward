@@ -1,5 +1,5 @@
-// Package mail is the core email module: the instance's SMTP configuration (PULSEWARD_SMTP_*), the
-// outbox (schema mail) and its worker. It implements kernel.Mailer: Send seals the message into the
+// Package mail is the core email module: the instance's SMTP configuration (PULSEWARD_SMTP_*, else
+// the instance admin page's settings in mail.settings), the outbox (schema mail) and its worker. It implements kernel.Mailer: Send seals the message into the
 // outbox and returns; the worker delivers it with retries. SendNow delivers right away for callers
 // that report the outcome themselves (notify's email channels, the admin's test email).
 //
@@ -27,6 +27,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
@@ -60,8 +61,10 @@ func LoadConfig() (Config, error) {
 		Password: os.Getenv("PULSEWARD_SMTP_PASSWORD"),
 		TLS:      strings.ToLower(strings.TrimSpace(os.Getenv("PULSEWARD_SMTP_TLS"))),
 	}
+	baseErr := c.loadBase()
 	if c.Host == "" {
-		return Config{}, nil
+		// The admin page may configure SMTP later; it needs the base (key, EHLO name) then.
+		return c, nil
 	}
 	if v := os.Getenv("PULSEWARD_SMTP_PORT"); v != "" {
 		p, err := strconv.Atoi(v)
@@ -91,20 +94,26 @@ func LoadConfig() (Config, error) {
 	if c.TLS == "none" && c.Username != "" && !loopback(c.Host) {
 		return c, errors.New("PULSEWARD_SMTP_TLS=none sends the password in clear text: use starttls or tls, or a relay on localhost")
 	}
+	return c, baseErr
+}
+
+// loadBase sets what any SMTP configuration needs from the rest of the environment: the EHLO name
+// and link scheme (PULSEWARD_BASE_URL) and the sealing key (PULSEWARD_SECRET_KEY).
+func (c *Config) loadBase() error {
 	base, err := url.Parse(config.BaseURL())
 	if err != nil || base.Hostname() == "" {
-		return c, errors.New("PULSEWARD_BASE_URL must be set when PULSEWARD_SMTP_HOST is set: emails link to the dashboard")
+		return errors.New("PULSEWARD_BASE_URL must be set when PULSEWARD_SMTP_HOST is set: emails link to the dashboard")
 	}
 	c.helo = base.Hostname()
 	c.httpBase = base.Scheme == "http"
 	master, err := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
 	if err != nil || len(master) != 32 {
-		return c, errors.New("PULSEWARD_SECRET_KEY must be 32 bytes, base64 encoded (openssl rand -base64 32)")
+		return errors.New("PULSEWARD_SECRET_KEY must be 32 bytes, base64 encoded (openssl rand -base64 32)")
 	}
 	h := hmac.New(sha256.New, master)
 	h.Write([]byte("pulseward/mail/outbox"))
 	c.key = h.Sum(nil)
-	return c, nil
+	return nil
 }
 
 // loopback names the hosts net/smtp's PLAIN auth accepts without TLS.
@@ -112,18 +121,33 @@ func loopback(host string) bool { return host == "localhost" || host == "127.0.0
 
 type Module struct {
 	deps kernel.Deps
-	cfg  Config
-	gcm  cipher.AEAD // nil when disabled
+	base Config // from LoadConfig: with a host, the environment's configuration (env)
+	env  bool   // PULSEWARD_SMTP_HOST is set: the admin page cannot change it
+	cur  atomic.Pointer[Config]
+	gcm  cipher.AEAD // nil without a valid PULSEWARD_SECRET_KEY
 	wake chan struct{}
 }
 
+// New takes LoadConfig's result. With a host it is the configuration for good; without one the
+// configuration comes from mail.settings (Reload).
 func New(deps kernel.Deps, cfg Config) *Module {
-	m := &Module{deps: deps, cfg: cfg, wake: make(chan struct{}, 1)}
-	if cfg.Host != "" {
+	m := &Module{deps: deps, base: cfg, env: cfg.Host != "", wake: make(chan struct{}, 1)}
+	if len(cfg.key) == 32 {
 		block, _ := aes.NewCipher(cfg.key)
 		m.gcm, _ = cipher.NewGCM(block)
 	}
+	if m.env {
+		m.cur.Store(&cfg)
+	}
 	return m
+}
+
+// cfg is the current configuration (Host "" = disabled).
+func (m *Module) cfg() Config {
+	if c := m.cur.Load(); c != nil {
+		return *c
+	}
+	return Config{}
 }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "mail", Label: "Email", Core: true} }
@@ -136,22 +160,27 @@ func (*Module) Migrations() fs.FS {
 func (*Module) Permissions() []kernel.Permission { return nil }
 func (*Module) Register(*kernel.Router) error    { return nil }
 func (m *Module) Run(ctx context.Context) error  { m.runWorker(ctx); return nil }
-func (m *Module) Enabled() bool                  { return m.cfg.Host != "" }
+func (m *Module) Enabled() bool                  { return m.cfg().Host != "" }
 
 // Status is what the instance admin page shows: "host:port" and the sender, "" when disabled.
 func (m *Module) Status() (host, from string) {
-	if !m.Enabled() {
+	c := m.cfg()
+	if c.Host == "" {
 		return "", ""
 	}
-	from = m.cfg.From.Address
-	if m.cfg.From.Name != "" {
-		from = m.cfg.From.Name + " <" + from + ">" // readable, unlike the RFC 2047 header form
-	}
-	return m.cfg.Host + ":" + strconv.Itoa(m.cfg.Port), from
+	return c.Host + ":" + strconv.Itoa(c.Port), fromString(c.From)
 }
 
 // validate checks what Send and SendNow are given; addresses must be bare (no names, no header
 // tricks), as kernel.Mail promises.
+// fromString is the sender as people write it, unlike the RFC 2047 header form.
+func fromString(a *mail.Address) string {
+	if a.Name != "" {
+		return a.Name + " <" + a.Address + ">"
+	}
+	return a.Address
+}
+
 func (c Config) validate(msg kernel.Mail) error {
 	if len(msg.To) == 0 || len(msg.To) > 50 {
 		return errors.New("mail: 1 to 50 recipients")
@@ -195,18 +224,17 @@ func (c Config) validUnsubscribe(s string) bool {
 
 // Send implements kernel.Mailer: it seals msg into the outbox. Without SMTP it drops msg.
 func (m *Module) Send(ctx context.Context, msg kernel.Mail) error {
-	if !m.Enabled() {
+	c := m.cfg()
+	if c.Host == "" {
 		return nil
 	}
-	if err := m.cfg.validate(msg); err != nil {
+	if err := c.validate(msg); err != nil {
 		return err
 	}
 	plain, _ := json.Marshal(msg)
-	nonce := make([]byte, m.gcm.NonceSize())
-	_, _ = rand.Read(nonce)
 	var id string
 	if err := m.deps.Pool.QueryRow(ctx, `INSERT INTO mail.outbox (tag, recipients, payload) VALUES ($1, $2, $3) RETURNING id::text`,
-		cut(msg.Tag, 100), len(msg.To), m.gcm.Seal(nonce, nonce, plain, nil)).Scan(&id); err != nil {
+		cut(msg.Tag, 100), len(msg.To), m.seal(plain)).Scan(&id); err != nil {
 		return fmt.Errorf("enqueue mail: %w", err)
 	}
 	select {
@@ -221,10 +249,11 @@ func (m *Module) Send(ctx context.Context, msg kernel.Mail) error {
 // Error texts never contain addresses, server replies or network details, only the stage and the
 // reply code or a coarse class; the detail is logged.
 func (m *Module) SendNow(ctx context.Context, msg kernel.Mail) error {
-	if err := m.check(msg); err != nil {
+	c := m.cfg()
+	if err := check(c, msg); err != nil {
 		return err
 	}
-	err := deliver(ctx, m.cfg, []outgoing{{msg.To, build(m.cfg.From, msg, time.Now())}})[0]
+	err := deliver(ctx, c, []outgoing{{msg.To, build(c.From, msg, time.Now())}})[0]
 	m.logDetail(msg.Tag, err)
 	return err
 }
@@ -235,7 +264,8 @@ func (m *Module) SendNow(ctx context.Context, msg kernel.Mail) error {
 // rejected address does not fail the others.
 func (m *Module) SendEach(ctx context.Context, msg kernel.Mail) []error {
 	msgs := make([]outgoing, len(msg.To))
-	if err := m.check(msg); err != nil {
+	c := m.cfg()
+	if err := check(c, msg); err != nil {
 		errs := make([]error, len(msg.To))
 		for i := range errs {
 			errs[i] = err
@@ -246,9 +276,9 @@ func (m *Module) SendEach(ctx context.Context, msg kernel.Mail) []error {
 	for i, to := range msg.To {
 		one := msg
 		one.To = []string{to}
-		msgs[i] = outgoing{one.To, build(m.cfg.From, one, now)}
+		msgs[i] = outgoing{one.To, build(c.From, one, now)}
 	}
-	errs := deliver(ctx, m.cfg, msgs)
+	errs := deliver(ctx, c, msgs)
 	for i, err := range errs {
 		if i == 0 || err != errs[i-1] { // a connection failure is one error for all: log it once
 			m.logDetail(msg.Tag, err)
@@ -257,11 +287,11 @@ func (m *Module) SendEach(ctx context.Context, msg kernel.Mail) []error {
 	return errs
 }
 
-func (m *Module) check(msg kernel.Mail) error {
-	if !m.Enabled() {
-		return &sendError{msg: "email is not configured on this instance (PULSEWARD_SMTP_HOST)", permanent: true}
+func check(c Config, msg kernel.Mail) error {
+	if c.Host == "" {
+		return &sendError{msg: "email is not configured on this instance", permanent: true}
 	}
-	if err := m.cfg.validate(msg); err != nil {
+	if err := c.validate(msg); err != nil {
 		return &sendError{msg: err.Error(), permanent: true}
 	}
 	return nil
@@ -275,12 +305,23 @@ func (m *Module) logDetail(tag string, err error) {
 	}
 }
 
+// seal encrypts plain (outbox messages, the stored SMTP password) with a random nonce in front.
+func (m *Module) seal(plain []byte) []byte {
+	nonce := make([]byte, m.gcm.NonceSize())
+	_, _ = rand.Read(nonce)
+	return m.gcm.Seal(nonce, nonce, plain, nil)
+}
+
+func (m *Module) unseal(sealed []byte) ([]byte, error) {
+	if m.gcm == nil || len(sealed) < m.gcm.NonceSize() {
+		return nil, errors.New("sealed value too short")
+	}
+	return m.gcm.Open(nil, sealed[:m.gcm.NonceSize()], sealed[m.gcm.NonceSize():], nil)
+}
+
 func (m *Module) open(sealed []byte) (kernel.Mail, error) {
 	var msg kernel.Mail
-	if len(sealed) < m.gcm.NonceSize() {
-		return msg, errors.New("sealed message too short")
-	}
-	plain, err := m.gcm.Open(nil, sealed[:m.gcm.NonceSize()], sealed[m.gcm.NonceSize():], nil)
+	plain, err := m.unseal(sealed)
 	if err != nil {
 		return msg, err
 	}
