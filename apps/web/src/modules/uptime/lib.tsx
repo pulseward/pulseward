@@ -148,7 +148,7 @@ export function HeartbeatBar({ beats, slots = 50, label, height = 24 }: { beats:
       label={`${label}: last ${shown.length} checks, ${down} down, ${degraded} degraded`}
       slots={slots}
       height={height}
-      // Gap shrink for many segments: remove with rax > 0.8.0 (it sets this itself).
+      // Gap shrink for many segments: remove with rax > 0.8.1 (it sets this itself).
       style={{ "--rax-tracker-n": slots } as CSSProperties}
       items={shown.map((b) => ({
         key: b.t,
