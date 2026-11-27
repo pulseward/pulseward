@@ -4,6 +4,19 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Unmerge issues**: the issue page lists the fingerprints merged into an issue and splits the selected ones, with their events, into a new issue. Events merged before this release cannot be split off.
+- **Bulk actions on a whole search**: select every issue matching the current search and filters, then resolve, ignore, reopen, assign or delete them at once (up to 10,000 per action).
+- **Issue trends**: the issue list shows each issue's events over the last 24 hours or 14 days.
+- **Search help**: next to the issue search, every operator as a chip that adds or removes it from the query.
+- **Event switcher**: recent events of an issue in a dropdown, older/newer with "3 of 120" and the keys `[` and `]`; event actions copy the link or ID and open the raw JSON.
+
+### Changed
+
+- **Stack traces**: library frames fold into one expandable row (App / Full / Raw), long stacks show 20 frames with "Show more", a plain-text Raw view and Copy trace, the frame order (newest or oldest call first) is remembered per viewer, and the causes of an exception chain collapse to their top frame.
+- **Event details**: a compact "This event" panel whose facts and tag chips link to the matching issues; breadcrumbs are a table (oldest first, ending at the event) with a category filter, older rows on request and expandable data; the request panel links the URL, shows query, headers and body as collapsible sections and offers a raw HTTP view.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

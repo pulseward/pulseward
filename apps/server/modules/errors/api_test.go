@@ -286,6 +286,8 @@ type eventDetail struct {
 	Event       Event
 	PrevEventID *string
 	NextEventID *string
+	Position    int64
+	EventCount  int64
 }
 
 func numbers(list []Issue) []int64 {
@@ -400,6 +402,7 @@ func TestAPIIsolation(t *testing.T) {
 	e.want("GET", a.base("web")+"/issues/1/events/"+ev["a-api"], a.owner, nil, 404)
 	// Another org: the owner of a is not a member of other.
 	e.want("GET", other.base("web")+"/issues/1", a.owner, nil, 404)
+	e.want("GET", other.base("web")+"/issues/1/events/"+ev["b-web"], a.owner, nil, 404)
 	e.want("PATCH", other.base("web")+"/issues/1", a.owner, map[string]string{"status": "resolved"}, 404)
 	e.want("DELETE", other.base("web")+"/issues/1", a.owner, nil, 404)
 	if s := apiGet[IssueDetail](e, other.base("web")+"/issues/1", other.owner).Issue.Status; s != "unresolved" {
@@ -575,21 +578,23 @@ func TestAPIEvents(t *testing.T) {
 		}
 		return *s
 	}
-	check := func(env, which, want, prev, next string) {
+	// position: 1 = latest; count: the stored events (in env).
+	check := func(env, which, want, prev, next string, position, count int64) {
 		t.Helper()
 		d := nav(which + env)
-		if d.Event.EventID != want || str(d.PrevEventID) != prev || str(d.NextEventID) != next {
-			t.Fatalf("%s%s: got %s prev %s next %s, want %s %s %s", which, env, d.Event.EventID, str(d.PrevEventID), str(d.NextEventID), want, prev, next)
+		if d.Event.EventID != want || str(d.PrevEventID) != prev || str(d.NextEventID) != next || d.Position != position || d.EventCount != count {
+			t.Fatalf("%s%s: got %s prev %s next %s at %d of %d, want %s %s %s at %d of %d", which, env, d.Event.EventID, str(d.PrevEventID), str(d.NextEventID),
+				d.Position, d.EventCount, want, prev, next, position, count)
 		}
 	}
-	check("", "latest", ids[4], ids[3], "")
-	check("", "oldest", ids[0], "", ids[1])
-	check("", ids[1], ids[1], ids[0], ids[2])
-	check("", ids[2], ids[2], ids[1], ids[3])
-	check("", strings.ToUpper(ids[2]), ids[2], ids[1], ids[3])
-	check("?env=production", "latest", ids[4], ids[2], "")
-	check("?env=production", ids[2], ids[2], ids[0], ids[4])
-	check("?env=staging", "oldest", ids[1], "", ids[3])
+	check("", "latest", ids[4], ids[3], "", 1, 5)
+	check("", "oldest", ids[0], "", ids[1], 5, 5)
+	check("", ids[1], ids[1], ids[0], ids[2], 4, 5)
+	check("", ids[2], ids[2], ids[1], ids[3], 3, 5)
+	check("", strings.ToUpper(ids[2]), ids[2], ids[1], ids[3], 3, 5)
+	check("?env=production", "latest", ids[4], ids[2], "", 1, 3)
+	check("?env=production", ids[2], ids[2], ids[0], ids[4], 2, 3)
+	check("?env=staging", "oldest", ids[1], "", ids[3], 2, 2)
 	e.want("GET", b+"/issues/1/events/"+ids[1]+"?env=production", u, nil, 404)
 	e.want("GET", b+"/issues/1/events/latest?env=nope", u, nil, 404)
 	for _, bad := range []string{"newest", "123", ids[0] + "0", "zz" + ids[0][2:]} {

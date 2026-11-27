@@ -28,6 +28,8 @@ export type Issue = {
   statusDetails: StatusDetails;
   /** Events counted but not stored: more than the per-issue hourly cap (PULSEWARD_ERRORS_ISSUE_HOURLY_CAP). */
   sampledEvents?: number;
+  /** Issue list with `?trend=24h|14d`: events per UTC hour (24) or day (14), oldest first. */
+  trend?: number[];
 };
 
 /** GET/PUT /filters (Project route): a project's inbound filters; matching events are dropped before storage. */
@@ -104,7 +106,7 @@ export type IssueDetail = {
   activity: Activity[];
 };
 
-type EventSummary = {
+export type EventSummary = {
   eventId: string;
   timestamp: string;
   level: Level;
@@ -197,7 +199,8 @@ type Client = {
   userAgent?: string;
 };
 
-export type EventDetail = { event: ErrorEvent; prevEventId: string | null; nextEventId: string | null };
+/** GET /issues/{issue}/events/{id}: position 1 = the latest; eventCount = the stored events (sampled ones are not); env applies to both. */
+export type EventDetail = { event: ErrorEvent; prevEventId: string | null; nextEventId: string | null; position: number; eventCount: number };
 
 /** An uploaded artifact bundle (GET /sourcemaps). */
 export type ArtifactBundle = {

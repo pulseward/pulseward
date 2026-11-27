@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { errors } from "./index";
+import { searchTokens, toggleToken } from "./search-help";
 import type { Issue } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -112,6 +113,56 @@ describe("bulk actions", () => {
     expect(calls.some((c) => c.url.startsWith(`${API}/issues?`) && c.url.includes("status=all"))).toBe(true);
   });
 
+  it("selects every issue matching the query and acts on the filter", async () => {
+    const calls = mockApi({
+      [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43 }], nextCursor: "c2", total: 30 },
+      [`PATCH ${API}/issues`]: { updated: 30 },
+    });
+    openPage("/acme/errors/issues?level=error", ["errors.issues.manage", "errors.settings.manage"]);
+    await screen.findAllByText("Ann");
+    expect(screen.queryByRole("button", { name: /Select all/ })).toBeNull();
+    await userEvent.click(screen.getAllByRole("checkbox")[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Select all 30 issues that match this query" }));
+    expect(screen.getByText(/All 30 issues that match this query are selected/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Merge" })).toBeNull(); // explicit selections only
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(screen.getByRole("button", { name: /Select all 30/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Select all 30/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")).toBeTruthy());
+    const patch = calls.find((c) => c.method === "PATCH")!;
+    expect(patch.body).toEqual({ status: "unresolved" });
+    const qs = new URLSearchParams(patch.url.split("?")[1]);
+    expect([qs.get("all"), qs.get("status"), qs.get("level"), qs.get("project")]).toEqual(["true", "unresolved", "error", "web"]);
+  });
+
+  it("says when more issues match than one action changes", async () => {
+    mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: "c2", total: 10001 } });
+    openPage("/acme/errors/issues", ["errors.issues.manage"]);
+    await screen.findByText("Ann");
+    await userEvent.click(screen.getAllByRole("checkbox")[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Select all more than 10,000 issues that match this query" }));
+    expect(screen.getByText(/Each action changes the 10,000 most recently seen/)).toBeTruthy();
+    expect(screen.getByText(/10000 issues selected/)).toBeTruthy();
+  });
+
+  it("draws a trend per issue and keeps the toggle in the URL", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [{ ...issue, trend: [0, 2, 5] }], nextCursor: null } });
+    openPage("/acme/errors/issues");
+    expect(await screen.findByRole("img", { name: /Events per hour, last 24 hours: 7 in total/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "14d" }));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain("trend=14d"));
+  });
+
+  it("toggles search tokens from the syntax help", async () => {
+    const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
+    openPage("/acme/errors/issues?q=boom");
+    await screen.findByText("TypeError: boom");
+    await userEvent.click(screen.getByRole("button", { name: "Search syntax" }));
+    await userEvent.click(await screen.findByRole("button", { name: "is:resolved" }));
+    await waitFor(() => expect(calls.at(-1)!.url).toContain(`q=${encodeURIComponent("boom is:resolved").replace(/%20/g, "+")}`));
+  });
+
   it("offers no selection without errors.issues.manage", async () => {
     mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
     openPage("/acme/errors/issues");
@@ -171,5 +222,16 @@ describe("feedback", () => {
     openPage("/acme/errors/issues/WEB-42");
     expect(await screen.findByText("Checkout broke")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Show the event" })).toBeTruthy();
+  });
+});
+
+describe("search syntax", () => {
+  it("adds and removes tokens, one per exclusive group", () => {
+    expect(toggleToken("boom", "is:resolved")).toBe("boom is:resolved");
+    expect(toggleToken("boom is:resolved", "is:resolved")).toBe("boom");
+    expect(toggleToken("is:resolved boom", "is:ignored")).toBe("boom is:ignored");
+    expect(toggleToken('release:1.2 browser.name:"Mobile Safari"', "release:")).toBe('browser.name:"Mobile Safari"');
+    expect(toggleToken("!browser.name:Chrome x", "browser.name:")).toBe("x");
+    expect(searchTokens('a "b c" d:"e f"')).toEqual(["a", '"b c"', 'd:"e f"']);
   });
 });

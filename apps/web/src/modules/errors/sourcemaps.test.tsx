@@ -87,7 +87,11 @@ describe("symbolicated frames", () => {
         },
       ],
     };
-    render(<EventSections event={event} />);
+    render(
+      <ToastProvider>
+        <EventSections event={event} />
+      </ToastProvider>,
+    );
     expect(screen.getByText("src/cart.ts:2:21")).toBeTruthy();
     expect(screen.queryByText(/Minified:/)).toBeNull();
     await userEvent.click(screen.getByRole("switch", { name: "Minified locations" }));

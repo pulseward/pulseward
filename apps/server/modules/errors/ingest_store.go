@@ -36,9 +36,9 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 	}
 	var eventRowID string
 	if !capped {
-		err = tx.QueryRow(ctx, `INSERT INTO errors.events (project_id, issue_id, event_id, timestamp, received_at, environment, release, level, data)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (project_id, event_id) DO NOTHING RETURNING id::text`,
-			projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data).Scan(&eventRowID)
+		err = tx.QueryRow(ctx, `INSERT INTO errors.events (project_id, issue_id, event_id, timestamp, received_at, environment, release, level, data, fingerprint)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (project_id, event_id) DO NOTHING RETURNING id::text`,
+			projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data, fp).Scan(&eventRowID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // duplicate: deferred rollback
 		}

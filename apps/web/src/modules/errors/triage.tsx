@@ -9,7 +9,7 @@ import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { api, orgPath } from "@/kernel/api";
 import { personName } from "@/kernel/format";
 import { useAction } from "@/kernel/data";
-import { useApi, useErrors } from "./lib";
+import { fmt, useApi, useErrors } from "./lib";
 import type { Issue, IssueStatus, Person, StatusDetails } from "./types";
 
 /** A status with its optional Sentry qualifier (PATCH body). */
@@ -96,14 +96,26 @@ export function AssigneeSelect({ issue, issueId, onChanged }: { issue: Issue; is
   );
 }
 
-/** Bulk actions on the selected issues of the list: status, assign to me, unassign, delete. */
-export function BulkActions({ selected, onClear, onDone }: { selected: Set<string>; onClear: () => void; onDone: () => void }) {
+/** The most issues one bulk action by filter changes (the server's maxBulkFilter); the list total counts up to one more. */
+export const MAX_BULK = 10000;
+
+/** Every loaded row is selected and more issues match: the bar offers to act on all of them, by filter. */
+export type Matching = { total: number; all: boolean; onAllChange: (all: boolean) => void; filter: Record<string, string> };
+
+/** Bulk actions on the selected issues of the list (or all matching ones): status, assign to me, unassign, delete. */
+export function BulkActions({ selected, onClear, onDone, matching }: { selected: Set<string>; onClear: () => void; onDone: () => void; matching?: Matching }) {
   const e = useErrors();
   const act = useAction();
   const busy = act.running;
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmMerge, setConfirmMerge] = useState(false);
   const issues = [...selected]; // short IDs
+  const all = matching?.all ? matching : null;
+  const over = !!all && all.total > MAX_BULK;
+  const count = all ? Math.min(all.total, MAX_BULK) : selected.size;
+  const totalText = (t: number) => (t > MAX_BULK ? `more than ${fmt(MAX_BULK)}` : fmt(t));
+  // By filter: the list's own query, so the server picks exactly the matching issues.
+  const target = (extra?: Record<string, string>) => (all ? e.api("/issues", { ...all.filter, all: "true" }) : e.api("/issues", extra));
   // Merging needs issues of one project.
   const oneProject = new Set(issues.map((i) => i.slice(0, i.lastIndexOf("-")))).size === 1;
   const run = (key: string, call: () => Promise<unknown>) =>
@@ -113,7 +125,7 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
       onDone();
     }, key);
   const patch = (key: string, body: Partial<StatusChange> & { assignee?: string }) =>
-    run(key, () => api(e.api("/issues"), { method: "PATCH", body: { issues, ...body } }));
+    run(key, () => api(target(), { method: "PATCH", body: all ? body : { issues, ...body } }));
   const button = (key: string, label: string, body: { status?: IssueStatus; assignee?: string }) => (
     <Button size="sm" onClick={() => void patch(key, body)} loading={busy === key} disabled={busy !== null && busy !== key}>
       {label}
@@ -122,12 +134,28 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
   if (!e.can("errors.issues.manage")) return null;
   return (
     <>
-      <SelectionBar count={selected.size} onClear={onClear} label="issues selected" sticky>
+      <SelectionBar count={count} onClear={onClear} label={count === 1 ? "issue selected" : "issues selected"} sticky>
+        {matching &&
+          (all ? (
+            <>
+              <span className="text-sm">
+                All {totalText(all.total)} issues that match this query are selected.
+                {over && ` Each action changes the ${fmt(MAX_BULK)} most recently seen; run it again for the rest.`}
+              </span>
+              <Button size="sm" variant="ghost" onClick={() => matching.onAllChange(false)} disabled={busy !== null}>
+                Undo
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" variant="ghost" onClick={() => matching.onAllChange(true)} disabled={busy !== null}>
+              Select all {totalText(matching.total)} issues that match this query
+            </Button>
+          ))}
         <StatusMenus size="sm" busy={busy} onChange={(c) => void patch(c.status, c)} />
         {button("reopen", "Reopen", { status: "unresolved" })}
         {button("me", "Assign to me", { assignee: "me" })}
         {button("unassign", "Unassign", { assignee: "" })}
-        {selected.size >= 2 && oneProject && (
+        {!all && selected.size >= 2 && oneProject && (
           <Button size="sm" onClick={() => setConfirmMerge(true)} disabled={busy !== null}>
             Merge
           </Button>
@@ -143,17 +171,17 @@ export function BulkActions({ selected, onClear, onDone }: { selected: Set<strin
         open={confirmMerge}
         onOpenChange={setConfirmMerge}
         title={`Merge ${selected.size} issues?`}
-        description="The issue with the most events keeps its short ID and status and takes over the events, users and comments of the others, which are removed. New events of the merged issues arrive in it. This cannot be undone."
+        description="The issue with the most events keeps its short ID and status and takes over the events, users and comments of the others, which are removed. New events of the merged issues arrive in it. The issue page can unmerge them again."
         confirmLabel="Merge issues"
         onConfirm={() => run("merge", () => api(e.api("/issues/merge"), { method: "POST", body: { issues } }))}
       />
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title={`Delete ${selected.size} ${selected.size === 1 ? "issue" : "issues"}?`}
+        title={`Delete ${fmt(count)} ${count === 1 ? "issue" : "issues"}?`}
         description="The issues and all their events are deleted for good. New events with the same fingerprint open new issues."
         confirmLabel="Delete issues"
-        onConfirm={() => run("delete", () => api(e.api("/issues", { issues: issues.join(",") }), { method: "DELETE" }))}
+        onConfirm={() => run("delete", () => api(target({ issues: issues.join(",") }), { method: "DELETE" }))}
       />
     </>
   );

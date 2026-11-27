@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
-import { EventSections } from "./event";
 import { errors } from "./index";
 import type { ErrorEvent, EventDetail, Issue, IssueDetail } from "./types";
 
@@ -79,7 +78,7 @@ describe("org-wide", () => {
     open("/acme/errors/issues", [], null);
     expect(await screen.findByText("API-7")).toBeTruthy();
     expect(screen.getByText("WEB-42")).toBeTruthy();
-    expect(calls.at(-1)!.url).toBe(`${API}/issues?env=prod&status=unresolved&sort=lastSeen`);
+    expect(calls.at(-1)!.url).toBe(`${API}/issues?env=prod&status=unresolved&sort=lastSeen&trend=24h`);
     expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toContain("/acme/errors/issues/API-7?env=prod");
   });
 
@@ -95,7 +94,7 @@ describe("issue list", () => {
     const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null } });
     const at = open("/acme/errors/issues?env=prod&status=resolved&level=error&sort=events&q=boom");
     expect(await screen.findByText("WEB-42")).toBeTruthy();
-    expect(calls.at(-1)!.url).toBe(`${API}/issues?project=web&env=prod&status=resolved&level=error&q=boom&sort=events`);
+    expect(calls.at(-1)!.url).toBe(`${API}/issues?project=web&env=prod&status=resolved&level=error&q=boom&sort=events&trend=24h`);
     expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("boom");
 
     await userEvent.click(screen.getByRole("button", { name: "All" }));
@@ -130,70 +129,15 @@ describe("issue list", () => {
     const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: "c2" } });
     open("/acme/errors/issues");
     await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(calls.at(-1)!.url).toBe(`${API}/issues?project=web&env=prod&status=unresolved&sort=lastSeen&cursor=c2`));
-  });
-});
-
-const frame = (fn: string, inApp: boolean) => ({ function: fn, filename: `${fn}.js`, lineno: 10, inApp });
-
-describe("stack trace", () => {
-  const event: ErrorEvent = {
-    eventId: "e1",
-    timestamp: "2026-11-22T10:00:00Z",
-    receivedAt: "2026-11-22T10:00:01Z",
-    level: "error",
-    exceptions: [
-      { type: "CauseError", value: "root cause", stacktrace: { frames: [frame("causeFn", true)] } },
-      {
-        type: "TypeError",
-        value: "raised",
-        // Oldest call first, as Sentry sends them.
-        stacktrace: {
-          frames: [
-            { ...frame("main", false) },
-            { ...frame("handler", true), preContext: ["a", "b"], contextLine: "boom()", postContext: ["c"] },
-            { ...frame("lib", false) },
-          ],
-        },
-      },
-    ],
-  };
-  const fnNames = () => screen.getAllByText(/^(main|handler|lib|causeFn)$/).map((e) => e.textContent);
-
-  it("shows the raised exception first, frames newest first, only in-app by default", async () => {
-    render(<EventSections event={event} />);
-    const types = screen.getAllByText(/^(TypeError|CauseError)$/).map((h) => h.textContent);
-    expect(types).toEqual(["TypeError", "CauseError"]);
-    expect(screen.getByText("Caused by")).toBeTruthy();
-
-    const toggle = screen.getByRole("switch", { name: "Only in-app frames" });
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(fnNames()).toEqual(["handler", "causeFn"]);
-
-    await userEvent.click(toggle);
-    expect(fnNames()).toEqual(["lib", "handler", "main", "causeFn"]);
-  });
-
-  it("highlights the frame's own line in its context", async () => {
-    render(<EventSections event={event} />);
-    // The newest visible frame is open: handler.js line 10 with two lines before it.
-    const current = document.querySelector('[aria-current="true"]')!;
-    expect(current.textContent).toBe("10boom()");
-    expect(screen.getByText("8")).toBeTruthy();
-  });
-
-  it("has no toggle without in-app frames", () => {
-    render(<EventSections event={{ ...event, exceptions: [{ type: "E", stacktrace: { frames: [frame("x", false)] } }] }} />);
-    expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.getByText("x")).toBeTruthy();
+    await waitFor(() => expect(calls.at(-1)!.url).toBe(`${API}/issues?project=web&env=prod&status=unresolved&sort=lastSeen&trend=24h&cursor=c2`));
   });
 });
 
 const detail: IssueDetail = { issue, environments: [{ name: "prod", eventCount: 17, lastSeen: issue.lastSeen }], tags: [], hourly: [], daily: [], activity: [] };
 const ev = (id: string): ErrorEvent => ({ eventId: id, timestamp: issue.lastSeen, receivedAt: issue.lastSeen, level: "error", message: `message ${id}` });
 const id = (c: string) => c.repeat(32); // event IDs are 32 hex characters
-const latest: EventDetail = { event: ev(id("c")), prevEventId: id("b"), nextEventId: null };
-const middle: EventDetail = { event: ev(id("b")), prevEventId: id("a"), nextEventId: id("c") };
+const latest: EventDetail = { event: ev(id("c")), prevEventId: id("b"), nextEventId: null, position: 1, eventCount: 3 };
+const middle: EventDetail = { event: ev(id("b")), prevEventId: id("a"), nextEventId: id("c"), position: 2, eventCount: 3 };
 
 describe("issue detail", () => {
   const replies = {
@@ -259,17 +203,70 @@ describe("issue detail", () => {
     const at = open("/acme/errors/issues/WEB-42?env=prod");
     expect(await screen.findByText(`message ${id("c")}`)).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "Events" });
-    expect(within(nav).getByRole("button", { name: /Newer/ })).toHaveProperty("disabled", true);
-    expect(within(nav).getByRole("button", { name: /Latest/ })).toHaveProperty("disabled", true);
+    expect(within(nav).getByText("1 of 3")).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "Newer event" })).toHaveProperty("disabled", true);
+    expect(within(nav).queryByRole("button", { name: "Latest" })).toBeNull();
 
-    await userEvent.click(within(nav).getByRole("button", { name: /Older/ }));
+    await userEvent.click(within(nav).getByRole("button", { name: "Older event" }));
     await waitFor(() => expect(at()).toBe(`/acme/errors/issues/WEB-42?env=prod&event=${id("b")}`));
     expect(await screen.findByText(`message ${id("b")}`)).toBeTruthy();
     expect(calls.at(-1)!.url).toBe(`${API}/issues/WEB-42/events/${id("b")}?env=prod`);
+    expect(within(nav).getByText("2 of 3")).toBeTruthy();
 
-    await userEvent.click(within(nav).getByRole("button", { name: /Latest/ }));
+    await userEvent.click(within(nav).getByRole("button", { name: "Latest" }));
     await waitFor(() => expect(at()).toBe("/acme/errors/issues/WEB-42?env=prod"));
     expect(await screen.findByText(`message ${id("c")}`)).toBeTruthy();
+  });
+
+  it("moves between events with [ and ], but not while typing or with a modifier", async () => {
+    mockApi(replies);
+    const at = open("/acme/errors/issues/WEB-42");
+    expect(await screen.findByText(`message ${id("c")}`)).toBeTruthy();
+    await userEvent.keyboard("]"); // no newer event
+    await userEvent.keyboard("{Control>}[[{/Control}");
+    expect(at()).toBe("/acme/errors/issues/WEB-42");
+    await userEvent.keyboard("[[");
+    await waitFor(() => expect(at()).toBe(`/acme/errors/issues/WEB-42?event=${id("b")}`));
+    expect(await screen.findByText(`message ${id("b")}`)).toBeTruthy();
+
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    await userEvent.keyboard("]");
+    expect(at()).toBe(`/acme/errors/issues/WEB-42?event=${id("b")}`);
+    input.remove();
+    await userEvent.keyboard("]");
+    await waitFor(() => expect(at()).toBe(`/acme/errors/issues/WEB-42?event=${id("c")}`));
+  });
+
+  it("switches events from the dropdown and loads more", async () => {
+    const sum = (c: string, environment = "prod") => ({ eventId: id(c), timestamp: issue.lastSeen, level: "error", message: "m", environment, release: "1.2.0", user: null });
+    const calls = mockApi({
+      ...replies,
+      [`${API}/issues/WEB-42/events`]: { events: [sum("c"), sum("b")], nextCursor: "next1" },
+    });
+    open(`/acme/errors/issues/WEB-42?event=${id("b")}`);
+    expect(await screen.findByText(`message ${id("b")}`)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: `Event ${id("b").slice(0, 8)}, choose another event` }));
+    const dialog = await screen.findByRole("dialog", { name: "Events of this issue" });
+    const links = await within(dialog).findAllByRole("link");
+    expect(links.map((l) => l.getAttribute("href"))).toEqual([`/acme/errors/issues/WEB-42?project=web&env=prod&event=${id("c")}`, `/acme/errors/issues/WEB-42?project=web&env=prod&event=${id("b")}`]);
+    expect(within(links[0]!).getByText("Latest")).toBeTruthy();
+    expect(links[1]!.getAttribute("aria-current")).toBe("true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(calls.some((c) => c.url === `${API}/issues/WEB-42/events?env=prod&cursor=next1`)).toBe(true));
+  });
+
+  it("offers the event link, ID and raw JSON", async () => {
+    mockApi(replies);
+    const opened = vi.fn();
+    vi.stubGlobal("open", opened);
+    open("/acme/errors/issues/WEB-42");
+    await userEvent.click(await screen.findByRole("button", { name: "More event actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Copy event link" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy event ID" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Raw JSON" }));
+    expect(opened).toHaveBeenCalledWith(`${API}/issues/WEB-42/events/${id("c")}?env=prod`, "_blank", "noopener");
   });
 
   it("opens the event from the URL", async () => {
@@ -279,7 +276,7 @@ describe("issue detail", () => {
     expect(calls.some((c) => c.url.startsWith(`${API}/issues/WEB-42/events/${id("b")}`))).toBe(true);
   });
 
-  it("shows the client fields as links (IP and user to their pages, the rest to matching events), and a safe URL", async () => {
+  it("shows the event facts as links (IP and user to their pages, the rest to matching issues), tags as chips, and a safe URL", async () => {
     const withClient: EventDetail = {
       ...latest,
       event: {
@@ -287,7 +284,7 @@ describe("issue detail", () => {
         user: { id: "42", email: "a@example.com" },
         client: { ip: "203.0.113.9", country: "Austria", countryCode: "AT", city: "Vienna", browser: "Chrome 131", os: "iOS 18.1" },
         request: { url: "javascript:alert(1)" },
-        tags: [["browser", "Chrome 131"], ["country", "AT"], ["os", "iOS 18.1"], ["user", "id:42"]],
+        tags: [["browser", "Chrome 131"], ["country", "AT"], ["os", "iOS 18.1"], ["user", "id:42"], ["url", "https://shop.example/cart"]],
       },
     };
     mockApi({ ...replies, [`${API}/issues/WEB-42/events/latest`]: withClient });
@@ -295,8 +292,12 @@ describe("issue detail", () => {
     const ip = await screen.findByRole("link", { name: "203.0.113.9" });
     expect(ip.getAttribute("href")).toBe("/acme/ip/203.0.113.9");
     expect(screen.getByRole("link", { name: "42" }).getAttribute("href")).toBe("/acme/user/42");
-    expect(screen.getByRole("link", { name: "Vienna, Austria" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&tag=country%3AAT");
-    expect(screen.getByRole("link", { name: "Chrome 131" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&tag=browser%3AChrome+131");
+    expect(screen.getByRole("link", { name: "Vienna, Austria" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=country%3AAT");
+    expect(screen.getByRole("link", { name: "Chrome 131" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=browser%3A%22Chrome+131%22");
+    const chips = screen.getByRole("list", { name: "Tags of this event" });
+    expect(within(chips).getByRole("link", { name: "os: iOS 18.1" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=os%3A%22iOS+18.1%22");
+    expect(within(chips).getByRole("link", { name: "Open url in a new tab" }).getAttribute("href")).toBe("https://shop.example/cart");
+    expect(within(chips).queryByRole("link", { name: "Open os in a new tab" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy IP address" })).toBeTruthy();
     // A non-http URL is shown and copyable, never a link.
     expect(screen.getAllByText("javascript:alert(1)").every((el) => !el.closest("a"))).toBe(true);
@@ -314,9 +315,14 @@ describe("issue detail", () => {
     const calls2 = mockApi(replies);
     open("/acme/errors/issues/WEB-42?event=..%2F..%2F..%2Fkeys");
     expect(await screen.findByText("Event not found")).toBeTruthy();
-    // The comments and feedback panels load after the issue; wait for all three requests.
+    // The comments, feedback and merged panels load after the issue; wait for all four requests.
     await waitFor(() =>
-      expect(calls2.map((c) => c.url).sort()).toEqual([`${API}/issues/WEB-42/comments?env=prod`, `${API}/issues/WEB-42/feedback?env=prod`, `${API}/issues/WEB-42?env=prod`]),
+      expect(calls2.map((c) => c.url).sort()).toEqual([
+        `${API}/issues/WEB-42/comments?env=prod`,
+        `${API}/issues/WEB-42/feedback?env=prod`,
+        `${API}/issues/WEB-42/fingerprints?env=prod`,
+        `${API}/issues/WEB-42?env=prod`,
+      ]),
     );
   });
 });

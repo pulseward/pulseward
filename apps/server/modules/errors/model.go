@@ -153,6 +153,8 @@ type Issue struct {
 	IgnoreEscalating  bool       `json:"-"`
 	// SampledEvents were counted but not stored: more than PULSEWARD_ERRORS_ISSUE_HOURLY_CAP in one hour.
 	SampledEvents int64 `json:"sampledEvents"`
+	// Trend is the issue list's ?trend=24h|14d: events per UTC hour or day, oldest first.
+	Trend []int64 `json:"trend,omitempty" db:"-"`
 }
 
 // Limits on what is stored per event. Ingestion truncates rather than rejects.
