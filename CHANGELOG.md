@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-11-27
+
 ### Added
 
 - **Post-quantum check for TLS monitors**: a monitor's certificate panel shows the public key algorithm, the TLS version and the negotiated key exchange, and warns when the key exchange is not post-quantum (no hybrid X25519MLKEM768), since recorded traffic could then be decrypted if elliptic curves break.
