@@ -6,7 +6,9 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
+import { ConnectStatus } from "@/kernel/setup-guide";
 import { ImportDialog } from "./import";
+import { uptime } from ".";
 import prompt from "./INTEGRATION_PROMPT.md?raw";
 import { useUptime } from "./lib";
 
@@ -59,51 +61,53 @@ export function ConnectPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
-      <Panel
-        icon={<Globe />}
-        title="1. Check your app from outside"
-        description="Monitors live in Pulseward, nothing to install. Checks run from this server and reach only public addresses. Point an HTTP monitor at a health endpoint without authentication that answers 200 when the app can serve requests and 503 otherwise."
-      >
-        {canManage ? (
-          <div className="flex flex-wrap gap-2">
-            <ButtonLink href={u.href("/monitors/new", { type: "http" })} variant="primary">
-              New HTTP monitor
-            </ButtonLink>
-            <Button onClick={() => setImporting(true)}>
-              <Upload aria-hidden size={16} /> Import monitors
-            </Button>
+      <ConnectStatus module={uptime}>
+        <Panel
+          icon={<Globe />}
+          title="1. Check your app from outside"
+          description="Monitors live in Pulseward, nothing to install. Checks run from this server and reach only public addresses. Point an HTTP monitor at a health endpoint without authentication that answers 200 when the app can serve requests and 503 otherwise."
+        >
+          {canManage ? (
+            <div className="flex flex-wrap gap-2">
+              <ButtonLink href={u.href("/monitors/new", { type: "http" })} variant="primary">
+                New HTTP monitor
+              </ButtonLink>
+              <Button onClick={() => setImporting(true)}>
+                <Upload aria-hidden size={16} /> Import monitors
+              </Button>
+            </div>
+          ) : (
+            <p className="m-0 text-sm text-ink-2">Ask a project member to create monitors for you.</p>
+          )}
+        </Panel>
+        <Panel
+          icon={<HeartPulse />}
+          title="2. Heartbeats for scheduled jobs"
+          description="Create a heartbeat monitor per job; its page shows the push URL. The job calls it when it succeeds, and the monitor goes down when no ping arrives in time."
+          actions={
+            canManage && (
+              <ButtonLink size="sm" href={u.href("/monitors/new", { type: "heartbeat" })}>
+                New heartbeat monitor
+              </ButtonLink>
+            )
+          }
+        >
+          <div className="flex flex-col gap-4">
+            <CodeBlock title="Set in the job's environment (.env)" language="shell" code={s.env} />
+            <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
+              {TABS.map((t) => (
+                <TabPanel key={t.value} value={t.value} className="pt-4">
+                  <CodeBlock code={s[t.value]} title={t.label} language={t.value === "node" ? "ts" : "shell"} />
+                </TabPanel>
+              ))}
+            </Tabs>
           </div>
-        ) : (
-          <p className="m-0 text-sm text-ink-2">Ask a project member to create monitors for you.</p>
-        )}
-      </Panel>
-      <Panel
-        icon={<HeartPulse />}
-        title="2. Heartbeats for scheduled jobs"
-        description="Create a heartbeat monitor per job; its page shows the push URL. The job calls it when it succeeds, and the monitor goes down when no ping arrives in time."
-        actions={
-          canManage && (
-            <ButtonLink size="sm" href={u.href("/monitors/new", { type: "heartbeat" })}>
-              New heartbeat monitor
-            </ButtonLink>
-          )
-        }
-      >
-        <div className="flex flex-col gap-4">
-          <CodeBlock title="Set in the job's environment (.env)" language="shell" code={s.env} />
-          <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
-            {TABS.map((t) => (
-              <TabPanel key={t.value} value={t.value} className="pt-4">
-                <CodeBlock code={s[t.value]} title={t.label} language={t.value === "node" ? "ts" : "shell"} />
-              </TabPanel>
-            ))}
-          </Tabs>
-        </div>
-      </Panel>
-      <AiPromptPanel
-        description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It adds a health endpoint, wires heartbeats into every scheduled job and writes pulseward-monitors.json for you to import here."
-        text={integrationPrompt(origin)}
-      />
+        </Panel>
+        <AiPromptPanel
+          description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It adds a health endpoint, wires heartbeats into every scheduled job and writes pulseward-monitors.json for you to import here."
+          text={integrationPrompt(origin)}
+        />
+      </ConnectStatus>
       {importing && <ImportDialog onClose={() => setImporting(false)} onDone={() => undefined} />}
     </div>
   );

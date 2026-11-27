@@ -6,6 +6,7 @@ import { Select } from "@a31labs/rax/select";
 import { SidebarShell } from "@a31labs/rax/sidebar-shell";
 import { TenantCtx, useSession } from "@/kernel/context";
 import { modules } from "@/modules";
+import { InterfaceSettings, SidebarFooter } from "./about";
 import { ProductDisabled } from "./disabled";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
@@ -63,7 +64,7 @@ export function Frame({ children }: { children?: ReactNode }) {
   }
 
   return (
-    <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} collapsible>
+    <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} footer={<SidebarFooter />} collapsedFooter={<InterfaceSettings />} collapsible>
       {page ?? <Outlet />}
     </SidebarShell>
   );

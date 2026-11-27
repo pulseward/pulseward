@@ -55,10 +55,10 @@ type Status = { data: boolean | null; alert: boolean | null };
 /**
  * What is still open in a project's setup: a notification channel, data (or a connected app) per
  * product, an alert rule per product the user may configure. From the products' own `summary` and
- * `alerts.has`; `reload` after creating rules. Without a project nothing loads.
+ * `alerts.has`; `reload` after creating rules. Without a project: data across the org and the channel only.
  */
 export function useFinishSetup(products: ModuleDef[], project: string | null) {
-  const { org, canIn } = useTenant();
+  const { org, can, canIn } = useTenant();
   const channels = useChannels();
   const [status, setStatus] = useState<Record<string, Status> | null>(null);
   const [tick, setTick] = useState(0);
@@ -67,13 +67,12 @@ export function useFinishSetup(products: ModuleDef[], project: string | null) {
   // Products and permission checks are new objects on every render; this key says when they changed.
   const key = [org.slug, project, products.map((m) => m.id).join(), managed.join(), tick].join("|");
   useEffect(() => {
-    if (!project) return;
     const ctl = new AbortController();
     void Promise.all(
       products.map(async (m): Promise<[string, Status]> => {
         const [data, alert] = await Promise.all([
-          m.summary ? loadSummary(m, org.slug, ctl.signal, project).then((s) => s.setUp, () => null) : null,
-          managed.includes(m.id) ? m.alerts!.has(org.slug, project).catch(() => null) : null,
+          m.summary ? loadSummary(m, org.slug, ctl.signal, project ?? undefined).then((s) => s.setUp, () => null) : null,
+          project && managed.includes(m.id) ? m.alerts!.has(org.slug, project).catch(() => null) : null,
         ]);
         return [m.id, { data, alert }];
       }),
@@ -85,7 +84,46 @@ export function useFinishSetup(products: ModuleDef[], project: string | null) {
   const open = status
     ? (channels.loaded && channels.list.length === 0 ? 1 : 0) + products.filter((m) => status[m.id]?.data === false).length + missingAlerts.length
     : 0;
-  return { status, channels, missingAlerts, open, reload, loaded: !!status && channels.loaded };
+  // settled: `open` is final; channels that cannot load (an error, no permission) are left out instead of waiting forever.
+  const settled = !!status && (channels.loaded || !!channels.error || !can("notify.channels.view"));
+  return { status, channels, missingAlerts, open, reload, loaded: !!status && channels.loaded, settled };
+}
+
+/** Finish setup without a selected project: every project with its open steps, each linking to its checklist. */
+export function FinishSetupProjects({ products }: { products: ModuleDef[] }) {
+  const { projects } = useTenant();
+  if (projects.length === 0) return <p className="m-0 text-sm text-ink-2">No projects yet.</p>;
+  return (
+    <ul className="m-0 flex list-none flex-col gap-2 p-0">
+      {projects.map((p) => (
+        <ProjectRow key={p.slug} products={products} project={p} />
+      ))}
+    </ul>
+  );
+}
+
+// ponytail: one status load per project (summaries + channels each); fine for a handful of projects, share the channel load if orgs grow large.
+function ProjectRow({ products, project }: { products: ModuleDef[]; project: { slug: string; name: string } }) {
+  const { org } = useTenant();
+  const s = useFinishSetup(products, project.slug);
+  const link = (
+    <Link to={withFilters(`/${org.slug}/connect`, { project: project.slug })} className={textLink}>
+      {project.name}
+    </Link>
+  );
+  if (!s.settled)
+    return (
+      <li className="flex items-center gap-2 text-sm">
+        <Circle aria-hidden size={18} className="text-ink-3" /> {link} <Skeleton width="6rem" className="h-4" />
+      </li>
+    );
+  return (
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+      {s.open === 0 ? <CheckCircle2 aria-hidden size={18} className="text-ok" /> : <Circle aria-hidden size={18} className="text-ink-3" />}
+      {link}
+      <span className="text-ink-2">{s.open === 0 ? "Everything set up" : `${s.open} ${s.open === 1 ? "step" : "steps"} open`}</span>
+    </li>
+  );
 }
 
 /** The checklist of the Connect page: every open step with its way forward, and the recommended alert rules in one click. */

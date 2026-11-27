@@ -5,7 +5,9 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Tabs, TabPanel } from "@a31labs/rax/tabs";
 import { AiPromptPanel } from "@/kernel/ai-prompt";
+import { ConnectStatus } from "@/kernel/setup-guide";
 import { ConnectKey, useConnectKey } from "@/kernel/connect-key";
+import { observe } from ".";
 import prompt from "./INTEGRATION_PROMPT.md?raw";
 
 const KEY = "<your observe key>";
@@ -261,47 +263,49 @@ export function ConnectPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<Plug />} title="Connect" />
-      <Panel
-        icon={<KeyRound />}
-        title="1. Get an Observe key"
-        description="Apps keep the official OpenTelemetry SDKs or Collector; only the exporter points here. A key belongs to one project and can only send data."
-      >
-        <div className="flex flex-col gap-4">
-          <ConnectKey k={k} label="Observe key" defaultName="OpenTelemetry" value={(key) => key} />
-          <CodeBlock title="2. Set these in your app (.env)" language="shell" code={s.env} />
-          <p className="m-0 text-sm text-ink-2">
-            OTLP/HTTP, protobuf or JSON, gzip optional; the SDKs append /v1/traces, /v1/metrics and /v1/logs. OTLP/gRPC goes to the server address itself
-            (OTEL_EXPORTER_OTLP_PROTOCOL=grpc, OTEL_EXPORTER_OTLP_ENDPOINT={origin}); a TLS proxy in front must pass HTTP/2 through. Set
-            deployment.environment.name to the environment&apos;s slug so the environment switcher filters your data.
-          </p>
-        </div>
-      </Panel>
-      <Panel icon={<Code />} title="3. Set up the SDK" description="The SDKs read endpoint and key from the variables above.">
-        <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
-          {TABS.map((t) => (
-            <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" || t.value === "shippers" ? "yaml" : t.value} />
-            </TabPanel>
-          ))}
-        </Tabs>
-      </Panel>
-      <Panel
-        icon={<Server />}
-        title="4. Servers and infrastructure (optional)"
-        description="Host, container, PostgreSQL and Traefik metrics fill their dashboards by themselves: one OpenTelemetry Collector per server or VM, Traefik sends directly. Prometheus exporters (node_exporter, cAdvisor, postgres_exporter) work too, scraped by the Collector or by remote write (Shippers tab)."
-      >
-        <Tabs value={hostTab} onValueChange={setHostTab} items={HOST_TABS.map((t) => ({ value: t.value, label: t.label }))}>
-          {HOST_TABS.map((t) => (
-            <TabPanel key={t.value} value={t.value} className="pt-4">
-              <CodeBlock code={s[t.value]} title={t.file} language="yaml" />
-            </TabPanel>
-          ))}
-        </Tabs>
-      </Panel>
-      <AiPromptPanel
-        description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It finds every process, logger and library, sets up the official OpenTelemetry SDKs with the exporter configured by env vars, bridges the logs, and reports what it changed."
-        text={integrationPrompt(origin)}
-      />
+      <ConnectStatus module={observe}>
+        <Panel
+          icon={<KeyRound />}
+          title="1. Get an Observe key"
+          description="Apps keep the official OpenTelemetry SDKs or Collector; only the exporter points here. A key belongs to one project and can only send data."
+        >
+          <div className="flex flex-col gap-4">
+            <ConnectKey k={k} label="Observe key" defaultName="OpenTelemetry" value={(key) => key} />
+            <CodeBlock title="2. Set these in your app (.env)" language="shell" code={s.env} />
+            <p className="m-0 text-sm text-ink-2">
+              OTLP/HTTP, protobuf or JSON, gzip optional; the SDKs append /v1/traces, /v1/metrics and /v1/logs. OTLP/gRPC goes to the server address itself
+              (OTEL_EXPORTER_OTLP_PROTOCOL=grpc, OTEL_EXPORTER_OTLP_ENDPOINT={origin}); a TLS proxy in front must pass HTTP/2 through. Set
+              deployment.environment.name to the environment&apos;s slug so the environment switcher filters your data.
+            </p>
+          </div>
+        </Panel>
+        <Panel icon={<Code />} title="3. Set up the SDK" description="The SDKs read endpoint and key from the variables above.">
+          <Tabs value={tab} onValueChange={setTab} items={TABS.map((t) => ({ value: t.value, label: t.label }))}>
+            {TABS.map((t) => (
+              <TabPanel key={t.value} value={t.value} className="pt-4">
+                <CodeBlock code={s[t.value]} title={t.label} language={t.value === "collector" || t.value === "shippers" ? "yaml" : t.value} />
+              </TabPanel>
+            ))}
+          </Tabs>
+        </Panel>
+        <Panel
+          icon={<Server />}
+          title="4. Servers and infrastructure (optional)"
+          description="Host, container, PostgreSQL and Traefik metrics fill their dashboards by themselves: one OpenTelemetry Collector per server or VM, Traefik sends directly. Prometheus exporters (node_exporter, cAdvisor, postgres_exporter) work too, scraped by the Collector or by remote write (Shippers tab)."
+        >
+          <Tabs value={hostTab} onValueChange={setHostTab} items={HOST_TABS.map((t) => ({ value: t.value, label: t.label }))}>
+            {HOST_TABS.map((t) => (
+              <TabPanel key={t.value} value={t.value} className="pt-4">
+                <CodeBlock code={s[t.value]} title={t.file} language="yaml" />
+              </TabPanel>
+            ))}
+          </Tabs>
+        </Panel>
+        <AiPromptPanel
+          description="Or copy a prompt for the coding assistant working in your app (Claude Code, Cursor, Codex, ...). It finds every process, logger and library, sets up the official OpenTelemetry SDKs with the exporter configured by env vars, bridges the logs, and reports what it changed."
+          text={integrationPrompt(origin)}
+        />
+      </ConnectStatus>
     </div>
   );
 }

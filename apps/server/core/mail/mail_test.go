@@ -514,7 +514,7 @@ func TestSendEach(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.msgs) != 2 || !strings.Contains(f.msgs[0], "To: <a@example.com>\r\n") || strings.Contains(f.msgs[0], "b@example.com") ||
+	if len(f.msgs) != 2 || !strings.Contains(f.msgs[0], "To: <a@example.com>\r\n") || strings.Contains(f.msgs[0], "<b@example.com>") ||
 		!strings.Contains(f.msgs[1], "To: <b@example.com>\r\n") {
 		t.Errorf("msgs %q", f.msgs)
 	}

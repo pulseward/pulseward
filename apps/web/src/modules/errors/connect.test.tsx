@@ -40,7 +40,7 @@ describe("Errors connect page", () => {
       </ToastProvider>,
     );
     expect(screen.queryByText(/Analyse the project/)).toBeNull();
-    expect(screen.getByRole("button", { name: /Copy setup prompt/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Copy setup prompt/ })).toBeTruthy(); // after the setup status (not set up: the stub has no setUp)
     await user.click(screen.getByRole("button", { name: "Create DSN" }));
     const dsn = dsnFor("pw_k1", window.location.origin);
     expect(await screen.findByDisplayValue(dsn)).toBeTruthy();

@@ -7,13 +7,13 @@ import { SetupToken } from "@/core/auth/routes";
 import { useTenant } from "@/kernel/context";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { mcpSetupPrompt } from "@/kernel/mcp";
-import { SetupSteps, StepLink, type SetupStep } from "@/kernel/setup-guide";
+import { SetupDone, SetupSteps, StepLink, type SetupStep } from "@/kernel/setup-guide";
 import { useParam } from "@/kernel/url-state";
 import { modules } from "@/modules";
 import { visibleModules, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
 import { AllKeys } from "./connect-keys";
-import { FinishSetup, useFinishSetup } from "./finish-setup";
+import { FinishSetup, FinishSetupProjects, useFinishSetup } from "./finish-setup";
 
 /** The three ways to set up, as `?way=` (default mcp). Other pages link to `?way=mcp` for MCP. */
 const WAYS = [
@@ -69,47 +69,57 @@ export function ConnectPage() {
   return (
     <div className="flex flex-col gap-6">
       <PageHeader title="Connect" icon={<Plug />} />
-      <Panel title={`Connect ${project ? project.name : "an app"} to Pulseward`} description="Choose one way. They all end in the same setup.">
-        <Tabs value={way} onValueChange={(v) => set({ way: v }, true)} items={WAYS}>
-          <TabPanel value="mcp" className="flex flex-col gap-4 pt-4">
-            <p className="m-0 text-sm text-ink-2">
-              <strong className="text-ink">Your assistant does everything:</strong> it changes your app and configures Pulseward itself (keys, environments,
-              notification channel, uptime monitors, alert rules). Works with Claude Code, Cursor, Codex and other MCP clients.
-            </p>
-            <SetupSteps steps={mcp} />
-          </TabPanel>
-          <TabPanel value="prompt" className="flex flex-col gap-4 pt-4">
-            <p className="m-0 text-sm text-ink-2">
-              <strong className="text-ink">Your assistant changes your app, you click in Pulseward:</strong> for assistants without MCP. It tells you
-              exactly which keys to create (API keys for all products, below, makes them in one step); Finish setup below then creates the alert rules.
-            </p>
-            {products.some((m) => m.setupPrompt) && (
-              <div className="flex flex-col gap-3 rounded-ctl border border-line p-4 sm:flex-row sm:items-center sm:justify-between">
-                <p className="m-0 flex min-w-0 items-center gap-2 text-sm text-ink-2">
-                  <Bot aria-hidden size={18} className="shrink-0" /> Paste it into the coding assistant working in your app.
-                </p>
-                <div className="shrink-0">
-                  <CopyForAI label="Copy setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
-                </div>
-              </div>
-            )}
-          </TabPanel>
-          <TabPanel value="manual" className="pt-4">
-            <SetupSteps steps={manual} />
-          </TabPanel>
-        </Tabs>
-      </Panel>
-      <Panel
-        title="Finish setup"
-        description={project ? `What is still open in ${project.name}: data, a notification channel and the recommended alert rules.` : "Choose a project in the top bar to see what is still open."}
+      <SetupDone
+        done={finish.settled ? finish.open === 0 : null}
+        title={`Setup complete${project ? ` for ${project.name}` : ""}`}
+        description={
+          project
+            ? "Every product receives data, alerts go to a notification channel and the recommended alert rules exist."
+            : "Every product receives data and alerts have a notification channel. Choose a project in the top bar to check its alert rules."
+        }
       >
-        {project && <FinishSetup products={products} project={project} s={finish} />}
-      </Panel>
-      {products.some((m) => m.ingest?.env) && (
-        <Panel title="API keys for all products" description="Creates one key per product in one step and shows the app's .env. Keys stay separate per product: the DSN may be public, the others are secret.">
-          <AllKeys products={products} />
+        <Panel title={`Connect ${project ? project.name : "an app"} to Pulseward`} description="Choose one way. They all end in the same setup.">
+          <Tabs value={way} onValueChange={(v) => set({ way: v }, true)} items={WAYS}>
+            <TabPanel value="mcp" className="flex flex-col gap-4 pt-4">
+              <p className="m-0 text-sm text-ink-2">
+                <strong className="text-ink">Your assistant does everything:</strong> it changes your app and configures Pulseward itself (keys, environments,
+                notification channel, uptime monitors, alert rules). Works with Claude Code, Cursor, Codex and other MCP clients.
+              </p>
+              <SetupSteps steps={mcp} />
+            </TabPanel>
+            <TabPanel value="prompt" className="flex flex-col gap-4 pt-4">
+              <p className="m-0 text-sm text-ink-2">
+                <strong className="text-ink">Your assistant changes your app, you click in Pulseward:</strong> for assistants without MCP. It tells you
+                exactly which keys to create (API keys for all products, below, makes them in one step); Finish setup below then creates the alert rules.
+              </p>
+              {products.some((m) => m.setupPrompt) && (
+                <div className="flex flex-col gap-3 rounded-ctl border border-line p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="m-0 flex min-w-0 items-center gap-2 text-sm text-ink-2">
+                    <Bot aria-hidden size={18} className="shrink-0" /> Paste it into the coding assistant working in your app.
+                  </p>
+                  <div className="shrink-0">
+                    <CopyForAI label="Copy setup prompt" max={Infinity} getText={() => setupPrompt(products, { origin: window.location.origin, org, project })} />
+                  </div>
+                </div>
+              )}
+            </TabPanel>
+            <TabPanel value="manual" className="pt-4">
+              <SetupSteps steps={manual} />
+            </TabPanel>
+          </Tabs>
         </Panel>
-      )}
+        <Panel
+          title="Finish setup"
+          description={project ? `What is still open in ${project.name}: data, a notification channel and the recommended alert rules.` : "Open steps per project: data, a notification channel and the recommended alert rules. Pick a project for its checklist."}
+        >
+          {project ? <FinishSetup products={products} project={project} s={finish} /> : <FinishSetupProjects products={products} />}
+        </Panel>
+        {products.some((m) => m.ingest?.env) && (
+          <Panel title="API keys for all products" description="Creates one key per product in one step and shows the app's .env. Keys stay separate per product: the DSN may be public, the others are secret.">
+            <AllKeys products={products} />
+          </Panel>
+        )}
+      </SetupDone>
     </div>
   );
 }
