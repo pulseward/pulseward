@@ -23,7 +23,7 @@ COPY --from=web /src/apps/server/internal/webui/dist/ apps/server/internal/webui
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -tags timetzdata -trimpath -ldflags="-s -w -X github.com/pulseward/pulseward/apps/server/internal/config.Version=${VERSION}" -o /pulseward ./apps/server/cmd/pulseward
 RUN mkdir -p /data
 
-FROM alpine:3.23
+FROM alpine:3.24
 COPY --from=server /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=server /pulseward /usr/local/bin/pulseward
 COPY --chmod=755 scripts/docker-entrypoint.sh /usr/local/bin/
