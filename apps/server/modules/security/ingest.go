@@ -236,13 +236,16 @@ func (m *Module) settings(ctx context.Context, q interface {
 	return s, nil
 }
 
-// accountAliases adds, for every account entry, the account's other identifiers seen with it in
-// the last 30 days (user ID <-> email hash, from events carrying both, e.g. a sign-in): a block by
-// user ID then also refuses the sign-in, which only knows the email, and a block by email also
-// reaches the signed-in session, which only knows the user ID.
-func (m *Module) accountAliases(ctx context.Context, orgID string, doc *policyDoc) error {
+// accountAliases adds, for every block and new-sign-in account entry, the account's other
+// identifiers seen with it in the last 30 days (user ID <-> email hash): a block by user ID then
+// also refuses the sign-in, which only knows the email, and a block by email also reaches the
+// signed-in session, which only knows the user ID. Pairs come only from this project's successful
+// sign-ins and sign-ups (other apps of the org have their own user IDs; other events may name one
+// user's ID next to someone else's email). The allowlist is never expanded: an inferred alias must
+// not exempt anyone.
+func (m *Module) accountAliases(ctx context.Context, orgID, projectID string, doc *policyDoc) error {
 	var values []string
-	for _, l := range [][]policyEntry{doc.Blocklist, doc.Allowlist, doc.StepUp} {
+	for _, l := range [][]policyEntry{doc.Blocklist, doc.StepUp} {
 		for _, e := range l {
 			if e.Kind == "account" {
 				values = append(values, e.Value)
@@ -254,8 +257,9 @@ func (m *Module) accountAliases(ctx context.Context, orgID string, doc *policyDo
 	}
 	// ponytail: capped at 1000 pairs; an account with more identifiers than that keeps the rest unaliased.
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT DISTINCT actor_id, email_hash FROM security.events
-		WHERE org_id = $1 AND actor_id <> '' AND email_hash <> '' AND (actor_id = ANY($2) OR email_hash = ANY($2))
-		AND timestamp > now() - interval '30 days' LIMIT 1000`, orgID, values)
+		WHERE org_id = $1 AND project_id = $2 AND type IN ('auth.login.succeeded', 'auth.signup') AND outcome IN ('', 'succeeded')
+		AND actor_id <> '' AND email_hash <> '' AND (actor_id = ANY($3) OR email_hash = ANY($3))
+		AND timestamp > now() - interval '30 days' LIMIT 1000`, orgID, projectID, values)
 	alias := map[string][]string{}
 	var id, hash string
 	if _, err := pgx.ForEachRow(rows, []any{&id, &hash}, func() error {
@@ -288,7 +292,7 @@ func (m *Module) accountAliases(ctx context.Context, orgID string, doc *policyDo
 		}
 		return out
 	}
-	doc.Blocklist, doc.Allowlist, doc.StepUp = expand(doc.Blocklist), expand(doc.Allowlist), expand(doc.StepUp)
+	doc.Blocklist, doc.StepUp = expand(doc.Blocklist), expand(doc.StepUp)
 	return nil
 }
 
@@ -318,14 +322,15 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 		case "allow":
 			doc.Allowlist = append(doc.Allowlist, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt})
 		case "step_up":
-			doc.StepUp = append(doc.StepUp, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt, Since: &created})
+			since := created // per row: created is reused by every row
+			doc.StepUp = append(doc.StepUp, policyEntry{Kind: e.Kind, Value: e.Value, ExpiresAt: e.ExpiresAt, Since: &since})
 		}
 		return nil
 	})
 	if err != nil {
 		return policyDoc{}, fmt.Errorf("load policy entries: %w", err)
 	}
-	if err := m.accountAliases(ctx, orgID, &doc); err != nil {
+	if err := m.accountAliases(ctx, orgID, projectID, &doc); err != nil {
 		return policyDoc{}, err
 	}
 	rows, _ = m.deps.Pool.Query(ctx, `SELECT id::text, CASE kind WHEN 'cidr' THEN 'ip' ELSE kind END, CASE kind WHEN 'cidr' THEN host(value::cidr) ELSE value END

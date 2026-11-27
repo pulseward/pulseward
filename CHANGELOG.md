@@ -4,6 +4,13 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-27
+
+### Fixed
+
+- **Security**: with several "Require new sign-in" actions, each now carries its own time (0.4.1 gave all of them the newest one's).
+- **Security**: account aliases (user ID <-> email hash) come only from the same project's successful sign-ins and sign-ups, never from other projects (each app has its own user IDs) or other events, and never extend the allowlist.
+
 ## [0.4.1] - 2026-11-27
 
 ### Changed
