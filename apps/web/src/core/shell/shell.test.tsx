@@ -119,7 +119,7 @@ describe("navigation", () => {
   });
 
   it("opens the account pages from the user menu", async () => {
-    mockApi(acme(["errors.overview.view"]));
+    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/version": [200, { version: "0.5.0" }] });
     open("/beta");
     await screen.findByRole("heading", { name: "Beta" }); // the shell re-renders until the org has loaded
     await userEvent.click(screen.getByRole("button", { name: "Account: Ada" }));
@@ -127,6 +127,7 @@ describe("navigation", () => {
     expect(screen.getByRole("menuitem", { name: "Security" }).getAttribute("href")).toBe("/account/security");
     expect(screen.getByRole("menuitem", { name: "API tokens" }).getAttribute("href")).toBe("/account/tokens");
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Pulseward 0.5.0" }).getAttribute("href")).toBe("https://github.com/pulseward/pulseward/releases/tag/v0.5.0");
   });
 
   it("makes the org overview actionable: products, their figures and projects link to the views", async () => {
