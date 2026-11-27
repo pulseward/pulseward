@@ -138,8 +138,8 @@ func severityEmoji(s kernel.Severity) string {
 }
 
 // headline is the title people read first: "🔴 [Web] Down: API health", security findings marked
-// "🔴 🛡️ [Web] ..." next to their severity. The machine formats (Generic webhook, Alphorn) keep
-// the plain title.
+// "🔴 🛡️ [Web] ..." next to their severity. Alphorn shows it too; the Generic webhook keeps the plain
+// title (and Alphorn the plain values in its payload: severity, project, tags).
 func headline(m *message) string {
 	h := severityEmoji(m.Severity) + " "
 	if m.Source == "security" {
@@ -203,7 +203,7 @@ func format(typ string, m *message, id string) ([]byte, error) {
 		if m.Project != nil {
 			tags = append(tags, "project:"+m.Project.Slug)
 		}
-		v = alphornBody{Title: m.Title, Message: strings.Join(lines, "\n"), Priority: alphornPriority(m.Severity), Tags: tags,
+		v = alphornBody{Title: headline(m), Message: strings.Join(lines, "\n"), Priority: alphornPriority(m.Severity), Tags: tags,
 			Source: "pulseward", Module: m.Source, ID: id, Event: m.Event, Severity: string(m.Severity), URL: m.URL, Fields: fs,
 			Project: project(m), Org: tenant{m.Org.Slug, m.Org.Name}, Data: m.Data, Timestamp: m.Time}
 	case "slack":

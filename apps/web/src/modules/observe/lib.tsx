@@ -359,7 +359,6 @@ export function LinesChart({
   format = (v) => v.toLocaleString(undefined, { maximumFractionDigits: 3 }),
   height = 220,
   stacked = false,
-  yWidth = 64,
   dashed = [],
 }: {
   dashed?: string[];
@@ -370,8 +369,6 @@ export function LinesChart({
   format?: (v: number) => string;
   height?: number;
   stacked?: boolean;
-  /** Width of the value axis in px, for long labels such as "11.4 MiB/s". */
-  yWidth?: number;
 }) {
   const tick = tickFormat(interval);
   const keys = Object.keys(config);
@@ -388,7 +385,7 @@ export function LinesChart({
       <YAxis
         tickLine={false}
         axisLine={false}
-        width={yWidth}
+        width="auto"
         tickFormatter={(v: number) => format(v)}
       />
       <ChartTooltip

@@ -352,7 +352,7 @@ const ResponseChart = memo(function ResponseChart({ title, range, data: chart, l
             <ComposedChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
               <CartesianGrid vertical={false} />
               <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={32} tickMargin={8} />
-              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={52} tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width="auto" tickFormatter={(v: number) => (v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${v} ms`)} />
               <ChartTooltip content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? new Date(String(p.label)).toLocaleString() : undefined} formatter={(v) => (Array.isArray(v) ? `${v[0]}–${v[1]} ms` : fmtMs(Number(v)))} />} />
               {bucket > 0 && <Area dataKey="band" stroke="none" fill={chartVar("band")} fillOpacity={0.15} isAnimationActive={false} />}
               <Line dataKey="avgMs" stroke={chartVar("avgMs")} strokeWidth={2} dot={!bucket && points.length < 120 ? { r: 2 } : false} isAnimationActive={false} connectNulls={false} />

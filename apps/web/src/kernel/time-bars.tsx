@@ -56,7 +56,7 @@ export function TimeBars({
         >
           <CartesianGrid vertical={false} />
           <XAxis dataKey="t" tickFormatter={tick} tickLine={false} axisLine={false} minTickGap={24} />
-          <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={48} tickFormatter={fmtCompact} />
+          <YAxis allowDecimals={false} tickLine={false} axisLine={false} width="auto" tickFormatter={fmtCompact} />
           <ChartTooltip
             cursor={!!onZoom}
             content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? tooltipFmt.format(new Date(String(p.label))) : undefined} />}
