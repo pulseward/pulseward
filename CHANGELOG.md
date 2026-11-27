@@ -4,6 +4,11 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Post-quantum check for TLS monitors**: a monitor's certificate panel shows the public key algorithm, the TLS version and the negotiated key exchange, and warns when the key exchange is not post-quantum (no hybrid X25519MLKEM768), since recorded traffic could then be decrypted if elliptic curves break.
+- **Security setup prompt**: the coding assistant's report names sessions or API tokens accepted on an asymmetric signature alone as a risk and proposes a server-side check.
+
 ### Changed
 
 - **Alphorn notifications** lead with the severity emoji and the project, like Slack, Discord, Teams, Google Chat and email (e.g. "🔴 [Web] Down: API health"). Priority, tags and payload stay the same.

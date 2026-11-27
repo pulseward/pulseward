@@ -2,6 +2,7 @@ package uptime
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"net"
 	"net/http"
@@ -132,6 +133,23 @@ func TestTCPAndTLSChecks(t *testing.T) {
 	r := c.run(t.Context(), tlsMon) // the httptest certificate is valid for example.com until 2084
 	if r.Status != resUp || r.TLS == nil || !r.TLS.Valid {
 		t.Fatalf("trusted: %+v", r)
+	}
+	// Go's default groups include the hybrid X25519MLKEM768, so both ends negotiate it.
+	if !r.TLS.PostQuantum || r.TLS.KeyExchange != "X25519MLKEM768" || r.TLS.Version != "TLS 1.3" || r.TLS.KeyAlgo == "" {
+		t.Fatalf("handshake info: %+v", r.TLS)
+	}
+	classic := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	classic.TLS = &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}
+	classic.StartTLS()
+	defer classic.Close()
+	c.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, classic.Listener.Addr().String())
+	}
+	if r := c.run(t.Context(), tlsMon); r.TLS == nil || r.TLS.PostQuantum || r.TLS.KeyExchange != "X25519" {
+		t.Fatalf("classic key exchange: %+v", r.TLS)
+	}
+	c.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 	}
 	tlsMon.Config.WarnDays = 365 * 100
 	if r := c.run(t.Context(), tlsMon); r.Status != resDegraded || !strings.Contains(r.Msg, "Certificate expires in") {

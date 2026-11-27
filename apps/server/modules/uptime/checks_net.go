@@ -167,7 +167,7 @@ func (c *checker) grpc(ctx context.Context, m monitor) result {
 	ms := int(time.Since(start).Milliseconds())
 	r := result{Status: resUp, Ms: &ms}
 	if res.TLS != nil {
-		r.TLS = c.certInfo(res.TLS.PeerCertificates, cfg.Host)
+		r.TLS = c.connInfo(res.TLS, cfg.Host)
 	}
 	if res.StatusCode != http.StatusOK {
 		r.Status, r.Msg = resDown, fmt.Sprintf("HTTP %d (not a gRPC server?)", res.StatusCode)
@@ -255,7 +255,7 @@ func (c *checker) websocket(ctx context.Context, m monitor) result {
 	ms := int(time.Since(start).Milliseconds())
 	r := result{Status: resUp, Ms: &ms}
 	if res.TLS != nil {
-		r.TLS = c.certInfo(res.TLS.PeerCertificates, req.URL.Hostname())
+		r.TLS = c.connInfo(res.TLS, req.URL.Hostname())
 	}
 	sum := sha1.Sum([]byte(k + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")) //nolint:gosec // RFC 6455
 	switch {
@@ -288,7 +288,8 @@ func (c *checker) smtp(ctx context.Context, m monitor) result {
 		if err := tconn.HandshakeContext(ctx); err != nil {
 			return c.failed(ctx, m, err)
 		}
-		r.TLS = c.certInfo(tconn.ConnectionState().PeerCertificates, cfg.Host)
+		st := tconn.ConnectionState()
+		r.TLS = c.connInfo(&st, cfg.Host)
 		conn = tconn
 	}
 	cl, err := smtp.NewClient(conn, cfg.Host) // reads the 220 greeting
@@ -307,7 +308,7 @@ func (c *checker) smtp(ctx context.Context, m monitor) result {
 			return c.smtpFailed(ctx, m, err)
 		}
 		if st, ok := cl.TLSConnectionState(); ok {
-			r.TLS = c.certInfo(st.PeerCertificates, cfg.Host)
+			r.TLS = c.connInfo(&st, cfg.Host)
 		}
 	}
 	_ = cl.Quit()

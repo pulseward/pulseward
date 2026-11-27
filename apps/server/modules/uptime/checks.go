@@ -2,6 +2,9 @@ package uptime
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -129,6 +132,13 @@ type tlsInfo struct {
 	Fingerprint string    `json:"fingerprint"` // SHA-256 of the leaf certificate, hex
 	Valid       bool      `json:"valid"`       // chain, host name and dates verified
 	Error       string    `json:"error,omitempty"`
+	KeyAlgo     string    `json:"keyAlgorithm,omitempty"` // leaf public key, e.g. "ECDSA P-256", "RSA 2048"
+	// From the handshake (empty when the handshake failed): the TLS version and the negotiated key
+	// exchange; PostQuantum = a hybrid ML-KEM group, so recorded traffic stays safe if the
+	// discrete logarithm (X25519, ECDHE) falls.
+	Version     string `json:"version,omitempty"`
+	KeyExchange string `json:"keyExchange,omitempty"`
+	PostQuantum bool   `json:"postQuantum,omitempty"`
 }
 
 type result struct {
@@ -301,7 +311,7 @@ func (c *checker) certInfo(certs []*x509.Certificate, host string) *tlsInfo {
 	leaf := certs[0]
 	sum := sha256.Sum256(leaf.Raw)
 	info := &tlsInfo{Subject: leaf.Subject.CommonName, Issuer: leaf.Issuer.CommonName, DNSNames: nonNil(leaf.DNSNames),
-		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, Fingerprint: hex.EncodeToString(sum[:]), Valid: true}
+		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, Fingerprint: hex.EncodeToString(sum[:]), Valid: true, KeyAlgo: keyAlgo(leaf)}
 	if len(info.DNSNames) > 20 {
 		info.DNSNames = info.DNSNames[:20]
 	}
@@ -313,6 +323,32 @@ func (c *checker) certInfo(certs []*x509.Certificate, host string) *tlsInfo {
 		info.Valid, info.Error = false, certMessage(err)
 	}
 	return info
+}
+
+// connInfo is certInfo plus what the handshake negotiated.
+func (c *checker) connInfo(st *tls.ConnectionState, host string) *tlsInfo {
+	info := c.certInfo(st.PeerCertificates, host)
+	if info == nil {
+		return nil
+	}
+	info.Version = tls.VersionName(st.Version)
+	if st.CurveID != 0 { // 0: TLS 1.2 RSA key exchange, no group
+		info.KeyExchange = st.CurveID.String()
+		info.PostQuantum = strings.Contains(info.KeyExchange, "MLKEM")
+	}
+	return info
+}
+
+func keyAlgo(c *x509.Certificate) string {
+	switch k := c.PublicKey.(type) {
+	case *rsa.PublicKey:
+		return fmt.Sprintf("RSA %d", k.N.BitLen())
+	case *ecdsa.PublicKey:
+		return "ECDSA " + k.Curve.Params().Name
+	case ed25519.PublicKey:
+		return "Ed25519"
+	}
+	return c.PublicKeyAlgorithm.String()
 }
 
 // tlsConfig is the client TLS config of a check: our roots, the optional client certificate,
@@ -441,7 +477,7 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 	ms := int(time.Since(start).Milliseconds())
 	r := result{Status: resUp, Ms: &ms, body: b}
 	if res.TLS != nil {
-		r.TLS = c.certInfo(res.TLS.PeerCertificates, res.Request.URL.Hostname())
+		r.TLS = c.connInfo(res.TLS, res.Request.URL.Hostname())
 	}
 	fail := func(format string, a ...any) result {
 		r.Status, r.Msg = resDown, fmt.Sprintf(format, a...)
@@ -592,7 +628,8 @@ func (c *checker) tls(ctx context.Context, m monitor) result {
 	if err := conn.HandshakeContext(ctx); err != nil {
 		return c.failed(ctx, m, err)
 	}
-	info := c.certInfo(conn.ConnectionState().PeerCertificates, cfg.Host)
+	st := conn.ConnectionState()
+	info := c.connInfo(&st, cfg.Host)
 	if info == nil {
 		return down("TLS: no certificate")
 	}

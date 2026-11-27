@@ -1,5 +1,19 @@
 // Mirrors apps/server/modules/uptime (api.go, api_more.go, alerts.go, status.go).
-export type MonitorType = "http" | "tcp" | "ping" | "dns" | "tls" | "grpc" | "websocket" | "smtp" | "postgres" | "mysql" | "redis" | "heartbeat" | "group" | "change";
+export type MonitorType =
+  | "http"
+  | "tcp"
+  | "ping"
+  | "dns"
+  | "tls"
+  | "grpc"
+  | "websocket"
+  | "smtp"
+  | "postgres"
+  | "mysql"
+  | "redis"
+  | "heartbeat"
+  | "group"
+  | "change";
 type MonitorStatus = "pending" | "up" | "down" | "degraded";
 
 export type MonitorConfig = {
@@ -46,10 +60,35 @@ export type MonitorConfig = {
   graceSeconds?: number;
 };
 
-export type Day = { day: string; up: number; down: number; degraded: number; uptime: number | null };
+export type Day = {
+  day: string;
+  up: number;
+  down: number;
+  degraded: number;
+  uptime: number | null;
+};
 export type Tag = { name: string; color: string };
-export type Beat = { t: string; s: "up" | "down" | "degraded"; ms: number | null; msg?: string };
-type TLSInfo = { subject: string; issuer: string; dnsNames: string[]; notBefore: string; notAfter: string; fingerprint: string; valid: boolean; error?: string };
+export type Beat = {
+  t: string;
+  s: "up" | "down" | "degraded";
+  ms: number | null;
+  msg?: string;
+};
+type TLSInfo = {
+  subject: string;
+  issuer: string;
+  dnsNames: string[];
+  notBefore: string;
+  notAfter: string;
+  fingerprint: string;
+  valid: boolean;
+  error?: string;
+  keyAlgorithm?: string;
+  /** From the handshake; absent when it failed. postQuantum = a hybrid ML-KEM key exchange. */
+  version?: string;
+  keyExchange?: string;
+  postQuantum?: boolean;
+};
 
 export type Monitor = {
   id: string;
@@ -62,7 +101,12 @@ export type Monitor = {
   /** Header values are write-only. */
   headers: { name: string; set: boolean }[];
   /** Which secret config fields are stored. */
-  secrets: Partial<Record<"basicPass" | "bearerToken" | "clientKey" | "connectionString", boolean>>;
+  secrets: Partial<
+    Record<
+      "basicPass" | "bearerToken" | "clientKey" | "connectionString",
+      boolean
+    >
+  >;
   parentId: string | null;
   tags: Tag[];
   interval: number;
@@ -75,7 +119,11 @@ export type Monitor = {
   /** The monitor's own channels (notifyMode add or only). */
   channelIds: string[];
   /** Detail: who gets the alerts (defaults from the project rule or the org's defaults). */
-  effectiveChannels?: { source: "project" | "org" | "none"; defaults: string[]; channels: string[] };
+  effectiveChannels?: {
+    source: "project" | "org" | "none";
+    defaults: string[];
+    channels: string[];
+  };
   paused: boolean;
   status: MonitorStatus;
   statusSince: string;
@@ -100,9 +148,19 @@ export type Monitor = {
 };
 
 /** A change seen by a content change monitor (GET /monitors/{id}/changes). */
-export type ContentChange = { id: string; detectedAt: string; added: number; removed: number; diff: string; sizeBytes: number };
+export type ContentChange = {
+  id: string;
+  detectedAt: string;
+  added: number;
+  removed: number;
+  diff: string;
+  sizeBytes: number;
+};
 
-export type Counts = Record<"up" | "down" | "degraded" | "pending" | "paused" | "maintenance", number>;
+export type Counts = Record<
+  "up" | "down" | "degraded" | "pending" | "paused" | "maintenance",
+  number
+>;
 
 export type Stats = {
   uptime: Record<"24h" | "7d" | "30d" | "90d" | "1y", number | null>;
@@ -115,11 +173,40 @@ export type Stats = {
   checks: number;
 };
 
-export type CheckResult = { checkedAt: string; status: "up" | "down" | "degraded"; responseMs: number | null; message: string; tlsInfo?: TLSInfo };
+export type CheckResult = {
+  checkedAt: string;
+  status: "up" | "down" | "degraded";
+  responseMs: number | null;
+  message: string;
+  tlsInfo?: TLSInfo;
+};
 /** A single check (bucketSeconds 0) or a bucket with min/avg/max and the worst status. */
-type ChartPoint = { t: string; avgMs: number | null; minMs: number | null; maxMs: number | null; up: number; down: number; degraded: number; status: "up" | "down" | "degraded"; message?: string };
-export type Chart = { from: string; to: string; bucketSeconds: number; points: ChartPoint[] };
-export type Ping = { receivedAt: string; kind: "success" | "start" | "fail" | "log"; exitCode: number | null; durationMs: number | null; message: string; body: string; method: string };
+type ChartPoint = {
+  t: string;
+  avgMs: number | null;
+  minMs: number | null;
+  maxMs: number | null;
+  up: number;
+  down: number;
+  degraded: number;
+  status: "up" | "down" | "degraded";
+  message?: string;
+};
+export type Chart = {
+  from: string;
+  to: string;
+  bucketSeconds: number;
+  points: ChartPoint[];
+};
+export type Ping = {
+  receivedAt: string;
+  kind: "success" | "start" | "fail" | "log";
+  exitCode: number | null;
+  durationMs: number | null;
+  message: string;
+  body: string;
+  method: string;
+};
 
 export type Incident = {
   id: string;
@@ -133,7 +220,13 @@ export type Incident = {
   resolvedAt: string | null;
   durationSeconds: number;
 };
-export type TimelineEntry = { time: string; type: "started" | "check" | "alert" | "resolved"; status: string; title: string; message: string };
+export type TimelineEntry = {
+  time: string;
+  type: "started" | "check" | "alert" | "resolved";
+  status: string;
+  title: string;
+  message: string;
+};
 
 export type MaintenanceWindow = {
   id: string;
@@ -152,11 +245,32 @@ export type MaintenanceWindow = {
   nextEnd: string | null;
 };
 
-export type AlertRule = { channelIds: string[]; onDegraded: boolean; onRecovery: boolean; remindMinutes: number; updatedAt: string | null };
+export type AlertRule = {
+  channelIds: string[];
+  onDegraded: boolean;
+  onRecovery: boolean;
+  remindMinutes: number;
+  updatedAt: string | null;
+};
 
-export type PageMonitor = { monitorId: string; displayName: string; group: string };
-type PostUpdate = { status: "investigating" | "identified" | "monitoring" | "resolved" | "update"; body: string; createdAt: string };
-export type Post = { id: string; title: string; impact: "none" | "minor" | "major" | "maintenance"; createdAt: string; resolvedAt: string | null; updates: PostUpdate[] };
+export type PageMonitor = {
+  monitorId: string;
+  displayName: string;
+  group: string;
+};
+type PostUpdate = {
+  status: "investigating" | "identified" | "monitoring" | "resolved" | "update";
+  body: string;
+  createdAt: string;
+};
+export type Post = {
+  id: string;
+  title: string;
+  impact: "none" | "minor" | "major" | "maintenance";
+  createdAt: string;
+  resolvedAt: string | null;
+  updates: PostUpdate[];
+};
 export type StatusPage = {
   id: string;
   project: string;
@@ -179,22 +293,52 @@ export type StatusPage = {
   posts?: Post[];
 };
 
-export type PublicStatus = "up" | "down" | "degraded" | "maintenance" | "pending" | "paused";
+export type PublicStatus =
+  "up" | "down" | "degraded" | "maintenance" | "pending" | "paused";
 export type PublicPage = {
   title: string;
   description: string;
   logoUrl: string;
   footer: string;
-  status: "operational" | "degraded" | "partial_outage" | "major_outage" | "maintenance";
-  groups: { name: string; monitors: { name: string; status: PublicStatus; uptime90: number | null; days: { day: string; uptime: number | null }[]; certDays?: number }[] }[];
+  status:
+    | "operational"
+    | "degraded"
+    | "partial_outage"
+    | "major_outage"
+    | "maintenance";
+  groups: {
+    name: string;
+    monitors: {
+      name: string;
+      status: PublicStatus;
+      uptime90: number | null;
+      days: { day: string; uptime: number | null }[];
+      certDays?: number;
+    }[];
+  }[];
   posts: Post[];
-  maintenance: { title: string; startsAt: string; endsAt: string | null; monitors: string[] }[];
+  maintenance: {
+    title: string;
+    startsAt: string;
+    endsAt: string | null;
+    monitors: string[];
+  }[];
   /** The page offers email subscriptions (mail is set up and the page allows it). */
   subscribe: boolean;
   generatedAt: string;
 };
 
 /** One page of a status page's incident history (public) or of its posts (editor), newest first. */
-export type PostPage = { posts: Post[]; nextCursor: string | null; title?: string; logoUrl?: string };
+export type PostPage = {
+  posts: Post[];
+  nextCursor: string | null;
+  title?: string;
+  logoUrl?: string;
+};
 
-export type Subscriber = { id: string; email: string; confirmed: boolean; createdAt: string };
+export type Subscriber = {
+  id: string;
+  email: string;
+  confirmed: boolean;
+  createdAt: string;
+};
