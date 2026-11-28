@@ -127,7 +127,7 @@ Then ask the assistant in your app's repository to "set up Pulseward for this ap
 Requirements: Go 1.27, Node 24, pnpm 12, Docker (or your own PostgreSQL 19). Setup, tests and conventions are in [CONTRIBUTING.md](CONTRIBUTING.md); the short version:
 
 ```sh
-docker compose -f compose.dev.yml up -d   # optional: Postgres on localhost:5433
+docker compose -f compose.dev.yaml up -d   # optional: Postgres on localhost:5433
 cp .env.example .env
 pnpm install
 pnpm run dev:all                     # API on :8080, dashboard on :5173

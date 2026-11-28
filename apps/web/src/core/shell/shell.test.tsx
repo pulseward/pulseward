@@ -83,7 +83,7 @@ describe("navigation", () => {
     const picker = await screen.findByRole("button", { name: "Product: Observe" });
     expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/observe/logs?project=web&env=prod");
-    expect(await screen.findByText("Production")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Environment: Production" })).toBeTruthy();
     // The sidebar leads up to the filtered project's overview, or the org's without a filter.
     expect(screen.getByRole("link", { name: "Back to Web" }).getAttribute("href")).toBe("/beta/web");
 

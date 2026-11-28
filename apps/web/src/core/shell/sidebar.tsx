@@ -1,6 +1,6 @@
 import { useContext, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Building2, ChevronDown, FolderKanban, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
+import { Building2, ChevronDown, FolderKanban, Globe, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
@@ -191,11 +191,40 @@ export function TopBar() {
         )}
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1 pr-2">
+        {org && scope && active.module && (
+          <span className="hidden md:flex">
+            <EnvironmentPicker environments={scope.environments} current={env} pathname={pathname} search={search} />
+          </span>
+        )}
         <CommandPalette />
         <ThemeToggle />
         <UserMenu />
       </div>
     </div>
+  );
+}
+
+/** The environment filter of a product page (the `env` query parameter); on phones the sidebar has it. */
+function EnvironmentPicker({ environments, current, pathname, search }: { environments: { slug: string; name: string }[]; current: string | null; pathname: string; search: string }) {
+  const to = (slug: string | null) => {
+    const q = new URLSearchParams(search);
+    q.delete("cursor");
+    if (slug) q.set("env", slug);
+    else q.delete("env");
+    return q.size ? `${pathname}?${q.toString()}` : pathname;
+  };
+  const name = environments.find((e) => e.slug === current)?.name ?? current;
+  return (
+    <Picker
+      name="Environment"
+      selected={!!current}
+      icon={<Globe aria-hidden />}
+      value={name ?? "All environments"}
+      items={[
+        { label: "All environments", current: !current, to: to(null) },
+        ...environments.map((e) => ({ label: e.name, current: e.slug === current, to: to(e.slug) })),
+      ]}
+    />
   );
 }
 

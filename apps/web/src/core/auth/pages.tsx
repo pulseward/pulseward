@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, Outlet, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, Outlet, useNavigate, useParams, useSearchParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { Field } from "@a31labs/rax/field";
@@ -193,6 +193,8 @@ export function SetupPage() {
       await session.refresh();
       navigate("/", { replace: true });
     });
+  // Once a user exists the server refuses setup (409): send visitors on (sign-in or their org).
+  if (!session.needsSetup) return <Navigate to="/" replace />;
   return (
     <AuthForm title="Set up Pulseward" description="Create the first account. It becomes the instance administrator." onSubmit={submit}>
       <SignupFields a={a} v={f.v} set={f.set} />

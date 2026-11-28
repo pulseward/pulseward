@@ -10,11 +10,11 @@ For anything larger than a small fix, open an issue first so we can agree on the
 
 ## Development setup
 
-Requirements: Go 1.27, Node 24, pnpm 12 (pnpm only, not npm or yarn) and PostgreSQL 19 (18 or newer works for development; `compose.dev.yml` starts one in Docker).
+Requirements: Go 1.27, Node 24, pnpm 12 (pnpm only, not npm or yarn) and PostgreSQL 19 (18 or newer works for development; `compose.dev.yaml` starts one in Docker).
 
 ```sh
-docker compose -f compose.dev.yml up -d   # optional: Postgres on localhost:5433
-cp .env.example .env                      # the defaults match compose.dev.yml
+docker compose -f compose.dev.yaml up -d   # optional: Postgres on localhost:5433
+cp .env.example .env                       # the defaults match compose.dev.yaml
 pnpm install
 pnpm run db:migrate                       # creates the database if missing and applies migrations
 pnpm run dev:all                          # Go server on :8080 and the Vite dashboard on :5173

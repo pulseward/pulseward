@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-28
+
+### Fixed
+
+- `/setup` redirects once the instance has its first user, instead of showing a form the server refuses.
+
 ## [0.6.0] - 2026-11-27
 
 ### Added
