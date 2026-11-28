@@ -58,3 +58,19 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The Docker Hub page: docs/dockerhub.md with compose.yaml inlined (the source repository is private,
+      # so the page cannot link to the file). Plain API calls instead of a third-party action holding the token.
+      - name: Update Docker Hub description
+        if: ${{ !github.event.release.prerelease }}
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          jwt=$(jq -n --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" '{username: $u, password: $p}' |
+            curl -fsS -H 'Content-Type: application/json' -d @- https://hub.docker.com/v2/users/login | jq -r .token)
+          jq -n --rawfile tpl docs/dockerhub.md --rawfile compose compose.yaml '{
+              description: "Errors, observability, app security and uptime in one self-hosted binary.",
+              full_description: ($tpl | sub("\\{\\{COMPOSE\\}\\}"; $compose | rtrimstr("\n")))
+            }' |
+            curl -fsS -o /dev/null -X PATCH -H "Authorization: JWT $jwt" -H 'Content-Type: application/json' -d @- \
+              https://hub.docker.com/v2/repositories/pulseward/pulseward/

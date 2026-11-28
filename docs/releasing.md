@@ -14,7 +14,7 @@ Three automated paths, all in `.github/`:
 1. **GitHub repository.** The SDK's `package.json` names `https://github.com/pulseward/pulseward` as its repository, and npm trusted publishing (and provenance) must match the repository that publishes. npm accepts provenance only from public repositories, so `publish-sdk.yml` publishes with `--provenance=false` while the repository is private; switch it back to `--provenance` when it goes public. If the repository lives elsewhere, change `repository.url` in `packages/security-sdk/package.json` first.
 2. **Docker Hub** (server image):
    - In Docker Hub, create the repository `pulseward/pulseward` (public).
-   - Create an access token. On the free plan that is a personal access token (Account settings > Personal access tokens, scope *Read & Write*) of a user who may push to the `pulseward` org; it covers all of that user's repositories. With Docker Team or Business, prefer an organization access token limited to `pulseward/pulseward`.
+   - Create an access token. On the free plan that is a personal access token (Account settings > Personal access tokens, scope *Read, Write, Delete*: updating the repository description needs more than *Read & Write*) of a user who may push to the `pulseward` org; it covers all of that user's repositories. With Docker Team or Business, prefer an organization access token limited to `pulseward/pulseward`.
    - In GitHub, Settings > Secrets and variables > Actions:
      - Variables: `DOCKERHUB_USERNAME` = the Docker Hub user the token belongs to (for an organization access token, the org name).
      - Secrets: `DOCKERHUB_TOKEN` = the token.
@@ -42,6 +42,7 @@ Three automated paths, all in `.github/`:
 4. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest` to Docker Hub and the same tags to `ghcr.io/pulseward/pulseward`, each for linux/amd64 and linux/arm64. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
    Check: `docker buildx imagetools inspect ghcr.io/pulseward/pulseward:X.Y.Z` lists both platforms; `docker inspect` shows the OCI labels (title, description, url, source, documentation, licenses, vendor; set in `release.yml` and the Dockerfile's `LABEL`, keep both in sync).
    The image is built with `VERSION=X.Y.Z` (`pulseward version`, `GET /api/v1/version`).
+   Afterwards it replaces the Docker Hub description with `docs/dockerhub.md`, `{{COMPOSE}}` replaced by `compose.yaml` (not for pre-releases). Edit that file for the Docker Hub page; it takes effect with the next release.
 
 The server applies its migrations on start, so updating an installation is pulling the new image and restarting.
 

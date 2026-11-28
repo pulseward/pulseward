@@ -58,7 +58,10 @@ export function Frame({ children }: { children?: ReactNode }) {
           <ChevronLeft aria-hidden className="size-4 shrink-0" />
           <span className="truncate">Back to {up.name}</span>
         </Link>
-        <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
+        {/* The top bar has the environment from 768px; below, its pickers give way to the sidebar. */}
+        <div className="md:hidden">
+          <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
+        </div>
       </div>
     );
   }
