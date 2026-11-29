@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { md } from "@/kernel/copy-for-ai";
 import { fmtDuration, fmtInterval, fmtMs, fmtPct, shownStatus, TYPE_LABEL } from "./lib";
-import type { CheckResult, ContentChange, Incident, Monitor, Post, Stats, StatusPage, TimelineEntry } from "./types";
+import type { CheckResult, ContentChange, Incident, Monitor, Ping, Post, Stats, StatusPage, TimelineEntry } from "./types";
 
 // "Copy for AI" texts. Header values are never in the API responses, so they cannot leak here.
 
@@ -17,7 +19,7 @@ function settings(m: Monitor): [string, string | number | null | undefined][] {
     ["Method", c.method],
     ["Expected status", c.statusCodes?.join(", ") || (m.type === "http" ? "200-299" : null)],
     ["Keyword", c.keyword ? `${c.keywordAbsent ? "must not contain" : "must contain"} "${c.keyword}"` : null],
-    ["JSON assertion", c.jsonPath ? `${c.jsonPath}${c.jsonExpected ? ` = "${c.jsonExpected}"` : " exists"}` : null],
+    ["JSON assertion", c.jsonPath ? `${c.jsonPath}${c.jsonExpected ? ` ${c.jsonOp || "=="} "${c.jsonExpected}"` : " exists"}` : null],
     ["Degraded above", c.maxResponseMs ? `${c.maxResponseMs} ms` : null],
     ["Follows redirects", m.type === "http" ? (c.followRedirects ? "yes" : "no") : null],
     ["Request headers", m.headers.length ? m.headers.map((h) => h.name).join(", ") + " (values withheld)" : null],
@@ -26,7 +28,7 @@ function settings(m: Monitor): [string, string | number | null | undefined][] {
   ];
 }
 
-export function monitorMarkdown(m: Monitor, stats: Stats | undefined, results: CheckResult[], incidents: Incident[]) {
+export function monitorMarkdown(m: Monitor, stats: Stats | undefined, results: CheckResult[], incidents: Incident[], pings: Ping[] = []) {
   return md.join(
     md.heading(1, `Uptime monitor: ${m.name}`),
     `A ${TYPE_LABEL[m.type]} monitor in Pulseward (project ${m.project}). Please analyse its availability and the failures below, suggest likely causes and what to check next.`,
@@ -68,6 +70,14 @@ export function monitorMarkdown(m: Monitor, stats: Stats | undefined, results: C
         md.table(
           ["Time", "Result", "Response", "Message"],
           results.slice(0, 50).map((r) => [r.checkedAt, r.status, fmtMs(r.responseMs), r.message]),
+        ),
+      ),
+    pings.length > 0 &&
+      md.join(
+        md.heading(2, "Recent pings"),
+        md.table(
+          ["Received", "Kind", "Exit code", "Duration", "Message"],
+          pings.slice(0, 30).map((p) => [p.receivedAt, p.kind, p.exitCode, fmtMs(p.durationMs), p.message]),
         ),
       ),
   );

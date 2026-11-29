@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useNavigate } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { CircleAlert } from "lucide-react";
@@ -11,15 +13,15 @@ import { Select } from "@a31labs/rax/select";
 import { Sparkline } from "@a31labs/rax/sparkline";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
-import { capitalize, errorText, fmt, LevelBadge, LEVELS, personName, shortId, useCursorList, useErrors, useUrlSearch } from "./lib";
+import { capitalize, errorText, fmt, LevelBadge, LEVELS, personName, shortId, StatusBadge, useCursorList, useErrors, useUrlSearch } from "./lib";
 import { SearchHelp } from "./search-help";
-import { BulkActions } from "./triage";
+import { BulkActions, MAX_BULK } from "./triage";
 import type { Issue } from "./types";
 
 /** Title with short ID (it names the project) and culprit below; both truncate. */
 export function IssueTitle({ issue }: { issue: Issue }) {
   return (
-    <span className="flex max-w-44 min-w-0 flex-col sm:max-w-sm lg:max-w-md xl:max-w-xl 2xl:max-w-2xl">
+    <span className="flex max-w-[55vw] min-w-0 flex-col sm:max-w-sm lg:max-w-md xl:max-w-xl 2xl:max-w-2xl">
       <span className="truncate" title={issue.title}>
         {issue.title}
       </span>
@@ -57,6 +59,15 @@ const trendColumn = (trend: string): Column<Issue> => ({
       />
     ),
 });
+
+/** The Status column, only when the list mixes statuses (status=all). */
+const statusColumn: Column<Issue> = {
+  id: "status",
+  hideBelow: "sm",
+  header: "Status",
+  hideable: true,
+  cell: (i) => <StatusBadge status={i.status} />,
+};
 
 /** Sort keys of the issues API (`sort`, with `order`); the issue list sorts by these columns on the server. */
 const SORTS: Record<string, string> = { lastSeen: "last seen", firstSeen: "first seen", events: "events", users: "users" };
@@ -106,7 +117,8 @@ export function IssuesPage() {
     setAllMatching(false);
   };
   const inputRef = useRef<HTMLInputElement>(null);
-  const columns = useMemo(() => [...serverColumns.slice(0, 1), trendColumn(trend), ...serverColumns.slice(1)], [trend]);
+  const mixed = status === "all";
+  const columns = useMemo(() => [...serverColumns.slice(0, 1), trendColumn(trend), ...(mixed ? [statusColumn] : []), ...serverColumns.slice(1)], [trend, mixed]);
   const canTriage = e.can("errors.issues.manage");
 
   return (
@@ -114,6 +126,7 @@ export function IssuesPage() {
       <PageHeader
         icon={<CircleAlert />}
         title="Issues"
+        description={total !== undefined ? `${total > MAX_BULK ? `More than ${fmt(MAX_BULK)}` : fmt(total)} ${total === 1 ? "issue matches" : "issues match"}` : undefined}
         actions={
           <CopyForAI
             getText={() =>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -12,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -653,6 +656,51 @@ func TestAPIEvents(t *testing.T) {
 		t.Errorf("issue events tag filter: %d", got)
 	}
 	e.want("GET", b+"/events?tag=nocolon", u, nil, 422)
+
+	// issue=<short ID>: the events of one issue on the org-wide list.
+	if got := apiGet[eventPage](e, b+"/events?issue=web-2", u).Events; len(got) != 4 || got[0].IssueNumber != 2 {
+		t.Errorf("events issue=WEB-2: %+v", got)
+	}
+	e.want("GET", b+"/events?issue=nope", u, nil, 422)
+	e.want("GET", b+"/events?issue=API-1", u, nil, 422) // no such project in view
+
+	// Issues carry their short ID and dashboard URL.
+	if is := apiGet[issuePage](e, b+"/issues", u).Issues; len(is) == 0 || is[0].ShortID != "WEB-"+strconv.FormatInt(is[0].Number, 10) ||
+		!strings.HasSuffix(is[0].URL, "/errors/issues/"+is[0].ShortID) {
+		t.Errorf("shortId/url: %+v", is)
+	}
+}
+
+func TestCompactEvent(t *testing.T) {
+	ev := Event{
+		EventID: "e", Modules: map[string]string{"react": "19"},
+		Exceptions: []Exception{{Type: "TypeError", Stacktrace: &Stacktrace{Frames: []Frame{
+			{Function: "lib", Vars: map[string]any{"a": 1}},
+			{Function: "outer", InApp: true, Vars: map[string]any{"b": 2}},
+			{Function: "inner", InApp: true, Vars: map[string]any{"c": 3}},
+		}}}},
+		Threads: []Thread{{Stacktrace: &Stacktrace{Frames: []Frame{{Function: "x", Vars: map[string]any{"d": 4}}, {Function: "y"}}}}},
+	}
+	for i := range 40 {
+		ev.Breadcrumbs = append(ev.Breadcrumbs, Breadcrumb{Message: strconv.Itoa(i)})
+	}
+	data, _ := json.Marshal(ev)
+	out, err := compactEvent(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Event
+	_ = json.Unmarshal(out, &got)
+	fr := got.Exceptions[0].Stacktrace.Frames
+	if len(fr) != 2 || fr[0].Function != "outer" || fr[0].Vars != nil || fr[1].Vars["c"] != float64(3) {
+		t.Errorf("exception frames: %+v", fr)
+	}
+	if th := got.Threads[0].Stacktrace.Frames; len(th) != 2 || th[0].Vars != nil { // no in-app frame: all kept
+		t.Errorf("thread frames: %+v", th)
+	}
+	if len(got.Breadcrumbs) != compactBreadcrumbs || got.Breadcrumbs[0].Message != "10" || got.Modules != nil {
+		t.Errorf("breadcrumbs %d, modules %v", len(got.Breadcrumbs), got.Modules)
+	}
 }
 
 // A project whose Errors ingest key was used (the SDK's sessions) counts as set up before its first error;

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Field } from "@a31labs/rax/field";
 import { Select } from "@a31labs/rax/select";
 import { useTenant } from "./context";

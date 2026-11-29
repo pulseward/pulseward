@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { BookOpen, KeyRound, KeySquare, MonitorSmartphone, ShieldCheck, UserRound } from "lucide-react";
 
 export const accountNav = [

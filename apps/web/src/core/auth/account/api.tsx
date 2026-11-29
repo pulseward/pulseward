@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Fragment, useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";

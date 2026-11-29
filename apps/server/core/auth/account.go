@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
@@ -222,6 +224,7 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.password.changed", TargetType: "user", TargetID: p.UserID,
 		Meta: map[string]any{"method": "account", "had_password": current != nil}})
+	m.securityMail(ctx, p.UserID, "Your Pulseward password was changed", "Your password was changed")
 	return ok(w, "ok")
 }
 
@@ -419,6 +422,7 @@ func (m *Module) disable2FA(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.two_factor.disabled", TargetType: "user", TargetID: p.UserID})
+	m.securityMail(ctx, p.UserID, "Two-factor authentication was turned off", "Two-factor authentication was turned off")
 	return ok(w, "ok")
 }
 

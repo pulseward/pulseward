@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -337,6 +339,37 @@ func (m *Module) mailPost(ctx context.Context, p pageJSON, title, status, body s
 	subject := fmt.Sprintf("[%s] %s: %s", p.Title, cut(title, 120), updateLabels[status])
 	text := fmt.Sprintf("%s\nStatus: %s\n\n%s\n", title, updateLabels[status], strings.TrimSpace(body))
 	m.mailSubscribers(ctx, mp, subject, text)
+}
+
+// mailMaintenance announces a new scheduled maintenance window (its first occurrence) to the
+// subscribers of the project's published pages that show an affected monitor (as inMaintenance
+// covers them: every monitor, the listed ones, children of a listed group). Only title and times:
+// a window's description is internal. A window already over mails nothing.
+func (m *Module) mailMaintenance(ctx context.Context, projectID, title string, monitorIDs []string, start, end *time.Time) {
+	if start == nil || end == nil || !end.After(time.Now()) || !m.mailOn() {
+		return
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.title, p.slug, coalesce(p.domain, '') FROM uptime.status_pages p
+		WHERE p.project_id = $1 AND p.published AND p.subscriptions AND EXISTS (SELECT 1 FROM uptime.status_page_monitors s
+			JOIN uptime.monitors m ON m.id = s.monitor_id
+			WHERE s.page_id = p.id AND (cardinality($2::uuid[]) = 0 OR m.id = ANY ($2::uuid[]) OR m.parent_id = ANY ($2::uuid[])))`, projectID, monitorIDs)
+	pages, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (mailPage, error) {
+		var p mailPage
+		return p, r.Scan(&p.id, &p.title, &p.slug, &p.domain)
+	})
+	if err != nil {
+		m.deps.Log.Error("uptime maintenance mail", "project", projectID, "err", err)
+		return
+	}
+	const layout = "Mon, 2 Jan 2006 15:04 UTC"
+	ends := "until further notice"
+	if end.Year() < 9999 {
+		ends = end.UTC().Format(layout)
+	}
+	text := "Scheduled maintenance: " + title + "\nStarts: " + start.UTC().Format(layout) + "\nEnds: " + ends + "\n"
+	for _, p := range pages {
+		m.mailSubscribers(ctx, p, fmt.Sprintf("[%s] Scheduled maintenance: %s", p.title, cut(title, 120)), text)
+	}
 }
 
 // mailSubscribers sends one mail per confirmed subscriber in the background (enqueue only), each

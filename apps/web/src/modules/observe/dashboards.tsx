@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { memo, useCallback, useEffect, useRef } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { ChartLine, LayoutGrid } from "lucide-react";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package dbtest gives tests their Postgres database: the database of DATABASE_URL with "_test"
 // appended, created on first use, so tests never touch the app's own data. Tests skip without
 // DATABASE_URL. Packages share it, so run them one at a time (go test -p 1).

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 import { describe, expect, it } from "vitest";
 import { DEFAULT_POLICY, Engine, inCidr, matches, parseIp } from "./engine.js";
 import type { Policy } from "./types.js";

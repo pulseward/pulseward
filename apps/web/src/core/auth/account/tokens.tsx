@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { KeyRound } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -12,13 +14,14 @@ import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { Select } from "@a31labs/rax/select";
+import { MultiSelect, Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { mcpSnippets } from "@/kernel/mcp";
 import { useReauth } from "./reauth";
+import { SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
 
 type Token = {
   id: string;
@@ -31,16 +34,19 @@ type Token = {
   lastUsedAt: string | null;
 };
 type Org = { id: string; slug: string; name: string };
-type Catalog = { modules: { id: string; label: string }[] };
+type Catalog = { modules: { id: string; label: string }[]; permissions: { key: string; label: string; module: string }[] };
 
-export type Access = "full" | "read" | "custom";
+export type Access = "setup" | "triage" | "read" | "full" | "custom";
 export type ModuleAccess = "none" | "read" | "full";
 
-/** The scope patterns for the form's choice (server: kernel.ScopeMatch). */
-export function scopesFor(access: Access, perModule: Record<string, ModuleAccess>): string[] {
+/** The scope patterns for the form's choice (server: kernel.ScopeMatch); `exact` adds single permissions to Custom. */
+export function scopesFor(access: Access, perModule: Record<string, ModuleAccess>, exact: string[] = []): string[] {
   if (access === "full") return ["*"];
   if (access === "read") return ["*.*.view"];
-  return Object.entries(perModule).flatMap(([id, a]) => (a === "full" ? [`${id}.*`] : a === "read" ? [`${id}.*.view`] : []));
+  if (access === "setup") return SETUP_SCOPES;
+  if (access === "triage") return TRIAGE_SCOPES;
+  const areas = Object.entries(perModule).flatMap(([id, a]) => (a === "full" ? [`${id}.*`] : a === "read" ? [`${id}.*.view`] : []));
+  return [...areas, ...exact.filter((k) => !areas.includes(k))];
 }
 
 /** Scopes as people read them. */
@@ -52,6 +58,15 @@ export function scopeLabel(s: string): string {
   const full = s.match(/^([a-z_]+)\.\*$/);
   if (full) return `${full[1]}: full`;
   return s;
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/** A token's access as badges: the preset's name, else each scope. */
+export function accessLabels(scopes: string[]): string[] {
+  if (sameSet(scopes, SETUP_SCOPES)) return ["App setup"];
+  if (sameSet(scopes, TRIAGE_SCOPES)) return ["Triage"];
+  return scopes.map(scopeLabel);
 }
 
 export function TokensPage() {
@@ -72,12 +87,12 @@ export function TokensPage() {
       header: "Access",
       hideable: true,
       hideBelow: "md",
-      sortValue: (t) => t.scopes.map(scopeLabel).join(", "),
+      sortValue: (t) => accessLabels(t.scopes).join(", "),
       cell: (t) => (
         <span className="flex flex-wrap gap-1">
-          {t.scopes.map((s) => (
-            <Badge key={s} tone={s === "*" ? "warn" : "neutral"}>
-              {scopeLabel(s)}
+          {accessLabels(t.scopes).map((s) => (
+            <Badge key={s} tone={s === "Full access" ? "warn" : "neutral"}>
+              {s}
             </Badge>
           ))}
         </span>
@@ -169,8 +184,9 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
   const [name, setName] = useState("");
   const [org, setOrg] = useState(orgs.length === 1 ? orgs[0]!.slug : "");
   const [expiry, setExpiry] = useState("90");
-  const [access, setAccess] = useState<Access>("full");
+  const [access, setAccess] = useState<Access>("setup");
   const [perModule, setPerModule] = useState<Record<string, ModuleAccess>>({});
+  const [exact, setExact] = useState<string[]>([]);
   const scopes = useApi<Catalog>("/api/v1/account/tokens/scopes");
   const catalog = scopes.data;
   const [secret, setSecret] = useState<string | null>(null);
@@ -185,7 +201,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
       reauth.guard(async () => {
         const res = await api<{ secret: string }>("/api/v1/account/tokens", {
           method: "POST",
-          body: { name, org, expiresInDays: Number(expiry), scopes: scopesFor(access, perModule) },
+          body: { name, org, expiresInDays: Number(expiry), scopes: scopesFor(access, perModule, exact) },
         });
         setSecret(res.secret);
       }),
@@ -240,9 +256,11 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
             onValueChange={setAccess}
             columns={3}
             items={[
-              { value: "full", label: "Full access", description: "Everything you may do, e.g. for an assistant setting up a project." },
+              { value: "setup", label: "App setup", description: "An assistant setting up an app: projects, keys, channels, monitors, alert rules. No security actions or members." },
+              { value: "triage", label: "Triage", description: "Read everything; resolve and comment on issues, triage findings, assign incidents." },
               { value: "read", label: "Read only", description: "View data and settings, change nothing." },
-              { value: "custom", label: "Custom", description: "Choose per area." },
+              { value: "full", label: "Full access", description: "Everything you may do, including deletes, members and security actions." },
+              { value: "custom", label: "Custom", description: "Choose per area or single permissions." },
             ]}
           />
           {access === "custom" && <Alert>Most tasks also need Organizations: Read (to find projects and environments).</Alert>}
@@ -262,6 +280,16 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
                 </Field>
               ))}
             </div>
+          )}
+          {access === "custom" && (
+            <Field label="Single permissions" hint="Advanced: add exact permissions on top of the areas, e.g. only creating API keys.">
+              <MultiSelect
+                value={exact}
+                onValueChange={setExact}
+                placeholder="None"
+                items={(catalog?.permissions ?? []).map((p) => ({ value: p.key, label: `${p.key}: ${p.label}` }))}
+              />
+            </Field>
           )}
           {field("scopes") && <Alert tone="danger">{field("scopes")}</Alert>}
         </form>

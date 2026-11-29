@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useContext } from "react";
 import { Link } from "react-router";
 import { orgPath } from "@/kernel/api";

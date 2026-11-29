@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -184,7 +186,12 @@ export function TracePage() {
   const firstError = tree.find((x) => x.span.statusCode === 2)?.span;
   const services = new Set(spans.map((s) => s.service));
   const total = Math.max(t1 - t0, 1);
-  const logRows = logs.data?.logs ?? [];
+  // The API lists the newest logs first; the panel reads oldest first, like the waterfall.
+  const logRows = [...(logs.data?.logs ?? [])].reverse();
+  const logsRange = { from: new Date(t0 - 3600e3).toISOString(), to: new Date(t1 + 3600e3).toISOString(), range: null };
+  const logsHref = o.href("/logs", { traceId, ...logsRange });
+  // Span attributes filter the traces, log attributes the logs.
+  const spanFilterHref = (key: string, value: string) => o.href("/traces", { attr: `${key}=${value}` });
   const filterHref = (key: string, value: string) =>
     o.href("/logs", { attr: `${key}=${value}` });
 
@@ -212,12 +219,12 @@ export function TracePage() {
             <FixWithAI org={o.org.slug} target={`trace:${traceId}`} />
             <CopyForAI
               getText={() =>
-                traceMarkdown(
-                  traceId,
-                  spans,
-                  logRows,
-                  o.aiContext({ trace: traceId }),
-                )
+                traceMarkdown(traceId, spans, logRows, {
+                  ...o.aiContext({ trace: traceId }),
+                  // The trace's own time span, not the page's range.
+                  from: new Date(t0).toISOString(),
+                  to: new Date(t1).toISOString(),
+                }, res.data?.total)
               }
             />
           </div>
@@ -254,7 +261,7 @@ export function TracePage() {
         icon={<Waypoints />}
         title="Waterfall"
         description={
-          spans.length >= 10000 ? "Showing the first 10,000 spans." : undefined
+          spans.length < res.data.total ? `Showing the first ${fmt(spans.length)} of ${fmt(res.data.total)} spans.` : undefined
         }
       >
         {/* One click handler for all rows (data-span), so the memoized rows take no callback. */}
@@ -271,7 +278,7 @@ export function TracePage() {
       </Panel>
       {selected && (
         <div ref={details}>
-          <SpanDetails span={selected} filterHref={filterHref} />
+          <SpanDetails span={selected} filterHref={spanFilterHref} inTrace={(id) => spans.some((x) => x.spanId === id)} />
         </div>
       )}
       <Panel
@@ -280,8 +287,15 @@ export function TracePage() {
         title="Logs of this trace"
         description={
           logs.data && logRows.length >= 200
-            ? "Showing the first 200."
-            : undefined
+            ? "The last 200 log lines, oldest first. Open in Logs for all of them."
+            : logRows.length > 1
+              ? "Oldest first."
+              : undefined
+        }
+        actions={
+          <ButtonLink href={logsHref} size="sm" variant="ghost">
+            Open in Logs
+          </ButtonLink>
         }
       >
         {logs.error ? (
@@ -324,9 +338,12 @@ export function TracePage() {
 function SpanDetails({
   span: s,
   filterHref,
+  inTrace,
 }: {
   span: Span;
   filterHref: (k: string, v: string) => string;
+  /** Whether a span of this ID was loaded (the parent may not have arrived). */
+  inTrace: (spanId: string) => boolean;
 }) {
   const o = useObserve();
   const [raw, setRaw] = useState(false);
@@ -395,7 +412,18 @@ function SpanDetails({
               {
                 key: "Parent",
                 value: s.parentSpanId ? (
-                  <Copyable value={s.parentSpanId} what="parent span ID" mono />
+                  <Copyable
+                    value={s.parentSpanId}
+                    what="parent span ID"
+                    mono
+                    display={
+                      inTrace(s.parentSpanId) ? (
+                        <FilterLink to={o.href(`/traces/${s.traceId}`, { span: s.parentSpanId })} label="Show the parent span">
+                          {s.parentSpanId}
+                        </FilterLink>
+                      ) : undefined
+                    }
+                  />
                 ) : (
                   "-"
                 ),

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router";
@@ -16,6 +18,7 @@ import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api } from "@/kernel/api";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useSession, useTenant } from "@/kernel/context";
+import { LoadError } from "@/kernel/data";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import type { ModuleDef, Summary, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
@@ -69,13 +72,21 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
   const tenant = useTenant();
   const phone = usePhone();
   const [summary, setSummary] = useState<Summary | null>(module.summary ? null : { items: [], setUp: false });
+  // A failed load is no "not set up": it shows the error with Retry, never the setup overlay.
+  const [attempt, setAttempt] = useState(0);
+  const key = `${org}|${project ?? ""}|${attempt}`;
+  const [failed, setFailed] = useState<{ key: string; error: Error } | null>(null);
+  const error = failed?.key === key ? failed.error : null;
   useEffect(() => {
     if (!module.summary) return;
     const ac = new AbortController();
-    // ponytail: no figures is fine; the product page reports errors
-    loadSummary(module, org, ac.signal, project ?? undefined).then(setSummary, () => !ac.signal.aborted && setSummary({ items: [], setUp: false }));
+    loadSummary(module, org, ac.signal, project ?? undefined).then(setSummary, (e: Error) => {
+      if (ac.signal.aborted) return;
+      setSummary(null);
+      setFailed({ key, error: e });
+    });
     return () => ac.abort();
-  }, [module, org, project]);
+  }, [module, org, project, key]);
   const items = summary?.items ?? null;
   const hasData = !!summary?.setUp; // data ever arrived, not just in the figures' period
   useEffect(() => {
@@ -101,7 +112,9 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
         </ButtonLink>
       }
     >
-      {items === null ? (
+      {error ? (
+        <LoadError title="Could not load" error={error} retry={() => setAttempt((n) => n + 1)} />
+      ) : items === null ? (
         <Skeleton width="100%" className="h-[200px]" />
       ) : items.length === 0 ? (
         <p className="m-0 text-sm text-ink-2">No figures yet.</p>
@@ -236,7 +249,7 @@ function ProductPanels({ org, project, onData }: { org: string; project: string 
 
 /** /:org: the products (org-wide figures and trends) and the projects (each opening its overview). */
 export function OrgOverview() {
-  const { org } = useTenant();
+  const { org, can } = useTenant();
   const scope = useContext(ScopeCtx)!;
   const [fresh, onData] = useNothingSetUp();
   return (
@@ -247,7 +260,17 @@ export function OrgOverview() {
       <section className="flex flex-col gap-3">
         <h2 className="text-lg font-bold">Projects</h2>
         {scope.projects.length === 0 ? (
-          <EmptyState title="No projects yet" description="Projects group the data of one app. An admin creates them in the organization settings." />
+          <EmptyState
+            title="No projects yet"
+            description={can("tenancy.projects.manage") ? "Projects group the data of one app. Create one for each app you monitor." : "Projects group the data of one app. An admin creates them in the organization settings."}
+            action={
+              can("tenancy.projects.manage") && (
+                <ButtonLink href={`/${org.slug}/settings/projects?new`} variant="primary">
+                  Create project
+                </ButtonLink>
+              )
+            }
+          />
         ) : (
           <CardGrid>
             {scope.projects.map((p) => (

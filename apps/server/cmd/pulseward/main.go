@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Command pulseward runs the whole platform in one process: API, dashboard, ingestion,
 // background work and every module.
 package main
@@ -48,8 +50,13 @@ func run(log *slog.Logger) error {
 	}
 	// "pulseward migrate" creates the database if missing, applies all migrations and exits.
 	migrateOnly := len(os.Args) > 1 && os.Args[1] == "migrate"
-	if len(os.Args) > 1 && !migrateOnly {
-		return fmt.Errorf("unknown command %q (usage: pulseward [migrate|version])", os.Args[1])
+	// "pulseward admin reset|promote <email>" recovers instance access from the server's shell.
+	adminCmd := len(os.Args) > 1 && os.Args[1] == "admin"
+	if adminCmd && (len(os.Args) != 4 || (os.Args[2] != "reset" && os.Args[2] != "promote")) {
+		return errors.New("usage: pulseward admin reset <email> (prints a one-time password reset link and turns two-factor authentication off) | pulseward admin promote <email> (makes the user an instance admin)")
+	}
+	if len(os.Args) > 1 && !migrateOnly && !adminCmd {
+		return fmt.Errorf("unknown command %q (usage: pulseward [migrate|version|admin])", os.Args[1])
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -136,6 +143,9 @@ func run(log *slog.Logger) error {
 		log.Info("migrations applied")
 		return nil
 	}
+	if adminCmd {
+		return runAdmin(ctx, au, os.Args[2], os.Args[3])
+	}
 	if err := ml.Reload(ctx); err != nil {
 		log.Error("load mail settings", "err", err) // email stays off; the admin page can fix it
 	}
@@ -184,4 +194,26 @@ func newServer(addr string, h http.Handler) *http.Server {
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true)
 	return srv
+}
+
+// runAdmin runs "pulseward admin reset|promote <email>" and prints the outcome (the reset link goes to
+// stdout only, never to the log).
+func runAdmin(ctx context.Context, au *auth.Module, cmd, email string) error {
+	if cmd == "promote" {
+		if err := au.CLIPromote(ctx, email); err != nil {
+			return err
+		}
+		fmt.Println(email, "is an instance admin.")
+		return nil
+	}
+	link, twoFactorOff, err := au.CLIResetLink(ctx, email)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Every session and API token of the account was revoked. One-time password reset link (valid for 1 hour):")
+	fmt.Println(link)
+	if twoFactorOff {
+		fmt.Println("Two-factor authentication was turned off for this account; set it up again after signing in.")
+	}
+	return nil
 }

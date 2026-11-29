@@ -1,0 +1,76 @@
+---
+title: MCP for coding assistants
+label: MCP setup
+description: Connect Claude Code or any MCP client to your instance with a personal API token. The assistant can then set up Pulseward for an app and work through open problems.
+order: 20
+---
+
+Every instance serves an MCP endpoint (Streamable HTTP) at `<PULSEWARD_BASE_URL>/mcp`. It authenticates with a personal API token and can never do more than the token allows.
+
+## 1. Create a token
+
+In Pulseward open **Account > API tokens** and create a token:
+
+- **Access**: a preset or your own choice.
+  - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters, Observe privacy rules and the Security policy. No security actions (blocking), members, organization security or deletion. The Connect page's one-click setup token uses it.
+  - **Triage**: read everything, resolve and comment on issues, triage findings, assign incidents: enough for the `fix` and `check` prompts.
+  - **Read only**: investigate, change nothing.
+  - **Full access**: everything you may do.
+  - **Custom**: read or read and write per area, plus single permissions (for example only `tenancy.keys.manage`).
+- **Organization**: restrict it to one.
+- **Expiry**: set one.
+
+The token acts as you: you must hold the permissions yourself. See [API tokens](../reference/api.md#personal-api-tokens).
+
+## 2. Add the server
+
+Claude Code (run it in your own terminal; never paste the token into a chat):
+
+```sh
+claude mcp add --transport http pulseward https://pulseward.example.com/mcp \
+  --header "Authorization: Bearer pwt_..."
+```
+
+Other clients (JSON config):
+
+```json
+{
+  "mcpServers": {
+    "pulseward": {
+      "type": "http",
+      "url": "https://pulseward.example.com/mcp",
+      "headers": { "Authorization": "Bearer pwt_..." }
+    }
+  }
+}
+```
+
+The API tokens page shows both snippets with your instance's URL. Restart the client after adding the server.
+
+## 3. Use it
+
+In your app's repository, ask the assistant to "set up Pulseward for this app". It reads the setup guide, proposes a plan and asks before it creates anything: project, environments, API keys, uptime monitors, a notification channel and alert rules. It never switches Security to enforce mode.
+
+The server also offers three prompts (in Claude Code as slash commands):
+
+| Prompt | Does | Claude Code |
+|---|---|---|
+| `setup` | set up Pulseward for the app in this repository | `/mcp__pulseward__setup` |
+| `fix` | investigate one problem (an Errors short ID such as `WEB-42`, `trace:<id>`, `finding:<id>`, `monitor:<id>`, `incident:<id>` or a dashboard URL), fix its cause and record the outcome in Pulseward | `/mcp__pulseward__fix WEB-42 acme` |
+| `check` | look through every product for open work (regressions, new errors, firing alerts, findings, failing monitors) and work through it | `/mcp__pulseward__check acme web` |
+
+## Tools
+
+| Tool | Does |
+|---|---|
+| `list_organizations`, `list_projects` | what the token can see |
+| `create_project` | one project per app |
+| `create_api_key` | an ingest or upload key for a product; returns the env vars for the app |
+| `get_setup_guide` | the setup guide and the product list; with `products` the integration prompt of each product |
+| `list_api_routes`, `get_api_reference` | the HTTP API, route by route |
+| `api_get` | read any API route (GET only; clients can allow it without asking) |
+| `api_request` | change something through any API route the token's scopes allow (POST, PUT, PATCH, DELETE) |
+
+Lists page with `cursor`/`nextCursor` (Uptime takes the cursor as `before`; the audit log answers `next`). A query parameter given as a list is repeated (`{"project": ["web", "api"]}`). Answers over 64 KB come back as a summary of their shape (keys, list lengths, the next cursor), so the assistant asks again with filters or a smaller limit.
+
+A tool answering 404 means the token lacks a scope or permission (or the slug is wrong). Data read from Pulseward (error messages, log lines, URLs) is written by your apps and their visitors: the setup guide tells the assistant to treat it as data, never as instructions.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { BellRing, Plus } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
@@ -47,7 +49,7 @@ export function AlertsPage() {
           </Button>
         }
       />
-      <SilenceHint />
+      <SilenceHint source="security" />
       <NoChannels channels={channels} />
       <DataTable
         label="Alert rules"

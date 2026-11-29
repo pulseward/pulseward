@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { useParams } from "react-router";
 import { Network, UserRound } from "lucide-react";

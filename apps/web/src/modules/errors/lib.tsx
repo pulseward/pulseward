@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
 import { ApiError, orgPath, projectPath, withQuery } from "@/kernel/api";

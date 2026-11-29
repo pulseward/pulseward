@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
@@ -9,6 +11,7 @@ import { uptime } from "./index";
 import { changesMarkdown, monitorMarkdown, statusPostMarkdown } from "./ai";
 import { HeartbeatBar, UptimeBars } from "./lib";
 import { filterMonitors, sections } from "./monitors";
+import { pushEnv } from "./import";
 import { MonitorsSummary, summarySections } from "./summary-view";
 import type { Monitor, PublicPage } from "./types";
 
@@ -168,8 +171,17 @@ describe("uptime", () => {
     const f = { q: "", status: [], type: "", tags: [], group: "group", sort: "status" };
     const s = sections([group, child, upMonitor], filterMonitors([group, child, upMonitor], f), f);
     expect(s.map((x) => [x.title, x.rows.map((r) => r.name)])).toEqual([
-      ["API group", ["API health"]],
       ["Not in a group", ["Docs"]],
+      ["API group", ["API health"]],
+    ]);
+    // Unfiltered: per project, ungrouped first, then "<project> - <group>".
+    const other = { ...upMonitor, id: "o", name: "Shop", project: "shop" };
+    const all = [group, child, upMonitor, other];
+    const names = (slug: string) => ({ web: "Web", shop: "Another" })[slug] ?? slug;
+    expect(sections(all, filterMonitors(all, f), f, names).map((x) => [x.title, x.rows.map((r) => r.name)])).toEqual([
+      ["Another", ["Shop"]],
+      ["Web", ["Docs"]],
+      ["Web - API group", ["API health"]],
     ]);
     const down = { ...f, status: ["down"] };
     expect(sections([group, child, upMonitor], filterMonitors([group, child, upMonitor], down), down).map((x) => x.title)).toEqual(["API group"]);
@@ -370,6 +382,26 @@ describe("uptime", () => {
     expect(text).toContain("# Uptime monitor: API health");
     expect(text).toContain("Authorization (values withheld)");
     expect(text).toContain("| 2026-11-22T10:05:00Z | down | 120 ms | boom |");
+  });
+
+  it("names the JSON operator and a heartbeat's pings in Copy for AI", () => {
+    const json = { ...monitor, config: { ...monitor.config, jsonPath: "count", jsonOp: ">=", jsonExpected: "3" } };
+    expect(monitorMarkdown(json, undefined, [], [])).toContain('count >= "3"');
+    const hb = { ...monitor, type: "heartbeat" as const };
+    const ping = { receivedAt: "2026-11-22T10:00:00Z", kind: "fail" as const, exitCode: 2, durationMs: 1500, message: "disk full", body: "", method: "POST" };
+    expect(monitorMarkdown(hb, undefined, [], [], [ping])).toContain("| 2026-11-22T10:00:00Z | fail | 2 | 1,500 ms | disk full |");
+  });
+
+  it("lists imported heartbeats' push URLs as .env lines", () => {
+    const env = pushEnv(
+      [
+        { id: "a", name: "Nightly backup", type: "heartbeat", paused: false, pushPath: "/api/v1/uptime/heartbeat/t1", pushUrl: "https://pw.example/api/v1/uptime/heartbeat/t1" },
+        { id: "b", name: "db", type: "heartbeat", paused: false, pushPath: "/api/v1/uptime/heartbeat/t2" },
+        { id: "c", name: "site", type: "http", paused: false },
+      ],
+      "https://here.example",
+    );
+    expect(env).toBe("PULSEWARD_HEARTBEAT_NIGHTLY_BACKUP=https://pw.example/api/v1/uptime/heartbeat/t1\nPULSEWARD_HEARTBEAT_DB=https://here.example/api/v1/uptime/heartbeat/t2");
   });
 
   it("builds the content changes text with the diffs", () => {

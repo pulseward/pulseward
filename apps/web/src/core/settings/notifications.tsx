@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { textLink } from "@/kernel/entity-link";
 import { useParam } from "@/kernel/url-state";

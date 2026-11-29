@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -13,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -229,6 +232,17 @@ func parseEnvelope(b []byte) (map[string]any, []item, error) {
 	}
 }
 
+// droppedCategory maps envelope item types Errors drops (tracing, profiling, replays, crons, logs:
+// their data belongs to Observe and Uptime) to Sentry's rate-limit data categories, which the
+// envelope answer limits for droppedRetryAfter seconds. Sessions, attachments and client reports stay
+// unlimited: sessions show the key in use before the first error (kernel.KeyActivity).
+var droppedCategory = map[string]string{
+	"transaction": "transaction", "span": "span", "profile": "profile", "profile_chunk": "profile_chunk",
+	"replay_event": "replay", "replay_recording": "replay", "replay_video": "replay", "check_in": "monitor", "log": "log_item",
+}
+
+const droppedRetryAfter = "3600"
+
 func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	if !validProjectID(r) {
 		return errNoProject
@@ -245,8 +259,12 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	// Only a broken event item fails the envelope, and only while no event is stored; every other
 	// item failure (feedback, also before the event) is logged and the item dropped.
 	stored := false
+	var dropped []string // rate-limit categories of dropped items
 	for _, it := range items {
 		var err error
+		if c := droppedCategory[it.typ]; c != "" && !slices.Contains(dropped, c) {
+			dropped = append(dropped, c)
+		}
 		switch it.typ {
 		case "user_report", "feedback":
 			err = m.envelopeFeedback(w, r, it)
@@ -263,6 +281,14 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			m.deps.Log.Warn("envelope item dropped", "project", kernel.ProjectFrom(r.Context()).ID, "item", it.typ, "err", err)
 		}
+	}
+	if len(dropped) > 0 {
+		// The SDK stops sending these for an hour instead of uploading replays and transactions we drop.
+		limit := droppedRetryAfter + ":" + strings.Join(dropped, ";") + ":project"
+		if prev := w.Header().Get("X-Sentry-Rate-Limits"); prev != "" {
+			limit = prev + ", " + limit
+		}
+		w.Header().Set("X-Sentry-Rate-Limits", limit)
 	}
 	if id == "" {
 		kernel.WriteJSON(w, http.StatusOK, map[string]any{})
@@ -341,6 +367,9 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 		return n.EventID, nil // accepted like Sentry does, not stored
 	}
 	m.symbolicate(r.Context(), proj.ID, raw, &n)
+	if note := unmappedNote(&n); note != "" {
+		n.ProcessingNotes = append(n.ProcessingNotes, note)
+	}
 	scrub(&n.Event)
 	enrich(&n.Event, raw, meta.IP, meta.UserAgent)
 	data, err := fit(&n.Event)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useNavigate } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
 import { CircleAlert, List } from "lucide-react";

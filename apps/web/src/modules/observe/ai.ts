@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { md } from "@/kernel/copy-for-ai";
 import { clientFields } from "./client";
 import type { AlertHistoryEntry, AlertRule, Attributes, ClientInfo, DashDetail, DashPanel, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
@@ -34,12 +36,15 @@ function clientBlock(a: Attributes, r: Attributes, info?: ClientInfo) {
 
 const logLine = (l: LogRecord) => `${l.timestamp} [${severity(l)}] ${l.service}: ${line(l.body)}${l.traceId ? ` (trace ${l.traceId})` : ""}`;
 
-export function logMarkdown(l: LogRecord, c: Context) {
+/** `permalink`: the dashboard link of the record (logs page `?log=&at=`). */
+export function logMarkdown(l: LogRecord, c: Context, permalink?: string) {
   return md.join(
     header("A log record", "Please explain what it means and what likely caused it.", c),
     md.kv([
       ["Project", l.project],
+      ["Log ID", l.id],
       ["Time", l.timestamp],
+      ["Link", permalink],
       ["Severity", severity(l)],
       ["Service", l.service],
       ["Environment", l.environment],
@@ -81,7 +86,11 @@ export function spanTree(spans: Span[]) {
   return out;
 }
 
-export function traceMarkdown(traceId: string, spans: Span[], logs: LogRecord[], c: Context) {
+/** Waterfall rows in the trace's Copy for AI: errors, logs and the slowest spans come first, the tree last and capped. */
+const MAX_WATERFALL = 300;
+
+/** A trace for an AI: errors and their logs first (the kernel cuts the end of long texts), the waterfall last. `logs` oldest first. */
+export function traceMarkdown(traceId: string, spans: Span[], logs: LogRecord[], c: Context, total = spans.length) {
   const tree = spanTree(spans);
   const root = tree[0]?.span;
   const errors = spans.filter((s) => s.statusCode === 2);
@@ -89,18 +98,21 @@ export function traceMarkdown(traceId: string, spans: Span[], logs: LogRecord[],
   const detail = (s: Span) =>
     md.join(
       md.heading(3, `${s.name} (${s.service}, ${ms(s.durationMs)}${s.statusCode === 2 ? `, ERROR${s.statusMessage ? `: ${s.statusMessage}` : ""}` : ""})`),
+      `Span ${s.spanId}${s.parentSpanId ? `, parent ${s.parentSpanId}` : ""}, started ${s.start}.`,
       clientBlock(s.attributes, s.resource, s.client),
       attrsBlock("Attributes", s.attributes),
       s.events.length > 0 && md.join("**Events:**", md.code(json(s.events), "json")),
     );
+  const shown = tree.slice(0, MAX_WATERFALL);
   return md.join(
     header(`A distributed trace (${traceId})`, "Please analyze where the time goes and why it failed or was slow.", c),
-    root && `Root: **${root.name}** in \`${root.service}\`, ${ms(root.durationMs)}, started ${root.start}. ${spans.length} spans, ${errors.length} with errors.`,
-    md.heading(2, "Waterfall"),
-    md.code(tree.map(({ span: s, depth }) => `${"  ".repeat(depth)}${s.name} [${s.service}] ${ms(s.durationMs)}${s.statusCode === 2 ? " ERROR" : ""}`).join("\n")),
-    errors.length > 0 && md.join(md.heading(2, "Spans with errors"), ...errors.slice(0, 10).map(detail)),
+    root &&
+      `Root: **${root.name}** in \`${root.service}\`, ${ms(root.durationMs)}, started ${root.start}. ${total} spans${total > spans.length ? ` (${spans.length} loaded)` : ""}, ${errors.length} with errors.`,
+    errors.length > 0 && md.join(md.heading(2, `Spans with errors${errors.length > 10 ? ` (first 10 of ${errors.length})` : ""}`), ...errors.slice(0, 10).map(detail)),
+    logs.length > 0 && md.join(md.heading(2, "Correlated logs (oldest first)"), md.code(logs.map(logLine).join("\n"))),
     slowest.length > 0 && md.join(md.heading(2, "Slowest spans"), ...slowest.map(detail)),
-    logs.length > 0 && md.join(md.heading(2, "Correlated logs"), md.code(logs.map(logLine).join("\n"))),
+    md.heading(2, shown.length < tree.length ? `Waterfall (first ${shown.length} of ${tree.length} spans)` : "Waterfall"),
+    md.code(shown.map(({ span: s, depth }) => `${"  ".repeat(depth)}${s.name} [${s.service}] ${ms(s.durationMs)}${s.statusCode === 2 ? " ERROR" : ""}`).join("\n")),
   );
 }
 

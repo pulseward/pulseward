@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Owned by the shell area: assembles the router from src/core/*/routes.tsx and src/modules.
 import { createBrowserRouter, Link, matchPath, Navigate, Outlet, RouterProvider, type RouteObject } from "react-router";
 import { LinkProvider, type LinkRender } from "@a31labs/rax/link";

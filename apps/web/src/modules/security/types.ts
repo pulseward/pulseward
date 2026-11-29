@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Mirrors apps/server/modules/security (api.go, actions.go, alert.go).
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
@@ -85,6 +87,9 @@ export type Overview = {
   countries: { country: string; total: number; failed: number }[];
   openBySeverity: Partial<Record<Severity, number>>;
   recentFindings: Finding[];
+  /** Slugs of the projects in scope in enforce mode; the others of `projects` monitor. */
+  enforce: string[];
+  projects: number;
 };
 
 type CountRow = { key: string; count: number };
@@ -108,7 +113,7 @@ type UserLink = { project: string; userId: string; url: string };
 export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[] };
 
 export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
-type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
+export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
 
 export type PolicyResponse = {
   settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string; blockCountries: string[]; storeIp: boolean; version: number; updatedAt: string | null };
@@ -118,6 +123,15 @@ export type PolicyResponse = {
   /** The org's opt-in: automatic blocks of findings spanning several projects apply org-wide. */
   orgAutoBlock: boolean;
   instanceStoreIp: boolean;
+};
+
+/** GET /findings/{id}: the finding with its rule's description and the raising project's mode. */
+export type FindingDetail = {
+  finding: Finding;
+  evidence: SecurityEvent[];
+  actions: Action[];
+  rule?: { name: string; title: string; description: string };
+  policy?: { mode: "monitor" | "enforce"; autoBlock: boolean };
 };
 
 export type AlertRule = {

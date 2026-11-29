@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -55,6 +57,13 @@ func TestMonitorQuotaGaugesAndChecks(t *testing.T) {
 
 	first := e.must(201, "POST", p.api("/monitors"), p.owner, hb("one"))["monitor"].(map[string]any)
 	e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"name": "Group", "type": "group"}) // groups do not count
+	// A dry run counts the monitors it accepted, so it answers like the import: one left.
+	two := `{"format":"pulseward-uptime","version":1,"monitors":[{"name":"g","type":"group"},
+		{"name":"a","type":"heartbeat","interval":3600,"timeout":5},{"name":"b","type":"heartbeat","interval":3600,"timeout":5}]}`
+	dry := e.must(200, "POST", p.api("/monitors/import?dryRun=true"), p.owner, map[string]any{"project": "web", "data": json.RawMessage(two)})
+	if dry["created"] != 2.0 || !strings.Contains(string(mustJSON(dry["skipped"])), "at most 2 monitors") {
+		t.Fatalf("dry run over the limit: %v", dry)
+	}
 	e.must(201, "POST", p.api("/monitors"), p.owner, hb("two"))
 	code, body := e.do("POST", p.api("/monitors"), p.owner, hb("three"))
 	if code != 409 || !strings.Contains(string(body), "quota_exceeded") {

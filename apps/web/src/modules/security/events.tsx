@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { ChevronDown, ChevronRight, List } from "lucide-react";
 import { FilterChips } from "@a31labs/rax/chip-group";
@@ -11,15 +13,21 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { eventsMarkdown } from "./ai";
-import { AccountLink, capitalize, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, useCursorList, useParam, useSecurity } from "./lib";
+import { AccountLink, capitalize, countryName, FAILED_AUTH_TYPES, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, subjectQuery, useCursorList, useParam, useSecurity } from "./lib";
 import { clip } from "@/kernel/format";
 import type { SecurityEvent } from "./types";
 import { ListSkeleton } from "@/kernel/data";
 import { EmptyState } from "@a31labs/rax/empty-state";
 
 const OUTCOMES = ["succeeded", "failed", "denied", "blocked", "detected"];
+// Lists the overview's counts link to (several outcomes at once).
+const OUTCOME_SETS = [
+  { value: "blocked,denied", label: "Blocked or denied" },
+  { value: "failed,denied,blocked", label: "Failed, denied or blocked" },
+];
 const TYPES = [
   { value: "auth.*", label: "Authentication (auth.*)" },
+  { value: FAILED_AUTH_TYPES, label: "Sign-ins and API keys (auth.*, api.key.invalid)" },
   { value: "auth.login.failed", label: "Failed sign-ins" },
   { value: "auth.login.succeeded", label: "Sign-ins" },
   { value: "access.denied", label: "Access denied" },
@@ -101,11 +109,14 @@ export function EventsPage() {
     account: params.get("account") ?? "",
     service: params.get("service") ?? "",
     route: params.get("route") ?? "",
+    country: params.get("country") ?? "",
   };
   const list = useCursorList<SecurityEvent>(s.api("/events", { ...filters, from: s.range.from, to: s.range.to }), "events");
   const typeItems = [{ value: "", label: "All types" }, ...TYPES];
   if (filters.type && !typeItems.some((t) => t.value === filters.type)) typeItems.push({ value: filters.type, label: filters.type });
-  const chips = (["ip", "account", "service", "route"] as const).filter((k) => filters[k]);
+  const chips = (["service", "route", "country"] as const).filter((k) => filters[k]);
+  const outcomeItems = [{ value: "", label: "All outcomes" }, ...OUTCOMES.map((o) => ({ value: o, label: capitalize(o) })), ...OUTCOME_SETS];
+  if (filters.outcome && !outcomeItems.some((o) => o.value === filters.outcome)) outcomeItems.push({ value: filters.outcome, label: filters.outcome });
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -113,7 +124,7 @@ export function EventsPage() {
         title="Events"
         actions={<CopyForAI getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />}
       />
-      <FilterBar query={filters.route} onQueryChange={(v) => set({ route: v.trim() || null }, true)} placeholder="Exact route, e.g. /api/auth/login">
+      <FilterBar query={filters.ip || filters.account} onQueryChange={(v) => set(subjectQuery(v), true)} placeholder="IP, user ID, email or email hash">
         <RangePicker s={s} />
         <Select aria-label="Type" className="w-full sm:w-56" value={filters.type} onValueChange={(v) => set({ type: v || null })} items={typeItems} />
         <Select
@@ -121,9 +132,9 @@ export function EventsPage() {
           className="w-full sm:w-40"
           value={filters.outcome}
           onValueChange={(v) => set({ outcome: v || null })}
-          items={[{ value: "", label: "All outcomes" }, ...OUTCOMES.map((o) => ({ value: o, label: capitalize(o) }))]}
+          items={outcomeItems}
         />
-        <FilterChips items={chips.map((k) => ({ value: k, label: `${k}: ${clip(filters[k], 24)}` }))} onRemove={(k) => set({ [k]: null })} />
+        <FilterChips items={chips.map((k) => ({ value: k, label: `${k}: ${clip(k === "country" ? countryName(filters[k]) : filters[k], 24)}` }))} onRemove={(k) => set({ [k]: null })} />
       </FilterBar>
       {list.error && <LoadError title="Could not load events" error={list.error} retry={list.reload} />}
       <Panel flush title={`${list.rows.length}${list.next ? "+" : ""} events`}>

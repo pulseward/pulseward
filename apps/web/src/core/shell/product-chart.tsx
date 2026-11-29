@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { ChartContainer, ChartTooltip, ChartTooltipContent, chartVar, type ChartConfig } from "@a31labs/rax/chart";
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import type { SummaryItem } from "@/kernel/module";

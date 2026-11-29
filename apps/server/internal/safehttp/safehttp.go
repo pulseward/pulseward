@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package safehttp is the SSRF guard for outbound requests built from user input (webhooks, uptime
 // checks). Its client only speaks http and https, follows no redirects unless asked (New), ignores proxy settings, caps
 // response bodies and dials only public addresses. The address check runs in the dialer on the

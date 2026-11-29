@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -5,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { routes } from "@/app";
+import { SETUP_SCOPES } from "@/core/auth/account/scopes";
 import { lastOrgKey } from "./routing";
 
 const user = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: false };
@@ -133,7 +136,7 @@ describe("navigation", () => {
     const incident = { id: "n1", project: "api", monitorId: "m1", monitorName: "API", monitorType: "http", kind: "down", cause: "timeout", startedAt: "2026-11-29T09:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null };
     mockApi({
       ...acme(["errors.overview.view", "uptime.overview.view"]),
-      "/api/v1/orgs/beta/errors/issues": [200, { issues: [issue], nextCursor: null, total: 1 }],
+      "/api/v1/orgs/beta/errors/issues": [200, { issues: [issue], nextCursor: null, total: 37 }],
       "/api/v1/orgs/beta/uptime/incidents": [200, { incidents: [incident], open: 1 }],
     });
     open("/beta/inbox");
@@ -143,7 +146,8 @@ describe("navigation", () => {
     expect(first!.textContent).toContain("API down");
     expect(second!.textContent).toContain("TypeError");
     expect(second!.textContent).toContain("Regressed");
-    expect(screen.getByRole("link", { name: "Errors: 1 regressed" }).getAttribute("href")).toBe("/beta/errors/issues?q=is%3Aregressed");
+    expect(screen.getByRole("link", { name: "Errors: 37 regressed" }).getAttribute("href")).toBe("/beta/errors/issues?q=is%3Aregressed");
+    expect(screen.getByText(/Errors: showing the first 1\./)).toBeTruthy(); // capped sections say so
     expect(screen.getByRole("link", { name: "Uptime: All open incidents" }).getAttribute("href")).toBe("/beta/uptime/incidents?status=open");
     expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
   });
@@ -285,7 +289,15 @@ describe("navigation", () => {
     open("/beta/connect");
     await userEvent.click(await screen.findByRole("button", { name: /Create setup token/ }));
     expect(await screen.findByText(/claude mcp add --transport http pulseward .*Bearer pwt_new/)).toBeTruthy();
-    expect(sent).toEqual({ name: "AI setup (beta)", org: "beta", expiresInDays: 7, scopes: ["*"] });
+    expect(sent).toEqual({ name: "AI setup (beta)", org: "beta", expiresInDays: 7, scopes: SETUP_SCOPES });
+  });
+
+  it("shows a failed product figure load with Retry, not the setup", async () => {
+    mockApi({ ...acme(["errors.overview.view"]), "/api/v1/orgs/beta/errors/overview": [500, { error: { code: "internal", message: "Something went wrong." } }] });
+    open("/beta");
+    expect(await screen.findByText("Could not load")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Start setup/ })).toBeNull();
   });
 
   it("treats a product with data only outside the figures' period as set up", async () => {

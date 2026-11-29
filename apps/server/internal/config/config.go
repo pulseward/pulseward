@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package config reads the server configuration from environment variables.
 // .env.example in the repository root lists every variable.
 package config

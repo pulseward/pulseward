@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { lazy } from "react";
 import { BellRing, Globe, Plug, Radio, Siren, Wrench } from "lucide-react";
 import { api, orgPath, projectPath, withQuery } from "@/kernel/api";
@@ -33,8 +35,9 @@ export const uptime: ModuleDef = {
   },
   inbox: async (org, signal, { mine, project }) => {
     const assignee = mine ? "me" : null;
-    const r = await api<{ incidents: Incident[] }>(withQuery(`${orgPath(org)}/uptime/incidents`, { status: "open", assignee, project }), { signal });
+    const r = await api<{ incidents: Incident[]; nextCursor?: string | null }>(withQuery(`${orgPath(org)}/uptime/incidents`, { status: "open", assignee, project }), { signal });
     return {
+      ...(r.nextCursor ? { more: true } : { total: r.incidents.length }),
       items: r.incidents.slice(0, 10).map((i) => ({
         id: i.id,
         title: `${i.monitorName} ${i.kind}`,

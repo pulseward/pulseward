@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Wrench } from "lucide-react";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
 import { useCopy } from "./copy";
-import { mcpFixCommand } from "./mcp";
+import { mcpFixCommand, mcpFixRequest } from "./mcp";
 
 /**
  * "Fix with AI": copies the MCP `fix` command for one problem, which the user's coding assistant
@@ -26,6 +28,11 @@ export function FixWithAI({ org, target }: { org: string; target: string }) {
           label: "Copy fix command",
           description: `${command}: paste it into Claude Code with Pulseward MCP connected`,
           onSelect: () => void copy(command, "Copied fix command"),
+        },
+        {
+          label: "Copy fix request",
+          description: "The same request as plain text, for Cursor, Codex and other assistants with Pulseward MCP",
+          onSelect: () => void copy(mcpFixRequest(target, org), "Copied fix request"),
         },
         { label: "Connect your assistant (MCP)", description: "One token and one command", href: `/${org}/connect?way=mcp` },
       ]}

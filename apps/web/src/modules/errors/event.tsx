@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Fragment, type ReactNode } from "react";
 import { Braces, Bug, ListTree, Monitor, MessageSquare, Package } from "lucide-react";
+import { Alert } from "@a31labs/rax/alert";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { Copyable } from "@/kernel/copy";
 import { Panel } from "@a31labs/rax/panel";
@@ -31,6 +34,21 @@ function Contexts({ contexts }: { contexts: Record<string, unknown> }) {
 
 const nonEmpty = (o: object | undefined): o is object => !!o && Object.keys(o).length > 0;
 
+/** What ingestion could not do for the event (e.g. minified frames without a source map), above its stack. */
+function WithNotes({ event, children }: { event: ErrorEvent; children: ReactNode }) {
+  if (!event.processingNotes?.length) return children;
+  return (
+    <div className="flex flex-col gap-4">
+      {event.processingNotes.map((n) => (
+        <Alert key={n} tone="warn">
+          {n}
+        </Alert>
+      ))}
+      {children}
+    </div>
+  );
+}
+
 /** Every section of one event. Sections without data are left out. */
 export function EventSections({ event }: { event: ErrorEvent }) {
   const stack = useStackView(event);
@@ -42,13 +60,23 @@ export function EventSections({ event }: { event: ErrorEvent }) {
       title: "Exception", icon: <Bug />, tone: "danger",
       description: stack.description,
       actions: stack.actions,
-      body: <Exceptions event={event} view={stack.view} />,
+      body: (
+        <WithNotes event={event}>
+          <Exceptions event={event} view={stack.view} />
+        </WithNotes>
+      ),
       show: nonEmpty(event.exceptions),
     },
     {
       title: "Threads", icon: <ListTree />,
       actions: !nonEmpty(event.exceptions) && stack.actions,
-      body: <Threads event={event} view={stack.view} />,
+      body: nonEmpty(event.exceptions) ? (
+        <Threads event={event} view={stack.view} />
+      ) : (
+        <WithNotes event={event}>
+          <Threads event={event} view={stack.view} />
+        </WithNotes>
+      ),
       show: hasThreads,
     },
     { title: "Breadcrumbs", icon: null, panel: <BreadcrumbsPanel event={event} />, body: null, show: nonEmpty(event.breadcrumbs) },

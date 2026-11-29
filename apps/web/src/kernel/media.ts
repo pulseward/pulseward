@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useSyncExternalStore } from "react";
 
 const phoneQuery = "(max-width: 639px)"; // below Tailwind's sm

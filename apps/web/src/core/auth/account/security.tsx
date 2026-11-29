@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import QRCode from "qrcode";
 import { Alert } from "@a31labs/rax/alert";

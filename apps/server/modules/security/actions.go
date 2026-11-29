@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package security
 
 import (
@@ -17,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -154,6 +157,20 @@ func (m *Module) listActions(w http.ResponseWriter, r *http.Request) error {
 	}
 	if s := q.Get("type"); s != "" {
 		where += ` AND type = ` + a.add(s)
+	}
+	// q: an IP matches its own entries and the ranges containing it; anything else an account (an
+	// email is hashed like stored values) or text in the value or reason.
+	if s := strings.TrimSpace(q.Get("q")); s != "" {
+		if len(s) > 200 {
+			return kernel.Invalid(map[string]string{"q": "must be at most 200 characters"})
+		}
+		if ip, err := netip.ParseAddr(s); err == nil {
+			p := a.add(ip.Unmap().WithZone("").String())
+			// CASE: the cast must never see another kind's value (AND does not fix the order).
+			where += ` AND CASE kind WHEN 'ip' THEN value = ` + p + ` WHEN 'cidr' THEN ` + p + `::inet <<= value::cidr ELSE false END`
+		} else {
+			where += ` AND (value = ` + a.add(accountKey(s)) + ` OR value ILIKE ` + a.add(db.Contains(s)) + ` OR reason ILIKE ` + a.add(db.Contains(s)) + `)`
+		}
 	}
 	if c := q.Get("cursor"); c != "" {
 		t, id, err := decodeCursor(c)

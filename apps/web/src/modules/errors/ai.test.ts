@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { describe, expect, it } from "vitest";
-import { eventMarkdown, issueMarkdown, issuesMarkdown } from "./ai";
-import type { ErrorEvent, Issue, IssueDetail } from "./types";
+import { eventMarkdown, issueMarkdown, issuesMarkdown, releaseMarkdown } from "./ai";
+import type { ErrorEvent, Issue, IssueDetail, ReleaseDetail } from "./types";
 
 const issue: Issue = {
-  id: "i1", number: 42, project: "web", title: "TypeError: x is undefined", culprit: "app.js in save", type: "TypeError", level: "error", platform: "javascript",
+  id: "i1", number: 42, project: "web", shortId: "WEB-42", url: "/acme/errors/issues/WEB-42", title: "TypeError: x is undefined", culprit: "app.js in save", type: "TypeError", level: "error", platform: "javascript",
   status: "unresolved", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 17, firstRelease: "web@1.0", lastRelease: "web@1.1", userCount: 3, assignee: null, statusDetails: {},
 };
 
@@ -62,6 +64,44 @@ describe("errors Markdown", () => {
     expect(t).toContain("- **Status condition**: in release web@1.1");
     expect(t).toContain("(hourly cap per issue)**: 1200");
     expect(issueMarkdown("Web", "WEB-42", { ...detail, issue: { ...issue, status: "ignored" } })).toContain("- **Status condition**: forever");
+  });
+
+  it("adds activity, comments, feedback, commits, the trace, frame vars and processing notes", () => {
+    const detail: IssueDetail = {
+      issue: { ...issue, assignee: { id: "u1", name: "Ann" } }, environments: [], tags: [], hourly: [], daily: [],
+      activity: [{ kind: "ignored", user: { id: "u1", name: "Ann" }, data: { ignoreCount: 10 }, createdAt: issue.lastSeen }],
+    };
+    const ev: ErrorEvent = {
+      ...event, processingNotes: ["3 in-app frames may be minified"],
+      exceptions: [{ type: "TypeError", stacktrace: { frames: [{ function: "save", filename: "app.js", inApp: true, vars: { id: 7 } }] } }],
+    };
+    const t = issueMarkdown("Web", "WEB-42", detail, ev, {
+      url: "https://pw.example/acme/errors/issues/WEB-42",
+      comments: [{ id: "c1", author: { id: "u1", name: "Ann" }, body: "Looks like the cart", createdAt: issue.lastSeen, updatedAt: issue.lastSeen, mine: false }],
+      feedback: [{ id: "f1", eventId: null, name: "", email: "", comments: "Checkout broke", url: "https://app.example/cart", source: "widget", createdAt: issue.lastSeen, issueNumber: 42, issueTitle: null, project: "web" }],
+      commits: [{ project: "web", id: "abcdef1234567890", repository: "acme/web", message: "Fix cart\n\nlong", author: "Ann", timestamp: null }],
+      commitsRelease: "web@1.1",
+    });
+    expect(t).toContain("- **Dashboard**: https://pw.example/acme/errors/issues/WEB-42");
+    expect(t).toContain("- **Assignee**: Ann");
+    expect(t).toContain("ignored until 10 more events | Ann |");
+    expect(t).toContain("| Ann | Looks like the cart |");
+    expect(t).toContain("Checkout broke");
+    expect(t).toContain("| abcdef123456 | acme/web | Ann | Fix cart |");
+    expect(t).toContain("- **Trace ID**: t");
+    expect(t).toContain('Local variables: {"id":7}');
+    expect(t).toContain("- 3 in-app frames may be minified");
+  });
+
+  it("adds deploys and commits to a release", () => {
+    const d: ReleaseDetail = {
+      releases: [], environments: [], daily: [],
+      deploys: [{ id: "d1", project: "web", environment: "production", dateStarted: null, dateFinished: "2026-11-22T10:00:00Z" }],
+      commits: [{ project: "web", id: "abcdef1234567890", repository: "acme/web", message: "Fix cart", author: "Ann", timestamp: null }],
+    };
+    const t = releaseMarkdown("web@1.1", null, d, []);
+    expect(t).toContain("| web | production | 2026-11-22T10:00:00Z |");
+    expect(t).toContain("| web | abcdef123456 | acme/web | Ann | Fix cart |");
   });
 
   it("lists issues as a table", () => {

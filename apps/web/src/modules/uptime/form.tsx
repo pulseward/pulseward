@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
@@ -8,6 +10,7 @@ import { CodeBlock } from "@a31labs/rax/code-block";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
+import { ChipGroup } from "@a31labs/rax/chip-group";
 import { Field, FieldGroup, useBlurValidation } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
@@ -20,8 +23,10 @@ import { Textarea } from "@a31labs/rax/textarea";
 import { api, ApiError } from "@/kernel/api";
 import { ChannelPicker, useChannels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
+import { fmtDateTime } from "@/kernel/format";
 import { DurationField, fmtDuration } from "@/kernel/duration-field";
-import { fmtMs, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
+import { fmtMs, ProjectField, StatusBadge, textLink, TimezoneField, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
+import { DAYS, fromCron, toCron, type Repeat } from "./maintenance";
 import type { CheckResult, Monitor, MonitorConfig, MonitorType, Tag } from "./types";
 
 const TYPE_HELP: Record<MonitorType, string> = {
@@ -147,6 +152,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     followRedirects: !base,
     recordType: "A",
     graceSeconds: 300,
+    cron: "0 3 * * *",
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
     ...(base?.config ?? {}),
   }));
@@ -251,8 +257,8 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     ev.preventDefault();
     void run(async () => {
       const r = await api<{ monitor: Monitor }>(monitor ? `${u.apiBase}/monitors/${monitor.id}` : `${u.apiBase}/monitors`, { method: monitor ? "PUT" : "POST", body: input() });
-      // A new monitor goes back to the list, an edited one to its page.
-      navigate(u.href(monitor ? `/monitors/${r.monitor.id}` : ""));
+      // A new monitor goes back to the list, an edited one or a new heartbeat (its push URL) to its page.
+      navigate(u.href(monitor || r.monitor.type === "heartbeat" ? `/monitors/${r.monitor.id}` : ""));
     }, "save");
   };
 
@@ -479,14 +485,13 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                   {schedule === "interval" ? (
                     <DurationField label="Expected every" hint="e.g. 1h or 1d" error={sf.interval} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
                   ) : (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="Cron expression" hint="minute hour day month weekday, e.g. 0 3 * * *" error={sf["config.cron"]}>
-                        <Input mono value={c.cron ?? ""} onChange={(e) => set("cron", e.target.value)} placeholder="0 3 * * *" />
-                      </Field>
-                      <Field label="Time zone" hint="IANA name" error={sf["config.timezone"]}>
-                        <Input value={c.timezone ?? ""} onChange={(e) => set("timezone", e.target.value)} placeholder="Europe/Vienna" />
-                      </Field>
-                    </div>
+                    <CronSchedule
+                      cron={c.cron ?? ""}
+                      timezone={c.timezone ?? "UTC"}
+                      onCron={(v) => set("cron", v)}
+                      onTimezone={(v) => set("timezone", v)}
+                      errors={{ cron: sf["config.cron"], timezone: sf["config.timezone"] }}
+                    />
                   )}
                   <DurationField
                     label="Grace period"
@@ -774,5 +779,68 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
       {hint && <p className="m-0 -mt-2 text-sm text-ink-2">{hint}</p>}
       {children}
     </fieldset>
+  );
+}
+
+/** A heartbeat's cron schedule: presets (daily, weekly, monthly) or an expression, its time zone and the next expected pushes. */
+function CronSchedule({ cron, timezone, onCron, onTimezone, errors }: {
+  cron: string;
+  timezone: string;
+  onCron: (v: string) => void;
+  onTimezone: (v: string) => void;
+  errors: { cron?: string; timezone?: string };
+}) {
+  const u = useUptime();
+  const [rule, setRule] = useState(() => fromCron(cron));
+  const change = (next: Partial<typeof rule>) => {
+    const r = { ...rule, ...next };
+    setRule(r);
+    if (r.repeat !== "cron") onCron(toCron(r.repeat, r.time, r.days, r.dom, cron));
+  };
+  const preview = useApi<{ next: string[] }>(cron.trim() ? u.api("/cron/next", { cron, timezone }) : null);
+  const fields = preview.error instanceof ApiError ? preview.error.fields : {};
+  const previewError = fields.cron ? `Cron ${fields.cron}` : fields.timezone ? `Time zone ${fields.timezone}` : undefined;
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Repeat">
+          <Select
+            value={rule.repeat}
+            onValueChange={(v) => change({ repeat: v as Repeat })}
+            items={[
+              { value: "daily", label: "Every day" },
+              { value: "weekly", label: "Every week" },
+              { value: "monthly", label: "Every month" },
+              { value: "cron", label: "Cron expression" },
+            ]}
+          />
+        </Field>
+        {rule.repeat === "cron" ? (
+          <Field label="Cron expression" hint="minute hour day month weekday, e.g. 0 3 * * *" error={errors.cron}>
+            <Input mono value={cron} onChange={(e) => onCron(e.target.value)} placeholder="0 3 * * *" />
+          </Field>
+        ) : (
+          <Field label="At" error={errors.cron}>
+            <Input type="time" value={rule.time} onChange={(e) => change({ time: e.target.value })} />
+          </Field>
+        )}
+      </div>
+      {rule.repeat === "weekly" && (
+        <ChipGroup label="Days" value={rule.days} onValueChange={(days) => change({ days })} items={DAYS.map((d, i) => ({ value: String(i), label: d }))} />
+      )}
+      {rule.repeat === "monthly" && (
+        <Field label="Day of the month">
+          <NumberInput min={1} max={31} value={numOrNull(rule.dom)} onValueChange={(v) => change({ dom: numText(v) })} />
+        </Field>
+      )}
+      <TimezoneField value={timezone} onChange={onTimezone} error={errors.timezone} />
+      <p className="m-0 text-sm text-ink-2" aria-live="polite">
+        {previewError
+          ? previewError
+          : preview.data?.next.length
+            ? `Next expected: ${preview.data.next.map((t) => fmtDateTime(t)).join(", ")} (your time)`
+            : null}
+      </p>
+    </div>
   );
 }

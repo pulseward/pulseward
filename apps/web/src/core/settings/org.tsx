@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useRef, useState, type FormEvent } from "react";
 import { Link, Outlet, useNavigate, useSearchParams } from "react-router";
 import { Check, Plus, Settings } from "lucide-react";

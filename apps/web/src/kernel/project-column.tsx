@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Link, useSearchParams } from "react-router";
 import type { Column } from "@a31labs/rax/data-table";
 import { textLink } from "./entity-link";

@@ -1,13 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { SortableList } from "@a31labs/rax/sortable-list";
 import { Link, useNavigate, useParams } from "react-router";
-import { Eye, Globe, Plus, Trash2 } from "lucide-react";
+import { Eye, Globe, Pencil, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { Dialog } from "@a31labs/rax/dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Field } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
@@ -17,6 +20,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
+import { useToast } from "@a31labs/rax/toast";
 import { api, ApiError, withQuery } from "@/kernel/api";
 import { withProjectColumn } from "@/kernel/project-column";
 import { DetailFallback, useAction, useCursorList } from "@/kernel/data";
@@ -28,6 +32,16 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { statusPostMarkdown } from "./ai";
 
 export const MANAGE_PAGES = "uptime.statuspages.manage";
+/** A slug suggested from a page title: lowercase letters, digits and dashes (the server's rule). */
+const slugify = (t: string) =>
+  t
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/, "");
 const publicUrl = (p: Pick<StatusPage, "slug" | "domain">) => (p.domain ? `https://${p.domain}/` : `${window.location.origin}/status/${p.slug}`);
 
 export function StatusPagesPage() {
@@ -127,6 +141,8 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
   const [project, setProject] = useState(useDefaultProject("uptime.statuspages.manage"));
   const [title, setTitle] = useState(page?.title ?? "");
   const [slug, setSlug] = useState(page?.slug ?? "");
+  const [slugEdited, setSlugEdited] = useState(!!page);
+  const toast = useToast();
   const [description, setDescription] = useState(page?.description ?? "");
   const [logoUrl, setLogoUrl] = useState(page?.logoUrl ?? "");
   const [footer, setFooter] = useState(page?.footer ?? "");
@@ -141,6 +157,10 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
   const f = act.fields;
   const pageProject = page?.project ?? project;
   const available = (monitors.data?.monitors ?? []).filter((m) => (!pageProject || m.project === pageProject) && !picked.some((p) => p.monitorId === m.id));
+  // A group's own monitors (not the group row): the group's name becomes their section on the page.
+  const groupsToAdd = (monitors.data?.monitors ?? []).filter((g) => g.type === "group" && available.some((m) => m.parentId === g.id));
+  const add = (list: Monitor[], group?: string) =>
+    setPicked((ps) => [...ps, ...list.map((m) => ({ monitorId: m.id, displayName: m.name, group: group ?? ps.at(-1)?.group ?? "" }))]);
   const nameOf = (id: string) => monitors.data?.monitors.find((m) => m.id === id)?.name ?? id;
 
   const save = async (ev: FormEvent) => {
@@ -148,6 +168,7 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
     await act.run(async () => {
         const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, domain, subscriptions, monitors: picked };
         const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
+        toast.show({ title: page ? "Status page saved" : "Status page created", tone: "ok", duration: 4000 });
         if (page) reload();
         else navigate(u.href(`/status-pages/${r.page.id}`));
     });
@@ -186,10 +207,21 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
             <div className="flex flex-col gap-5">
               {!page && <ProjectField value={project} onChange={setProject} permission="uptime.statuspages.manage" error={f.project} />}
               <Field label="Title" error={f.title}>
-                <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={100} placeholder="Acme status" />
+                <Input
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    if (!slugEdited) setSlug(slugify(e.target.value));
+                  }}
+                  maxLength={100}
+                  placeholder="Acme status"
+                />
               </Field>
               <Field label="Slug" hint={`The page is served at /status/${slug || "<slug>"}.`} error={f.slug}>
-                <Input mono value={slug} onChange={(e) => setSlug(e.target.value.toLowerCase())} maxLength={60} placeholder="acme" />
+                <Input mono value={slug} onChange={(e) => {
+                    setSlug(e.target.value.toLowerCase());
+                    setSlugEdited(true);
+                  }} maxLength={60} placeholder="acme" />
               </Field>
               <Field label="Custom domain" hint="Optional: serve the page at the root of your own domain, e.g. status.example.com. Setup below, after saving." error={f.domain}>
                 <Input mono value={domain} onChange={(e) => setDomain(e.target.value.toLowerCase())} maxLength={253} placeholder="status.example.com" />
@@ -244,16 +276,37 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
               )}
               {f.monitors && <Alert tone="danger">Monitors: {f.monitors}</Alert>}
               {available.length > 0 ? (
-                <Select
-                  aria-label="Add a monitor"
-                  placeholder="Add a monitor…"
-                  value=""
-                  onValueChange={(v) => {
-                    const m = available.find((x) => x.id === v);
-                    if (m) setPicked((ps) => [...ps, { monitorId: m.id, displayName: m.name, group: ps.at(-1)?.group ?? "" }]);
-                  }}
-                  items={available.map((m) => ({ value: m.id, label: m.name }))}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    aria-label="Add a monitor"
+                    placeholder="Add a monitor…"
+                    className="w-full sm:w-64"
+                    value=""
+                    onValueChange={(v) => {
+                      const m = available.find((x) => x.id === v);
+                      if (m) add([m]);
+                    }}
+                    items={available.map((m) => ({ value: m.id, label: m.name }))}
+                  />
+                  {groupsToAdd.length > 0 && (
+                    <Select
+                      aria-label="Add a group's monitors"
+                      placeholder="Add a group…"
+                      className="w-full sm:w-48"
+                      value=""
+                      onValueChange={(v) => {
+                        const g = groupsToAdd.find((x) => x.id === v);
+                        if (g) add(available.filter((m) => m.parentId === g.id), g.name);
+                      }}
+                      items={groupsToAdd.map((g) => ({ value: g.id, label: g.name }))}
+                    />
+                  )}
+                  {available.length > 1 && (
+                    <Button size="sm" variant="ghost" onClick={() => add(available.filter((m) => m.type !== "group"))}>
+                      <Plus aria-hidden size={16} /> Add all ({available.filter((m) => m.type !== "group").length})
+                    </Button>
+                  )}
+                </div>
               ) : (
                 picked.length === 0 && <p className="m-0 text-sm text-ink-2">No monitors to add{pageProject ? ` in ${pageProject}` : ""}.</p>
               )}
@@ -385,6 +438,7 @@ function PostItem({ page, post, can, onChange }: { page: StatusPage; post: Post;
   const [body, setBody] = useState("");
   const act = useAction();
   const [confirm, setConfirm] = useState(false);
+  const [editing, setEditing] = useState(false);
   const f = act.fields;
   const add = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -411,6 +465,22 @@ function PostItem({ page, post, can, onChange }: { page: StatusPage; post: Post;
           <IconButton label={`Delete "${post.title}"`} icon={<Trash2 />} variant="ghost" onClick={() => setConfirm(true)} />
         </form>
       )}
+      {can && (
+        <Button size="sm" variant="ghost" className="self-start" onClick={() => setEditing(true)}>
+          <Pencil aria-hidden size={16} /> Edit post
+        </Button>
+      )}
+      {editing && (
+        <PostEditDialog
+          page={page}
+          post={post}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onChange();
+          }}
+        />
+      )}
       {act.message && <Alert tone="danger">{act.message}</Alert>}
       <ConfirmDialog
         open={confirm}
@@ -424,6 +494,54 @@ function PostItem({ page, post, can, onChange }: { page: StatusPage; post: Post;
         }}
       />
     </div>
+  );
+}
+
+/** Corrects a post's title, impact and the text of its updates; subscribers are not mailed again. */
+function PostEditDialog({ page, post, onClose, onSaved }: { page: StatusPage; post: Post; onClose: () => void; onSaved: () => void }) {
+  const u = useUptime();
+  const toast = useToast();
+  const [title, setTitle] = useState(post.title);
+  const [impact, setImpact] = useState<string>(post.impact);
+  const [bodies, setBodies] = useState(post.updates.map((x) => x.body));
+  const act = useAction();
+  const f = act.fields;
+  const base = `${u.apiBase}/status-pages/${page.id}/posts/${post.id}`;
+  const save = () =>
+    act.run(async () => {
+      if (title !== post.title || impact !== post.impact) await api(base, { method: "PUT", body: { title, impact } });
+      for (const [i, x] of post.updates.entries())
+        if (x.id && bodies[i] !== x.body) await api(`${base}/updates/${x.id}`, { method: "PUT", body: { body: bodies[i] } });
+      toast.show({ title: "Post corrected", tone: "ok", duration: 4000 });
+      onSaved();
+    });
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Edit post"
+      description="For corrections: the public page shows the new text, subscribers are not mailed again."
+      footer={
+        <Button variant="primary" onClick={() => void save()} loading={act.busy}>
+          Save post
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label="Title" error={f.title}>
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
+        </Field>
+        <Field label="Impact" error={f.impact}>
+          <Select value={impact} onValueChange={setImpact} items={IMPACTS} />
+        </Field>
+        {post.updates.map((x, i) => (
+          <Field key={x.id ?? i} label={`${STATUSES.find((s) => s.value === x.status)?.label ?? x.status} update`} error={f.body}>
+            <Textarea value={bodies[i]} onChange={(e) => setBodies((b) => b.map((v, j) => (j === i ? e.target.value : v)))} rows={2} />
+          </Field>
+        ))}
+        {act.message && <Alert tone="danger">{act.message}</Alert>}
+      </div>
+    </Dialog>
   );
 }
 

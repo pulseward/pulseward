@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package update asks GitHub once a day for the latest Pulseward release, so instance admins learn
 // about new versions. It is the only outbound request to the Pulseward project: it carries the
 // running version in its User-Agent and nothing else (no instance ID, no usage data). Off with

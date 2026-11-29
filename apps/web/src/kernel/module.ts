@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { RouteObject } from "react-router";
@@ -22,8 +24,12 @@ export type InboxItem = {
   assignee?: Person | null;
 };
 
-/** A product's part of the Inbox: its items (at most 10) and links to the full filtered lists. */
-export type InboxSection = { items: InboxItem[]; links: { label: string; path: string }[] };
+/**
+ * A product's part of the Inbox: its items (about 10) and links to the full filtered lists. `total`
+ * = how many match when known, `more` = more match than `items` (count unknown): the Inbox then says
+ * "Showing N of M" (or "the first N") instead of cutting silently.
+ */
+export type InboxSection = { items: InboxItem[]; links: { label: string; path: string }[]; total?: number; more?: boolean };
 
 /** The product card's figures, and whether the product ever received data in the scope (else the card shows the setup). */
 export type Summary = { items: SummaryItem[]; setUp: boolean };

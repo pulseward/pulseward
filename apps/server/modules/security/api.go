@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package security
 
 import (
@@ -10,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -25,16 +29,18 @@ import (
 // projects the user may see (kernel.ProjectIDs, narrowed by ?project=). types.ts mirrors it.
 //
 //	GET   /overview?from&to                      -> Overview
-//	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&cursor -> {events, nextCursor}
+//	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&country&cursor -> {events, nextCursor, from, to}
+//	      (from/to default to the last 24 hours; the response names the applied range)
 //	GET   /findings?status&severity&rule&ip&account&cursor                         -> {findings, nextCursor}
-//	GET   /findings/{id}                         -> {finding, evidence, actions}
+//	GET   /findings/{id}                         -> {finding, evidence, actions, rule, policy}
 //	PATCH /findings/{id} {status?, assignee?}    -> {finding}   (security.findings.manage)
 //	PATCH /findings {ids, status?, assignee?}    -> {updated, skipped} (security.findings.manage)
 //	DELETE /findings?ids=a,b                     -> {deleted}   (security.settings.manage, audited)
-//	GET   /actions?active&finding&cursor         -> {actions, nextCursor}
+//	GET   /actions?active&finding&type&q&cursor  -> {actions, nextCursor} (q: an IP (also matching ranges), account or text in value/reason)
 //	GET   /ips/{ip}                              -> IPProfile (ip: address or 32-hex ip hash)
 //	GET   /accounts/{account}                    -> AccountProfile (user ID, email or email hash; account= filters take an email too)
 //	GET   /coverage                              -> integration coverage per project (coverage.go)
+//	GET   /detection-rules                       -> {rules}: the detection rule catalog (names, titles, descriptions)
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view = "security.overview.view"
 	r.OrgWide("GET", "/overview", view, m.overview)
@@ -48,6 +54,40 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/ips/{ip}", view, m.ipProfile)
 	r.OrgWide("GET", "/accounts/{account}", view, m.accountProfile)
 	r.OrgWide("GET", "/coverage", view, m.coverage)
+	r.OrgWide("GET", "/detection-rules", view, m.ruleCatalog)
+}
+
+func (m *Module) ruleCatalog(w http.ResponseWriter, r *http.Request) error {
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"rules": allRules()})
+	return nil
+}
+
+// ruleByName is the catalog entry of a detection rule.
+func ruleByName(name string) (ruleInfo, bool) {
+	for _, r := range allRules() {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return ruleInfo{}, false
+}
+
+// checkFilters checks the ip and severity filters shared by /events and /findings: an ?ip= that is
+// neither an address nor an ip hash would otherwise match rows without an IP.
+func (m *Module) checkFilters(q url.Values) (ipHash string, err error) {
+	bad := map[string]string{}
+	if v := q.Get("ip"); v != "" {
+		if ipHash, _ = m.ipFilter(v); ipHash == "" {
+			bad["ip"] = "must be an IP address or IP hash"
+		}
+	}
+	if v := q.Get("severity"); v != "" && !slices.Contains(severities, v) {
+		bad["severity"] = "must be one of " + strings.Join(severities, ", ")
+	}
+	if len(bad) > 0 {
+		return "", kernel.Invalid(bad)
+	}
+	return ipHash, nil
 }
 
 type args []any
@@ -153,25 +193,46 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	q := r.URL.Query()
+	ipHash, err := m.checkFilters(q)
+	if err != nil {
+		return err
+	}
 	var a args
 	where := `project_id = ANY(` + a.add(kernel.ProjectIDs(ctx)) + `) AND timestamp >= ` + a.add(from) + ` AND timestamp < ` + a.add(to)
+	// type: one or several (comma) types, each exact or a prefix ending in * (auth.*,api.key.invalid
+	// with outcome=failed are exactly the failed sign-ins the overview counts).
 	if t := q.Get("type"); t != "" {
-		if p, ok := strings.CutSuffix(t, "*"); ok {
-			where += ` AND starts_with(type, ` + a.add(p) + `)`
-		} else if strings.Contains(t, ",") { // several exact types (coverage checks)
-			where += ` AND type = ANY(` + a.add(strings.Split(t, ",")) + `)`
-		} else {
-			where += ` AND type = ` + a.add(t)
+		list := strings.Split(t, ",")
+		if len(list) > 50 {
+			return kernel.Invalid(map[string]string{"type": "must list at most 50 types"})
 		}
+		exact, prefixes := []string{}, []string{}
+		for _, v := range list {
+			if p, ok := strings.CutSuffix(v, "*"); ok {
+				prefixes = append(prefixes, db.EscapeLike(p)+"%")
+			} else {
+				exact = append(exact, v)
+			}
+		}
+		where += ` AND (type = ANY(` + a.add(exact) + `) OR type LIKE ANY(` + a.add(prefixes) + `))`
 	}
-	for _, f := range [][2]string{{"outcome", "outcome"}, {"severity", "severity"}, {"service", "service"}, {"env", "environment"}, {"route", "route"}} {
+	// outcome: one or several (comma).
+	if v := q.Get("outcome"); v != "" {
+		list := strings.Split(v, ",")
+		for _, o := range list {
+			if !slices.Contains(outcomes, o) || len(list) > len(outcomes) {
+				return kernel.Invalid(map[string]string{"outcome": "must be one or more (comma) of " + strings.Join(outcomes, ", ")})
+			}
+		}
+		where += ` AND outcome = ANY(` + a.add(list) + `)`
+	}
+	for _, f := range [][2]string{{"severity", "severity"}, {"service", "service"}, {"env", "environment"}, {"route", "route"}, {"country", "country"}} {
 		if v := q.Get(f[0]); v != "" {
 			where += ` AND ` + f[1] + ` = ` + a.add(v)
 		}
 	}
-	if v := q.Get("ip"); v != "" {
-		h, _ := m.ipFilter(v)
-		where += ` AND ip_hash = ` + a.add(h)
+	if ipHash != "" {
+		where += ` AND ip_hash = ` + a.add(ipHash)
 	}
 	if v := q.Get("account"); v != "" {
 		p := a.add(accountKey(v))
@@ -196,7 +257,7 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 		c := encodeCursor(events[pageSize-1].Timestamp, events[pageSize-1].ID)
 		next = &c
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"events": events, "nextCursor": next})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"events": events, "nextCursor": next, "from": from, "to": to})
 	return nil
 }
 
@@ -271,6 +332,10 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		// SetUp: the projects in scope ever reported an event, have a finding (any time; events within
 		// retention) or used a Security ingest key, e.g. the SDK's policy fetch (kernel.KeyActivity).
 		SetUp bool `json:"setUp"`
+		// Enforce: the slugs of the projects in scope in enforce mode (the others monitor: their SDK
+		// rules detect but never block; manual blocks apply in both modes).
+		Enforce  []string `json:"enforce"`
+		Projects int      `json:"projects"`
 	}
 	out.Interval = int64(interval.Seconds())
 	t := &out.Totals
@@ -289,7 +354,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		out.Volume = fill(pts, from, to, interval, func(t time.Time) point { return point{T: t} }, func(p point) time.Time { return p.T })
 		return err
 	})
-	b.Queue(`SELECT ip_hash, `+knownIP+`, max(country), count(*) FILTER (WHERE `+failedAuthSQL+` OR outcome IN ('denied', 'blocked')) AS bad, count(*)
+	b.Queue(`SELECT ip_hash, `+knownIP+`, max(country), count(*) FILTER (WHERE outcome IN ('failed', 'denied', 'blocked')) AS bad, count(*)
 		`+base+` AND ip_hash <> '' GROUP BY ip_hash ORDER BY bad DESC, count(*) DESC LIMIT 10`, ids, from, to, orgID).Query(func(rows pgx.Rows) error {
 		var err error
 		out.TopIPs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[ipRow])
@@ -309,6 +374,13 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	})
 	out.BySeverity = map[string]int{}
+	out.Enforce, out.Projects = []string{}, len(ids)
+	b.Queue(`SELECT project_id::text FROM security.policies WHERE project_id = ANY($1) AND mode = 'enforce'`, ids).Query(func(rows pgx.Rows) error {
+		slug := kernel.ProjectSlugs(ctx)
+		var id string
+		_, err := pgx.ForEachRow(rows, []any{&id}, func() error { out.Enforce = append(out.Enforce, slug[id]); return nil })
+		return err
+	})
 	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND status IN ('open', 'acknowledged') GROUP BY 1`,
 		ids).Query(func(rows pgx.Rows) error {
 		var s string
@@ -455,6 +527,10 @@ var findingStatuses = []string{"open", "acknowledged", "resolved", "false_positi
 func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	q := r.URL.Query()
+	ipHash, err := m.checkFilters(q)
+	if err != nil {
+		return err
+	}
 	var a args
 	a.add(nil) // $1 is the project IDs (findings)
 	where := "true"
@@ -475,11 +551,13 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 		where += ` AND severity = ` + a.add(s)
 	}
 	if s := q.Get("rule"); s != "" {
+		if _, ok := ruleByName(s); !ok {
+			return kernel.Invalid(map[string]string{"rule": "is not a known rule (GET /detection-rules lists them)"})
+		}
 		where += ` AND rule = ` + a.add(s)
 	}
-	if s := q.Get("ip"); s != "" {
-		h, _ := m.ipFilter(s)
-		where += ` AND subject_kind = 'ip' AND subject = ` + a.add(h)
+	if ipHash != "" {
+		where += ` AND subject_kind = 'ip' AND subject = ` + a.add(ipHash)
 	}
 	if s := q.Get("account"); s != "" {
 		where += ` AND subject_kind = 'account' AND subject = ` + a.add(accountKey(s))
@@ -501,7 +579,15 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 		}
 		where += ` AND (last_seen, id) < (` + a.add(t) + `, ` + a.add(id) + `::uuid)`
 	}
-	list, more, err := m.findings(ctx, where, a[1:], pageSize)
+	limit := pageSize
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > pageSize {
+			return kernel.Invalid(map[string]string{"limit": "must be a number from 1 to " + strconv.Itoa(pageSize)})
+		}
+		limit = n
+	}
+	list, more, err := m.findings(ctx, where, a[1:], limit)
 	if err != nil {
 		return err
 	}
@@ -546,7 +632,16 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f, "evidence": evidence, "actions": actions})
+	// The rule's description and the raising project's mode explain what the finding did and did
+	// not cause (monitor: detected, not blocked).
+	ri, _ := ruleByName(f.Rule)
+	ps, err := m.settings(ctx, m.deps.Pool, f.ProjectID)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f, "evidence": evidence, "actions": actions,
+		"rule":   map[string]string{"name": f.Rule, "title": ri.Title, "description": ri.Description},
+		"policy": map[string]any{"mode": ps.Mode, "autoBlock": ps.AutoBlock}})
 	return nil
 }
 

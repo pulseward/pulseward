@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { Outlet, useNavigate } from "react-router";
 import { FolderCog, KeyRound, Plus } from "lucide-react";

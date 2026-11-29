@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent, type ReactNode } from "react";
 import { textLink } from "@/kernel/entity-link";
 import { Link } from "react-router";
@@ -22,7 +24,7 @@ import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError, orgPath } from "@/kernel/api";
 import { numOrNull, numText } from "@/kernel/format";
-import { ChannelPicker, NoChannels, useChannels, type Channels } from "@/kernel/channels";
+import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { useTenant } from "@/kernel/context";
 import { capitalize, LEVELS, useApi, useErrors, useParam } from "./lib";
@@ -240,6 +242,7 @@ export function AlertsPage() {
           </Button>
         }
       />
+      <SilenceHint source="errors" />
       <NoChannels channels={channels} />
       <DataTable
         title="Rules"

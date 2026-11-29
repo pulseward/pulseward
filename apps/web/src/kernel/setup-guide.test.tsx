@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { SetupOverlay, SetupSteps } from "./setup-guide";
+import { TenantCtx, type TenantContext } from "./context";
+import type { ModuleDef } from "./module";
+import { CONNECT_POLL_MS, ConnectStatus, SetupOverlay, SetupSteps } from "./setup-guide";
 
 afterEach(cleanup);
 
@@ -38,5 +42,32 @@ describe("SetupOverlay", () => {
     );
     expect(screen.getByRole("button", { name: "Behind" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: /Start setup/ })).toBeNull();
+  });
+});
+
+describe("ConnectStatus", () => {
+  it("checks again until data arrives, then stops", async () => {
+    vi.useFakeTimers();
+    try {
+      const answers = [false, false, true];
+      const summary = vi.fn(async () => ({ items: [], setUp: answers.shift() ?? true }));
+      const m = { id: "errors", label: "Errors", summary } as unknown as ModuleDef;
+      render(
+        <TenantCtx.Provider value={{ org: { slug: "acme" }, project: null } as unknown as TenantContext}>
+          <ConnectStatus module={m}>
+            <p>Instructions</p>
+          </ConnectStatus>
+        </TenantCtx.Provider>,
+      );
+      await act(async () => {});
+      expect(screen.getByText("Instructions")).toBeTruthy();
+      expect(screen.queryByText(/Errors is set up/)).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(CONNECT_POLL_MS * 2));
+      expect(screen.getByText(/Errors is set up/)).toBeTruthy();
+      await act(async () => vi.advanceTimersByTimeAsync(CONNECT_POLL_MS * 3));
+      expect(summary).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,0 +1,44 @@
+---
+title: First steps
+description: Create an organization and a project, connect your first app from the Connect page, invite your team and add an alert channel.
+order: 30
+---
+
+## 1. Organization and first project
+
+After `/setup`, Pulseward asks for an organization and its first project. Create **one project per application**. Each project starts with the environments `production`, `staging` and `development`; the environment your app reports must match one of them (add more under the project's settings). Creating the project opens its Connect page.
+
+## 2. Connect the app
+
+Open **Connect** in the organization (`/<org>/connect?project=<project>`). It offers three ways:
+
+- **AI assistant with MCP** (the default tab): one click creates a setup token (7 days, this organization only, the "App setup" access: projects, keys, channels, monitors and alert rules, but no security actions, members or deletes) and shows the command that connects your coding assistant. Then ask it to set up Pulseward for the app; see [MCP](../ai/mcp.md).
+- **Setup prompt**: copy one prompt for a coding assistant without MCP; see [integration prompts](../ai/integration-prompts.md).
+- **Manual**: one step per product, each leading to its own Connect page, which creates the key and shows the `.env` block and snippets for several platforms:
+
+| Product | What changes in your app | Guide |
+|---|---|---|
+| Errors | The Sentry SDK's DSN | [Errors](../connect/errors.md) |
+| Observe | The OpenTelemetry exporter endpoint and header | [Observe](../connect/observe.md) |
+| Security | Add `@pulseward/security` (Node.js) or send events over HTTP | [Security](../connect/security.md) |
+| Uptime | Nothing: monitors check from outside, jobs call a heartbeat URL | [Uptime](../connect/uptime.md) |
+
+You do not need all four. Start with one; products you do not use can be hidden for an organization or a project.
+
+Each product's Connect page also has its own [integration prompt](../ai/integration-prompts.md) and turns to "set up" by itself once the first data arrives.
+
+## 3. Alerts
+
+Add a [notification channel](../connect/alerts.md) (Slack, Discord, Teams, Google Chat, email, Alphorn or a signed webhook) under **Organization settings > Notifications**, then the alert rules. The Connect page's **Finish setup** shows what is still open and offers the recommended alert rules with one click.
+
+## 4. Invite your team
+
+Invite people under **Organization settings > Members**. Roles and per-project grants decide what each person sees. With [email](install.md#email-optional) configured, invitations are sent by mail; otherwise copy the invitation link.
+
+Every member has one role: viewer, member, admin or owner. Individual permissions can be granted on top, for the whole organization or one project, from the member list; **Organization settings > Roles** shows what each role holds. Under **Organization settings > General > Security**, owners can require two-factor authentication, limit the sign-in methods and restrict invitations to email domains.
+
+## 5. Before you rely on it
+
+- [Back up the database and the encryption key](../operations.md#backup).
+- Review the [retention settings](../operations.md#retention-and-disk-growth).
+- For a public instance: [HTTPS proxy and public URL](public-install.md).

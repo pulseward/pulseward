@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /**
  * What the framework adapters (next, express, fastify, hono) share: client IP and country from the
  * configured sources, the guard, the block answer and scanner tracking. Framework neutral: it

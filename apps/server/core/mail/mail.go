@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package mail is the core email module: the instance's SMTP configuration (PULSEWARD_SMTP_*, else
 // the instance admin page's settings in mail.settings), the outbox (schema mail) and its worker. It implements kernel.Mailer: Send seals the message into the
 // outbox and returns; the worker delivers it with retries. SendNow delivers right away for callers

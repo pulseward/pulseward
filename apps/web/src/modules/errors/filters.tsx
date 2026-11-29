@@ -1,4 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 import { Filter } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
@@ -27,8 +30,13 @@ export function FiltersPage() {
   const [edit, setEdit] = useState<InboundFilters | null>(null);
   const act = useAction();
   const toast = useToast();
+  // ?message= (the issue page's "Filter like this"): an error message pattern added, not yet saved.
+  const [params, setParams] = useSearchParams();
+  const proposed = params.get("message")?.slice(0, 200) ?? "";
   if (res.error) return <LoadError title="Could not load the inbound filters" error={res.error} retry={res.reload} />;
-  const v = edit ?? res.data?.filters;
+  const saved = res.data?.filters;
+  const propose = !!proposed && !!saved && !saved.errorMessages.includes(proposed);
+  const v = edit ?? (saved && propose ? { ...saved, errorMessages: [...saved.errorMessages, proposed] } : saved);
   const counts: Partial<Record<FilterName, number>> = {};
   for (const s of res.data?.stats ?? []) counts[s.filter] = (counts[s.filter] ?? 0) + s.count;
   const dropped = (name: FilterName) => `${fmt(counts[name] ?? 0)} dropped in the last 30 days.`;
@@ -39,6 +47,14 @@ export function FiltersPage() {
     void act.run(async () => {
       await api(`${e.projectApi}/filters`, { method: "PUT", body: v });
       setEdit(null);
+      if (proposed)
+        setParams(
+          (p) => {
+            p.delete("message");
+            return p;
+          },
+          { replace: true },
+        );
       res.reload();
       toast.show({ title: "Inbound filters saved", tone: "ok", duration: 4000 });
     });
@@ -61,6 +77,7 @@ export function FiltersPage() {
           {v && (
             <div className="flex flex-col gap-5">
               {act.message && <Alert tone="danger">{act.message}</Alert>}
+              {propose && !edit && <Alert tone="info">The issue's title was added as an error message pattern for messages starting with it. Adjust it (* matches any text) and save to drop new events like it.</Alert>}
               {SWITCHES.map((s) => (
                 <Field key={s.key} label={s.label} hint={`${s.hint} ${dropped(s.name)}`}>
                   <Checkbox label={`Filter ${s.label.toLowerCase()}`} checked={v[s.key] === true} onCheckedChange={(c) => setEdit({ ...v, [s.key]: c === true })} />

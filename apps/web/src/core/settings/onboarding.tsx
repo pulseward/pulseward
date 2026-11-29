@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
@@ -8,11 +10,12 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Steps } from "@a31labs/rax/steps";
-import { api, orgPath } from "@/kernel/api";
+import { api, ApiError, orgPath } from "@/kernel/api";
+import { LoadError } from "@/kernel/data";
 import { useSession } from "@/kernel/context";
 import { ErrorAlert, NameSlugFields, roleLabel, useAction, useApi, type Org, type Project } from "./lib";
 
-/** /new: create an organization, then its first project, then open it. */
+/** /new: create an organization, then its first project, then its Connect page. */
 export function NewOrgPage() {
   const navigate = useNavigate();
   const [org, setOrg] = useState<Org | null>(null);
@@ -31,7 +34,7 @@ export function NewOrgPage() {
         return;
       }
       const res = await api<{ project: Project }>(`${orgPath(org.slug)}/projects`, { method: "POST", body: v });
-      navigate(`/${org.slug}/${res.project.slug}`);
+      navigate(`/${org.slug}/connect?project=${encodeURIComponent(res.project.slug)}`); // the next step: connect the app
     });
   };
 
@@ -111,7 +114,7 @@ function UnverifiedAlert({ message }: { message: string }) {
 export function InvitePage() {
   const { token = "" } = useParams();
   const navigate = useNavigate();
-  const { user } = useSession();
+  const { user, refresh } = useSession();
   const inv = useApi<InvitationInfo>(`/api/v1/invitations/${encodeURIComponent(token)}`);
   const act = useAction();
   const here = `/invite/${encodeURIComponent(token)}`;
@@ -122,8 +125,17 @@ export function InvitePage() {
       navigate(`/${res.org.slug}`);
     });
 
+  const signOutAndSignIn = () =>
+    act.run(async () => {
+      await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {}); // signed out either way
+      await refresh();
+      navigate(`/login?redirect=${encodeURIComponent(here)}`);
+    });
+
   let body;
   if (inv.state === "loading") body = <Spinner />;
+  else if (inv.error && !(inv.error instanceof ApiError && inv.error.status === 404))
+    body = <LoadError title="Could not load the invitation" error={inv.error} retry={inv.reload} />;
   else if (inv.state === "error" || !inv.data)
     body = <Alert tone="warn">This invitation does not exist, has expired or was already used. Ask for a new one.</Alert>;
   else {
@@ -147,7 +159,14 @@ export function InvitePage() {
           </div>
         ) : mismatch ? (
           <Alert tone="warn">
-            You are signed in as {user.email}, but this invitation is for {inv.data.email}. Sign in with that address to accept it.
+            <div className="flex flex-col items-start gap-3">
+              <p className="m-0">
+                You are signed in as {user.email}, but this invitation is for {inv.data.email}. Sign in with that address to accept it.
+              </p>
+              <Button size="sm" loading={act.busy} onClick={() => void signOutAndSignIn()}>
+                Sign out and use the invited address
+              </Button>
+            </div>
           </Alert>
         ) : (
           <div>

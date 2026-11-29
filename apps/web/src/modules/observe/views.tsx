@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Bookmark, Trash2 } from "lucide-react";

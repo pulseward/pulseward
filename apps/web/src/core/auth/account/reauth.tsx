@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useRef, useState, type FormEvent } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";

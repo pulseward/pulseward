@@ -28,7 +28,7 @@ Pulseward is a self-hosted developer operations platform. It brings error tracki
 
 Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTelemetry** exporter at Pulseward and you are done. No proprietary agent, no lock-in, and nothing beyond PostgreSQL to run: no Redis, Kafka or ClickHouse.
 
-> Status: 0.x. Expect breaking changes between minor versions (they are listed in the [changelog](CHANGELOG.md)); database migrations are forward-only. Website: <https://pulseward.dev>.
+> Status: 0.x. Expect breaking changes between minor versions (they are listed in the [changelog](CHANGELOG.md)); database migrations are forward-only. Website: <https://pulseward.dev>, docs: <https://pulseward.dev/docs/> (source in [`docs/`](docs/index.md)).
 
 ## Products
 

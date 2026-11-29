@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type ReactNode } from "react";
 import { ArrowLeftRight, ChevronRight, Circle, Compass, Database, Flag, Footprints, Keyboard, MousePointerClick, SquareTerminal } from "lucide-react";
 import { Button } from "@a31labs/rax/button";

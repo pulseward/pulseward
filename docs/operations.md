@@ -122,6 +122,24 @@ On the instance admin page (Account > Instance users, table Organizations) an in
 
 Without limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
 
+## Instance admins and account recovery
+
+The first account (created at `/setup`) is the instance admin. Under **Account > Instance users** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin cannot be demoted, so keep a second admin.
+
+From the server's shell, without signing in (through the image's entrypoint, which loads the generated secret key and database password):
+
+```sh
+# make a user an instance admin
+docker compose exec pulseward docker-entrypoint.sh admin promote admin@example.com
+# print a one-time password reset link (1 hour), turn the account's two-factor authentication off
+# and sign out all its sessions and API tokens
+docker compose exec pulseward docker-entrypoint.sh admin reset admin@example.com
+```
+
+Outside Docker, run `pulseward admin promote|reset <email>` with the server's environment (`DATABASE_URL`, `PULSEWARD_SECRET_KEY`, `PULSEWARD_BASE_URL`). `admin reset` is for an admin who lost the password and the second factor, also without SMTP. Using the link also unlinks the account's sign-in providers, like every reset link; the user sets up two-factor authentication again afterwards. Both commands are audited.
+
+Several instances on one database share the failed password sign-in limits (stored in Postgres); the other rate limits count per instance.
+
 ## Health endpoints
 
 - `GET /healthz`: 200 while the process serves HTTP (liveness).

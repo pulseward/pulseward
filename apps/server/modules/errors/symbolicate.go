@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -7,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,6 +207,46 @@ func (m *Module) symbolicate(ctx context.Context, projectID string, raw map[stri
 	for i := range n.Threads {
 		visit(n.Threads[i].Stacktrace)
 	}
+}
+
+// unmappedNote names the browser JavaScript frames symbolicate left minified (no matching source
+// map, or the budget ran out), or "": in-app frames of an http(s) script with line and column and no
+// raw location (set only when a map rewrote the frame).
+func unmappedNote(n *normalized) string {
+	if n.Platform != "javascript" {
+		return ""
+	}
+	count := 0
+	visit := func(st *Stacktrace) {
+		if st == nil {
+			return
+		}
+		for _, f := range st.Frames {
+			loc := cmp.Or(f.AbsPath, f.Filename)
+			if f.InApp && f.RawFilename == "" && f.Lineno > 0 && f.Colno > 0 &&
+				(strings.HasPrefix(loc, "http://") || strings.HasPrefix(loc, "https://")) {
+				count++
+			}
+		}
+	}
+	for _, ex := range n.Exceptions {
+		visit(ex.Stacktrace)
+	}
+	for _, t := range n.Threads {
+		visit(t.Stacktrace)
+	}
+	if count == 0 {
+		return ""
+	}
+	how := "no source map matched the frames' debug IDs"
+	if n.Release != "" {
+		how += " or release " + n.Release
+	}
+	frames := "1 in-app frame"
+	if count > 1 {
+		frames = strconv.Itoa(count) + " in-app frames"
+	}
+	return frames + " may be minified: " + how + ". Upload the source maps of this build to see original files and lines."
 }
 
 // mapFor returns the parsed source map for a frame location, or nil if there is none.

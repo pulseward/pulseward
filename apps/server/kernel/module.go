@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package kernel is the contract between the platform core and the modules. Every module
 // (core or product) implements Module and talks to the rest of the system only through the
 // types in this package. Keep it small and stable: a change here touches every module.

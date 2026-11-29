@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useNavigate } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, TriangleAlert, UserX } from "lucide-react";
@@ -7,7 +9,7 @@ import { TimeBars } from "@/kernel/time-bars";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
-import { AccountLink, countryName, FilterLink, fmt, IpLink, LoadError, RangePicker, useApi, useSecurity } from "./lib";
+import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, IpLink, LoadError, ModeNote, RangePicker, useApi, useSecurity } from "./lib";
 import { findingColumns } from "./findings";
 import { overviewMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -20,6 +22,7 @@ export function OverviewPage() {
   const res = useApi<Overview>(s.api("/overview", { from: s.range.from, to: s.range.to }));
   const d = res.stale;
   const range = { range: s.range.param };
+  const failed = { ...range, type: FAILED_AUTH_TYPES, outcome: "failed" }; // exactly the counted failed sign-ins
   const stat = (n: number | undefined, to: string) => (n === undefined ? { value: "–" } : { value: fmt(n), href: to });
   const empty = res.data && !res.data.setUp;
 
@@ -28,6 +31,7 @@ export function OverviewPage() {
       <PageHeader
         icon={<LayoutDashboard />}
         title="Overview"
+        description={d && d.projects > 0 && <ModeNote s={s} enforce={d.enforce.length} of={d.projects} />}
         actions={
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <RangePicker s={s} />
@@ -41,13 +45,13 @@ export function OverviewPage() {
         className="flex flex-col gap-6"
         href={s.href("/connect")}
         prompt={async () => (await import("./connect")).integrationPrompt(`${window.location.origin}/ingest/security`)}
-        title="No security events in this range"
-        description="The Pulseward security SDK detects and blocks locally in your app and reports here. Already sending? Widen the time range."
+        title="No security events yet"
+        description="The Pulseward security SDK detects and blocks locally in your app and reports here."
       >
         <StatGrid separate>
           <Stat label="Events" {...stat(d?.totals.events, s.href("/events", range))} icon={<List />} />
-          <Stat label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", { ...range, outcome: "failed" }))} icon={<UserX />} iconTone="danger" />
-          <Stat label="Blocked" {...stat(d?.totals.blocked, s.href("/events", { ...range, outcome: "blocked" }))} icon={<Ban />} iconTone="warn" />
+          <Stat label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", failed))} icon={<UserX />} iconTone="danger" />
+          <Stat label="Blocked or denied" {...stat(d && d.totals.blocked + d.totals.denied, s.href("/events", { ...range, outcome: "blocked,denied" }))} icon={<Ban />} iconTone="warn" />
           <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
         </StatGrid>
         <Panel icon={<List />} title="Event volume" description="All events, failed sign-ins and blocked or denied requests.">
@@ -89,7 +93,7 @@ export function OverviewPage() {
             rows={d?.topAccounts ?? []}
             columns={[
               { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} />, sortValue: (a) => a.account },
-              { id: "failed", header: "Failed", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...range, account: a.account, outcome: "failed" })}>{fmt(a.failed)}</FilterLink>, sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
+              { id: "failed", header: "Failed", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...failed, account: a.account })}>{fmt(a.failed)}</FilterLink>, sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
               { id: "total", header: "Events", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { ...range, account: a.account })}>{fmt(a.total)}</FilterLink>, sortValue: (a) => a.total, firstSort: "desc", hideable: true },
             ]}
             getRowId={(a) => a.account}
@@ -106,7 +110,7 @@ export function OverviewPage() {
             columns={[
               { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} />, sortValue: (r) => r.ip || r.ipHash },
               { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–"), sortValue: (r) => (r.country ? countryName(r.country) : null), hideable: true },
-              { id: "bad", header: "Suspicious", numeric: true, cell: (r) => fmt(r.failed), sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
+              { id: "bad", header: "Suspicious", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { ...range, ip: r.ip || r.ipHash, outcome: "failed,denied,blocked" })}>{fmt(r.failed)}</FilterLink>, sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
               { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { ...range, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink>, sortValue: (r) => r.total, firstSort: "desc", hideable: true },
             ]}
             getRowId={(r) => r.ipHash}
@@ -123,8 +127,8 @@ export function OverviewPage() {
           rows={d?.countries ?? []}
           columns={[
             { id: "country", header: "Country", cell: (c) => countryName(c.country), sortValue: (c) => countryName(c.country) },
-            { id: "total", header: "Events", numeric: true, cell: (c) => fmt(c.total), sortValue: (c) => c.total, firstSort: "desc", hideable: true },
-            { id: "failed", header: "Failed sign-ins", numeric: true, cell: (c) => fmt(c.failed), sortValue: (c) => c.failed, firstSort: "desc", hideable: true },
+            { id: "total", header: "Events", numeric: true, cell: (c) => <FilterLink to={s.href("/events", { ...range, country: c.country })}>{fmt(c.total)}</FilterLink>, sortValue: (c) => c.total, firstSort: "desc", hideable: true },
+            { id: "failed", header: "Failed sign-ins", numeric: true, cell: (c) => <FilterLink to={s.href("/events", { ...failed, country: c.country })}>{fmt(c.failed)}</FilterLink>, sortValue: (c) => c.failed, firstSort: "desc", hideable: true },
           ]}
           getRowId={(c) => c.country}
           state={res.state}

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Code, FileCode, KeyRound, MessageSquareText, Plug } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";

@@ -1,0 +1,29 @@
+{
+  "fix": [
+    {
+      "org": "acme",
+      "target": "WEB-42",
+      "text": "Investigate and fix \"WEB-42\" from Pulseward in the organization \"acme\" in this repository, using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Fix one problem\" steps: find the root cause in Pulseward's data and the code, fix it with a test, then propose the Pulseward side (comment, resolve) and apply it after my OK."
+    },
+    {
+      "org": "acme",
+      "target": "trace:0af7651916cd43dd8448eb211c80319c",
+      "text": "Investigate and fix \"trace:0af7651916cd43dd8448eb211c80319c\" from Pulseward in the organization \"acme\" in this repository, using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Fix one problem\" steps: find the root cause in Pulseward's data and the code, fix it with a test, then propose the Pulseward side (comment, resolve) and apply it after my OK."
+    }
+  ],
+  "setup": [
+    {
+      "org": "",
+      "text": "Set up Pulseward for the app in this repository, using the Pulseward MCP tools. Call get_setup_guide first and follow it (it lists the products; fetch each product's integration prompt with get_setup_guide products when you need it): integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules). Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
+    },
+    {
+      "org": "acme",
+      "text": "Set up Pulseward for the app in this repository in the organization \"acme\", using the Pulseward MCP tools. Call get_setup_guide with org \"acme\" first and follow it (it lists the products; fetch each product's integration prompt with get_setup_guide products when you need it): integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules). Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
+    },
+    {
+      "org": "acme",
+      "project": "web",
+      "text": "Set up Pulseward for the app in this repository in the organization \"acme\", project \"web\", using the Pulseward MCP tools. Call get_setup_guide with org \"acme\" and project \"web\" first and follow it (it lists the products; fetch each product's integration prompt with get_setup_guide products when you need it): integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules). Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { Person } from "@/kernel/format";
 // Mirrors apps/server/modules/uptime (api.go, api_more.go, alerts.go, status.go).
 export type MonitorType =
@@ -263,6 +265,7 @@ export type PageMonitor = {
   group: string;
 };
 type PostUpdate = {
+  id?: string; // dashboard: for corrections (PUT .../updates/{id})
   status: "investigating" | "identified" | "monitoring" | "resolved" | "update";
   body: string;
   createdAt: string;

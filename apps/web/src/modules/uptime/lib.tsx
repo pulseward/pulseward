@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
+import { Combobox } from "@a31labs/rax/combobox";
+import { Field } from "@a31labs/rax/field";
 import { Tracker } from "@a31labs/rax/tracker";
 import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
@@ -218,3 +222,22 @@ export function CertBadge({ expires }: { expires: string | null }) {
   );
 }
 
+
+// The browser's IANA zones (the server's Go zone database knows them too), UTC first.
+const TIMEZONES = (() => {
+  try {
+    return ["UTC", ...Intl.supportedValuesOf("timeZone").filter((z) => z !== "UTC")];
+  } catch {
+    return ["UTC"];
+  }
+})();
+
+/** A time zone picker for cron schedules (heartbeats, maintenance windows). */
+export function TimezoneField({ value, onChange, error, hint }: { value: string; onChange: (v: string) => void; error?: string; hint?: string }) {
+  const zones = value && !TIMEZONES.includes(value) ? [value, ...TIMEZONES] : TIMEZONES;
+  return (
+    <Field label="Time zone" hint={hint} error={error}>
+      <Combobox value={value} onValueChange={onChange} items={zones.map((z) => ({ value: z, label: z }))} placeholder="Europe/Vienna" />
+    </Field>
+  );
+}

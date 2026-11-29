@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package observe is the Observe product module: the OpenTelemetry backend and UI. Apps keep the
 // official OpenTelemetry SDKs (or Collector) and point their OTLP/HTTP exporter at
 // /ingest/observe; logs, traces and metrics land in day-partitioned Postgres tables.

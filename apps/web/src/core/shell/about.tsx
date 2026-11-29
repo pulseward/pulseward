@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Globe, SlidersHorizontal } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";

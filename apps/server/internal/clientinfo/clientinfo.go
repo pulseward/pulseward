@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package clientinfo derives what is known about a client from its IP address and user agent:
 // geolocation from MaxMind-format databases (DB-IP Lite downloaded monthly by Run, or the files
 // named by PULSEWARD_GEOIP_DB) and browser, OS and device from the user agent. Shared by every module that records client events (Errors, Security).

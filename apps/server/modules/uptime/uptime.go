@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package uptime is the Uptime product module: HTTP(S), TCP, ping, DNS, TLS, gRPC health,
 // WebSocket, SMTP, Postgres, MySQL and Redis monitors, content change monitors, push (heartbeat)
 // monitors, groups, tags, incidents, alerts through kernel.Notifier, maintenance windows (once,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
@@ -247,8 +249,14 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 	// Only failures count per account, and mostly per (account, source): someone else's wrong
 	// passwords cannot lock the owner out, while the account-wide cap still bounds guessing.
 	pair, account := "login:email-ip:"+email+"|"+ipKey(kernel.MetaFrom(ctx).IP), "login:email:"+email
-	if !m.allowIP(r, "login", limitPerIP) || m.byAccount.Blocked(pair) || m.byAccount.Blocked(account) {
+	if !m.allowIP(r, "login", limitPerIP) {
 		return errRateLimited
+	}
+	if blocked, err := m.loginBlocked(ctx, pair, account); err != nil || blocked {
+		if err == nil {
+			err = errRateLimited
+		}
+		return err
 	}
 	var id string
 	var hash *string
@@ -273,8 +281,9 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 		if known {
 			m.auditFailed(ctx, id, "password", reason)
 		}
-		m.allowAccount(pair, limitPerEmail)
-		m.allowAccount(account, limitLoginAccount)
+		if err := m.loginFailed(ctx, pair, account); err != nil {
+			return err
+		}
 		return errBadLogin
 	}
 	return m.firstFactorPassed(w, r, id, "password", twoFactor)
@@ -427,6 +436,7 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	m.securityMail(ctx, userID, "Your Pulseward password was changed", "Your password was changed with a reset link")
 	m.audit(ctx, userID, kernel.AuditEvent{Action: "auth.password.changed", TargetType: "user", TargetID: userID,
 		Meta: map[string]any{"method": "reset_link", "identitiesUnlinked": unlinked}})
 	if emailed {

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useContext, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Building2, ChevronDown, FolderKanban, Globe, Inbox, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
@@ -8,6 +10,7 @@ import type { RailItem, RailShellProps } from "@a31labs/rax/rail-shell";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useApi } from "@/kernel/data";
+import { usePhone } from "@/kernel/media";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
 import { accountNav } from "./account-nav";
@@ -107,6 +110,15 @@ export function railNav(tenant: TenantContext | null, scope: Scope | null, pathn
     };
   }
   return { rail, railEnd, subnav };
+}
+
+/** Rail items a phone's bottom bar shows before Connect and Settings move into the user menu. */
+const PHONE_RAIL_MAX = 6;
+
+/** On a crowded phone bottom bar, Connect and Settings (unless current) go to the user menu (`moved`). */
+export function phoneRail(nav: Nav, phone: boolean): { railEnd: RailItem[]; moved: RailItem[] } {
+  if (!phone || nav.rail.length + nav.railEnd.length <= PHONE_RAIL_MAX) return { railEnd: nav.railEnd, moved: [] };
+  return { railEnd: nav.railEnd.filter((i) => i.current), moved: nav.railEnd.filter((i) => !i.current) };
 }
 
 /** The path Organization / Scope / Product / Page as pickers. */
@@ -331,6 +343,10 @@ function Picker({ name, icon, value, items, selected }: { name: string; icon: Re
 function UserMenu() {
   const session = useSession();
   const navigate = useNavigate();
+  const tenant = useContext(TenantCtx);
+  const scope = useContext(ScopeCtx);
+  const { pathname } = useLocation();
+  const moved = phoneRail(railNav(tenant, scope, pathname), usePhone()).moved;
   const user = session.user;
   if (!user) return null;
   const signOut = async () => {
@@ -347,6 +363,8 @@ function UserMenu() {
         { label: "Profile", description: user.email, icon: <UserRound aria-hidden />, href: "/account/profile" },
         { label: "Security", href: "/account/security" },
         { label: "API tokens", href: "/account/tokens" },
+        // Phones with a full bottom bar: Connect and Settings live here.
+        ...moved.map((i) => ({ label: i.label, icon: i.icon, href: i.href })),
         { label: "Sign out", onSelect: () => void signOut() },
       ]}
       trigger={

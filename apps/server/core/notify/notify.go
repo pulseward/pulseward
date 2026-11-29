@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package notify is the core notifications module: org-wide notification channels (Slack, Discord,
 // Microsoft Teams, Google Chat, Generic webhook, Alphorn, Email), their encrypted secrets, the delivery
 // outbox and its worker. It implements kernel.Notifier: product modules keep their own alert rules,

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
@@ -55,6 +57,8 @@ afterEach(() => {
 const issue: Issue = {
   id: "i1",
   number: 42,
+  shortId: "WEB-42",
+  url: "/acme/errors/issues/WEB-42",
   project: "web",
   title: "TypeError: Cannot read properties of undefined",
   culprit: "app/checkout.ts in submit",
@@ -125,6 +129,19 @@ describe("issue list", () => {
     await waitFor(() => expect(calls.at(-1)!.url).toContain("sort=events&order=asc"));
   });
 
+  it("shows the total and, with status=all, a Status column", async () => {
+    mockApi({ [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43, status: "resolved" }], nextCursor: null, total: 2 } });
+    open("/acme/errors/issues?status=all");
+    expect(await screen.findByText("2 issues match")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Status" })).toBeTruthy();
+    expect(within(screen.getByRole("table")).getByText("Resolved")).toBeTruthy();
+    cleanup();
+    mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: null, total: 10001 } });
+    open("/acme/errors/issues");
+    expect(await screen.findByText("More than 10,000 issues match")).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: "Status" })).toBeNull();
+  });
+
   it("loads the next page with the cursor", async () => {
     const calls = mockApi({ [`${API}/issues`]: { issues: [issue], nextCursor: "c2" } });
     open("/acme/errors/issues");
@@ -188,6 +205,15 @@ describe("issue detail", () => {
     expect(screen.getByText("by Ann")).toBeTruthy();
     expect(screen.getByText("A new event in release 1.2 reopened it.")).toBeTruthy();
     expect((await screen.findByRole("link", { name: trace })).getAttribute("href")).toBe(`/acme/observe/traces/${trace}?project=web&env=prod`);
+  });
+
+  it("links its counts to the issue's events and offers an inbound filter like it", async () => {
+    mockApi(replies);
+    open("/acme/errors/issues/WEB-42", ["errors.settings.manage"]);
+    expect((await screen.findByRole("link", { name: "Filter like this" })).getAttribute("href")).toBe(
+      `/acme/errors/filters?project=web&env=prod&message=${encodeURIComponent(`${issue.title}*`).replaceAll("%20", "+")}`,
+    );
+    expect(screen.getAllByRole("link").some((a) => a.getAttribute("href") === "/acme/errors/events?project=web&env=prod&issue=WEB-42")).toBe(true);
   });
 
   it("asks before deleting", async () => {

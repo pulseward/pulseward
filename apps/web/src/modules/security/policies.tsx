@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
-import { FileLock, ShieldBan, SlidersHorizontal } from "lucide-react";
+import { Building2, FileLock, ShieldBan, SlidersHorizontal } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -92,6 +94,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [storeIp, setStoreIp] = useState(data.settings.storeIp);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const [confirmIp, setConfirmIp] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState("");
   const act = useAction();
   const { busy, error: err } = act;
   // Rule table cells have no Field of their own: their errors are listed in the alert.
@@ -121,8 +124,18 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         description="Monitor: the SDKs detect and report but never block on their own rules. Enforce: they block in real time. Manual blocks apply in both modes."
         footer={
           edit && (
-            // Turning IP storage off deletes the stored IPs for good: confirm first.
-            <Button variant="primary" loading={busy} onClick={() => (data.settings.storeIp && !storeIp && data.instanceStoreIp ? setConfirmIp(true) : void save())}>
+            // Turning IP storage off deletes the stored IPs for good, starting to block changes what
+            // users of the apps see: confirm both first.
+            <Button
+              variant="primary"
+              loading={busy}
+              onClick={() => {
+                const effects = blockingEffects(data, { mode, autoBlock, minutes: Number(minutes), rules });
+                if (data.settings.storeIp && !storeIp && data.instanceStoreIp) setConfirmIp(true);
+                else if (effects) setConfirmBlock(effects);
+                else void save();
+              }}
+            >
               Save policy
             </Button>
           )
@@ -150,7 +163,6 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
               <Input className="w-32" inputMode="numeric" value={minutes} disabled={!edit} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
             </Field>
           )}
-          <OrgAutoBlock s={s} on={data.orgAutoBlock} onSaved={onSaved} />
           <Field
             label="Link to your app's user page"
             error={err?.fields.userLink}
@@ -181,6 +193,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           </Field>
         </div>
       </Panel>
+      <OrgAutoBlock s={s} on={data.orgAutoBlock} onSaved={onSaved} />
       <ConfirmDialog
         open={confirmIp}
         onOpenChange={setConfirmIp}
@@ -189,6 +202,19 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         confirmLabel="Remove IPs and save"
         onConfirm={() => {
           setConfirmIp(false);
+          const effects = blockingEffects(data, { mode, autoBlock, minutes: Number(minutes), rules });
+          if (effects) setConfirmBlock(effects);
+          else void save();
+        }}
+      />
+      <ConfirmDialog
+        open={confirmBlock !== ""}
+        onOpenChange={(o) => !o && setConfirmBlock("")}
+        title="Start blocking?"
+        description={confirmBlock}
+        confirmLabel="Save and block"
+        onConfirm={() => {
+          setConfirmBlock("");
           void save();
         }}
       />
@@ -215,8 +241,8 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           { id: "where", hideBelow: "sm", header: "Runs", cell: (r) => <Badge tone={r.where === "platform" ? "info" : "accent"}>{WHERE[r.where]}</Badge>, sortValue: (r) => WHERE[r.where], hideable: true },
           { id: "on", header: "On", cell: (r) => <Switch aria-label={`${r.name} enabled`} checked={rules[r.name]?.enabled ?? false} disabled={!edit} onCheckedChange={(v) => setRule(r.name, { enabled: v })} />, sortValue: (r) => (rules[r.name]?.enabled ? 1 : 0), firstSort: "desc", hideable: true },
           { id: "limit", header: "Limit", cell: (r) => num(r.name, "limit", "limit"), hideable: true },
-          { id: "window", header: "Window (s)", cell: (r) => <span title={fmtSeconds(rules[r.name]?.windowSeconds ?? 0)}>{num(r.name, "windowSeconds", "window")}</span>, hideable: true },
-          { id: "block", header: "Block (s)", cell: (r) => (r.where === "platform" ? "–" : num(r.name, "blockSeconds", "block")), hideable: true },
+          { id: "window", hideBelow: "sm", header: "Window (s)", cell: (r) => <span title={fmtSeconds(rules[r.name]?.windowSeconds ?? 0)}>{num(r.name, "windowSeconds", "window")}</span>, hideable: true },
+          { id: "block", hideBelow: "sm", header: "Block (s)", cell: (r) => (r.where === "platform" ? "–" : num(r.name, "blockSeconds", "block")), hideable: true },
         ]}
       />
     </>
@@ -239,14 +265,42 @@ function OrgAutoBlock({ s, on, onSaved }: { s: ReturnType<typeof useSecurity>; o
       onSaved();
     });
   return (
-    <div className="flex flex-col gap-2">
-      <Switch
-        label={`Organization: block across all projects of ${s.org.name} when an attack spans several (applies to every project's automatic blocks)`}
-        checked={value}
-        disabled={!s.canAll("security.settings.manage") || act.busy}
-        onCheckedChange={(v) => void set(v)}
-      />
-      {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
-    </div>
+    <Panel
+      icon={<Building2 />}
+      title={`Organization: ${s.org.name}`}
+      description="Applies to the automatic blocks of every project. Saved immediately, no need to save the policy."
+    >
+      <div className="flex flex-col gap-2">
+        <Switch
+          label="Block across all projects when an attack spans several (otherwise only in the project that raised the finding)"
+          checked={value}
+          disabled={!s.canAll("security.settings.manage") || act.busy}
+          onCheckedChange={(v) => void set(v)}
+        />
+        {act.message && <p className="m-0 text-sm text-danger-ink">{act.message}</p>}
+      </div>
+    </Panel>
   );
+}
+
+/**
+ * What saving starts to block, or "" when it starts nothing: switching to enforce (the SDKs block on
+ * their enabled rules) or turning on automatic blocks while enforcing.
+ */
+function blockingEffects(data: PolicyResponse, next: { mode: string; autoBlock: boolean; minutes: number; rules: Record<string, RuleConfig> }) {
+  const enforcing = next.mode === "enforce" && data.settings.mode !== "enforce";
+  const autoOn = next.mode === "enforce" && next.autoBlock && (!data.settings.autoBlock || enforcing);
+  const parts: string[] = [];
+  if (enforcing) {
+    const sdk = data.catalog.filter((r) => r.where !== "platform" && next.rules[r.name]?.enabled && (next.rules[r.name]?.blockSeconds ?? 0) > 0);
+    parts.push(
+      sdk.length
+        ? `The SDKs start blocking in real time on their enabled rules: ${sdk.map((r) => `${r.title} (${fmtSeconds(next.rules[r.name]!.blockSeconds)})`).join(", ")}.`
+        : "The SDKs block in real time, but no SDK rule with a block duration is enabled.",
+    );
+  }
+  if (autoOn) parts.push(`New high and critical findings block their IP or account automatically for ${fmtSeconds(next.minutes * 60)}. Apps sending events over HTTP without the SDK get only these platform blocks.`);
+  else if (enforcing) parts.push("Apps sending events over HTTP without the SDK block nothing on their own: only automatic blocks of findings (off) reach them.");
+  if (!parts.length) return "";
+  return `${parts.join(" ")} Manual blocks apply as before; you can switch back to monitor at any time.`;
 }

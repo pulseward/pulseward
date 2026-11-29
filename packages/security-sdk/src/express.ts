@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /**
  * Express adapter, also for Connect-style middleware (`(req, res, next)` on Node's http server).
  * Uses minimal structural types and never imports "express".

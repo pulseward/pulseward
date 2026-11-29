@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useContext, useState, type ReactNode } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
 import { useParam } from "@/kernel/url-state";
@@ -9,7 +11,8 @@ import { InterfaceSettings, SidebarFooter } from "./about";
 import { ProductDisabled } from "./disabled";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
-import { Brand, railNav, TopBar, TopBarActions } from "./sidebar";
+import { Brand, phoneRail, railNav, TopBar, TopBarActions } from "./sidebar";
+import { usePhone } from "@/kernel/media";
 import { ScopeCtx } from "./scope";
 
 /**
@@ -24,6 +27,7 @@ export function Frame({ children }: { children?: ReactNode }) {
   const scope = useContext(ScopeCtx);
   const { pathname } = useLocation();
   const [collapsed, setCollapsed] = useCollapsed();
+  const phone = usePhone();
   // Signed out (only /invite/:token gets here): the page without navigation.
   if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
 
@@ -43,11 +47,12 @@ export function Frame({ children }: { children?: ReactNode }) {
       <ChooseProject module={module} />
     ) : undefined);
   const nav = railNav(tenant, scope, pathname);
+  const { railEnd } = phoneRail(nav, phone);
   // The version line sits at the bottom of the section's pages.
   const subnav = nav.subnav && { ...nav.subnav, footer: <SidebarFooter />, collapsedFooter: <InterfaceSettings /> };
 
   return (
-    <RailShell className="bg-bg" brand={<Brand />} context={<TopBar />} actions={<TopBarActions />} rail={nav.rail} railEnd={nav.railEnd} subnav={subnav} subnavCollapsible subnavCollapsed={collapsed} onSubnavCollapsedChange={setCollapsed}>
+    <RailShell className="bg-bg" brand={<Brand />} context={<TopBar />} actions={<TopBarActions />} rail={nav.rail} railEnd={railEnd} subnav={subnav} subnavCollapsible subnavCollapsed={collapsed} onSubnavCollapsedChange={setCollapsed}>
       {/* The top bar has the environment from 768px; below, it sits above the page. */}
       {module && tenant && scope && (
         <div className="mb-4 md:hidden">

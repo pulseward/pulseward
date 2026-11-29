@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package mcp
 
 import (
@@ -42,6 +44,10 @@ func (demo) Register(r *kernel.Router) error {
 	}
 	r.OrgWide("GET", "/items", "demo.items.view", echo)
 	r.OrgWide("POST", "/items", "demo.items.manage", echo)
+	r.OrgWide("GET", "/big", "demo.items.view", func(w http.ResponseWriter, r *http.Request) error {
+		kernel.WriteJSON(w, http.StatusOK, map[string]any{"items": make([]string, 30000), "nextCursor": "c2", "total": 40000})
+		return nil
+	})
 	return nil
 }
 
@@ -253,15 +259,22 @@ func TestMCP(t *testing.T) {
 	if text, isErr := callTool(full, "api_request", map[string]any{"method": "POST", "path": "/account/tokens", "body": map[string]any{"name": "x", "scopes": []string{"*"}}}); !isErr || !strings.Contains(text, "token_not_allowed") {
 		t.Errorf("token minting a token over MCP: %s", text)
 	}
-	if text, _ := callTool(full, "get_setup_guide", nil); !strings.Contains(text, "Send data to "+srv.URL+"/ingest/demo") || !strings.Contains(text, "create_api_key") {
+	// The guide lists the products; their prompts come one call later.
+	if text, _ := callTool(full, "get_setup_guide", nil); !strings.Contains(text, "- `demo`: Demo") || !strings.Contains(text, "create_api_key") || strings.Contains(text, "/ingest/demo") {
 		t.Errorf("get_setup_guide: %.300s", text)
+	}
+	if text, isErr := callTool(full, "get_setup_guide", map[string]any{"products": []string{"demo"}}); isErr || !strings.Contains(text, "Send data to "+srv.URL+"/ingest/demo") || strings.Contains(text, "create_api_key") {
+		t.Errorf("get_setup_guide demo: %.300s", text)
 	}
 	// Products the org disabled are left out of the guide when the org is named.
 	mustDo(session, "PATCH", "/api/v1/orgs/acme", xrw, map[string]any{"disabledModules": []string{"demo"}}, 200)
-	if text, _ := callTool(full, "get_setup_guide", map[string]any{"org": "acme"}); strings.Contains(text, "/ingest/demo") {
+	if text, _ := callTool(full, "get_setup_guide", map[string]any{"org": "acme"}); strings.Contains(text, "`demo`") {
 		t.Errorf("guide includes a disabled product: %.300s", text)
 	}
-	if text, _ := callTool(full, "get_setup_guide", nil); !strings.Contains(text, "/ingest/demo") {
+	if text, _ := callTool(full, "get_setup_guide", map[string]any{"org": "acme", "products": []string{"demo"}}); strings.Contains(text, "/ingest/demo") || !strings.Contains(text, "disabled") {
+		t.Errorf("prompt of a disabled product: %.300s", text)
+	}
+	if text, _ := callTool(full, "get_setup_guide", nil); !strings.Contains(text, "`demo`") {
 		t.Errorf("guide without org lost the product: %.300s", text)
 	}
 	if text, isErr := callTool(full, "get_setup_guide", map[string]any{"org": "acme", "project": "nope"}); !isErr {
@@ -295,11 +308,32 @@ func TestMCP(t *testing.T) {
 	if text, isErr := callTool(view, "api_request", map[string]any{"method": "GET", "path": "/orgs/acme/demo/items"}); isErr || !strings.HasPrefix(text, "HTTP 200\n"+untrustedNote) {
 		t.Errorf("read-only GET: %s", text)
 	}
+	text, isErr := callTool(view, "api_get", map[string]any{"path": "/orgs/acme/demo/items", "query": map[string]any{"project": []any{"web", "api"}}})
+	var got struct {
+		Projects []string `json:"projects"`
+	}
+	if _ = json.Unmarshal([]byte(strings.TrimPrefix(text, "HTTP 200\n"+untrustedNote)), &got); isErr || len(got.Projects) != 2 {
+		t.Errorf("api_get with a repeated parameter: %s", text)
+	}
+	if text, isErr := callTool(view, "api_get", map[string]any{"path": "/orgs/acme/demo/big"}); isErr || len(text) > 2000 || !strings.Contains(text, `"items":"array of 30000"`) || !strings.Contains(text, `"nextCursor":"c2"`) {
+		t.Errorf("api_get over the cap: %.500s", text)
+	}
 	if text, isErr := callTool(view, "create_project", map[string]any{"org": "acme", "name": "X", "slug": "x"}); !isErr || !strings.HasPrefix(text, "HTTP 404") {
 		t.Errorf("read-only create_project: %s", text)
 	}
-	text, _ := callTool(view, "list_api_routes", nil)
+	text, _ = callTool(view, "list_api_routes", nil)
 	if !strings.Contains(text, `"path":"/api/v1/orgs/{org}/demo/items","module":"demo","permission":"demo.items.view"`) || strings.Contains(text, "demo.items.manage") {
 		t.Errorf("list_api_routes of a read-only token: %s", text)
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	var out map[string]any
+	if err := json.Unmarshal(summarize([]byte(`{"a":`), true), &out); err != nil || out["truncated"] != true || out["shape"] != nil {
+		t.Errorf("cut body: %v %v", out, err)
+	}
+	out = nil
+	if err := json.Unmarshal(summarize([]byte(`[1,2,3]`), false), &out); err != nil || out["shape"] != "array of 3" {
+		t.Errorf("array: %v %v", out, err)
 	}
 }

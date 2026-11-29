@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -15,10 +17,11 @@ import (
 
 const orgRetentionEvery = time.Hour
 
-// checkMonitorQuota refuses a new monitor (create, clone, import) when the org reached its limit.
+// checkMonitorQuota refuses a new monitor (create, clone, import) when the org reached its limit;
+// extra = monitors an import dry run counts as created.
 // Groups run no checks and do not count. ponytail: count then insert, so concurrent creates may
 // overshoot by one each; a per-org lock if limits ever need to be exact.
-func (m *Module) checkMonitorQuota(ctx context.Context, typ string) error {
+func (m *Module) checkMonitorQuota(ctx context.Context, typ string, extra int64) error {
 	if typ == "group" {
 		return nil
 	}
@@ -31,7 +34,7 @@ func (m *Module) checkMonitorQuota(ctx context.Context, typ string) error {
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM uptime.monitors WHERE org_id = $1 AND type <> 'group'`, org.ID).Scan(&n); err != nil {
 		return fmt.Errorf("count org monitors: %w", err)
 	}
-	if n >= limit {
+	if n+extra >= limit {
 		return kernel.Errorf(http.StatusConflict, "quota_exceeded",
 			"This organization can have at most %d monitors. Delete monitors, or ask the administrator of this Pulseward instance to raise the limit.", limit)
 	}

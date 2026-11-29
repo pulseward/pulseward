@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package security is the Security product module: application security detection and response.
 // Apps report security events with the security SDK (@pulseward/security), which also
 // detects and blocks locally; the platform stores the events, correlates them across the apps of

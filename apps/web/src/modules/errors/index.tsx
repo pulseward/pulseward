@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { lazy } from "react";
 import { Navigate } from "react-router";
 import { BellRing, Bug, CircleAlert, FileCode, Filter, LayoutDashboard, List, MessageSquareText, Plug, Tag } from "lucide-react";
@@ -57,12 +59,13 @@ export const errors: ModuleDef = {
     if (mine) {
       const r = await list("assigned:me");
       const tone = (l: Issue["level"]): InboxItem["tone"] => (l === "fatal" || l === "error" ? "danger" : l === "warning" ? "warn" : "info");
-      return { items: r.issues.map((i) => item(i, capitalize(i.level), tone(i.level))), links: [{ label: `${count(r.total)} unresolved issues assigned to me`, path: "issues?q=assigned%3Ame" }] };
+      return { items: r.issues.map((i) => item(i, capitalize(i.level), tone(i.level))), total: r.total, links: [{ label: `${count(r.total)} unresolved issues assigned to me`, path: "issues?q=assigned%3Ame" }] };
     }
     const [reg, fresh] = await Promise.all([list("is:regressed"), list("age:-24h")]);
     const seen = new Set(reg.issues.map((i) => i.id));
     return {
       items: [...reg.issues.map((i) => item(i, "Regressed", "danger")), ...fresh.issues.filter((i) => !seen.has(i.id)).map((i) => item(i, "New", "warn"))],
+      more: (reg.total ?? 0) > reg.issues.length || (fresh.total ?? 0) > fresh.issues.length,
       links: [
         { label: `${count(reg.total)} regressed`, path: "issues?q=is%3Aregressed" },
         { label: `${count(fresh.total)} new in the last 24 hours`, path: "issues?q=age%3A-24h" },

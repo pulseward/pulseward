@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Outlet, useLocation, useNavigate, useResolvedPath } from "react-router";
 import { UserRound } from "lucide-react";
 import { PageHeader } from "@a31labs/rax/page-header";

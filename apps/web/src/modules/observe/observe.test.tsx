@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
@@ -137,6 +139,7 @@ describe("helpers", () => {
     expect(otlpConnection("pwk_x", "https://pw.example")).toEqual([
       { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: "https://pw.example/ingest/observe" },
       { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: "Authorization=Bearer%20pwk_x" },
+      { label: "Protocol (OTEL_EXPORTER_OTLP_PROTOCOL)", value: "http/protobuf" },
     ]);
   });
 });
@@ -155,6 +158,16 @@ describe("copy for AI", () => {
     expect(md).toContain("POST /checkout [api] 100.00 ms ERROR\n  SELECT [db] 20.00 ms\n  POST payments [db] 50.00 ms");
     expect(md).toContain("## Spans with errors");
     expect(md).toContain("## Correlated logs");
+  });
+
+  it("puts errors and logs before a capped waterfall and uses the given total", () => {
+    const many = Array.from({ length: 350 }, (_, i) => ({ ...spans[0]!, spanId: `s${i}`, name: `span ${i}` }));
+    const md = traceMarkdown(log.traceId, [spans[1]!, ...many], [log], ctx, 5000);
+    expect(md.indexOf("## Spans with errors")).toBeLessThan(md.indexOf("## Correlated logs"));
+    expect(md.indexOf("## Correlated logs")).toBeLessThan(md.indexOf("## Waterfall"));
+    expect(md).toContain("## Waterfall (first 300 of 351 spans)");
+    expect(md).toContain("5000 spans (351 loaded)");
+    expect(md).not.toContain("span 349 [");
   });
 
   it("lists an alert rule's transitions with its settings", () => {
@@ -318,9 +331,9 @@ describe("metrics page", () => {
       attributeKeys: [],
       lastSeen: "2026-11-22T10:00:00Z",
       projects: ["web"],
+      aggs: ["rate", "increase", "avg", "sum", "min", "max"],
     };
-    expect(aggsFor(metric)[0]!.value).toBe("rate");
-    expect(aggsFor({ ...metric, type: "summary" }).map((a) => a.value)).toContain("p99");
+    expect(aggsFor(metric)[0]).toEqual({ value: "rate", label: "Rate per second" });
     mockApi({
       [`${API}/metrics`]: { metrics: [metric] },
       [`${API}/metrics/query`]: {
@@ -352,7 +365,7 @@ describe("dashboards", () => {
       { id: "disk", title: "Disk used", kind: "line", attr: [], hint: "Enable system.filesystem.utilization." },
     ],
   };
-  const cpuMetric: MetricInfo = { name: "system.cpu.utilization", type: "gauge", unit: "1", description: "", temporality: "", monotonic: false, services: [], attributeKeys: ["state"], lastSeen: "2026-11-22T10:00:00Z", projects: ["web"] };
+  const cpuMetric: MetricInfo = { name: "system.cpu.utilization", type: "gauge", unit: "1", description: "", temporality: "", monotonic: false, services: [], attributeKeys: ["state"], lastSeen: "2026-11-22T10:00:00Z", projects: ["web"], aggs: ["avg", "sum", "min", "max"] };
   const cpuSeries = {
     metric: cpuMetric,
     agg: "avg" as const,
@@ -494,6 +507,14 @@ describe("alerts page", () => {
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"') && c.includes('"channels":["c2"]'))).toBe(true));
   });
 
+  it("narrows the list to the rule the Inbox links to", async () => {
+    const base = { project: "web", enabled: true, signal: "logs", filters: "", metric: "", agg: "count", op: ">", threshold: 1, critical: null, level: "", windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: [], state: "ok", lastValue: null, lastError: "", lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z" };
+    mockApi({ [`${API}/alerts`]: { rules: [{ ...base, id: "r1", name: "First rule" }, { ...base, id: "r2", name: "Second rule", state: "firing", level: "warning" }] }, "/api/v1/orgs/acme/notify/channels": { channels: [] } });
+    open("/acme/web/observe/alerts?rule=r2");
+    expect(await screen.findByText("Second rule")).toBeTruthy();
+    expect(screen.queryByText("First rule")).toBeNull();
+  });
+
   it("shows a rule's history with links to the list over each window", async () => {
     const rule = {
       id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5, critical: null, level: "",
@@ -522,14 +543,14 @@ describe("alerts page", () => {
     open("/acme/observe/alerts", null, { projects: [web, api], projectsWith: (p) => (p === "observe.alerts.manage" ? [web, api] : []) });
     await userEvent.click(await screen.findByRole("button", { name: /New alert rule/ }));
     const dialog = await screen.findByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("radio", { name: /Span error rate/ }));
-    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Span error rate");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Request error rate/ }));
+    expect((within(dialog).getByLabelText("Name") as HTMLInputElement).value).toBe("Request error rate");
     await userEvent.click(within(dialog).getByLabelText("Project"));
     await userEvent.click(await screen.findByRole("option", { name: "API" }));
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "Ops Slack (slack)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
     await waitFor(() =>
-      expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/api/observe/alerts") && c.includes('"agg":"error_rate"') && c.includes('"threshold":0.05'))).toBe(true),
+      expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/api/observe/alerts") && c.includes('"agg":"error_rate"') && c.includes('"filters":"spanKind=server,consumer"') && c.includes('"threshold":0.05'))).toBe(true),
     );
   });
 });

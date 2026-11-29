@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package webui embeds the built dashboard (apps/web builds into ./dist) and serves the public
 // pages modules claim on custom domains (CustomHosts).
 package webui

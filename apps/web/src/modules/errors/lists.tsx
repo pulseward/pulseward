@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Link, useNavigate } from "react-router";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { clip } from "@/kernel/format";
@@ -47,7 +49,7 @@ export function EventsPage() {
   const [query, setQuery, q] = useUrlSearch();
   // Exact filters from links elsewhere (client fields, releases); shown as chips that remove them.
   const { params, set } = useParam();
-  const filters = (["tag", "ip", "release", "user"] as const).flatMap((k) => (params.get(k) ? [{ key: k, value: params.get(k)! }] : []));
+  const filters = (["issue", "tag", "ip", "release", "user"] as const).flatMap((k) => (params.get(k) ? [{ key: k, value: params.get(k)! }] : []));
   const list = useCursorList<ProjectEvent>(e.api("/events", { q, ...Object.fromEntries(filters.map((f) => [f.key, f.value])) }), "events");
 
   const columns = eventColumns(e);

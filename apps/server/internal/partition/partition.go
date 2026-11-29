@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package partition manages day partitions <table>_pYYYYMMDD (UTC days) of range-partitioned
 // tables. Each module keeps its own schema, tables, lock key and schedule.
 package partition

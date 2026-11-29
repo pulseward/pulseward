@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 export { useAction } from "@/kernel/data";
 
 /** Same rule as the server: only same-site relative paths, otherwise "/". */

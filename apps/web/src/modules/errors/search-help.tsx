@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { RefObject } from "react";
 import { CircleHelp } from "lucide-react";
 import { ChipGroup } from "@a31labs/rax/chip-group";
@@ -18,11 +20,13 @@ export const SEARCH_SYNTAX: { title: string; hint: string; exclusive?: boolean; 
   { title: "Assignment", hint: "assigned: also takes a user ID.", exclusive: true, tokens: ["is:assigned", "is:unassigned", "assigned:me", "assigned:none"] },
   { title: "Level", hint: "The issue's highest level.", exclusive: true, tokens: ["level:fatal", "level:error", "level:warning", "level:info", "level:debug"] },
   { title: "First seen", hint: "Within the last minutes, hours, days or weeks (m, h, d, w).", exclusive: true, tokens: ["age:-1h", "age:-24h", "age:-7d", "age:-4w"] },
+  { title: "Last seen", hint: "Had an event within the last minutes, hours, days or weeks.", exclusive: true, tokens: ["lastSeen:-1h", "lastSeen:-24h", "lastSeen:-7d"] },
   {
     title: "Events",
     hint: "Matches when some event of the issue has the value. env: is short for environment:; firstRelease: is the release the issue first appeared in; trace: takes a 32 hex trace ID.",
     tokens: ["release:", "firstRelease:", "env:", "trace:", "ip:", "user.id:", "user.email:", "user.username:", "user.ip:"],
   },
+  { title: "Stack frames", hint: "Some event has a frame whose file or path, function or module contains the text (case-insensitive).", tokens: ["filename:", "function:", "module:"] },
   { title: "Tags", hint: "Any tag key works, like browser.name:Chrome (browser: holds name and version).", tokens: ["browser.name:", "os.name:", "device:", "url:"] },
 ];
 

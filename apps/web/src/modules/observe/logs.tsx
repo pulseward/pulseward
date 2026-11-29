@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { memo, useCallback, useEffect, useState } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import {
@@ -23,7 +25,8 @@ import { Panel } from "@a31labs/rax/panel";
 import { Popover } from "@a31labs/rax/popover";
 import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
-import { api } from "@/kernel/api";
+import { api, withQuery } from "@/kernel/api";
+import { useTenant } from "@/kernel/context";
 import { ListSkeleton } from "@/kernel/data";
 import { SavedViews } from "./views";
 import { logMarkdown, logsMarkdown } from "./ai";
@@ -512,9 +515,11 @@ export const LogRow = memo(function LogRow({
   filterHref: (k: string, v: string) => string;
 }) {
   const o = useObserve();
+  const { can, moduleEnabled, environment } = useTenant();
   const copy = useCopy();
   const [raw, setRaw] = useState(false);
   const [context, setContext] = useState(false);
+  const permalink = () => `${window.location.origin}${logHref(o, l)}`;
   return (
     <li>
       <button
@@ -573,6 +578,12 @@ export const LogRow = memo(function LogRow({
                 View trace
               </ButtonLink>
             )}
+            {/* Like the trace page: a link only, no Errors data read here. */}
+            {l.traceId && can("errors.overview.view") && (moduleEnabled?.("errors") ?? true) && (
+              <ButtonLink href={withQuery(`/${o.org.slug}/errors/issues`, { q: `trace:${l.traceId}`, project: o.project?.slug, env: environment })} size="sm" variant="outline">
+                Errors in this trace
+              </ButtonLink>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -585,17 +596,14 @@ export const LogRow = memo(function LogRow({
               size="sm"
               variant="outline"
               onClick={() =>
-                void copy(
-                  `${window.location.origin}${logHref(o, l)}`,
-                  "Link to the log record copied",
-                )
+                void copy(permalink(), "Link to the log record copied")
               }
             >
               Copy link
             </Button>
             <CopyForAI
               size="sm"
-              getText={() => logMarkdown(l, o.aiContext())}
+              getText={() => logMarkdown(l, o.aiContext(), permalink())}
             />
             <span className="ml-auto">
               <RawToggle raw={raw} onChange={setRaw} />

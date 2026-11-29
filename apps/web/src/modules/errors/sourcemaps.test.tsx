@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { ToastProvider } from "@a31labs/rax/toast";
 import { afterEach, describe, expect, it, vi } from "vitest";

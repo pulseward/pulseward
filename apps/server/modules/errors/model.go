@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -39,6 +41,9 @@ type Event struct {
 	SDK         *SDK              `json:"sdk,omitempty"`
 	Fingerprint []string          `json:"fingerprint,omitempty"` // as sent, if any
 	Modules     map[string]string `json:"modules,omitempty"`     // package versions
+	// ProcessingNotes say what ingestion could not do for this event, e.g. minified frames without a
+	// matching source map (symbolicate.go), so the dashboard and Copy for AI can say so.
+	ProcessingNotes []string `json:"processingNotes,omitempty"`
 }
 
 type Exception struct {
@@ -142,6 +147,8 @@ type Issue struct {
 	Assignee     *kernel.Person `json:"assignee" db:"-"` // null = unassigned
 	ProjectID    string         `json:"-"`
 	Project      string         `json:"project" db:"-"` // project slug: the short ID is <PROJECT>-<number>
+	ShortID      string         `json:"shortId" db:"-"` // <PROJECT SLUG upper-case>-<number>, e.g. WEB-42: the issue's key in URLs and API paths
+	URL          string         `json:"url" db:"-"`     // the dashboard page: absolute with PULSEWARD_BASE_URL, else a path
 	// StatusDetails is the condition of a resolved or ignored issue ({} without one), see issue_actions.go.
 	StatusDetails statusDetails `json:"statusDetails" db:"-"`
 	// The columns StatusDetails is built from (issueSQL).

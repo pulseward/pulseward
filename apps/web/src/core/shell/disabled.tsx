@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { ButtonLink } from "@a31labs/rax/button";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { useTenant } from "@/kernel/context";

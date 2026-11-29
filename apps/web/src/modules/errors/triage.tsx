@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -6,6 +8,7 @@ import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { Menu } from "@a31labs/rax/menu";
 import { Select } from "@a31labs/rax/select";
 import { SelectionBar } from "@a31labs/rax/selection-bar";
+import { useToast } from "@a31labs/rax/toast";
 import { api, orgPath } from "@/kernel/api";
 import { personName } from "@/kernel/format";
 import { useAction } from "@/kernel/data";
@@ -118,6 +121,16 @@ export function BulkActions({ selected, onClear, onDone, matching }: { selected:
   const target = (extra?: Record<string, string>) => (all ? e.api("/issues", { ...all.filter, all: "true" }) : e.api("/issues", extra));
   // Merging needs issues of one project.
   const oneProject = new Set(issues.map((i) => i.slice(0, i.lastIndexOf("-")))).size === 1;
+  const toast = useToast();
+  // The server's count against the requested one: issues in projects without the permission are skipped.
+  const report = (done: number | undefined, verb: string) => {
+    if (done === undefined) return;
+    const skipped = count - done;
+    const title = `${fmt(done)} ${done === 1 ? "issue" : "issues"} ${verb}`;
+    if (skipped > 0)
+      toast.show({ title: `${title}, ${fmt(skipped)} skipped`, description: "Skipped issues are in projects where you may not do this, or were gone already.", tone: "warn" });
+    else toast.show({ title, tone: "ok", duration: 4000 });
+  };
   const run = (key: string, call: () => Promise<unknown>) =>
     act.run(async () => {
       await call();
@@ -125,7 +138,7 @@ export function BulkActions({ selected, onClear, onDone, matching }: { selected:
       onDone();
     }, key);
   const patch = (key: string, body: Partial<StatusChange> & { assignee?: string }) =>
-    run(key, () => api(target(), { method: "PATCH", body: all ? body : { issues, ...body } }));
+    run(key, async () => report((await api<{ updated: number }>(target(), { method: "PATCH", body: all ? body : { issues, ...body } }))?.updated, "updated"));
   const button = (key: string, label: string, body: { status?: IssueStatus; assignee?: string }) => (
     <Button size="sm" onClick={() => void patch(key, body)} loading={busy === key} disabled={busy !== null && busy !== key}>
       {label}
@@ -182,7 +195,7 @@ export function BulkActions({ selected, onClear, onDone, matching }: { selected:
         title={`Delete ${fmt(count)} ${count === 1 ? "issue" : "issues"}?`}
         description="The issues and all their events are deleted for good. New events with the same fingerprint open new issues."
         confirmLabel="Delete issues"
-        onConfirm={() => run("delete", () => api(target({ issues: issues.join(",") }), { method: "DELETE" }))}
+        onConfirm={() => run("delete", async () => report((await api<{ deleted: number }>(target({ issues: issues.join(",") }), { method: "DELETE" }))?.deleted, "deleted"))}
       />
     </>
   );

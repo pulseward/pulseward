@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
@@ -69,7 +71,10 @@ func TestForgotPassword(t *testing.T) {
 	second := resetLinkRe.FindStringSubmatch(e.waitMail(2)[1].Text)
 	anon.must(400, "invalid_token", "POST", "/api/v1/auth/reset-password", map[string]string{"token": first[1], "password": "another long password"})
 	anon.must(200, `"ok"`, "POST", "/api/v1/auth/reset-password", map[string]string{"token": second[1], "password": "another long password"})
-	admin.must(401, "", "GET", "/api/v1/account", nil) // using the link signs out
+	admin.must(401, "", "GET", "/api/v1/account", nil)          // using the link signs out
+	if n := e.waitMail(3)[2]; n.Tag != "auth.security_notice" { // the owner hears of the change
+		t.Errorf("security notice: %+v", n)
+	}
 	if !e.audit.has("auth.password_reset.requested") {
 		t.Error("request not audited")
 	}
@@ -77,7 +82,7 @@ func TestForgotPassword(t *testing.T) {
 	// Per-address limit (3 per hour; two used above).
 	anon.must(200, `"ok"`, "POST", "/api/v1/auth/forgot-password", body)
 	anon.must(429, "rate_limited", "POST", "/api/v1/auth/forgot-password", body)
-	e.waitMail(3)
+	e.waitMail(4)
 
 	// A provider-only account gets a hint, no link; a disabled account nothing.
 	ctx := context.Background()
@@ -88,12 +93,12 @@ func TestForgotPassword(t *testing.T) {
 		hashPassword(pw)).Scan(&disabledID)
 	e.client().must(200, `"ok"`, "POST", "/api/v1/auth/forgot-password", map[string]string{"email": "off@example.com"})
 	e.client().must(200, `"ok"`, "POST", "/api/v1/auth/forgot-password", map[string]string{"email": "oauth@example.com"})
-	hint := e.waitMail(4)[3]
+	hint := e.waitMail(5)[4]
 	if hint.To[0] != "oauth@example.com" || resetLinkRe.MatchString(hint.Text) || !strings.Contains(hint.Text, "sign in with GitHub") {
 		t.Fatalf("hint %+v", hint)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if n := len(e.mail.all()); n != 4 {
+	if n := len(e.mail.all()); n != 5 {
 		t.Errorf("disabled account got mail: %d", n)
 	}
 }
@@ -126,5 +131,16 @@ func TestAdminMail(t *testing.T) {
 	admin.must(200, `"error":"SMTP authentication rejected (535)"`, "POST", "/api/v1/auth/admin/mail/test", nil)
 	if !e.audit.has("auth.mail.tested") {
 		t.Error("test not audited")
+	}
+}
+
+func TestSecurityMail(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	admin := e.setupAdmin()
+	e.mail.enabled = true
+	admin.must(200, `"ok"`, "POST", "/api/v1/account/password", map[string]string{"currentPassword": pw, "newPassword": "another long password"})
+	got := e.waitMail(1)
+	if got[0].Tag != "auth.security_notice" || got[0].To[0] != "admin@example.com" || !strings.Contains(got[0].Text, "password was changed") {
+		t.Errorf("security mail: %+v", got[0])
 	}
 }

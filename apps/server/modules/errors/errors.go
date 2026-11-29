@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package errors is the Errors product module: error tracking over the Sentry protocol. Apps keep
 // the official Sentry SDKs and only point the DSN at Pulseward.
 //

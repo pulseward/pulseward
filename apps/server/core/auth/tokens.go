@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
@@ -164,6 +166,7 @@ func (m *Module) createToken(w http.ResponseWriter, r *http.Request) error {
 		meta["org"] = in.Org
 	}
 	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.token.created", TargetType: "token", TargetID: t.ID, Meta: meta})
+	m.securityMail(ctx, p.UserID, "A new Pulseward API token was created", "A new API token named \""+oneLine(t.Name)+"\" (prefix "+t.Prefix+") was created")
 	// The raw token is returned this once and never stored.
 	kernel.WriteJSON(w, http.StatusCreated, map[string]any{"token": t, "secret": raw})
 	return nil

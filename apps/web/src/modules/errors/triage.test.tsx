@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
@@ -54,6 +56,8 @@ afterEach(() => {
 const issue: Issue = {
   id: "i1",
   number: 42,
+  shortId: "WEB-42",
+  url: "/acme/errors/issues/WEB-42",
   project: "web",
   title: "TypeError: boom",
   culprit: "app.ts in main",
@@ -82,6 +86,15 @@ describe("bulk actions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /^Resolve(?! in)/ }));
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ issues: ["WEB-42", "WEB-43"], status: "resolved" }));
+  });
+
+  it("names skipped issues when the server updated fewer than selected", async () => {
+    mockApi({ [`${API}/issues`]: { issues: [issue, { ...issue, id: "i2", number: 43, assignee: null }], nextCursor: null }, [`PATCH ${API}/issues`]: { updated: 1 } });
+    openPage("/acme/errors/issues", ["errors.issues.manage"]);
+    await screen.findByText("Ann");
+    await userEvent.click(screen.getAllByRole("checkbox")[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Assign to me" }));
+    expect(await screen.findByText("1 issue updated, 1 skipped")).toBeTruthy();
   });
 
   it("ignores the selected issues until more events", async () => {

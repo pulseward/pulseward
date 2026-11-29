@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -38,6 +40,7 @@ import (
 //	POST   /monitors/{id}/badge {enabled}     -> {monitor}                           audit uptime.monitor.badge_enabled|badge_disabled
 //	GET    /monitors/{id}/pings?before=       -> {pings, nextCursor}  (heartbeats)
 //	GET    /monitors/{id}/changes             -> {changes}  (content change monitors, newest first, see change.go)
+//	GET    /cron/next?cron=&timezone=         -> {next}  (the next 3 times; the heartbeat form's preview)
 //	more in api_org.go (bulk, import/export, tags)
 //
 // Writes need uptime.monitors.manage on the monitor's project; MonitorInput.project names it on create.
@@ -57,6 +60,37 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("POST", "/monitors/{id}/badge", manage, m.setBadge)
 	r.OrgWide("GET", "/monitors/{id}/pings", view, m.listPings)
 	r.OrgWide("GET", "/monitors/{id}/changes", view, m.listChanges)
+	r.OrgWide("GET", "/cron/next", view, m.cronNext)
+}
+
+// cronNext answers GET /cron/next?cron=&timezone= with the next 3 times of a cron schedule
+// (the heartbeat form's preview); 422 on cron or timezone like saving would.
+func (m *Module) cronNext(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	tz, spec := cmp(q.Get("timezone"), "UTC"), q.Get("cron")
+	if len(spec) > 200 {
+		return kernel.Invalid(map[string]string{"cron": "must be at most 200 characters"})
+	}
+	c, err := parseCron(spec)
+	if err != nil {
+		return kernel.Invalid(map[string]string{"cron": err.Error()})
+	}
+	if len(tz) > 64 {
+		return kernel.Invalid(map[string]string{"timezone": "must be an IANA time zone such as Europe/Vienna"})
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return kernel.Invalid(map[string]string{"timezone": "must be an IANA time zone such as Europe/Vienna"})
+	}
+	next := []time.Time{}
+	for t := time.Now().In(loc); len(next) < 3; {
+		if t = c.next(t); t.IsZero() {
+			break
+		}
+		next = append(next, t)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"next": next})
+	return nil
 }
 
 var (
@@ -433,23 +467,35 @@ func (m *Module) getMonitor(w http.ResponseWriter, r *http.Request) error {
 
 // monitorInput is the body of POST/PUT /monitors (and /monitors/test with id).
 type monitorInput struct {
-	ID            string    `json:"id"`        // /monitors/test only: reuse this monitor's stored secrets
-	CloneFrom     string    `json:"cloneFrom"` // create only: reuse this monitor's stored secrets
-	Project       string    `json:"project"`   // create: the project's slug
-	Name          string    `json:"name"`
-	Description   string    `json:"description"`
-	Type          string    `json:"type"`
-	Config        config    `json:"config"` // an empty secret or header value keeps the stored one
-	ParentID      *string   `json:"parentId"`
-	Tags          []tagJSON `json:"tags"`
-	Interval      int       `json:"interval"`
-	Timeout       int       `json:"timeout"`
-	Retries       int       `json:"retries"`
-	RetryInterval int       `json:"retryInterval"`
-	ResendEvery   int       `json:"resendEvery"`
-	UpsideDown    bool      `json:"upsideDown"`
-	NotifyMode    string    `json:"notifyMode"` // "" = default
-	ChannelIDs    []string  `json:"channelIds"` // the monitor's own channels (add, only)
+	ID            string      `json:"id"`        // /monitors/test only: reuse this monitor's stored secrets
+	CloneFrom     string      `json:"cloneFrom"` // create only: reuse this monitor's stored secrets
+	Project       string      `json:"project"`   // create: the project's slug
+	Name          string      `json:"name"`
+	Description   string      `json:"description"`
+	Type          string      `json:"type"`
+	Config        inputConfig `json:"config"` // an empty secret or header value keeps the stored one
+	ParentID      *string     `json:"parentId"`
+	Tags          []tagJSON   `json:"tags"`
+	Interval      int         `json:"interval"`
+	Timeout       int         `json:"timeout"`
+	Retries       int         `json:"retries"`
+	RetryInterval int         `json:"retryInterval"`
+	ResendEvery   int         `json:"resendEvery"`
+	UpsideDown    bool        `json:"upsideDown"`
+	NotifyMode    string      `json:"notifyMode"` // "" = default
+	ChannelIDs    []string    `json:"channelIds"` // the monitor's own channels (add, only)
+
+	// Import only: a missing required secret (bearer token, client key, connection string, header
+	// value) is no error; its field is appended here and the monitor is created paused.
+	missing *[]string
+}
+
+// inputConfig is config as a request sends it: an absent followRedirects means true for a new
+// monitor, as in the form, and unchanged on update (stored configs omit false; imports of export
+// files set it explicitly).
+type inputConfig struct {
+	config
+	FollowRedirects *bool `json:"followRedirects"`
 }
 
 var (
@@ -531,7 +577,7 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 			return out, bad, err
 		}
 	}
-	c, cfg := in.Config, config{}
+	c, cfg := in.Config.config, config{}
 	// Stored secrets and header values are only reused for the same destination: pointing a monitor
 	// (or a copy or a test run) elsewhere must not send them to a new server.
 	reuse := cur != nil && (originOf(cur.Type, cur.Config) == originOf(in.Type, c) || slices.Contains([]string{"postgres", "mysql", "redis"}, in.Type) && c.ConnectionString == "")
@@ -554,6 +600,10 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 			}
 			if k := keep(name); k != "" || !required {
 				return k, nil
+			}
+			if in.missing != nil {
+				*in.missing = append(*in.missing, "config."+name)
+				return "", nil
 			}
 			bad["config."+name] = "is required"
 			return "", nil
@@ -628,7 +678,7 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 		}
 		oneLine(bad, "config.userAgent", c.UserAgent, 200)
 		cfg.UserAgent = strings.TrimSpace(c.UserAgent)
-		if cfg.Headers, err = m.validHeaders(c.Headers, map[bool]*monitor{true: cur}[reuse], bad); err != nil {
+		if cfg.Headers, err = m.validHeaders(c.Headers, map[bool]*monitor{true: cur}[reuse], bad, in.missing); err != nil {
 			return out, bad, err
 		}
 		if in.Type == "websocket" {
@@ -681,8 +731,12 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 			validIgnore(bad, c.Ignore)
 			cfg.Ignore = c.Ignore
 		}
-		cfg.FollowRedirects, cfg.MaxRedirects = c.FollowRedirects, c.MaxRedirects
-		if c.FollowRedirects {
+		// Absent: on for a new monitor, unchanged on update (a GET omits false, so GET + PUT keeps it).
+		cfg.FollowRedirects, cfg.MaxRedirects = cur == nil || cur.Config.FollowRedirects, c.MaxRedirects
+		if in.Config.FollowRedirects != nil {
+			cfg.FollowRedirects = *in.Config.FollowRedirects
+		}
+		if cfg.FollowRedirects {
 			cfg.MaxRedirects = cmpInt(c.MaxRedirects, 10)
 		}
 		checkRange(bad, "config.maxRedirects", cfg.MaxRedirects, 0, 20, "must be between 0 and 20")
@@ -791,7 +845,8 @@ func (m *Module) validate(ctx context.Context, in monitorInput, cur *monitor) (m
 }
 
 // validHeaders validates request headers; an empty value keeps the stored value of that name.
-func (m *Module) validHeaders(in []header, cur *monitor, bad map[string]string) ([]header, error) {
+// With missing (import), a header without a value is left out and named there instead.
+func (m *Module) validHeaders(in []header, cur *monitor, bad map[string]string, missing *[]string) ([]header, error) {
 	if len(in) > 20 {
 		bad["config.headers"] = "at most 20 headers"
 	}
@@ -813,9 +868,12 @@ func (m *Module) validHeaders(in []header, cur *monitor, bad map[string]string) 
 					keep = &cur.Config.Headers[j]
 				}
 			}
-			if keep == nil {
+			switch {
+			case keep == nil && missing != nil:
+				*missing = append(*missing, "header "+h.Name)
+			case keep == nil:
 				bad[f+"value"] = "is required (stored values are only kept for the same destination)"
-			} else {
+			default:
 				out = append(out, header{Name: h.Name, Value: keep.Value})
 			}
 		default:
@@ -939,36 +997,61 @@ func (m *Module) createMonitor(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// create validates and stores a new monitor (API, import). pushToken "" = a new random token;
-// spread delays the first check by up to 10 s (imports), else it runs at once.
-func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, pushToken string, spread bool) (monitorJSON, int, error) {
+// dryRunCount counts the monitors an import dry run accepted so far: they count against the
+// project's cap and the org's quota as if created, so the dry run answers like the import.
+type dryRunCount struct{ all, checks int }
+
+// prepare validates a new monitor (create, import dry run): its settings, tags, project, parent
+// group, the project's monitor cap and the org's quota. dry is nil outside a dry run.
+func (m *Module) prepare(ctx context.Context, in monitorInput, src *monitor, dry *dryRunCount) (monitor, []tagJSON, kernel.Project, error) {
 	mon, bad, err := m.validate(ctx, in, src)
 	if err != nil {
-		return monitorJSON{}, 0, err
+		return monitor{}, nil, kernel.Project{}, err
 	}
 	tags := validTags(in.Tags, bad)
 	p := pickProject(ctx, in.Project, bad)
 	if p.ID != "" {
 		if err := m.checkParent(ctx, bad, in.ParentID, p.ID, ""); err != nil {
-			return monitorJSON{}, 0, err
+			return monitor{}, nil, kernel.Project{}, err
 		}
 	}
 	if src != nil && src.ProjectID != p.ID && p.ID != "" {
 		bad["project"] = "a copy stays in the project of its original"
 	}
 	if len(bad) > 0 {
-		return monitorJSON{}, 0, kernel.Invalid(bad)
+		return monitor{}, nil, kernel.Project{}, kernel.Invalid(bad)
 	}
 	var n int
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM uptime.monitors WHERE project_id = $1`, p.ID).Scan(&n); err != nil {
-		return monitorJSON{}, 0, fmt.Errorf("count monitors: %w", err)
+		return monitor{}, nil, kernel.Project{}, fmt.Errorf("count monitors: %w", err)
 	}
-	if n >= maxMonitors {
-		return monitorJSON{}, 0, kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
+	var extra dryRunCount
+	if dry != nil {
+		extra = *dry
 	}
-	if err := m.checkMonitorQuota(ctx, mon.Type); err != nil {
+	if n+extra.all >= maxMonitors {
+		return monitor{}, nil, kernel.Project{}, kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
+	}
+	if err := m.checkMonitorQuota(ctx, mon.Type, int64(extra.checks)); err != nil {
+		return monitor{}, nil, kernel.Project{}, err
+	}
+	if dry != nil {
+		dry.all++
+		if mon.Type != "group" {
+			dry.checks++
+		}
+	}
+	return mon, tags, p, nil
+}
+
+// create validates and stores a new monitor (API, import). pushToken "" = a new random token;
+// spread delays the first check by up to 10 s (imports), else it runs at once.
+func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, pushToken string, spread bool) (monitorJSON, int, error) {
+	mon, tags, p, err := m.prepare(ctx, in, src, nil)
+	if err != nil {
 		return monitorJSON{}, 0, err
 	}
+	paused := in.missing != nil && len(*in.missing) > 0 // import: stored paused, never checked without its secret
 	now := time.Now()
 	next := now // a monitor created in the dashboard is checked at once
 	if spread {
@@ -984,11 +1067,11 @@ func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, push
 	}
 	var id string
 	if err := m.deps.Pool.QueryRow(ctx, `INSERT INTO uptime.monitors (project_id, org_slug, project_slug, name, type, config, interval_s, timeout_s,
-			retries, heartbeat_token, next_check_at, org_id, description, parent_id, tags, retry_interval_s, resend_every, upside_down, channel_ids, notify_mode)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $5 = 'group' THEN '9999-12-31' ELSE $11::timestamptz END, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+			retries, heartbeat_token, next_check_at, org_id, description, parent_id, tags, retry_interval_s, resend_every, upside_down, channel_ids, notify_mode, paused)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $5 = 'group' THEN '9999-12-31' ELSE $11::timestamptz END, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		RETURNING id::text`,
 		p.ID, kernel.OrgFrom(ctx).Slug, p.Slug, mon.Name, mon.Type, mon.Config, mon.Interval, mon.Timeout, mon.Retries, token, next, kernel.OrgFrom(ctx).ID,
-		strings.TrimSpace(in.Description), mon.ParentID, tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode).Scan(&id); err != nil {
+		strings.TrimSpace(in.Description), mon.ParentID, tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode, paused).Scan(&id); err != nil {
 		return monitorJSON{}, 0, fmt.Errorf("insert monitor: %w", err)
 	}
 	if mon.ParentID != nil {

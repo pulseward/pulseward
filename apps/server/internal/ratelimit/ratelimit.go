@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package ratelimit is in-memory rate limiting: a token bucket per key (Limiter: a project, bursting
 // up to 10x the rate) and a sliding window per key (Window: n hits per period, e.g. 50 per hour).
 package ratelimit

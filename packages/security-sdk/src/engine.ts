@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /**
  * Local detection engine: per-process sliding windows that decide in real time whether a subject
  * (IP or account) is blocked. Ported from the member portal's abuse.ts (windows, blocks, sweep,

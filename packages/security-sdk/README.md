@@ -209,7 +209,7 @@ import { deny, guard, requestFields, securityMiddleware } from "@pulseward/secur
 // Every path: scanner paths reported and blocked; matching paths guarded (403/429), their 401/403/429 answers reported.
 app.use(securityMiddleware(security, {
   match: (p) => p.startsWith("/api/"),
-  user: (req: Request) => req.user && { userId: req.user.id, sessionCreatedAt: req.session.createdAt }, // after your session middleware
+  user: (req: Request) => req.user && { userId: req.user.id, email: req.user.email, sessionCreatedAt: req.session.createdAt }, // after your session middleware
   signOut: async (req, res: Response, user) => { await revokeAllSessions(user.userId); res.redirect("/sign-in"); }, // blocked account, "Require new sign-in"
 }));
 
@@ -234,7 +234,11 @@ Client IP: the `clientIp` source when configured, else `req.ip`. `req.ip` follow
 ```ts
 import { deny, guard, requestFields, securityPlugin } from "@pulseward/security/fastify";
 
-await app.register(securityPlugin(security, { match: (p) => p.startsWith("/api/"), user: (req: FastifyRequest) => req.user && { userId: req.user.id } }));
+await app.register(securityPlugin(security, {
+  match: (p) => p.startsWith("/api/"),
+  user: (req: FastifyRequest) => req.user && { userId: req.user.id, email: req.user.email, sessionCreatedAt: req.session.createdAt },
+  signOut: async (req, reply, user) => { await revokeAllSessions(user.userId); return reply.code(401).send({ error: "Signed out" }); },
+}));
 
 app.post("/api/login", async (request, reply) => {
   const d = await guard(security, request, { email: request.body.email, rules: ["brute_force_ip", "brute_force_account", "credential_stuffing", "enumeration"] });
@@ -250,7 +254,11 @@ The plugin adds an `onRequest` hook (scanners, guard) and an `onResponse` hook (
 ```ts
 import { guard, requestFields, securityMiddleware } from "@pulseward/security/hono";
 
-app.use(securityMiddleware(security, { match: (p) => p.startsWith("/api/"), user: (c: Context) => c.get("user") && { userId: c.get("user").id } }));
+app.use(securityMiddleware(security, {
+  match: (p) => p.startsWith("/api/"),
+  user: (c: Context) => { const u = c.get("user"); return u && { userId: u.id, email: u.email, sessionCreatedAt: u.sessionCreatedAt }; },
+  signOut: async (c, user) => { await revokeAllSessions(user.userId); return c.json({ error: "Signed out" }, 401); },
+}));
 
 app.post("/api/login", async (c) => {
   const { email } = await c.req.json();

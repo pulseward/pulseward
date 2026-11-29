@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package tenancy is the core tenancy and access module: organizations, projects, environments,
 // memberships with predefined roles, individual permission grants, invitations and project API keys.
 // It implements kernel.Tenancy (including THE permission check, Can) and kernel.KeyAuthenticator.

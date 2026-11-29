@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useState } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Link, useNavigate, useSearchParams } from "react-router";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package security
 
 import (
@@ -57,7 +59,7 @@ func deriveOutcome(typ string) string {
 		return "failed"
 	case strings.HasSuffix(typ, ".succeeded"):
 		return "succeeded"
-	case typ == "access.denied", typ == "api.scope.denied", strings.HasSuffix(typ, ".denied"):
+	case typ == "access.denied", typ == "api.scope.denied", strings.HasSuffix(typ, ".denied"), typ == "redirect.rejected":
 		return "denied"
 	case typ == "rate.limited", strings.HasSuffix(typ, ".blocked"), strings.HasSuffix(typ, ".locked"):
 		return "blocked"

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package mcp is the Model Context Protocol endpoint (POST /mcp, Streamable HTTP, stateless, JSON
 // responses). An AI assistant connects with a personal API token and sets up Pulseward for an app:
 // projects, API keys, monitors, alert rules, and gets the integration prompts to wire the app.
@@ -36,8 +38,9 @@ var reference string
 var debugReference string
 
 const (
-	maxRequest  = 1 << 20   // JSON-RPC request body
-	maxResponse = 256 << 10 // API response handed to the assistant
+	maxRequest  = 1 << 20  // JSON-RPC request body
+	maxResponse = 64 << 10 // API response handed to the assistant; larger ones become a summary
+	maxCapture  = 8 << 20  // API response read to summarize it
 	// Newest first; an unknown client version gets the newest.
 	serverName = "pulseward"
 )
@@ -258,7 +261,7 @@ var setupPrompt = map[string]any{
 }
 
 // setupRequest is the one-paragraph request that starts the setup. The Connect page copies the same
-// text (web kernel/mcp.ts mcpSetupPrompt): change both together. Arguments that are no slug are ignored.
+// text (web kernel/mcp.ts mcpSetupPrompt): change both together; testdata/requests.json pins both. Arguments that are no slug are ignored.
 func setupRequest(org, project string) string {
 	where, args := "", ""
 	if slugRe.MatchString(org) {
@@ -269,7 +272,8 @@ func setupRequest(org, project string) string {
 		}
 	}
 	return "Set up Pulseward for the app in this repository" + where + ", using the Pulseward MCP tools. Call get_setup_guide" + args +
-		" first and follow it: integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules)." +
+		" first and follow it (it lists the products; fetch each product's integration prompt with get_setup_guide products when you need it):" +
+		" integrate the app and configure Pulseward (environments, API keys, a notification channel, uptime monitors, alert rules)." +
 		" Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
 }
 
@@ -297,8 +301,9 @@ var checkPrompt = map[string]any{
 // argument cannot smuggle text into the request.
 var targetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:/._?=&%#-]{0,299}$`)
 
-// fixRequest and checkRequest are the requests the prompts send. The web copies the same text as a
-// command (kernel/mcp.ts mcpFixCommand, mcpCheckCommand): arguments and their order change together.
+// fixRequest and checkRequest are the requests the prompts send. The web copies them as a command
+// (kernel/mcp.ts mcpFixCommand, mcpCheckCommand: arguments and their order change together) and the fix
+// text itself (mcpFixRequest, pinned by testdata/requests.json on both sides).
 func fixRequest(target, org string) string {
 	what := "the problem I will name"
 	if targetRe.MatchString(target) {
@@ -366,19 +371,69 @@ func (m *Module) call(r *http.Request, method, path string, query url.Values, bo
 	if rec.code == 0 {
 		rec.code = http.StatusOK
 	}
-	out := rec.buf.Bytes()
-	if rec.truncated {
-		out = append(out, fmt.Sprintf("\n[truncated at %d KB: narrow the request with filters or a limit]", maxResponse>>10)...)
-	}
-	return rec.code, out, nil
+	return rec.code, rec.buf.Bytes(), nil
 }
 
-// recorder captures a handler's response up to maxResponse bytes.
+// fit returns an answer for the assistant: as it is up to maxResponse, else a summary (summarize).
+// Tools that parse an answer themselves read it before, in full.
+func fit(body []byte) []byte {
+	if len(body) <= maxResponse {
+		return body
+	}
+	return summarize(body, len(body) >= maxCapture)
+}
+
+// summarize replaces an answer over maxResponse with valid JSON describing its shape: top-level
+// keys, array lengths and short scalars (cursors, totals), so the assistant can ask again narrower
+// instead of reading a body cut mid-value. cut: the answer was cut at maxCapture.
+func summarize(body []byte, cut bool) []byte {
+	size := fmt.Sprintf("%d KB", len(body)>>10)
+	if cut {
+		size = fmt.Sprintf("over %d MB", maxCapture>>20)
+	}
+	out := map[string]any{
+		"truncated": true,
+		"note": fmt.Sprintf("The answer is %s, over the %d KB limit, so only its shape is shown. Ask again narrower: filters, a smaller limit, the cursor of the previous page (nextCursor, before or next), a shorter time range, or one item by its ID.",
+			size, maxResponse>>10),
+	}
+	var v any
+	if cut || json.Unmarshal(body, &v) != nil {
+		return mustJSON(out)
+	}
+	out["shape"] = shape(v, 0)
+	return mustJSON(out)
+}
+
+// shape describes a JSON value: objects keep their keys (two levels, up to 50), arrays become their length,
+// strings over 200 characters their length.
+func shape(v any, depth int) any {
+	switch x := v.(type) {
+	case map[string]any:
+		if depth >= 2 || len(x) > 50 {
+			return fmt.Sprintf("object with %d keys", len(x))
+		}
+		o := make(map[string]any, len(x))
+		for k, e := range x {
+			o[k] = shape(e, depth+1)
+		}
+		return o
+	case []any:
+		return fmt.Sprintf("array of %d", len(x))
+	case string:
+		if len(x) > 200 {
+			return fmt.Sprintf("string of %d characters", len(x))
+		}
+	}
+	return v
+}
+
+func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
+
+// recorder captures a handler's response up to maxCapture bytes.
 type recorder struct {
-	header    http.Header
-	code      int
-	buf       bytes.Buffer
-	truncated bool
+	header http.Header
+	code   int
+	buf    bytes.Buffer
 }
 
 func (r *recorder) Header() http.Header { return r.header }
@@ -389,9 +444,8 @@ func (r *recorder) WriteHeader(code int) {
 }
 func (r *recorder) Write(b []byte) (int, error) {
 	r.WriteHeader(http.StatusOK)
-	if room := maxResponse - r.buf.Len(); len(b) > room {
+	if room := maxCapture - r.buf.Len(); len(b) > room {
 		r.buf.Write(b[:max(room, 0)])
-		r.truncated = true
 	} else {
 		r.buf.Write(b)
 	}
@@ -400,7 +454,7 @@ func (r *recorder) Write(b []byte) (int, error) {
 
 // apiText formats an API answer for the assistant: the status line, then the body.
 func apiText(status int, body []byte) (string, bool) {
-	return fmt.Sprintf("HTTP %d\n%s", status, body), status >= 400
+	return fmt.Sprintf("HTTP %d\n%s", status, fit(body)), status >= 400
 }
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -425,7 +479,8 @@ func connection(origin, product, kind, key string) map[string]string {
 	case "errors/upload":
 		return map[string]string{"SENTRY_URL": origin, "SENTRY_AUTH_TOKEN": key}
 	case "observe/ingest":
-		return map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": origin + "/ingest/observe", "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20" + key} // OTel spec: the value is percent-encoded
+		return map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": origin + "/ingest/observe", "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+			"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20" + key} // OTel spec: the value is percent-encoded
 	case "security/ingest":
 		return map[string]string{"PULSEWARD_SECURITY_ENDPOINT": origin + "/ingest/security", "PULSEWARD_SECURITY_KEY": key}
 	case "uptime/ingest":

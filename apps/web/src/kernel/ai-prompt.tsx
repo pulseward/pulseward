@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Link } from "react-router";
 import { Bot } from "lucide-react";
 import { Panel } from "@a31labs/rax/panel";

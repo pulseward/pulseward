@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
@@ -5,7 +7,8 @@ import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { SessionCtx } from "@/kernel/context";
 import { mcpSnippets } from "@/kernel/mcp";
-import { scopeLabel, scopesFor, TokensPage } from "./tokens";
+import { accessLabels, scopeLabel, scopesFor, TokensPage } from "./tokens";
+import { SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
 
 afterEach(() => {
   cleanup();
@@ -17,6 +20,13 @@ describe("token scopes", () => {
     expect(scopesFor("full", {})).toEqual(["*"]);
     expect(scopesFor("read", { uptime: "full" })).toEqual(["*.*.view"]);
     expect(scopesFor("custom", { uptime: "full", errors: "read", security: "none" })).toEqual(["uptime.*", "errors.*.view"]);
+    expect(scopesFor("custom", { uptime: "full" }, ["tenancy.keys.manage", "uptime.*"])).toEqual(["uptime.*", "tenancy.keys.manage"]);
+    expect(scopesFor("setup", {})).toBe(SETUP_SCOPES);
+    expect(scopesFor("triage", {})).toBe(TRIAGE_SCOPES);
+    // The setup preset never covers security actions, members, org security or deletion.
+    for (const k of ["security.actions.manage", "tenancy.members.manage", "tenancy.org.security", "tenancy.org.delete"]) expect(SETUP_SCOPES).not.toContain(k);
+    expect(accessLabels([...SETUP_SCOPES].reverse())).toEqual(["App setup"]);
+    expect(accessLabels(["*.*.view", "uptime.*"])).toEqual(["Read only", "uptime: full"]);
   });
   it("labels scopes", () => {
     expect(["*", "*.*.view", "uptime.*", "errors.*.view", "uptime.monitors.manage"].map(scopeLabel)).toEqual([

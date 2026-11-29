@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Siren } from "lucide-react";
@@ -20,7 +22,7 @@ import { incidentMarkdown } from "./ai";
 import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
 import { api, ApiError } from "@/kernel/api";
 import { personName } from "@/kernel/format";
-import { DetailFallback } from "@/kernel/data";
+import { DetailFallback, LoadMore, useCursorList } from "@/kernel/data";
 import type { Incident, TimelineEntry } from "./types";
 
 const STATUSES = [
@@ -36,8 +38,13 @@ export function IncidentsPage() {
   const status = params.get("status") ?? "all";
   const mine = params.get("assignee") === "me";
   const [query, setQuery, applied] = useDebouncedParam("q");
-  const res = useApi<{ incidents: Incident[]; open: number }>(u.api("/incidents", { status: status === "all" ? null : status, assignee: mine ? "me" : null }));
-  usePoll(res.reload);
+  const res = useCursorList<Incident>(u.api("/incidents", { status: status === "all" ? null : status, assignee: mine ? "me" : null }), "incidents", {
+    next: "nextCursor",
+    param: "before",
+  });
+  const open = (res.data as { open?: number } | undefined)?.open ?? 0;
+  // Polling restarts from the first page: not while older pages are loaded.
+  usePoll(() => res.rows.length <= 200 && res.reload());
   const columns: Column<Incident>[] = withProjectColumn(!u.project, [
     {
       id: "monitor",
@@ -82,15 +89,15 @@ export function IncidentsPage() {
             { value: "me", label: "Assigned to me" },
           ]}
         />
-        {res.data && res.data.open > 0 && status !== "open" && (
+        {open > 0 && status !== "open" && (
           <Link to={u.href("/incidents", { status: "open" })} className={textLink}>
-            {res.data.open} open
+            {open} open
           </Link>
         )}
       </FilterBar>
       <DataTable
         label="Incidents"
-        rows={res.data?.incidents ?? []}
+        rows={res.rows}
         columns={columns}
         getRowId={(i) => i.id}
         globalFilter={applied}
@@ -105,6 +112,7 @@ export function IncidentsPage() {
           description: "An incident opens when a monitor goes down or degraded and closes when it recovers.",
         }}
       />
+      <LoadMore list={res} />
     </div>
   );
 }

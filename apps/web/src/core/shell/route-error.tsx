@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Owned by the shell area: the router's error element for every route.
 import { useEffect } from "react";
 import { isRouteErrorResponse, useRouteError } from "react-router";

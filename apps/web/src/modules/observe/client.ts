@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { Attributes, ClientInfo } from "./types";
 
 // Client and request fields from the OpenTelemetry semantic conventions, picked from a record's

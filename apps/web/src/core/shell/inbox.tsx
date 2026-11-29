@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Inbox } from "lucide-react";
@@ -61,6 +63,13 @@ export function InboxPage() {
     .sort((a, b) => b.since.localeCompare(a.since));
   const links = (loaded ?? []).flatMap((l) => (l.section?.items.length ? l.section.links.map((x) => ({ ...x, module: l.module })) : []));
   const failed = (loaded ?? []).filter((l) => l.error);
+  // Products whose section is capped: say so instead of hiding the rest.
+  const capped = (loaded ?? []).flatMap((l) => {
+    const s = l.section;
+    if (!s?.items.length) return [];
+    if (s.total !== undefined && s.total > s.items.length) return [{ module: l.module, text: `showing ${s.items.length} of ${s.total.toLocaleString()}` }];
+    return s.more ? [{ module: l.module, text: `showing the first ${s.items.length}` }] : [];
+  });
 
   const columns: Column<Row>[] = withProjectColumn(!project, [
     {
@@ -132,6 +141,11 @@ export function InboxPage() {
           description: mine ? "Issues, findings and incidents assigned to you show up here while they are open." : "Regressed and new issues, high and critical findings, open incidents and firing alerts show up here.",
         }}
       />
+      {capped.length > 0 && (
+        <p className="m-0 text-sm text-ink-2">
+          {capped.map((c) => `${c.module.label}: ${c.text}`).join(" · ")}. The links below open the full lists.
+        </p>
+      )}
       {links.length > 0 && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
           {links.map((l) => (

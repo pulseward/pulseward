@@ -1,7 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -118,4 +124,138 @@ func (m *Module) adminGeoIPCheck(w http.ResponseWriter, r *http.Request) error {
 	m.audit(r.Context(), principal(r).UserID, kernel.AuditEvent{Action: "auth.geoip.checked", TargetType: "instance"})
 	kernel.WriteJSON(w, http.StatusAccepted, clientinfo.Status())
 	return nil
+}
+
+// adminSetAdmin grants or revokes instance admin ({admin: bool}). It needs a recent sign-in, and the
+// instance always keeps one enabled admin. Takes effect on the user's next request.
+func (m *Module) adminSetAdmin(w http.ResponseWriter, r *http.Request) error {
+	if err := m.requireInstanceAdmin(r); err != nil {
+		return err
+	}
+	var in struct {
+		Admin *bool `json:"admin"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if in.Admin == nil {
+		return kernel.Invalid(map[string]string{"admin": "is required (true or false)"})
+	}
+	ctx := r.Context()
+	p := principal(r)
+	if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
+		return err
+	}
+	target := r.PathValue("id")
+	changed, err := m.setInstanceAdmin(ctx, "id::text = $1", target, *in.Admin)
+	if err != nil {
+		return err
+	}
+	if changed != "" {
+		m.audit(ctx, p.UserID, kernel.AuditEvent{Action: adminAction(*in.Admin), TargetType: "user", TargetID: changed})
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func adminAction(admin bool) string {
+	if admin {
+		return "auth.user.admin_granted"
+	}
+	return "auth.user.admin_revoked"
+}
+
+var errLastAdmin = kernel.Errorf(http.StatusConflict, "last_admin", "This is the only enabled instance admin. Make another user an admin first.")
+
+// setInstanceAdmin sets the flag on the user matching where ($1 = arg) and returns its ID when the
+// flag changed ("" when it already had that value). Revoking the last enabled admin fails with
+// errLastAdmin; every admin row is locked first, in ID order, so concurrent changes run one after
+// the other (two revocations can neither both pass nor deadlock).
+func (m *Module) setInstanceAdmin(ctx context.Context, where, arg string, admin bool) (string, error) {
+	var id string
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM auth.users WHERE instance_admin ORDER BY id FOR UPDATE`); err != nil {
+			return err
+		}
+		var was bool
+		err := tx.QueryRow(ctx, `SELECT id::text, instance_admin FROM auth.users WHERE `+where+` FOR UPDATE`, arg).Scan(&id, &was)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if was == admin {
+			id = ""
+			return nil
+		}
+		if !admin {
+			var others int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM auth.users
+				WHERE instance_admin AND disabled_at IS NULL AND id::text <> $1`, id).Scan(&others); err != nil {
+				return err
+			}
+			if others == 0 {
+				return errLastAdmin
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE auth.users SET instance_admin = $2, updated_at = now() WHERE id::text = $1`, id, admin)
+		return err
+	})
+	return id, err
+}
+
+// CLIPromote makes the user with this email an instance admin (pulseward admin promote).
+func (m *Module) CLIPromote(ctx context.Context, email string) error {
+	id, err := m.setInstanceAdmin(ctx, "lower(email) = lower($1)", strings.TrimSpace(email), true)
+	if errors.Is(err, errNotFound) {
+		return fmt.Errorf("no user with the email %s", email)
+	}
+	if err != nil {
+		return err
+	}
+	if id != "" {
+		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "auth.user.admin_granted", TargetType: "user", TargetID: id, Meta: map[string]any{"via": "cli"}})
+	}
+	return nil
+}
+
+// CLIResetLink recovers an account from the server's shell (pulseward admin reset): a one-time reset
+// link (resetTTL) and, since whoever runs it controls the server anyway, two-factor authentication
+// off, so a user who lost both password and second factor gets back in; every session and API token
+// is revoked at once, as using a reset link does. created_by is the user itself, not NULL: the link
+// was not mailed, so using it verifies no email address.
+func (m *Module) CLIResetLink(ctx context.Context, email string) (url string, twoFactorOff bool, err error) {
+	tok, hash := newToken()
+	var id string
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT id::text FROM auth.users WHERE lower(email) = lower($1)`, strings.TrimSpace(email)).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("no user with the email %s", email)
+		}
+		if err != nil {
+			return err
+		}
+		// A recovery: whoever still holds a session, token or older reset link is out.
+		if err := m.revokeAll(ctx, tx, id, ""); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO auth.password_resets (token_hash, user_id, created_by, expires_at)
+			VALUES ($1, $2, $2, now() + make_interval(secs => $3))`, hash, id, resetTTL.Seconds()); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `DELETE FROM auth.totp WHERE user_id = $1`, id)
+		if err != nil {
+			return err
+		}
+		twoFactorOff = tag.RowsAffected() > 0
+		_, err = tx.Exec(ctx, `DELETE FROM auth.recovery_codes WHERE user_id = $1`, id)
+		return err
+	})
+	if err != nil {
+		return "", false, err
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "auth.password_reset.created", TargetType: "user", TargetID: id,
+		Meta: map[string]any{"via": "cli", "twoFactorDisabled": twoFactorOff}})
+	return m.cfg.BaseURL + "/reset-password/" + tok, twoFactorOff, nil
 }
