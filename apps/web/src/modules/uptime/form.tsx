@@ -17,11 +17,10 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { Textarea } from "@a31labs/rax/textarea";
-import { TileGroup } from "@a31labs/rax/tile-group";
 import { api, ApiError } from "@/kernel/api";
 import { ChannelPicker, useChannels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
-import { usePhone } from "@/kernel/media";
+import { DurationField, fmtDuration } from "@/kernel/duration-field";
 import { fmtMs, ProjectField, StatusBadge, textLink, TYPE_LABEL, TYPES, useApi, useDefaultProject, useUptime, validId } from "./lib";
 import type { CheckResult, Monitor, MonitorConfig, MonitorType, Tag } from "./types";
 
@@ -129,7 +128,6 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
   const base = monitor ?? cloneOf;
   const initialType = (base?.type ?? (TYPES.includes(params.get("type") as MonitorType) ? params.get("type") : "http")) as MonitorType;
   const [type, setType] = useState<MonitorType>(initialType);
-  const phone = usePhone();
   const defaultProject = useDefaultProject("uptime.monitors.manage");
   const [project, setProject] = useState(cloneOf?.project ?? defaultProject);
   const [name, setName] = useState(cloneOf ? `${cloneOf.name} (copy)` : (monitor?.name ?? ""));
@@ -253,7 +251,8 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     ev.preventDefault();
     void run(async () => {
       const r = await api<{ monitor: Monitor }>(monitor ? `${u.apiBase}/monitors/${monitor.id}` : `${u.apiBase}/monitors`, { method: monitor ? "PUT" : "POST", body: input() });
-      navigate(u.href(`/monitors/${r.monitor.id}`));
+      // A new monitor goes back to the list, an edited one to its page.
+      navigate(u.href(monitor ? `/monitors/${r.monitor.id}` : ""));
     }, "save");
   };
 
@@ -290,24 +289,10 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
       <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
         <Panel title="General">
           <div className="flex flex-col gap-5">
-            {!monitor && !cloneOf && phone && (
-              // 18 tiles with descriptions were a long scroll before Name on phones.
+            {!monitor && !cloneOf && (
               <Field label="Type" hint={TYPE_HELP[type]}>
                 <Select value={type} onValueChange={(v) => setType(v as MonitorType)} items={TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))} />
               </Field>
-            )}
-            {!monitor && !cloneOf && !phone && (
-              <TileGroup
-                label="Type"
-                value={type}
-                onValueChange={(v) => setType(v as MonitorType)}
-                items={TYPES.map((t) => ({
-                  value: t,
-                  label: TYPE_LABEL[t],
-                  description: TYPE_HELP[t],
-                }))}
-                columns={3}
-              />
             )}
             {!monitor && <ProjectField value={project} onChange={setProject} permission="uptime.monitors.manage" error={sf.project} />}
             <Field label="Name" error={f("name", nameCheck.error)}>
@@ -365,7 +350,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                       <Textarea value={c.body ?? ""} onChange={(e) => set("body", e.target.value)} rows={4} className="font-mono" />
                     </Field>
                   )}
-                  <Field label="Keyword" hint="Optional; searched in the first 64 KiB of the body." error={sf["config.keyword"]}>
+                  <Field label="Keyword" hint="Optional; searched in the first 10 MB of the body." error={sf["config.keyword"]}>
                     <Input value={c.keyword ?? ""} onChange={(e) => set("keyword", e.target.value)} placeholder="ok" />
                   </Field>
                   {c.keyword && (
@@ -492,9 +477,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     ]}
                   />
                   {schedule === "interval" ? (
-                    <Field label="Expected every" hint="seconds (3600 = hourly)" error={sf.interval}>
-                      <NumberInput min={0} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
-                    </Field>
+                    <DurationField label="Expected every" hint="e.g. 1h or 1d" error={sf.interval} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
                   ) : (
                     <div className="grid gap-4 sm:grid-cols-2">
                       <Field label="Cron expression" hint="minute hour day month weekday, e.g. 0 3 * * *" error={sf["config.cron"]}>
@@ -505,9 +488,13 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                       </Field>
                     </div>
                   )}
-                  <Field label="Grace period" hint="seconds a push may be late before the monitor is down" error={sf["config.graceSeconds"]}>
-                    <NumberInput min={0} value={c.graceSeconds ?? 0} onValueChange={(v) => set("graceSeconds", v ?? 0)} />
-                  </Field>
+                  <DurationField
+                    label="Grace period"
+                    hint="how late a push may be before the monitor is down"
+                    error={sf["config.graceSeconds"]}
+                    value={c.graceSeconds ?? 0}
+                    onValueChange={(v) => set("graceSeconds", v ?? 0)}
+                  />
                   <p className="m-0 text-sm text-ink-2">The push URL (Uptime Kuma and Healthchecks.io style) appears on the monitor's page after saving.</p>
                 </>
               )}
@@ -525,17 +512,13 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               title:
                 type === "heartbeat"
                   ? `Retries and reminders${retries !== "0" ? `: ${retries} retries` : ""}`
-                  : `Schedule: every ${interval || 60} s, timeout ${timeout || 10} s${num(retries) > 0 ? `, ${retries} retries` : ""}`,
+                  : `Schedule: every ${fmtDuration(num(interval) || 60)}, timeout ${fmtDuration(num(timeout) || 10)}${num(retries) > 0 ? `, ${retries} retries` : ""}`,
               content: (
                 <div className="flex flex-col gap-5">
                   {fs.checks && (
                     <div className="grid gap-4 sm:grid-cols-3">
-                      <Field label="Interval" hint="seconds (20 to 86400)" error={sf.interval}>
-                        <NumberInput min={0} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
-                      </Field>
-                      <Field label="Timeout" hint="seconds (1 to 30)" error={sf.timeout}>
-                        <NumberInput min={0} value={numOrNull(timeout)} onValueChange={(v) => setTimeoutS(numText(v))} />
-                      </Field>
+                      <DurationField label="Interval" hint="20 seconds to 1 day" error={sf.interval} value={numOrNull(interval)} onValueChange={(v) => setIntervalS(numText(v))} />
+                      <DurationField label="Timeout" hint="1 to 30 seconds" error={sf.timeout} value={numOrNull(timeout)} onValueChange={(v) => setTimeoutS(numText(v))} />
                       <Field label="Degraded above" hint="ms; empty = off" error={sf["config.maxResponseMs"]}>
                         <NumberInput min={0} value={c.maxResponseMs || null} onValueChange={(v) => set("maxResponseMs", v ?? 0)} />
                       </Field>
@@ -546,9 +529,13 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                       <NumberInput min={0} value={numOrNull(retries)} onValueChange={(v) => setRetries(numText(v))} />
                     </Field>
                     {fs.checks && (
-                      <Field label="Retry interval" hint="seconds; empty = min(interval, 20)" error={sf.retryInterval}>
-                        <NumberInput min={0} value={numOrNull(retryInterval)} onValueChange={(v) => setRetryInterval(numText(v))} />
-                      </Field>
+                      <DurationField
+                        label="Retry interval"
+                        hint="empty = interval, at most 20 seconds"
+                        error={sf.retryInterval}
+                        value={numOrNull(retryInterval)}
+                        onValueChange={(v) => setRetryInterval(numText(v))}
+                      />
                     )}
                     <Field label="Resend alert every" hint="down checks; empty = once" error={sf.resendEvery}>
                       <NumberInput min={0} value={numOrNull(resendEvery)} onValueChange={(v) => setResendEvery(numText(v))} />

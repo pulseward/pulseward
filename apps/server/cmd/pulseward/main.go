@@ -110,7 +110,7 @@ func run(log *slog.Logger) error {
 	sec.SetCore(au, ten)
 	errs.SetProjects(ten)
 	upt := uptime.New(deps)
-	upt.SetTenancy(ten)
+	upt.SetCore(au, ten)
 	// MCP calls the API routes on this mux with the caller's API token.
 	mc := mcp.New(deps, mcp.Config{BaseURL: authCfg.BaseURL, Handler: mux, Auth: au, Routes: p.Routes, Modules: p.Modules, Prompts: webui.FS})
 
@@ -145,7 +145,7 @@ func run(log *slog.Logger) error {
 
 	// Custom domains (Uptime status pages) answer only their page; see kernel.CustomHost.
 	hosts := func(h http.Handler) http.Handler {
-		return webui.CustomHosts(h, webui.FS, p.ClaimHost, cfg.TrustProxy, log)
+		return webui.CustomHosts(h, webui.FS, p.ClaimHost, cfg.TrustProxy > 0, log)
 	}
 	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux, cfg, hosts))
 	go clientinfo.Run(ctx, log)             // keeps the DB-IP Lite databases current unless PULSEWARD_GEOIP_DB is set

@@ -1,22 +1,6 @@
 import { useContext, useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router";
-import {
-  BookOpen,
-  Bot,
-  Building2,
-  Copy,
-  CornerDownLeft,
-  FolderCog,
-  FolderKanban,
-  Globe,
-  LayoutGrid,
-  Plug,
-  Plus,
-  Search,
-  Settings,
-  UserRound,
-  type LucideIcon,
-} from "lucide-react";
+import { BookOpen, Bot, Building2, Copy, CornerDownLeft, FolderCog, FolderKanban, Globe, Inbox, LayoutGrid, Plug, Plus, Search, Settings, UserRound, type LucideIcon } from "lucide-react";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Kbd } from "@a31labs/rax/kbd";
 import { SearchInput } from "@a31labs/rax/search-input";
@@ -159,6 +143,13 @@ export function CommandPalette() {
       href: o,
       icon: LayoutGrid,
       keywords: "home dashboard",
+    });
+    entries.push({
+      group: "Pages",
+      label: "Inbox",
+      href: withFilters(`${o}/inbox`, { project: project?.slug }),
+      icon: Inbox,
+      keywords: "open incidents assigned to me work todo",
     });
     // Setup & AI: connecting apps by hand (Connect pages) or with a coding assistant (prompts, MCP).
     const products = visibleModules(modules, can, tenant.moduleEnabled);

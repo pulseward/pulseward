@@ -60,7 +60,7 @@ The SDK's event and policy types mirror the server (`model.go`/`ingest.go`): rel
 
 ## Deploying with Coolify
 
-Use `compose.coolify.yaml`: the published image `pulseward/pulseward:${PULSEWARD_VERSION:-latest}` (pulled on every deploy, so a redeploy picks up every new release), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY=true`.
+Use `compose.coolify.yaml`: the published image `pulseward/pulseward:${PULSEWARD_VERSION:-latest}` (pulled on every deploy, so a redeploy picks up every new release), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY` default `true` (`2` with Cloudflare in front).
 
 1. New Resource > Private Repository (GitHub App) > this repository, branch `main`.
 2. Build pack: Docker Compose, Docker Compose location: `/compose.coolify.yaml`.

@@ -102,6 +102,26 @@ describe("security UI", () => {
     expect(screen.getAllByRole("link", { name: "203.0.113.9" })[0]!.getAttribute("href")).toBe("/acme/ip/203.0.113.9");
   });
 
+  it("triages and deletes selected findings in bulk", async () => {
+    const other = { ...finding, id: "f2", title: "Scanner" };
+    const calls = mockApi({
+      [`GET ${ORG}/findings`]: { findings: [finding, other], nextCursor: null },
+      [`PATCH ${ORG}/findings`]: { updated: 2, skipped: 0 },
+      [`DELETE ${ORG}/findings`]: { deleted: 1 },
+    });
+    open("/acme/security/findings", { project: false });
+    await screen.findByText("Scanner");
+    await userEvent.click(screen.getByRole("checkbox", { name: /select all/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "PATCH")!.body!)).toEqual({ ids: [finding.id, "f2"], status: "resolved" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull()); // selection cleared
+    await userEvent.click((await screen.findAllByRole("checkbox"))[2]!);
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete findings" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.url).toBe(`${ORG}/findings?ids=f2`));
+  });
+
   it("asks before turning off IP storage, which deletes stored IPs", async () => {
     const PROJECT = "/api/v1/orgs/acme/projects/web/security";
     const policy = {

@@ -81,8 +81,8 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
   return <Badge tone={severityTone[severity] ?? "idle"}>{capitalize(severity)}</Badge>;
 }
 
-const statusTone = { open: "danger", acknowledged: "warn", resolved: "ok", false_positive: "idle" } as const;
-export const STATUS_LABEL: Record<FindingStatus, string> = { open: "Open", acknowledged: "Acknowledged", resolved: "Resolved", false_positive: "False positive" };
+const statusTone = { open: "danger", acknowledged: "warn", resolved: "ok", false_positive: "idle", dismissed: "idle" } as const;
+export const STATUS_LABEL: Record<FindingStatus, string> = { open: "Open", acknowledged: "Acknowledged", resolved: "Resolved", false_positive: "False positive", dismissed: "Dismissed" };
 
 export function StatusBadge({ status }: { status: FindingStatus }) {
   return <Badge tone={statusTone[status]}>{STATUS_LABEL[status]}</Badge>;

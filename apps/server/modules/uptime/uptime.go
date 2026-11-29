@@ -36,7 +36,8 @@ const defaultRetention = 30 // days of raw check results
 
 type Module struct {
 	deps        kernel.Deps
-	tenancy     kernel.Tenancy // permission checks beyond the route's (importing notification channels)
+	tenancy     kernel.Tenancy   // permission checks beyond the route's (importing notification channels, assignees)
+	dir         kernel.Directory // incident assignee names
 	retention   int
 	orgRetainAt time.Time // last per-org retention run (housekeeping goroutine only)
 	baseURL     string
@@ -80,9 +81,9 @@ func New(deps kernel.Deps) *Module {
 	}
 }
 
-// SetTenancy wires the permission check; called once at startup. Without it the Kuma import
-// creates no notification channels.
-func (m *Module) SetTenancy(t kernel.Tenancy) { m.tenancy = t }
+// SetCore wires the user directory (assignee names) and the permission check; called once at
+// startup. Without it the Kuma import creates no notification channels and incidents cannot be assigned.
+func (m *Module) SetCore(dir kernel.Directory, t kernel.Tenancy) { m.dir, m.tenancy = dir, t }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "uptime", Label: "Uptime"} }
 
@@ -100,6 +101,7 @@ func (*Module) Permissions() []kernel.Permission {
 		{Key: "uptime.monitors.view", Label: "View monitors, incidents and status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer, Requires: []string{"uptime.overview.view"}},
 		{Key: "uptime.monitors.manage", Label: "Create, edit, pause and delete monitors", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view,
 			Sensitive: "Monitors send requests from this server to the addresses they name."},
+		{Key: "uptime.incidents.manage", Label: "Assign incidents", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
 		{Key: "uptime.maintenance.manage", Label: "Manage maintenance windows", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
 		{Key: "uptime.statuspages.manage", Label: "Manage public status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: view,
 			Sensitive: "Status pages are public: anyone can see the monitors and posts chosen for them."},

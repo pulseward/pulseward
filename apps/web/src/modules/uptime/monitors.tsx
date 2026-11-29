@@ -497,9 +497,11 @@ const MonitorRow = memo(function MonitorRow(p: {
         {m.type !== "group" && <HeartbeatBar beats={beats} label={`${m.name}, recent checks`} slots={40} height={22} />}
       </span>
       <span className="col-start-2 flex items-center gap-2 lg:col-start-auto lg:justify-end">
-        {spark.length > 1 && <Sparkline data={spark} width={64} height={20} label={`${m.name} response times, latest ${fmtMs(m.lastResponseMs)}`} />}
-        <span className="text-sm whitespace-nowrap tabular-nums text-ink-2">{fmtMs(m.lastResponseMs)}</span>
+        {/* Sparkline last: the column is right-aligned, so it stays in place whether a cert badge shows or not. */}
         <CertBadge expires={m.tlsExpiresAt} />
+        {/* Room for four digits ("9,870 ms"), so 20 ms and 9870 ms take the same width. */}
+        <span className="min-w-[8ch] text-right text-sm whitespace-nowrap tabular-nums text-ink-2">{fmtMs(m.lastResponseMs)}</span>
+        {spark.length > 1 && <Sparkline data={spark} width={64} height={20} label={`${m.name} response times, latest ${fmtMs(m.lastResponseMs)}`} />}
       </span>
     </li>
   );

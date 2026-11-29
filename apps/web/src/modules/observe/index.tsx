@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import { Activity, BellRing, Boxes, ChartLine, EyeOff, LayoutDashboard, LayoutGrid, Network, Plug, ScrollText, Waypoints } from "lucide-react";
 import { api, orgPath, projectPath } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
-import type { Overview as OverviewData } from "./types";
+import type { AlertRule, Overview as OverviewData } from "./types";
 
 /** OTLP/HTTP exporter settings for a key: the SDKs append /v1/{traces,metrics,logs} to the endpoint. */
 export const otlpConnection = (key: string, origin: string) => [
@@ -48,6 +48,27 @@ export const observe: ModuleDef = {
         { label: "spans (24 h)", value: o.spanCount, path: "traces?range=24h", trend: o.spans.map((b) => b.count), trendStart: o.spans[0]?.t, trendStep: o.interval },
         { label: "failed spans (24 h)", value: o.errorSpans, path: "traces?range=24h&status=error", tone: "danger" },
       ],
+    };
+  },
+  // Firing alert rules (and those alerting on missing data); nobody is assigned to them.
+  inbox: async (org, signal, { mine, project }) => {
+    if (mine) return null;
+    const r = await api<{ rules: AlertRule[] }>(`${orgPath(org)}/observe/alerts?${new URLSearchParams(project ? { project } : {})}`, { signal });
+    return {
+      items: r.rules
+        .filter((a) => a.enabled && (a.state === "firing" || a.state === "no_data"))
+        .slice(0, 10)
+        .map((a) => ({
+          id: a.id,
+          title: a.name,
+          detail: a.state === "no_data" ? "No data" : `${a.signal}: value ${a.lastValue ?? "–"}`,
+          project: a.project,
+          label: a.state === "no_data" ? "No data" : a.level === "critical" ? "Critical" : "Warning",
+          tone: a.level === "critical" ? "danger" : "warn",
+          since: a.lastFiredAt ?? a.updatedAt,
+          path: "alerts",
+        })),
+      links: [{ label: "All alert rules", path: "alerts" }],
     };
   },
   ingest: { connection: otlpConnection, env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/observe`, key).env },

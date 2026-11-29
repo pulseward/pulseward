@@ -32,14 +32,15 @@ Error messages, stack frames, request URLs, headers, user agents, log bodies, sp
 **Uptime** (`/orgs/{org}/uptime/...`)
 - `GET /monitors?status=problems` (down or degraded; `down` = only down) - monitors with their last checks.
 - `GET /monitors/{id}`, `GET /monitors/{id}/results` - the failing checks with their error and timing; `GET /monitors/{id}/changes` (change monitors: the diff).
-- `GET /incidents?status=open`, `GET /incidents/{id}` - incidents with their timeline.
+- `GET /incidents?status=open[&assignee=me]`, `GET /incidents/{id}` - incidents with their timeline and assignee.
 
 ## Write routes (state other people see)
 
 - Issue: `PATCH /orgs/{org}/errors/issues/{shortId}` `{status: "resolved", statusDetails: {inNextRelease: true}}` after a fix that ships with the next release (it reopens if the error comes back in a newer release); `{status: "ignored", statusDetails: {ignoreUntilEscalating: true}}` for noise that is not worth a fix; `{assignee: "me"}`. Comment: `POST .../issues/{shortId}/comments` `{body}` (Markdown: cause, fix, commit or PR).
-- Finding: `PATCH /orgs/{org}/security/findings/{id}` `{status: "acknowledged"|"resolved"|"false_positive"}`.
+- Finding: `PATCH /orgs/{org}/security/findings/{id}` `{status: "acknowledged"|"resolved"|"false_positive"|"dismissed"}` (dismissed = real but no action needed); several at once: `PATCH /orgs/{org}/security/findings` `{ids: [...], status}`.
+- Incident: `PATCH /orgs/{org}/uptime/incidents/{id}` `{assignee: "me"}` (display only: alerts and reminders go on; `""` unassigns).
 - Uptime: `POST /orgs/{org}/uptime/monitors/{id}/check` runs a check now (after a fix is deployed).
-- Never on your own: blocking or allowing IPs or accounts (`/security/actions`), switching Security to enforce, deleting or merging issues, pausing or deleting monitors, changing alert rules or channels. Suggest them with the reason; the user decides.
+- Never on your own: blocking or allowing IPs or accounts (`/security/actions`), switching Security to enforce, deleting or merging issues, deleting findings, pausing or deleting monitors, changing alert rules or channels. Suggest them with the reason; the user decides.
 
 ## Fix one problem (`fix` prompt)
 
@@ -58,7 +59,7 @@ The target is an Errors short ID (`WEB-42`), `trace:<id>`, `finding:<id>`, `moni
    - Errors: `is:regressed` issues, unresolved issues first seen in the last 7 days (`age:-7d`), the most frequent unresolved issues of the last 24 hours (`sort=events`), issues assigned to the user (`assigned:me`).
    - Observe: alert rules in state `firing`, `no_data` or `error`; services whose error rate rose.
    - Security: findings with `status=active`, `critical` and `high` first.
-   - Uptime: monitors with `status=problems`, open incidents.
+   - Uptime: monitors with `status=problems`, open incidents (`assignee=me`: the user's).
 3. Report a short table: what, where (link), since when, how bad, and what to do: fix in this repository, triage in Pulseward (resolve, ignore as noise, false positive), or something for the user (infrastructure, credentials, an attack to block). Nothing open: say so in one line and stop.
 4. Work through it, most severe first: fix each code problem with the "Fix one problem" steps 2 to 4, one problem at a time, so each fix can be reviewed and committed on its own. Collect the Pulseward changes (comments, resolutions, acknowledgements, ignores) into one list, show it once, and apply it after the user's OK. Leave everything under "Never on your own" to the user, with your recommendation.
 5. Final report: what was fixed (files, tests), what changed in Pulseward (with links), what the user still has to do.

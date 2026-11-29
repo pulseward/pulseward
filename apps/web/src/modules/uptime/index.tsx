@@ -1,8 +1,8 @@
 import { lazy } from "react";
 import { BellRing, Globe, Plug, Radio, Siren, Wrench } from "lucide-react";
-import { api, orgPath, projectPath } from "@/kernel/api";
+import { api, orgPath, projectPath, withQuery } from "@/kernel/api";
 import type { ModuleDef } from "@/kernel/module";
-import type { Counts } from "./types";
+import type { Counts, Incident } from "./types";
 
 export const uptime: ModuleDef = {
   id: "uptime",
@@ -29,6 +29,24 @@ export const uptime: ModuleDef = {
         { label: "degraded", value: c.degraded, path: "?status=degraded", tone: "warn" },
         { label: "up", value: c.up, path: "?status=up", tone: "ok" },
       ],
+    };
+  },
+  inbox: async (org, signal, { mine, project }) => {
+    const assignee = mine ? "me" : null;
+    const r = await api<{ incidents: Incident[] }>(withQuery(`${orgPath(org)}/uptime/incidents`, { status: "open", assignee, project }), { signal });
+    return {
+      items: r.incidents.slice(0, 10).map((i) => ({
+        id: i.id,
+        title: `${i.monitorName} ${i.kind}`,
+        detail: i.cause,
+        project: i.project,
+        label: i.kind === "down" ? "Down" : "Degraded",
+        tone: i.kind === "down" ? "danger" : "warn",
+        since: i.startedAt,
+        path: `incidents/${i.id}`,
+        assignee: i.assignee,
+      })),
+      links: [{ label: mine ? "All open incidents assigned to me" : "All open incidents", path: withQuery("incidents", { status: "open", assignee }) }],
     };
   },
   SummaryView: lazy(async () => ({ default: (await import("./summary-view")).MonitorsSummary })),

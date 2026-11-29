@@ -13,9 +13,10 @@ import (
 type Config struct {
 	Addr        string // PULSEWARD_ADDR, default ":8080"
 	DatabaseURL string // DATABASE_URL, required
-	// TrustProxy (PULSEWARD_TRUST_PROXY=true) takes the client IP from X-Forwarded-For.
-	// Only enable behind a reverse proxy that sets it, or clients can spoof their IP.
-	TrustProxy bool
+	// TrustProxy (PULSEWARD_TRUST_PROXY: false = 0, true = 1, or the number of proxies in front, up
+	// to 5) takes the client IP from X-Forwarded-For, the n-th entry from the right. Only set it
+	// behind proxies that append to it, or clients can spoof their IP.
+	TrustProxy int
 	// SecurityContact (PULSEWARD_SECURITY_CONTACT, a mailto: or https: URI) enables
 	// /.well-known/security.txt; SecurityPolicy (PULSEWARD_SECURITY_POLICY, https) is optional.
 	SecurityContact, SecurityPolicy string
@@ -28,10 +29,20 @@ func Load() (Config, error) {
 	c := Config{
 		Addr:        os.Getenv("PULSEWARD_ADDR"),
 		DatabaseURL: os.Getenv("DATABASE_URL"),
-		TrustProxy:  os.Getenv("PULSEWARD_TRUST_PROXY") == "true",
 
 		SecurityContact: os.Getenv("PULSEWARD_SECURITY_CONTACT"),
 		SecurityPolicy:  os.Getenv("PULSEWARD_SECURITY_POLICY"),
+	}
+	switch v := os.Getenv("PULSEWARD_TRUST_PROXY"); v {
+	case "", "false":
+	case "true":
+		c.TrustProxy = 1
+	default:
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 5 {
+			return c, errors.New("PULSEWARD_TRUST_PROXY must be false, true or the number of proxies in front (0 to 5)")
+		}
+		c.TrustProxy = n
 	}
 	if c.SecurityContact != "" && !validURI(c.SecurityContact, true) {
 		return c, errors.New("PULSEWARD_SECURITY_CONTACT must be a mailto: or https: URI")

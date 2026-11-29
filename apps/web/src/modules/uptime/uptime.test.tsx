@@ -9,7 +9,7 @@ import { uptime } from "./index";
 import { changesMarkdown, monitorMarkdown, statusPostMarkdown } from "./ai";
 import { HeartbeatBar, UptimeBars } from "./lib";
 import { filterMonitors, sections } from "./monitors";
-import { MonitorsSummary } from "./summary-view";
+import { MonitorsSummary, summarySections } from "./summary-view";
 import type { Monitor, PublicPage } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -175,19 +175,24 @@ describe("uptime", () => {
     expect(sections([group, child, upMonitor], filterMonitors([group, child, upMonitor], down), down).map((x) => x.title)).toEqual(["API group"]);
   });
 
+  const pickType = async (name: RegExp) => {
+    await userEvent.click(await screen.findByRole("combobox", { name: "Type" }));
+    await userEvent.click(await screen.findByRole("option", { name }));
+  };
+
   it("shows only the fields of the chosen type in the form sections", async () => {
     mockApi({ "GET /api/v1/orgs/acme/notify/channels": { body: { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }] } } });
     open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
     expect(await screen.findByLabelText(/URL/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "HTTP(S) options" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("radio", { name: /Redis/ }));
+    await pickType(/Redis/);
     expect(screen.queryByLabelText(/URL/)).toBeNull();
     expect(screen.getByLabelText(/Connection string/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("radio", { name: /^Heartbeat \/ push/ }));
+    await pickType(/^Heartbeat \/ push/);
     expect(screen.getByLabelText(/Grace period/)).toBeTruthy();
     expect(screen.queryByLabelText(/^Timeout/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Test now/ })).toBeNull();
-    await userEvent.click(screen.getByRole("radio", { name: /^Group/ }));
+    await pickType(/^Group/);
     expect(screen.queryByRole("heading", { name: "Advanced" })).toBeNull();
   });
 
@@ -204,10 +209,19 @@ describe("uptime", () => {
     expect(body).toMatchObject({ project: "web", type: "http", config: { url: "http://10.0.0.1/" } });
   });
 
+  it("returns to the monitor list after creating a monitor", async () => {
+    mockApi({ [`POST ${API}/monitors`]: { body: { monitor } }, [`GET ${API}/monitors`]: { body: { monitors: [monitor] } } });
+    const location = open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
+    await userEvent.type(await screen.findByLabelText("Name"), "Site");
+    await userEvent.type(screen.getByLabelText(/^URL/), "https://example.com/");
+    await userEvent.click(screen.getByRole("button", { name: "Create monitor" }));
+    await waitFor(() => expect(location().split("?")[0]).toBe("/acme/uptime"));
+  });
+
   it("keeps optional settings collapsed and opens the section of a server field error", async () => {
     mockApi({ [`POST ${API}/monitors`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { interval: "must be between 20 and 86400 seconds" } } } } });
     open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
-    await userEvent.click(await screen.findByRole("radio", { name: /^Content change/ }));
+    await pickType(/^Content change/);
     expect(screen.getByLabelText(/^Ignore/)).toBeTruthy();
     expect(screen.queryByLabelText(/^Keyword/)).toBeNull();
     expect(screen.queryByLabelText(/^Interval/)).toBeNull();
@@ -230,9 +244,22 @@ describe("uptime", () => {
     expect(screen.getByRole("img", { name: /Site 1: last 0 checks/ })).toBeTruthy();
     cleanup();
     show(many);
-    expect(await screen.findByRole("list", { name: "Monitors by status" })).toBeTruthy();
+    expect(await screen.findByRole("list", { name: "web: monitors by status" })).toBeTruthy();
     expect(screen.getAllByRole("link", { name: /^Site \d: / })[0]!.getAttribute("aria-label")).toBe("Site 5: down"); // problems first
     expect(screen.getByRole("link", { name: "Site 5" }).getAttribute("href")).toBe("/acme/uptime/monitors/m5?project=web");
+  });
+
+  it("splits the overview's monitors into project and project - group sections", () => {
+    const group: Monitor = { ...monitor, id: "g", name: "Edge", type: "group" };
+    const m = (id: string, project: string, parentId: string | null): Monitor => ({ ...monitor, id, name: id, project, parentId });
+    const all = [group, m("b", "web", "g"), m("a", "web", null), m("c", "api", null)];
+    const names = (slug: string) => ({ web: "My project", api: "Another" })[slug] ?? slug;
+    expect(summarySections(all, false, names).map((s) => [s.title, s.rows.map((r) => r.id)])).toEqual([
+      ["Another", ["c"]],
+      ["My project", ["a"]],
+      ["My project - Edge", ["b"]],
+    ]);
+    expect(summarySections(all.slice(0, 3), true, names).map((s) => s.title)).toEqual(["", "Edge"]);
   });
 
   it("offers monitor actions only where the monitor's project allows them", async () => {
@@ -356,7 +383,7 @@ describe("uptime", () => {
 
   it("drafts a status post from the page's open incidents only, by display name", () => {
     const page = { title: "Acme status", monitors: [{ monitorId: "m1", displayName: "Website", group: "" }] };
-    const incident = { id: "i1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60 };
+    const incident = { id: "i1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null };
     const text = statusPostMarkdown(page, [incident, { ...incident, id: "i2", monitorId: "other" }, { ...incident, id: "i3", resolvedAt: "2026-11-27T10:05:00Z" }], []);
     expect(text).toContain("| Website | down | 2026-11-27T10:00:00Z |");
     expect(text).not.toContain("web-prod-01");

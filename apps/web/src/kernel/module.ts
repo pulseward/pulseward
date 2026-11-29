@@ -1,6 +1,29 @@
 import type { ComponentType } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { RouteObject } from "react-router";
+import type { Person } from "./format";
+
+/** One row of the Inbox (/:org/inbox): something open in a product that needs attention. */
+export type InboxItem = {
+  id: string;
+  title: string;
+  /** Second line, e.g. the culprit or the cause. */
+  detail?: string;
+  /** Project slug. */
+  project: string;
+  /** Badge text and tone, e.g. "Regressed" / "danger", "High" / "warn". */
+  label: string;
+  tone: "danger" | "warn" | "info";
+  /** When it started or was last seen (ISO); the Inbox sorts by it, newest first. */
+  since: string;
+  /** Relative to /:org/<id>, like Summary paths; the shell adds the project filter. */
+  path: string;
+  /** Undefined for things nobody can be assigned to (Observe alerts). */
+  assignee?: Person | null;
+};
+
+/** A product's part of the Inbox: its items (at most 10) and links to the full filtered lists. */
+export type InboxSection = { items: InboxItem[]; links: { label: string; path: string }[] };
 
 /** The product card's figures, and whether the product ever received data in the scope (else the card shows the setup). */
 export type Summary = { items: SummaryItem[]; setUp: boolean };
@@ -99,6 +122,12 @@ export type ModuleDef = {
    * (Uptime: each monitor with its recent checks). About 140px high like the chart; lazy-load it.
    */
   SummaryView?: ComponentType<{ org: string; project: string | null }>;
+  /**
+   * The product's part of the Inbox: what needs attention (`mine` false) or is assigned to the
+   * signed-in user (`mine` true), across the projects the user may see or only `project`. Few cheap
+   * requests to the module's own list APIs; null = nothing of that kind (e.g. no assignees).
+   */
+  inbox?: (org: string, signal: AbortSignal, opts: { mine: boolean; project?: string }) => Promise<InboxSection | null>;
   /**
    * The module's integration prompt for a coding assistant working in the user's app (Markdown,
    * this server's URLs filled in from `origin`), also shown on the module's Connect page. The shell

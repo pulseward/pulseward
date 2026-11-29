@@ -70,6 +70,19 @@ describe("navigation", () => {
     await waitFor(() => expect(at()).toBe("/beta"));
   });
 
+  it("opens the account pages inside the last org's Settings, keeping its navigation", async () => {
+    localStorage.setItem(lastOrgKey, "beta");
+    mockApi(acme(["tenancy.members.view"]));
+    const at = open("/account/tokens?x=1");
+    await waitFor(() => expect(at()).toBe("/beta/settings/account/tokens?x=1"));
+    const settings = within(await screen.findByRole("navigation", { name: "Settings" }));
+    expect(settings.getByRole("link", { name: "API tokens" }).getAttribute("aria-current")).toBe("page");
+    expect(settings.getByRole("link", { name: "Organization" }).getAttribute("aria-current")).toBeNull();
+    await userEvent.click(settings.getByRole("link", { name: "Profile" }));
+    await waitFor(() => expect(at()).toBe("/beta/settings/account/profile"));
+    expect(screen.getByRole("navigation", { name: "Settings" })).toBeTruthy();
+  });
+
   it("redirects project-first URLs to the org-wide view filtered to the project", async () => {
     mockApi(acme(["observe.overview.view", "uptime.overview.view"]));
     const at = open("/beta/web/observe?env=prod");
@@ -109,10 +122,30 @@ describe("navigation", () => {
     expect(screen.queryByRole("link", { name: "Web settings" })).toBeNull();
     // The rail: Overview and the products; Connect and Settings at the bottom.
     const rail = within(screen.getByRole("navigation", { name: "Main" }));
-    expect(rail.getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Errors", "Connect", "Settings"]);
+    expect(rail.getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Inbox", "Errors", "Connect", "Settings"]);
     await userEvent.click(rail.getByRole("link", { name: "Settings" }));
     const settings = within(await screen.findByRole("navigation", { name: "Settings" }));
-    expect(settings.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => !h!.startsWith("http"))).toEqual(["/beta/settings", "/beta/api/settings", "/beta/web/settings"]);
+    expect(settings.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => !h!.startsWith("http"))).toEqual(["/beta/settings", "/beta/api/settings", "/beta/web/settings", ...["profile", "security", "linked", "sessions", "tokens", "api"].map((p) => `/beta/settings/account/${p}`)]);
+  });
+
+  it("lists open work of every visible product in the Inbox, newest first, linking to each item", async () => {
+    const issue = { id: "i1", number: 7, project: "web", title: "TypeError: x is undefined", culprit: "app.js", level: "error", lastSeen: "2026-11-28T10:00:00Z", assignee: null };
+    const incident = { id: "n1", project: "api", monitorId: "m1", monitorName: "API", monitorType: "http", kind: "down", cause: "timeout", startedAt: "2026-11-29T09:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null };
+    mockApi({
+      ...acme(["errors.overview.view", "uptime.overview.view"]),
+      "/api/v1/orgs/beta/errors/issues": [200, { issues: [issue], nextCursor: null, total: 1 }],
+      "/api/v1/orgs/beta/uptime/incidents": [200, { incidents: [incident], open: 1 }],
+    });
+    open("/beta/inbox");
+    const table = await screen.findByRole("table", { name: "Inbox" });
+    await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(3)); // header + 2
+    const [, first, second] = within(table).getAllByRole("row");
+    expect(first!.textContent).toContain("API down");
+    expect(second!.textContent).toContain("TypeError");
+    expect(second!.textContent).toContain("Regressed");
+    expect(screen.getByRole("link", { name: "Errors: 1 regressed" }).getAttribute("href")).toBe("/beta/errors/issues?q=is%3Aregressed");
+    expect(screen.getByRole("link", { name: "Uptime: All open incidents" }).getAttribute("href")).toBe("/beta/uptime/incidents?status=open");
+    expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
   });
 
   it("asks for a project before rendering a per-project page", async () => {
@@ -323,9 +356,10 @@ describe("navigation", () => {
     open("/beta/observe");
     expect((await screen.findByRole("link", { name: "Open settings" })).getAttribute("href")).toBe("/beta/settings");
     cleanup();
-    open("/beta/errors/issues?project=web");
-    expect(await screen.findByText(/Errors is turned off for project Web/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open settings" }).getAttribute("href")).toBe("/beta/web/settings");
+    // A project that disables the product (switching projects) leads to its overview.
+    const at = open("/beta/errors/issues?project=web");
+    expect(await screen.findByRole("heading", { name: "Web" })).toBeTruthy();
+    expect(at()).toBe("/beta/web");
   });
 
   it("explains a missing org and an org requiring two-factor authentication", async () => {

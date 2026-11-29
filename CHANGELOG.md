@@ -4,6 +4,29 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
+### Added
+
+- Inbox (rail, next to Overview): open work from every product in one list, "Needs attention" (regressed and new issues, open high and critical findings, open incidents, firing alerts) or "Assigned to me", with the project filter.
+- Uptime: incidents can be assigned ("Assign to me" on the incident, an Assignee column and an "Assigned to me" filter on the list; API `PATCH /incidents/{id}` and `?assignee=`). Display only: alerts and reminders go on as before.
+- Security: select several findings to acknowledge, resolve, mark as false positive, reopen, assign or delete them at once (API `PATCH /findings` and `DELETE /findings?ids=`).
+- Security: findings can be dismissed (seen and real, but no action needed), next to False positive for wrong detections. Like a false positive, it keeps the rule quiet for that IP or account for 24 hours.
+
+### Changed
+
+- `PULSEWARD_TRUST_PROXY` also takes the number of proxies in front, e.g. `2` for Cloudflare in front of Traefik or Caddy, so the audit log, rate limits and Errors events see the visitor's IP instead of Cloudflare's. `compose.coolify.yaml` passes it through (default `true`).
+- Uptime: creating a monitor returns to the monitor list (editing still opens the monitor).
+- Switching to a project that has the current product disabled opens that project's overview instead of the "product is disabled" notice.
+- Uptime: the overview panel shows monitors in sections per project and group ("My project", "My project - My group").
+- Uptime: interval, timeout, retry interval and grace period accept units like `1d` or `1h 30m` (plain numbers stay seconds) and show the value read as days, hours, minutes and seconds while typing.
+- Uptime: the monitor type on "New monitor" is a dropdown instead of a grid of tiles.
+- Uptime: the keyword hint names the 10 MB read limit (it still said 64 KiB).
+- Settings: the Products selection shows the four products as boxes side by side.
+- Notifications: saving a channel closes its drawer.
+- Navigation: Settings also lists the account pages (profile, security, sessions, API tokens, ...), which now open inside the organization's Settings (`/<org>/settings/account/...`; `/account/...` links redirect there), and every member sees Settings in the rail.
+- Uptime: the monitor list shows certificate, response time, then the response time chart, so the charts line up whether a monitor has a certificate or not.
+
 ## [0.7.1] - 2026-11-29
 
 ### Fixed

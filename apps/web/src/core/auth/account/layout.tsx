@@ -1,4 +1,4 @@
-import { Outlet, useLocation, useNavigate } from "react-router";
+import { Outlet, useLocation, useNavigate, useResolvedPath } from "react-router";
 import { UserRound } from "lucide-react";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Tabs } from "@a31labs/rax/tabs";
@@ -18,12 +18,14 @@ export function AccountLayout() {
   const navigate = useNavigate();
   const { user } = useSession();
   const items = user?.instanceAdmin ? [...tabs, { value: "admin", label: "Instance users" }] : tabs;
-  const current = items.find((t) => pathname.startsWith(`/account/${t.value}`))?.value ?? "profile";
+  // /account or /:org/settings/account: the pages are mounted at both.
+  const base = useResolvedPath(".").pathname;
+  const current = items.find((t) => pathname.startsWith(`${base}/${t.value}`))?.value ?? "profile";
   return (
     <div className="flex flex-col gap-6">
       <PageHeader icon={<UserRound />} title="Account" />
-      <Tabs value={current} onValueChange={(v) => navigate(`/account/${v}`)} items={items} />
-      <div className={`flex flex-col gap-6 ${/^\/account\/(admin|api|sessions|linked)/.test(pathname) ? "" : "max-w-3xl"}`}>
+      <Tabs value={current} onValueChange={(v) => navigate(`${base}/${v}`)} items={items} />
+      <div className={`flex flex-col gap-6 ${/^\/(admin|api|sessions|linked|tokens)/.test(pathname.slice(base.length)) ? "" : "max-w-3xl"}`}>
         <Outlet />
       </div>
     </div>
