@@ -69,7 +69,7 @@ Everything is set by environment variables. The most common:
 | `DATABASE_URL` | | PostgreSQL connection URL (required) |
 | `PULSEWARD_BASE_URL` | `http://localhost:8080` | public URL of the dashboard, used in links, DSNs and emails |
 | `PULSEWARD_SECRET_KEY` | generated into the volume | key for encrypted secrets |
-| `PULSEWARD_TRUST_PROXY` | `false` | `true` behind exactly one reverse proxy (client IPs from `X-Forwarded-For`) |
+| `PULSEWARD_TRUST_PROXY` | `false` | `true` behind one reverse proxy (client IPs from `X-Forwarded-For`), or the number of proxies, e.g. `2` with Cloudflare in front |
 | `PULSEWARD_OPEN_SIGNUP` | `false` | allow anyone to register |
 | `PULSEWARD_SMTP_HOST`, `_PORT`, `_USERNAME`, `_PASSWORD`, `_FROM`, `_TLS` | | email; can also be set on the admin page instead |
 | `PULSEWARD_ERRORS_RETENTION_DAYS` | `90` | also `_OBSERVE_` (14), `_UPTIME_` (30), `_SECURITY_` (30) |

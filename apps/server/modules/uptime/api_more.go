@@ -16,8 +16,9 @@ import (
 
 // Incidents and maintenance windows, org-wide.
 //
-//	GET    /incidents?status=open|resolved&monitor=&kind= -> {incidents, open}    uptime.monitors.view
+//	GET    /incidents?status=open|resolved&monitor=&kind=&assignee=me|none|<id> -> {incidents, open}    uptime.monitors.view
 //	GET    /incidents/{id}                    -> {incident, timeline}            uptime.monitors.view
+//	PATCH  /incidents/{id}     {assignee}     -> {incident}                      uptime.incidents.manage (triage, not audited)
 //	GET    /maintenance                       -> {windows}                       uptime.monitors.view
 //	POST   /maintenance        WindowInput    -> 201 {window}                    uptime.maintenance.manage, audit uptime.maintenance.created
 //	PUT    /maintenance/{id}   WindowInput    -> {window}                        audit uptime.maintenance.updated
@@ -26,6 +27,7 @@ func (m *Module) registerMoreAPI(r *kernel.Router) {
 	const view, manage = "uptime.monitors.view", "uptime.maintenance.manage"
 	r.OrgWide("GET", "/incidents", view, m.listIncidents)
 	r.OrgWide("GET", "/incidents/{id}", view, m.getIncident)
+	r.OrgWide("PATCH", "/incidents/{id}", "uptime.incidents.manage", m.assignIncident)
 	r.OrgWide("GET", "/maintenance", view, m.listWindows)
 	r.OrgWide("POST", "/maintenance", manage, m.saveWindow)
 	r.OrgWide("PUT", "/maintenance/{id}", manage, m.saveWindow)
@@ -33,20 +35,23 @@ func (m *Module) registerMoreAPI(r *kernel.Router) {
 }
 
 type incidentJSON struct {
-	ID          string     `json:"id"`
-	Project     string     `json:"project"`
-	MonitorID   string     `json:"monitorId"`
-	MonitorName string     `json:"monitorName"`
-	MonitorType string     `json:"monitorType"`
-	Kind        string     `json:"kind"` // down | degraded
-	Cause       string     `json:"cause"`
-	StartedAt   time.Time  `json:"startedAt"`
-	ResolvedAt  *time.Time `json:"resolvedAt"`
-	DurationS   int        `json:"durationSeconds"` // until now while open
+	ID          string         `json:"id"`
+	Project     string         `json:"project"`
+	MonitorID   string         `json:"monitorId"`
+	MonitorName string         `json:"monitorName"`
+	MonitorType string         `json:"monitorType"`
+	Kind        string         `json:"kind"` // down | degraded
+	Cause       string         `json:"cause"`
+	StartedAt   time.Time      `json:"startedAt"`
+	ResolvedAt  *time.Time     `json:"resolvedAt"`
+	DurationS   int            `json:"durationSeconds"` // until now while open
+	AssigneeID  *string        `json:"-"`
+	Assignee    *kernel.Person `json:"assignee" db:"-"`
+	projectID   string
 }
 
 const incidentCols = `i.id::text, i.project_id::text, i.monitor_id::text, m.name, m.type, i.kind, i.cause, i.started_at, i.resolved_at,
-	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int`
+	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int, i.assignee_id::text`
 
 func (m *Module) queryIncidents(ctx context.Context, where string, args ...any) ([]incidentJSON, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+incidentCols+` FROM uptime.incidents i JOIN uptime.monitors m ON m.id = i.monitor_id
@@ -57,9 +62,108 @@ func (m *Module) queryIncidents(ctx context.Context, where string, args ...any) 
 	}
 	slugs := kernel.ProjectSlugs(ctx)
 	for i := range list {
+		list[i].projectID = list[i].Project
 		list[i].Project = slugs[list[i].Project]
 	}
-	return list, nil
+	return list, m.decorateAssignees(ctx, list)
+}
+
+// canSee reports whether user may see incidents of the project (assignees must).
+func (m *Module) canSee(ctx context.Context, user, projectID string) (bool, error) {
+	org := kernel.OrgFrom(ctx)
+	ok, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: user}, "uptime.monitors.view", org, &kernel.Project{ID: projectID, OrgID: org.ID})
+	if err != nil && !errors.Is(err, kernel.ErrTwoFactorRequired) {
+		return false, fmt.Errorf("assignee access: %w", err)
+	}
+	return ok, nil
+}
+
+// decorateAssignees resolves assignees to people; one who lost access shows as a former member.
+func (m *Module) decorateAssignees(ctx context.Context, list []incidentJSON) error {
+	var ids []string
+	for _, inc := range list {
+		if inc.AssigneeID != nil && !slices.Contains(ids, *inc.AssigneeID) {
+			ids = append(ids, *inc.AssigneeID)
+		}
+	}
+	if len(ids) == 0 || m.dir == nil || m.tenancy == nil {
+		return nil
+	}
+	users, err := m.dir.Users(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("assignees: %w", err)
+	}
+	for i := range list {
+		inc := &list[i]
+		if inc.AssigneeID == nil {
+			continue
+		}
+		u, ok := users[*inc.AssigneeID]
+		p := &kernel.Person{ID: *inc.AssigneeID, Former: !ok}
+		if ok {
+			can, err := m.canSee(ctx, u.ID, inc.projectID)
+			if err != nil {
+				return err
+			}
+			if can {
+				p.Name, p.AvatarURL = u.Name, u.AvatarURL
+			} else {
+				p.Former = true
+			}
+		}
+		inc.Assignee = p
+	}
+	return nil
+}
+
+// assignIncident sets or clears the incident's assignee ("me", a user ID, "" unassigns). Display
+// only: alerts and reminders go on as before.
+func (m *Module) assignIncident(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if !uuidRe.MatchString(id) {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
+	}
+	var in struct {
+		Assignee *string `json:"assignee"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if in.Assignee == nil {
+		return kernel.Invalid(map[string]string{"assignee": "is required (a user ID, \"me\" or \"\" to unassign)"})
+	}
+	list, err := m.queryIncidents(ctx, " AND i.id = $2", id)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
+	}
+	a := *in.Assignee
+	if a == "me" {
+		pr, _ := kernel.PrincipalFrom(ctx)
+		a = pr.UserID
+	}
+	if a != "" {
+		ok := uuidRe.MatchString(a) && m.tenancy != nil
+		if ok {
+			if ok, err = m.canSee(ctx, a, list[0].projectID); err != nil {
+				return err
+			}
+		}
+		if !ok {
+			return kernel.Invalid(map[string]string{"assignee": "must be a member who can see this project"})
+		}
+	}
+	if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET assignee_id = NULLIF($2, '')::uuid WHERE id = $1`, id, a); err != nil {
+		return fmt.Errorf("assign incident: %w", err)
+	}
+	if list, err = m.queryIncidents(ctx, " AND i.id = $2", id); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"incident": list[0]})
+	return nil
 }
 
 func (m *Module) listIncidents(w http.ResponseWriter, r *http.Request) error {
@@ -85,6 +189,20 @@ func (m *Module) listIncidents(w http.ResponseWriter, r *http.Request) error {
 	if k := q.Get("kind"); k != "" {
 		args = append(args, k)
 		where += fmt.Sprintf(" AND i.kind = $%d", len(args)+1)
+	}
+	switch a := q.Get("assignee"); {
+	case a == "":
+	case a == "none":
+		where += " AND i.assignee_id IS NULL"
+	case a == "me" || uuidRe.MatchString(a):
+		if a == "me" {
+			pr, _ := kernel.PrincipalFrom(ctx)
+			a = pr.UserID
+		}
+		args = append(args, a)
+		where += fmt.Sprintf(" AND i.assignee_id = $%d", len(args)+1)
+	default:
+		return kernel.Invalid(map[string]string{"assignee": "must be me, none or a user ID"})
 	}
 	list, err := m.queryIncidents(ctx, where, args...)
 	if err != nil {

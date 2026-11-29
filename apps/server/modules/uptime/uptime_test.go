@@ -124,7 +124,7 @@ func newEnv(t *testing.T) *env {
 	p.SetCore(testAuth{}, ten, ten)
 	mod := New(deps)
 	mod.checks = newChecker(true, mod.sealer)
-	mod.SetTenancy(ten)
+	mod.SetCore(au, ten)
 	// core/notify's permission, checked by the Kuma import before it creates channels.
 	if err := p.Perms.Add("notify", []kernel.Permission{{Key: "notify.channels.manage", Label: "Manage channels", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin}}); err != nil {
 		t.Fatal(err)

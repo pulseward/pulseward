@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { Alert } from "@a31labs/rax/alert";
+import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { Link, useNavigate, useParams } from "react-router";
 import { Ban, ListChecks, ShieldAlert, TriangleAlert } from "lucide-react";
 import { Button } from "@a31labs/rax/button";
@@ -10,8 +13,8 @@ import { Panel } from "@a31labs/rax/panel";
 import { MultiSelect, Select } from "@a31labs/rax/select";
 import { useToast } from "@a31labs/rax/toast";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { api } from "@/kernel/api";
-import { DetailFallback } from "@/kernel/data";
+import { api, withQuery } from "@/kernel/api";
+import { DetailFallback, useAction } from "@/kernel/data";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { FixWithAI } from "@/kernel/fix-with-ai";
 import { Copyable } from "@/kernel/copy";
@@ -63,7 +66,15 @@ export function FindingsPage() {
   const severity = params.get("severity") ?? "";
   const rule = params.get("rule") ?? "";
   const assignee = params.get("assignee") ?? "";
-  const list = useCursorList<Finding>(s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account") }), "findings");
+  const listPath = s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account") });
+  const list = useCursorList<Finding>(listPath, "findings");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  // A new filter or scope clears the selection, so bulk actions never hit hidden findings.
+  const [selectedFor, setSelectedFor] = useState(listPath);
+  if (selectedFor !== listPath) {
+    setSelectedFor(listPath);
+    setSelected(new Set());
+  }
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -113,6 +124,9 @@ export function FindingsPage() {
         rows={list.rows}
         columns={findingColumns(s)}
         getRowId={(f) => f.id}
+        selectable={s.can("security.findings.manage")}
+        selected={selected}
+        onSelectedChange={setSelected}
         state={list.state}
         error={list.error?.message}
         onRetry={list.reload}
@@ -122,7 +136,65 @@ export function FindingsPage() {
         empty={{ title: "No findings", description: "Nothing matches. Detections across your apps appear here." }}
       />
       <LoadMore list={list} />
+      <FindingBulkActions s={s} rows={list.rows} selected={selected} onClear={() => setSelected(new Set())} onDone={list.reload} />
     </div>
+  );
+}
+
+/** Bulk triage of the selected findings: status, assign to me, unassign, delete. Rows of projects without the permission are skipped by the server. */
+function FindingBulkActions({ s, rows, selected, onClear, onDone }: { s: Sec; rows: Finding[]; selected: Set<string>; onClear: () => void; onDone: () => void }) {
+  const act = useAction();
+  const toast = useToast();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const ids = [...selected];
+  const chosen = rows.filter((f) => selected.has(f.id));
+  const canDelete = chosen.some((f) => s.canIn(f.project, "security.settings.manage"));
+  const busy = act.running;
+  const patch = (key: string, body: { status?: FindingStatus; assignee?: string }) =>
+    act.run(async () => {
+      const res = await api<{ updated: number; skipped: number }>(s.entityApi("/findings"), { method: "PATCH", body: { ids, ...body } });
+      if (res.skipped > 0)
+        toast.show({ title: `${fmt(res.updated)} updated, ${fmt(res.skipped)} skipped`, description: "Skipped findings are in projects where you may not triage, or reopening them would duplicate an open finding.", tone: "warn" });
+      onClear();
+      onDone();
+    }, key);
+  const button = (key: string, label: string, body: { status?: FindingStatus; assignee?: string }) => (
+    <Button size="sm" onClick={() => void patch(key, body)} loading={busy === key} disabled={busy !== null && busy !== key}>
+      {label}
+    </Button>
+  );
+  return (
+    <>
+      <SelectionBar count={selected.size} onClear={onClear} label={selected.size === 1 ? "finding selected" : "findings selected"} sticky>
+        {button("acknowledged", "Acknowledge", { status: "acknowledged" })}
+        {button("resolved", "Resolve", { status: "resolved" })}
+        {button("dismissed", "Dismiss", { status: "dismissed" })}
+        {button("false_positive", "False positive", { status: "false_positive" })}
+        {button("open", "Reopen", { status: "open" })}
+        {button("me", "Assign to me", { assignee: "me" })}
+        {button("unassign", "Unassign", { assignee: "" })}
+        {canDelete && (
+          <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
+            Delete
+          </Button>
+        )}
+      </SelectionBar>
+      {act.error && <Alert tone="danger">{act.error.message}</Alert>}
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title={`Delete ${fmt(selected.size)} ${selected.size === 1 ? "finding" : "findings"}?`}
+        description="The findings and their evidence are deleted for good; actions taken on them stay. A deleted false positive no longer keeps its rule quiet, so the same activity can raise a new finding."
+        confirmLabel="Delete findings"
+        onConfirm={() =>
+          act.run(async () => {
+            await api(withQuery(s.entityApi("/findings"), { ids: ids.join(",") }), { method: "DELETE" });
+            onClear();
+            onDone();
+          }, "delete")
+        }
+      />
+    </>
   );
 }
 
@@ -222,10 +294,11 @@ export function FindingPage() {
         </Panel>
         <div className="flex flex-col gap-6">
           {triage && (
-            <Panel icon={<ListChecks />} title="Triage" description="Resolved findings stay quiet for 30 minutes, false positives for 24 hours.">
+            <Panel icon={<ListChecks />} title="Triage" description="Dismiss: real, but no action needed. False positive: the detection was wrong. Both keep the rule quiet for this subject for 24 hours, resolved findings for 30 minutes.">
               <div className="flex flex-wrap gap-2">
                 {status("acknowledged", "Acknowledge")}
                 {status("resolved", "Resolve")}
+                {status("dismissed", "Dismiss")}
                 {status("false_positive", "False positive")}
                 {status("open", "Reopen")}
                 <Button size="sm" variant="ghost" loading={busy === "me"} onClick={() => void patch("me", { assignee: "me" })}>

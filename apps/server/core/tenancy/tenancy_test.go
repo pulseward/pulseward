@@ -508,7 +508,7 @@ func TestOrgsProjectsEnvironments(t *testing.T) {
 	}
 	base := "/api/v1/orgs/" + slug
 	// Slugs that are dashboard routes under /:org (settings, product modules) are reserved.
-	for _, s := range []string{"settings", "connect", "errors", "uptime", "demo", "ip", "user"} {
+	for _, s := range []string{"settings", "connect", "inbox", "errors", "uptime", "demo", "ip", "user"} {
 		if r := e.want(e.do("POST", base+"/projects", owner, map[string]string{"name": "S", "slug": s}), 422); !strings.Contains(r.raw, "reserved") {
 			t.Errorf("project slug %s: %s", s, r.raw)
 		}

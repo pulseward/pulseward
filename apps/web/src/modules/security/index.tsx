@@ -1,8 +1,9 @@
 import { lazy } from "react";
 import { Ban, BellRing, FileLock, LayoutDashboard, List, Plug, ShieldCheck, TriangleAlert } from "lucide-react";
-import { api, orgPath, projectPath } from "@/kernel/api";
-import type { ModuleDef } from "@/kernel/module";
-import type { Overview } from "./types";
+import { api, orgPath, projectPath, withQuery } from "@/kernel/api";
+import { capitalize } from "@/kernel/format";
+import type { InboxItem, ModuleDef } from "@/kernel/module";
+import type { Finding, Overview } from "./types";
 
 // Entity page sections load with their page.
 const entities = () => import("./entities");
@@ -32,6 +33,30 @@ export const security: ModuleDef = {
         { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
         { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total), trendStart: o.volume[0]?.t, trendStep: o.interval },
         { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed), trendStart: o.volume[0]?.t, trendStep: o.interval },
+      ],
+    };
+  },
+  // Open = open high and critical findings; mine = active (open or acknowledged) and assigned to me.
+  inbox: async (org, signal, { mine, project }) => {
+    const list = (q: Record<string, string>) => api<{ findings: Finding[] }>(withQuery(`${orgPath(org)}/security/findings`, { ...q, project }), { signal }).then((r) => r.findings);
+    const item = (f: Finding): InboxItem => ({
+      id: f.id,
+      title: f.title,
+      detail: f.rule,
+      project: f.project,
+      label: capitalize(f.severity),
+      tone: f.severity === "critical" ? "danger" : f.severity === "high" ? "warn" : "info",
+      since: f.lastSeen,
+      path: `findings/${f.id}`,
+      assignee: f.assignee,
+    });
+    if (mine) return { items: (await list({ status: "active", assignee: "me" })).slice(0, 10).map(item), links: [{ label: "All active findings assigned to me", path: "findings?status=active&assignee=me" }] };
+    const [critical, high] = await Promise.all([list({ status: "open", severity: "critical" }), list({ status: "open", severity: "high" })]);
+    return {
+      items: [...critical, ...high].slice(0, 10).map(item),
+      links: [
+        { label: "Open critical findings", path: "findings?status=open&severity=critical" },
+        { label: "Open high findings", path: "findings?status=open&severity=high" },
       ],
     };
   },

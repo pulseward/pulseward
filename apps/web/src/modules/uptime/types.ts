@@ -1,3 +1,4 @@
+import type { Person } from "@/kernel/format";
 // Mirrors apps/server/modules/uptime (api.go, api_more.go, alerts.go, status.go).
 export type MonitorType =
   | "http"
@@ -221,6 +222,7 @@ export type Incident = {
   startedAt: string;
   resolvedAt: string | null;
   durationSeconds: number;
+  assignee: Person | null;
 };
 export type TimelineEntry = {
   time: string;

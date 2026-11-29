@@ -29,6 +29,8 @@ import (
 //	GET   /findings?status&severity&rule&ip&account&cursor                         -> {findings, nextCursor}
 //	GET   /findings/{id}                         -> {finding, evidence, actions}
 //	PATCH /findings/{id} {status?, assignee?}    -> {finding}   (security.findings.manage)
+//	PATCH /findings {ids, status?, assignee?}    -> {updated, skipped} (security.findings.manage)
+//	DELETE /findings?ids=a,b                     -> {deleted}   (security.settings.manage, audited)
 //	GET   /actions?active&finding&cursor         -> {actions, nextCursor}
 //	GET   /ips/{ip}                              -> IPProfile (ip: address or 32-hex ip hash)
 //	GET   /accounts/{account}                    -> AccountProfile (user ID, email or email hash; account= filters take an email too)
@@ -40,6 +42,8 @@ func (m *Module) registerAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/findings", view, m.listFindings)
 	r.OrgWide("GET", "/findings/{id}", view, m.getFinding)
 	r.OrgWide("PATCH", "/findings/{id}", "security.findings.manage", m.updateFinding)
+	r.OrgWide("PATCH", "/findings", "security.findings.manage", m.bulkUpdateFindings)
+	r.OrgWide("DELETE", "/findings", "security.settings.manage", m.deleteFindings)
 	r.OrgWide("GET", "/actions", view, m.listActions)
 	r.OrgWide("GET", "/ips/{ip}", view, m.ipProfile)
 	r.OrgWide("GET", "/accounts/{account}", view, m.accountProfile)
@@ -446,7 +450,7 @@ func (m *Module) decorate(ctx context.Context, list []findingJSON) error {
 	return nil
 }
 
-var findingStatuses = []string{"open", "acknowledged", "resolved", "false_positive"}
+var findingStatuses = []string{"open", "acknowledged", "resolved", "false_positive", "dismissed"}
 
 func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -548,25 +552,21 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 
 // updateFinding is triage: status and assignee (not audited, like issue triage in Errors). An
 // assignee must be able to see the finding's project.
-func (m *Module) updateFinding(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	f, err := m.finding(ctx, r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	var in struct {
-		Status   *string `json:"status"`
-		Assignee *string `json:"assignee"` // user ID, "me", "" unassigns
-	}
-	if err := kernel.DecodeJSON(w, r, &in); err != nil {
-		return err
-	}
+// findingUpdate is the body of PATCH /findings[/{id}]: a new status and/or assignee.
+type findingUpdate struct {
+	Status   *string `json:"status"`
+	Assignee *string `json:"assignee"` // user ID, "me", "" unassigns
+}
+
+// checkUpdate validates in for the findings it applies to (the assignee must see each of their
+// projects) and turns "me" into the caller's ID.
+func (m *Module) checkUpdate(ctx context.Context, in *findingUpdate, list []findingJSON) error {
 	bad := map[string]string{}
 	if in.Status == nil && in.Assignee == nil {
 		bad["status"] = "set status or assignee"
 	}
 	if in.Status != nil && !slices.Contains(findingStatuses, *in.Status) {
-		bad["status"] = "must be open, acknowledged, resolved or false_positive"
+		bad["status"] = "must be open, acknowledged, resolved, false_positive or dismissed"
 	}
 	if in.Assignee != nil && *in.Assignee != "" {
 		if *in.Assignee == "me" {
@@ -574,31 +574,45 @@ func (m *Module) updateFinding(w http.ResponseWriter, r *http.Request) error {
 			*in.Assignee = pr.UserID
 		}
 		org := kernel.OrgFrom(ctx)
-		proj := kernel.Project{ID: f.ProjectID, OrgID: org.ID}
 		ok := uuidRe.MatchString(*in.Assignee)
-		if ok {
+		var seen []string
+		for _, f := range list {
+			if !ok || slices.Contains(seen, f.ProjectID) {
+				continue
+			}
+			seen = append(seen, f.ProjectID)
+			proj := kernel.Project{ID: f.ProjectID, OrgID: org.ID}
+			var err error
 			ok, err = m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: *in.Assignee}, "security.overview.view", org, &proj)
 			if err != nil && !errors.Is(err, kernel.ErrTwoFactorRequired) {
 				return fmt.Errorf("assignee access: %w", err)
 			}
 		}
 		if !ok {
-			bad["assignee"] = "must be a member who can see this project"
+			bad["assignee"] = "must be a member who can see the project of every selected finding"
+			if len(list) == 1 {
+				bad["assignee"] = "must be a member who can see this project"
+			}
 		}
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
+	return nil
+}
+
+// applyUpdate stores a checked update; conflict = reopening would duplicate an open finding.
+func (m *Module) applyUpdate(ctx context.Context, f findingJSON, in findingUpdate) (conflict bool, err error) {
 	_, err = m.deps.Pool.Exec(ctx, `UPDATE security.findings SET
 		status_changed_at = CASE WHEN $2::text IS NOT NULL AND $2 <> status THEN now() ELSE status_changed_at END,
 		status = COALESCE($2, status),
 		assignee_id = CASE WHEN $3::text IS NULL THEN assignee_id ELSE NULLIF($3, '')::uuid END
 		WHERE id = $1`, f.ID, in.Status, in.Assignee)
 	if pe, ok := errors.AsType[*pgconn.PgError](err); ok && pe.Code == "23505" {
-		return kernel.Errorf(http.StatusConflict, "conflict", "Another open finding exists for this rule and subject.")
+		return true, nil
 	}
 	if err != nil {
-		return fmt.Errorf("update finding: %w", err)
+		return false, fmt.Errorf("update finding: %w", err)
 	}
 	if in.Status != nil && *in.Status == "resolved" && f.Status != "resolved" {
 		proj := kernel.Project{ID: f.ProjectID, OrgID: kernel.OrgFrom(ctx).ID, Slug: f.Project}
@@ -609,10 +623,112 @@ func (m *Module) updateFinding(w http.ResponseWriter, r *http.Request) error {
 		}
 		m.notifyFinding(ctx, kernel.OrgFrom(ctx), proj, f.ID, "finding.resolved", false)
 	}
+	return false, nil
+}
+
+func (m *Module) updateFinding(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	f, err := m.finding(ctx, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	var in findingUpdate
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if err := m.checkUpdate(ctx, &in, []findingJSON{f}); err != nil {
+		return err
+	}
+	conflict, err := m.applyUpdate(ctx, f, in)
+	if err != nil {
+		return err
+	}
+	if conflict {
+		return kernel.Errorf(http.StatusConflict, "conflict", "Another open finding exists for this rule and subject.")
+	}
 	if f, err = m.finding(ctx, f.ID); err != nil {
 		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f})
+	return nil
+}
+
+// maxBulkFindings caps the findings of one bulk request (the list loads 50 per page).
+const maxBulkFindings = 500
+
+// bulkIDs checks the finding IDs of a bulk request.
+func bulkIDs(ids []string) error {
+	if len(ids) == 0 || len(ids) > maxBulkFindings {
+		return kernel.Invalid(map[string]string{"ids": fmt.Sprintf("select 1 to %d findings", maxBulkFindings)})
+	}
+	for _, id := range ids {
+		if !uuidRe.MatchString(id) {
+			return kernel.Invalid(map[string]string{"ids": "must be finding IDs"})
+		}
+	}
+	return nil
+}
+
+// bulkUpdateFindings applies one update to several findings. Findings outside the projects where the
+// caller may triage (the router narrows ProjectIDs) and reopenings that would duplicate an open
+// finding are skipped.
+func (m *Module) bulkUpdateFindings(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	var in struct {
+		IDs []string `json:"ids"`
+		findingUpdate
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	if err := bulkIDs(in.IDs); err != nil {
+		return err
+	}
+	list, _, err := m.findings(ctx, `id = ANY($2)`, []any{in.IDs}, maxBulkFindings)
+	if err != nil {
+		return err
+	}
+	if err := m.checkUpdate(ctx, &in.findingUpdate, list); err != nil {
+		return err
+	}
+	updated := 0
+	for _, f := range list {
+		conflict, err := m.applyUpdate(ctx, f, in.findingUpdate)
+		if err != nil {
+			return err
+		}
+		if !conflict {
+			updated++
+		}
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"updated": updated, "skipped": len(in.IDs) - updated})
+	return nil
+}
+
+// deleteFindings deletes findings with their evidence (?ids=a,b); actions keep their rows without the
+// link. Audited: a deleted false positive no longer suppresses its rule and subject.
+func (m *Module) deleteFindings(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	ids := strings.Split(r.URL.Query().Get("ids"), ",")
+	if err := bulkIDs(ids); err != nil {
+		return err
+	}
+	org := kernel.OrgFrom(ctx)
+	rows, _ := m.deps.Pool.Query(ctx, `DELETE FROM security.findings WHERE project_id = ANY($1) AND id = ANY($2)
+		RETURNING id::text, project_id::text, rule, severity, title, status`, kernel.ProjectIDs(ctx), ids)
+	var deleted []kernel.AuditEvent
+	var id, pid, rule, severity, title, status string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &pid, &rule, &severity, &title, &status}, func() error {
+		deleted = append(deleted, kernel.AuditEvent{Action: "security.finding.deleted", OrgID: org.ID, ProjectID: pid,
+			TargetType: "finding", TargetID: id, Meta: map[string]any{"rule": rule, "severity": severity, "title": title, "status": status}})
+		return nil
+	}); err != nil {
+		return fmt.Errorf("delete findings: %w", err)
+	}
+	for _, d := range deleted {
+		m.deps.Audit.Record(ctx, d)
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"deleted": len(deleted)})
 	return nil
 }
 

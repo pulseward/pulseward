@@ -220,16 +220,22 @@ export function ProductsPanel({ disabled, canManage, description, save }: {
         <div className="flex flex-col gap-5">
           <ErrorAlert message={act.message} />
           <FieldGroup label="Enabled products" error={act.field("disabledModules")} hint="Data keeps arriving for disabled products; they are only hidden.">
-            <div className="flex flex-col gap-2">
-              {modules.map((m) => (
-                <Checkbox
-                  key={m.id}
-                  label={m.label}
-                  checked={!v.includes(m.id)}
-                  disabled={!canManage}
-                  onCheckedChange={(c) => setEdit(c === true ? v.filter((x) => x !== m.id) : [...v, m.id])}
-                />
-              ))}
+            {/* ponytail: checkbox boxes, until rax has a multi-select TileGroup */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {modules.map((m) => {
+                const on = !v.includes(m.id);
+                return (
+                  <div key={m.id} className={`flex flex-col gap-3 rounded-[10px] border p-4 ${on ? "border-accent-line bg-accent-soft" : "border-edge bg-surface"}`}>
+                    <m.icon className="size-5 text-ink-2" aria-hidden />
+                    <Checkbox
+                      label={m.label}
+                      checked={on}
+                      disabled={!canManage}
+                      onCheckedChange={(c) => setEdit(c === true ? v.filter((x) => x !== m.id) : [...v, m.id])}
+                    />
+                  </div>
+                );
+              })}
             </div>
           </FieldGroup>
         </div>

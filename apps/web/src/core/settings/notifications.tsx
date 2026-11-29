@@ -338,9 +338,9 @@ export function NotificationsPage() {
           channel={editing ?? null}
           mailEnabled={channels.data?.mailEnabled ?? false}
           onClose={() => setParam("edit", null)}
-          onSaved={(id) => {
+          onSaved={() => {
             channels.reload();
-            setParam("edit", id);
+            setParam("edit", null);
           }}
           onDeleted={() => {
             channels.reload();
@@ -420,6 +420,7 @@ function ChannelDrawer({
           toast.show({ title: `${m.label}: could not add the channel`, description: err instanceof Error ? err.message : String(err), tone: "danger" });
         }
       }
+      toast.show({ title: "Channel saved", tone: "ok", duration: 4000 });
       onSaved(res.channel.id);
     });
   };

@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Siren } from "lucide-react";
+import { Button } from "@a31labs/rax/button";
+import { useToast } from "@a31labs/rax/toast";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -15,7 +18,8 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { FixWithAI } from "@/kernel/fix-with-ai";
 import { incidentMarkdown } from "./ai";
 import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
-import { ApiError } from "@/kernel/api";
+import { api, ApiError } from "@/kernel/api";
+import { personName } from "@/kernel/format";
 import { DetailFallback } from "@/kernel/data";
 import type { Incident, TimelineEntry } from "./types";
 
@@ -30,8 +34,9 @@ export function IncidentsPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const status = params.get("status") ?? "all";
+  const mine = params.get("assignee") === "me";
   const [query, setQuery, applied] = useDebouncedParam("q");
-  const res = useApi<{ incidents: Incident[]; open: number }>(u.api("/incidents", { status: status === "all" ? null : status }));
+  const res = useApi<{ incidents: Incident[]; open: number }>(u.api("/incidents", { status: status === "all" ? null : status, assignee: mine ? "me" : null }));
   usePoll(res.reload);
   const columns: Column<Incident>[] = withProjectColumn(!u.project, [
     {
@@ -61,6 +66,21 @@ export function IncidentsPage() {
             })
           }
           items={STATUSES}
+        />
+        <SegmentedControl
+          label="Assignee"
+          value={mine ? "me" : "all"}
+          onValueChange={(v) =>
+            setParams((p) => {
+              if (v === "me") p.set("assignee", "me");
+              else p.delete("assignee");
+              return p;
+            })
+          }
+          items={[
+            { value: "all", label: "Anyone" },
+            { value: "me", label: "Assigned to me" },
+          ]}
         />
         {res.data && res.data.open > 0 && status !== "open" && (
           <Link to={u.href("/incidents", { status: "open" })} className={textLink}>
@@ -93,8 +113,22 @@ const TONE: Record<string, "danger" | "warn" | "ok" | "info" | "neutral"> = { do
 
 export function IncidentPage() {
   const u = useUptime();
+  const toast = useToast();
+  const [busy, setBusy] = useState("");
   const id = validId(useParams().id);
   const res = useApi<{ incident: Incident; timeline: TimelineEntry[] }>(id && u.api(`/incidents/${id}`));
+  // Display only ("I'm on it"): alerts and reminders go on as before.
+  const assign = async (key: string, assignee: string) => {
+    setBusy(key);
+    try {
+      await api(`${u.apiBase}/incidents/${id}`, { method: "PATCH", body: { assignee } });
+      res.reload();
+    } catch (e) {
+      toast.show({ title: "Could not assign the incident", description: (e as Error).message, tone: "danger" });
+    } finally {
+      setBusy("");
+    }
+  };
   if (!res.data)
     return (
       <DetailFallback
@@ -116,6 +150,18 @@ export function IncidentPage() {
         actions={
           i && (
             <div className="flex flex-wrap gap-2">
+              {u.canIn(i.project, "uptime.incidents.manage") && (
+                <>
+                  <Button loading={busy === "me"} onClick={() => void assign("me", "me")}>
+                    Assign to me
+                  </Button>
+                  {i.assignee && (
+                    <Button variant="ghost" loading={busy === "un"} onClick={() => void assign("un", "")}>
+                      Unassign
+                    </Button>
+                  )}
+                </>
+              )}
               <FixWithAI org={u.org.slug} target={`incident:${i.id}`} />
               <CopyForAI getText={() => incidentMarkdown(i, tl)} />
             </div>
@@ -140,6 +186,7 @@ export function IncidentPage() {
                 { key: "Started", value: <RelativeTime date={i.startedAt} /> },
                 { key: "Resolved", value: i.resolvedAt ? <RelativeTime date={i.resolvedAt} /> : "Ongoing" },
                 { key: "Duration", value: fmtDuration(i.durationSeconds) },
+                { key: "Assignee", value: personName(i.assignee) },
                 { key: "Incident ID", value: <Copyable value={i.id} what="incident ID" mono /> },
               ]}
             />
@@ -180,4 +227,5 @@ export const incidentColumns: Column<Incident>[] = [
   { id: "status", header: "Status", cell: (i) => <StatusBadge status={i.resolvedAt ? "up" : i.kind} />, sortValue: (i) => (i.resolvedAt ? "resolved" : i.kind), hideable: true },
   { id: "started", header: "Started", cell: (i) => <RelativeTime date={i.startedAt} />, sortValue: (i) => i.startedAt, firstSort: "desc", hideable: true },
   { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}`, sortValue: (i) => i.durationSeconds, firstSort: "desc", hideable: true },
+  { id: "assignee", header: "Assignee", cell: (i) => personName(i.assignee), sortValue: (i) => (i.assignee ? personName(i.assignee) : ""), hideable: true },
 ];

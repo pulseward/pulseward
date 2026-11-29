@@ -1,7 +1,7 @@
 // Mirrors apps/server/modules/security (api.go, actions.go, alert.go).
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
-export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive";
+export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive" | "dismissed";
 
 /** Stored with each event at ingestion (server clientinfo); without the raw IP. */
 import type { ClientInfo } from "@/kernel/geo";

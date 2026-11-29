@@ -256,19 +256,22 @@ func TestRegistry(t *testing.T) {
 
 func TestClientIP(t *testing.T) {
 	var got string
-	h := func(trust bool) http.Handler {
+	h := func(trust int) http.Handler {
 		p := &Platform{TrustProxy: trust}
 		return p.meta(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = MetaFrom(r.Context()).IP }))
 	}
 	cases := []struct {
-		trust bool
+		trust int
 		xff   []string
 		want  string
 	}{
-		{false, []string{"6.6.6.6"}, "10.0.0.1"},                  // header ignored without a proxy
-		{true, nil, "10.0.0.1"},                                   // proxy did not set it
-		{true, []string{"6.6.6.6, 203.0.113.7"}, "203.0.113.7"},   // spoofed left entry ignored
-		{true, []string{"6.6.6.6", "203.0.113.7"}, "203.0.113.7"}, // repeated headers: last one wins
+		{0, []string{"6.6.6.6"}, "10.0.0.1"},                               // header ignored without a proxy
+		{1, nil, "10.0.0.1"},                                               // proxy did not set it
+		{1, []string{"6.6.6.6, 203.0.113.7"}, "203.0.113.7"},               // spoofed left entry ignored
+		{1, []string{"6.6.6.6", "203.0.113.7"}, "203.0.113.7"},             // repeated headers: last one wins
+		{2, []string{"6.6.6.6, 203.0.113.7, 172.68.1.1"}, "203.0.113.7"},   // CDN + proxy: second from the right
+		{2, []string{"6.6.6.6, 203.0.113.7", "172.68.1.1"}, "203.0.113.7"}, // counted across repeated headers
+		{2, []string{"203.0.113.7"}, "203.0.113.7"},                        // fewer entries than proxies: leftmost
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest("GET", "/", nil)
@@ -278,7 +281,7 @@ func TestClientIP(t *testing.T) {
 		}
 		h(c.trust).ServeHTTP(httptest.NewRecorder(), req)
 		if got != c.want {
-			t.Errorf("trust=%v xff=%v: ip %q, want %q", c.trust, c.xff, got, c.want)
+			t.Errorf("trust=%d xff=%v: ip %q, want %q", c.trust, c.xff, got, c.want)
 		}
 	}
 }

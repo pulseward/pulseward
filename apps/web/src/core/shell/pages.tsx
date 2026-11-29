@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
-import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
+import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { usePhone } from "@/kernel/media";
 import { textLink } from "@/kernel/entity-link";
 import { ArrowRight, Building2, CircleAlert, FolderKanban, Plug, Settings } from "lucide-react";
@@ -26,6 +26,23 @@ import { UsageBanner } from "@/core/usage/banner";
 import { projectsWith, ScopeCtx } from "./scope";
 
 const ProductChart = lazy(() => import("./product-chart"));
+
+/** /account/...: inside the last used org's Settings (/:org/settings/account/...), or here when the user has no org. */
+export function AccountRedirect() {
+  const { pathname, search, hash } = useLocation();
+  const [to, setTo] = useState<string | null>();
+  useEffect(() => {
+    const ac = new AbortController();
+    api<{ orgs: { slug: string }[] }>("/api/v1/orgs", { signal: ac.signal }).then(
+      (r) => setTo(r.orgs.length ? `${rootTarget(r.orgs, store.get)}/settings${pathname}${search}${hash}` : null),
+      () => !ac.signal.aborted && setTo(null), // the account pages work without an org
+    );
+    return () => ac.abort();
+  }, [pathname, search, hash]);
+  if (to) return <Navigate to={to} replace />;
+  if (to === null) return <Outlet />;
+  return <div className="grid place-items-center py-16"><Spinner /></div>;
+}
 
 /** "/": the last used org, or onboarding when the user has no org yet. */
 export function RootRedirect() {

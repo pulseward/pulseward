@@ -7,7 +7,8 @@ import { onboardingRoutes, orgSettingsRoutes, projectSettingsRoutes } from "@/co
 import { Frame } from "@/core/shell/frame";
 import { IpPage, UserPage } from "@/core/shell/entities";
 import { ConnectPage } from "@/core/shell/connect";
-import { LegacyRedirect, OrgOverview, ProjectOverview, RootRedirect } from "@/core/shell/pages";
+import { InboxPage } from "@/core/shell/inbox";
+import { AccountRedirect, LegacyRedirect, OrgOverview, ProjectOverview, RootRedirect } from "@/core/shell/pages";
 import { RouteError } from "@/core/shell/route-error";
 import { RequireUser, SessionRoot } from "@/core/shell/session";
 import { OrgScope } from "@/core/shell/tenant";
@@ -60,7 +61,8 @@ export const routes: RouteObject[] = hostedPage ? hostedRoutes(hostedPage) : [
                 children: [
                   { index: true, element: <RootRedirect /> },
                   ...onboardingRoutes,
-                  { path: "account", children: accountRoutes },
+                  // Without an org only; with one, /account/... opens inside its Settings.
+                  { path: "account", element: <AccountRedirect />, children: accountRoutes },
                 ],
               },
               {
@@ -68,8 +70,9 @@ export const routes: RouteObject[] = hostedPage ? hostedRoutes(hostedPage) : [
                 element: <OrgScope />, // provides TenantCtx and renders the frame
                 children: [
                   { index: true, element: <OrgOverview /> },
-                  { path: "settings", children: orgSettingsRoutes },
+                  { path: "settings", children: [...orgSettingsRoutes, { path: "account", children: accountRoutes }] },
                   { path: "connect", element: <ConnectPage /> },
+                  { path: "inbox", element: <InboxPage /> },
                   // Product views are org-wide; the project filter is the ?project= query parameter.
                   ...modules.map((m) => ({ path: m.id, children: m.routes })),
                   // Entities spanning modules (ModuleDef.entities); "ip" and "user" are reserved project slugs.

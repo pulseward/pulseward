@@ -145,6 +145,7 @@ describe("notification channels", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ name: "Ops hook", type: "webhook", enabled: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull()); // saving closes the drawer
   });
 
   it("offers Email only with SMTP and saves its recipients", async () => {

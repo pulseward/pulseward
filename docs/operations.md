@@ -134,7 +134,7 @@ Both are unauthenticated. Logs are JSON on stdout (`docker compose logs pulsewar
 Compose publishes the app on `127.0.0.1:8080` only; put an HTTPS reverse proxy in front for anything public.
 
 - Set `PULSEWARD_BASE_URL=https://pulseward.example.com`: links in alerts, DSNs, OAuth callbacks, and `Secure` cookies.
-- Set `PULSEWARD_TRUST_PROXY=true` only with exactly one proxy in front that appends `X-Forwarded-For` (the rightmost entry is used as the client IP). Without a proxy, or with more than one, leave it `false`, or clients can spoof their IP (rate limits, audit log, security detection).
+- Set `PULSEWARD_TRUST_PROXY` to the number of proxies in front that append `X-Forwarded-For` (`true` = 1): the client IP is the entry that many places from the right. One reverse proxy (Caddy, nginx, Coolify's Traefik): `true`. Cloudflare in front of it: `2`, and make the origin reachable only through Cloudflare (firewall on Cloudflare's IP ranges, or a Cloudflare Tunnel, which counts as one proxy too), or clients can spoof their IP. Without a proxy leave it `false`. A wrong count shows the proxy's address (too low) or lets clients choose theirs (too high) in rate limits, the audit log and Errors events.
 - OTLP/gRPC needs HTTP/2 all the way: the proxy must forward HTTP/2 to the app as cleartext h2c. The app speaks HTTP/1.1 and h2c on the same port. Caddy:
 
   ```

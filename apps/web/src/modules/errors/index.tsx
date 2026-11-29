@@ -1,9 +1,10 @@
 import { lazy } from "react";
 import { Navigate } from "react-router";
 import { BellRing, Bug, CircleAlert, FileCode, Filter, LayoutDashboard, List, MessageSquareText, Plug, Tag } from "lucide-react";
-import { api, orgPath } from "@/kernel/api";
-import type { ModuleDef } from "@/kernel/module";
-import type { Overview } from "./types";
+import { api, orgPath, withQuery } from "@/kernel/api";
+import { capitalize } from "@/kernel/format";
+import type { InboxItem, ModuleDef } from "@/kernel/module";
+import type { Issue, Overview } from "./types";
 
 // Entity page sections load with their page.
 const entities = () => import("./entities");
@@ -35,6 +36,36 @@ export const errors: ModuleDef = {
       items: [
         { label: "unresolved", value: o.unresolved, path: "issues" }, // the issue list defaults to unresolved
         { label: "events (24 h)", value: o.events24h, path: "events", trend: o.hourly.map((b) => b.count), trendStart: o.hourly[0]?.t, trendStep: 3600 },
+      ],
+    };
+  },
+  // Open = regressed or new in the last 24 hours (escalating is an alert trigger, not a stored state).
+  inbox: async (org, signal, { mine, project }) => {
+    const list = (q: string) => api<{ issues: Issue[]; total?: number }>(withQuery(`${orgPath(org)}/errors/issues`, { status: "unresolved", q, limit: 10, project }), { signal });
+    const item = (i: Issue, label: string, tone: InboxItem["tone"]): InboxItem => ({
+      id: i.id,
+      title: i.title,
+      detail: i.culprit,
+      project: i.project,
+      label,
+      tone,
+      since: i.lastSeen,
+      path: `issues/${i.project.toUpperCase()}-${i.number}`,
+      assignee: i.assignee,
+    });
+    const count = (n: number | undefined) => (n === undefined ? "All" : n > 10000 ? "10000+" : String(n));
+    if (mine) {
+      const r = await list("assigned:me");
+      const tone = (l: Issue["level"]): InboxItem["tone"] => (l === "fatal" || l === "error" ? "danger" : l === "warning" ? "warn" : "info");
+      return { items: r.issues.map((i) => item(i, capitalize(i.level), tone(i.level))), links: [{ label: `${count(r.total)} unresolved issues assigned to me`, path: "issues?q=assigned%3Ame" }] };
+    }
+    const [reg, fresh] = await Promise.all([list("is:regressed"), list("age:-24h")]);
+    const seen = new Set(reg.issues.map((i) => i.id));
+    return {
+      items: [...reg.issues.map((i) => item(i, "Regressed", "danger")), ...fresh.issues.filter((i) => !seen.has(i.id)).map((i) => item(i, "New", "warn"))],
+      links: [
+        { label: `${count(reg.total)} regressed`, path: "issues?q=is%3Aregressed" },
+        { label: `${count(fresh.total)} new in the last 24 hours`, path: "issues?q=age%3A-24h" },
       ],
     };
   },

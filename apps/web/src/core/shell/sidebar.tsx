@@ -1,6 +1,6 @@
 import { useContext, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Building2, ChevronDown, FolderKanban, Globe, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
+import { Building2, ChevronDown, FolderKanban, Globe, Inbox, Layers, LayoutGrid, Plug, Settings, UserRound } from "lucide-react";
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
@@ -19,7 +19,7 @@ import { projectsWith, ScopeCtx, type Scope } from "./scope";
 type Nav = { rail: RailItem[]; railEnd: RailItem[]; subnav?: RailShellProps["subnav"] };
 
 /**
- * The rail (overview, connect, the products, settings) and the subnav of the current section:
+ * The rail (overview, inbox, connect, the products, settings) and the subnav of the current section:
  * a product's pages, the projects under the overview, or the account pages outside an org.
  */
 export function railNav(tenant: TenantContext | null, scope: Scope | null, pathname: string): Nav {
@@ -42,11 +42,14 @@ export function railNav(tenant: TenantContext | null, scope: Scope | null, pathn
   const products = visibleModules(modules, can, tenant.moduleEnabled);
   const shown = module && products.includes(module) ? module : undefined;
   const connectPage = pathname === `${base}/connect`;
+  const inboxPage = pathname === `${base}/inbox`;
   // Project settings belong to Settings, beside the organization's.
   const projectSettings = /^\/[^/]+\/[^/]+\/settings(\/|$)/.test(pathname);
   const settingsPage = pathname.startsWith(`${base}/settings`) || projectSettings;
+  // The account pages, mounted inside the org's Settings.
+  const accountPage = pathname.startsWith(`${base}/settings/account`);
   // Everything else under the org (overviews, entity pages) belongs to the overview.
-  const overview = !module && !settingsPage && !connectPage;
+  const overview = !module && !settingsPage && !connectPage && !inboxPage;
 
   // The project settings the user may open: environments or keys, as on the settings pages.
   const settingsProjects = (scope?.projects ?? []).filter((p) => ["tenancy.environments.manage", "tenancy.keys.manage"].some((k) => scope!.permissions.includes(k) || scope!.projectPermissions[p.slug]?.includes(k)));
@@ -55,12 +58,14 @@ export function railNav(tenant: TenantContext | null, scope: Scope | null, pathn
 
   const rail: RailItem[] = [
     { label: "Overview", href: project ? `${base}/${project.slug}` : base, icon: <LayoutGrid />, current: overview },
+    { label: "Inbox", href: withFilters(`${base}/inbox`, { project: project?.slug }), icon: <Inbox />, current: inboxPage },
     // A line sets the products apart from the overview.
     ...products.map((m, i) => ({ label: m.label, href: withFilters(`${base}/${m.id}`, { project: project?.slug, env: shown ? env : null }), icon: <m.icon />, current: m === shown, divider: i === 0 })),
   ];
   const railEnd: RailItem[] = [
     { label: "Connect", href: withFilters(`${base}/connect`, { project: project?.slug }), icon: <Plug />, current: connectPage },
-    ...(settingsHref ? [{ label: "Settings", href: settingsHref, icon: <Settings />, current: settingsPage }] : []),
+    // Everyone has account settings, so Settings is always there.
+    { label: "Settings", href: settingsHref || `${base}/settings/account/profile`, icon: <Settings />, current: settingsPage },
   ];
 
   let subnav: Nav["subnav"];
@@ -88,11 +93,15 @@ export function railNav(tenant: TenantContext | null, scope: Scope | null, pathn
   } else if (settingsPage) {
     subnav = {
       title: "Settings",
-      items: orgSettings ? [{ label: "Organization", href: `${base}/settings`, icon: <Building2 />, current: pathname.startsWith(`${base}/settings`) }] : [],
+      items: orgSettings ? [{ label: "Organization", href: `${base}/settings`, icon: <Building2 />, current: pathname.startsWith(`${base}/settings`) && !accountPage }] : [],
       groups: [
         {
           label: "Projects",
           items: settingsProjects.map((p) => ({ label: p.name, href: `${base}/${p.slug}/settings`, icon: <FolderKanban />, current: pathname.startsWith(`${base}/${p.slug}/settings`) })),
+        },
+        {
+          label: "Account",
+          items: accountNav.map((n) => ({ label: n.label, href: `${base}/settings/account/${n.path}`, icon: <n.icon />, current: pathname.startsWith(`${base}/settings/account/${n.path}`) })),
         },
       ],
     };
@@ -116,20 +125,23 @@ export function TopBar() {
 
   let page: string | undefined;
   if (!org) page = pathname.startsWith("/account") ? "Account" : undefined;
+  else if (pathname.startsWith(`/${org.slug}/settings/account`)) page = "Account";
   else if (pathname.startsWith(`/${org.slug}/settings`)) page = "Organization settings";
   else if (projectSettings) page = "Project settings";
   else if (active.module) page = active.entry?.label ?? active.module.label;
   else if (pathname.startsWith(`/${org.slug}/ip/`)) page = "IP address";
   else if (pathname.startsWith(`/${org.slug}/user/`)) page = "User";
   else if (pathname.startsWith(`/${org.slug}/connect`)) page = "Connect";
+  else if (pathname === `/${org.slug}/inbox`) page = "Inbox";
   else page = "Overview";
 
   const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];
   // The scope (all projects or one) comes right after the org, so the path reads Org / Scope / Product / Page.
   // It is shown wherever a page can show either: overviews, products, project settings.
   const orgOverview = !!org && pathname.replace(/\/+$/, "") === `/${org.slug}`;
+  const inbox = !!org && pathname === `/${org.slug}/inbox`;
   let scopeCrumb = -1;
-  if (org && scope && (active.module || projectPage || orgOverview)) {
+  if (org && scope && (active.module || projectPage || orgOverview || inbox)) {
     const m = active.module;
     let to: (slug: string | null) => string;
     if (m) {
@@ -142,6 +154,13 @@ export function TopBar() {
         if (slug) q.set("project", slug);
         else q.delete("project");
         return q.size ? `${listPath}?${q.toString()}` : listPath;
+      };
+    } else if (inbox) {
+      to = (slug) => {
+        const q = new URLSearchParams(search);
+        if (slug) q.set("project", slug);
+        else q.delete("project");
+        return q.size ? `${pathname}?${q.toString()}` : pathname;
       };
     } else {
       // Overviews: "All projects" is the org overview, a project its overview (or its settings from there).

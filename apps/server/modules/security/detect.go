@@ -422,7 +422,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var suppressed bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
-			AND subject = $4 AND ((status = 'false_positive' AND status_changed_at > now() - interval '24 hours')
+			AND subject = $4 AND ((status IN ('false_positive', 'dismissed') AND status_changed_at > now() - interval '24 hours')
 				OR (status = 'resolved' AND status_changed_at > now() - interval '30 minutes')))`,
 			org.ID, c.rule.Name, c.kind, c.subject).Scan(&suppressed); err != nil {
 			return fmt.Errorf("suppression: %w", err)

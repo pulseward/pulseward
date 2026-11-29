@@ -27,7 +27,7 @@ var (
 	// Project slugs that collide with dashboard routes under /:org (product modules are added from
 	// SetModules; the planned ones are listed so slugs stay free before their module lands; ip and
 	// user are the core entity pages).
-	reservedProjectSlugs = map[string]bool{"settings": true, "connect": true, "ip": true, "user": true, "errors": true, "observe": true, "security": true, "uptime": true}
+	reservedProjectSlugs = map[string]bool{"settings": true, "connect": true, "inbox": true, "ip": true, "user": true, "errors": true, "observe": true, "security": true, "uptime": true}
 
 	errNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Not found, or you have no access.")
 )

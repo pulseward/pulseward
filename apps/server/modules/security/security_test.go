@@ -1304,3 +1304,88 @@ func TestDetectorBounded(t *testing.T) {
 		t.Errorf("after take: pending %d dropped %d", len(d.pending), d.dropped)
 	}
 }
+
+func TestBulkFindings(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.project("", ""), e.project("", "")
+	for range 10 {
+		e.send(a, failedLogin("198.51.100.4", "x@a"))
+		e.send(a, failedLogin("198.51.100.5", "y@a"))
+		e.send(b, failedLogin("198.51.100.6", "z@b"))
+	}
+	fa, fb := e.findings(a, ""), e.findings(b, "")
+	if len(fa) < 2 || len(fb) == 0 {
+		t.Fatalf("findings: a %d, b %d", len(fa), len(fb))
+	}
+	owner := map[string]string{"X-Test-User": a.owner}
+	ids := []string{fa[0].ID, fa[1].ID, fb[0].ID}
+	// b's finding is skipped: not visible through a's org.
+	code, _, body := e.do("PATCH", a.api("/findings"), owner, map[string]any{"ids": ids, "status": "acknowledged", "assignee": "me"})
+	if code != 200 || !strings.Contains(string(body), `"updated":2`) || !strings.Contains(string(body), `"skipped":1`) {
+		t.Fatalf("bulk triage: %d %s", code, body)
+	}
+	if n := len(e.findings(a, "status=acknowledged")); n != 2 {
+		t.Errorf("acknowledged in a: %d", n)
+	}
+	if n := len(e.findings(b, "status=open")); n != len(fb) {
+		t.Errorf("b changed: %d open of %d", n, len(fb))
+	}
+	for name, in := range map[string]map[string]any{
+		"no ids":     {"ids": []string{}, "status": "resolved"},
+		"bad id":     {"ids": []string{"x"}, "status": "resolved"},
+		"bad status": {"ids": ids[:1], "status": "gone"},
+		"stranger":   {"ids": ids[:1], "assignee": e.user()},
+	} {
+		if code, _, _ := e.do("PATCH", a.api("/findings"), owner, in); code != 422 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	// A member triages but may not delete (security.settings.manage is admin).
+	member := e.user()
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO tenancy.memberships (org_id, user_id, role)
+		SELECT id, $2, 'member' FROM tenancy.organizations WHERE slug = $1`, a.org, member); err != nil {
+		t.Fatal(err)
+	}
+	del := a.api("/findings?ids=" + fa[0].ID + "," + fb[0].ID)
+	if code, _, _ := e.do("DELETE", del, map[string]string{"X-Test-User": member}, nil); code != 404 {
+		t.Errorf("member delete: %d", code)
+	}
+	code, _, body = e.do("DELETE", del, owner, nil)
+	if code != 200 || !strings.Contains(string(body), `"deleted":1`) {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if code, _, _ := e.do("GET", a.api("/findings/"+fa[0].ID), owner, nil); code != 404 {
+		t.Errorf("deleted finding: %d", code)
+	}
+	if n := len(e.findings(b, "")); n != len(fb) {
+		t.Errorf("b lost findings: %d of %d", n, len(fb))
+	}
+}
+
+func TestDismissed(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	for range 10 {
+		e.send(p, failedLogin("198.51.100.7", "d@a"))
+	}
+	f := e.findings(p, "")
+	if len(f) == 0 {
+		t.Fatal("no finding")
+	}
+	owner := map[string]string{"X-Test-User": p.owner}
+	if code, _, body := e.do("PATCH", p.api("/findings/"+f[0].ID), owner, map[string]any{"status": "dismissed"}); code != 200 {
+		t.Fatalf("dismiss: %d %s", code, body)
+	}
+	if n := len(e.findings(p, "status=dismissed")); n != 1 {
+		t.Errorf("dismissed: %d", n)
+	}
+	// Like a false positive, a dismissed finding keeps its rule and subject quiet.
+	for range 10 {
+		e.send(p, failedLogin("198.51.100.7", "d@a"))
+	}
+	for _, x := range e.findings(p, "status=open") {
+		if x.Rule == f[0].Rule && x.Subject == f[0].Subject {
+			t.Errorf("reopened after dismissing: %s", x.ID)
+		}
+	}
+}

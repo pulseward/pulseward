@@ -20,8 +20,9 @@ import (
 type Platform struct {
 	Deps  Deps
 	Perms *Registry
-	// TrustProxy takes the client IP from X-Forwarded-For (set when running behind a reverse proxy).
-	TrustProxy bool
+	// TrustProxy is the number of reverse proxies in front that append to X-Forwarded-For (0 = none):
+	// the client IP is the entry that many places from the right.
+	TrustProxy int
 
 	mux     *http.ServeMux
 	modules []Module
@@ -367,15 +368,14 @@ func (p *Platform) meta(next http.Handler) http.Handler {
 		if err != nil {
 			ip = r.RemoteAddr
 		}
-		if p.TrustProxy {
-			// The rightmost entry is the one our proxy appended; everything left of it is client-supplied.
-			// ponytail: exactly one trusted hop; add a trusted-proxy CIDR list if a CDN ever sits in front.
-			xff := r.Header.Values("X-Forwarded-For")
-			if len(xff) > 0 {
-				parts := strings.Split(xff[len(xff)-1], ",")
-				if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
-					ip = last
-				}
+		if p.TrustProxy > 0 {
+			// Each proxy appends the address it got the request from, so the n-th entry from the right is
+			// what the outermost proxy saw; everything left of it is client-supplied. With fewer entries
+			// the request skipped a proxy: the leftmost one is the best guess.
+			// ponytail: a hop count, not a trusted-proxy CIDR list; the origin must only be reachable through the proxies.
+			parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+			if v := strings.TrimSpace(parts[max(len(parts)-p.TrustProxy, 0)]); v != "" {
+				ip = v
 			}
 		}
 		m := RequestMeta{IP: ip, UserAgent: r.UserAgent(), RequestID: r.Header.Get("X-Request-Id")}

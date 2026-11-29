@@ -38,3 +38,18 @@ func TestSecurityContact(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustProxy(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	for v, want := range map[string]int{"": 0, "false": 0, "true": 1, "0": 0, "2": 2, "5": 5, "6": -1, "yes": -1, "-1": -1} {
+		t.Setenv("PULSEWARD_TRUST_PROXY", v)
+		c, err := Load()
+		if want < 0 {
+			if err == nil {
+				t.Errorf("%q: no error", v)
+			}
+		} else if err != nil || c.TrustProxy != want {
+			t.Errorf("%q: %d, %v; want %d", v, c.TrustProxy, err, want)
+		}
+	}
+}

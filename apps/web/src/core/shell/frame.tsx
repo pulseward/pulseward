@@ -1,5 +1,5 @@
 import { useContext, useState, type ReactNode } from "react";
-import { Outlet, useLocation } from "react-router";
+import { Navigate, Outlet, useLocation } from "react-router";
 import { useParam } from "@/kernel/url-state";
 import { RailShell } from "@a31labs/rax/rail-shell";
 import { Select } from "@a31labs/rax/select";
@@ -30,10 +30,14 @@ export function Frame({ children }: { children?: ReactNode }) {
   const org = tenant?.org;
   const { module, entry } = org ? activeModule(modules, pathname, org.slug) : { module: undefined, entry: undefined };
   // Pages that need one project (modules not yet org-wide, per-project configuration) ask for it.
-  // A disabled product's URL opened directly says so instead of rendering the product.
+  // A product the selected project disables (e.g. after switching projects) leads to the project's overview;
+  // otherwise a disabled product's URL opened directly says so instead of rendering the product.
+  const disabled = module && tenant && scope && tenant.moduleEnabled?.(module.id) === false;
   const page =
     children ??
-    (module && tenant && scope && tenant.moduleEnabled?.(module.id) === false ? (
+    (disabled && tenant.project && !org?.disabledModules?.includes(module.id) ? (
+      <Navigate to={`/${org?.slug}/${tenant.project.slug}`} replace />
+    ) : disabled ? (
       <ProductDisabled module={module} />
     ) : module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? (
       <ChooseProject module={module} />
