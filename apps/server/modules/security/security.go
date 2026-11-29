@@ -80,9 +80,11 @@ func (*Module) Migrations() fs.FS {
 func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "security.overview.view", Label: "View Security", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
-		{Key: "security.settings.manage", Label: "Manage Security policies and alerts", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
+		{Key: "security.settings.manage", Label: "Manage Security policies", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Sensitive: "Switches the SDKs between monitor and enforce mode", Requires: []string{"security.overview.view"}},
 		{Key: "security.findings.manage", Label: "Triage and assign security findings", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember,
+			Requires: []string{"security.overview.view"}},
+		{Key: "security.alerts.manage", Label: "Manage security alert rules", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Requires: []string{"security.overview.view"}},
 		{Key: "security.actions.manage", Label: "Block and allow IPs and accounts", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Sensitive: "Blocks reach real users of the apps", Requires: []string{"security.overview.view"}},

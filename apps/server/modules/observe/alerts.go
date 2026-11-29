@@ -39,7 +39,7 @@ import (
 // configuration). Signals and aggregations: logs count; spans count|errors|error_rate|p95 (ms);
 // metrics any aggregation of the metric (aggsFor). filters is the list page's query string
 // (logs: q, severity, service, traceId, attr, env; spans: spanFilter, each span on its own:
-// service, status, minDuration, q (span name contains), spanName, spanKind, attr, env; metrics:
+// service, status, minDuration, q (span name contains), spanName, spanKind, attr, root, env; metrics:
 // service, attr, env).
 
 const (

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -869,6 +870,48 @@ func TestNoSelfGrants(t *testing.T) {
 	if ok, _ := e.ten.Can(context.Background(), userP(admin), "demo.settings.manage", org, nil); ok {
 		t.Error("demoted admin keeps demo.settings.manage")
 	}
+}
+
+// tenancy.projects.manage creates and renames projects; deleting one needs tenancy.projects.delete.
+func TestProjectDeletePermission(t *testing.T) {
+	e := setup(t)
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	m := e.user("")
+	e.addMember(orgID, m, kernel.RoleMember)
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission) VALUES ($1, $2, 'tenancy.projects.manage')`, orgID, m); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/orgs/" + slug
+	e.want(e.do("PATCH", base+"/projects/web", m, map[string]string{"name": "Website"}), 200)
+	e.want(e.do("DELETE", base+"/projects/web", m), 404)
+
+	// The migration that split the permissions copies existing grants (idempotent).
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission, project_id, granted_by)
+		SELECT $1, $2, 'security.settings.manage', id, $3 FROM tenancy.projects WHERE org_id = $1 AND slug = 'web'`, orgID, m, owner); err != nil {
+		t.Fatal(err)
+	}
+	sql, err := os.ReadFile("migrations/0006_split_permissions.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := e.pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM tenancy.grants WHERE org_id = $1 AND user_id = $2 AND permission = 'tenancy.projects.delete' AND project_id IS NULL`, orgID, m).Scan(&n)
+	if n != 1 {
+		t.Fatalf("copied tenancy grants: %d", n)
+	}
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM tenancy.grants WHERE org_id = $1 AND user_id = $2 AND permission = 'security.alerts.manage'
+		AND project_id IS NOT NULL AND granted_by = $3`, orgID, m, owner).Scan(&n)
+	if n != 1 {
+		t.Fatalf("copied security grants: %d", n)
+	}
+	e.want(e.do("DELETE", base+"/projects/web", m), 204)
 }
 
 // TestInvitationInviterAuthority: an invitation is only as good as its inviter's authority at acceptance.

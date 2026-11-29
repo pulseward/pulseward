@@ -181,6 +181,22 @@ describe("products", () => {
   });
 });
 
+describe("project deletion", () => {
+  const project = { id: "p1", slug: "web", name: "Web" };
+  it("is not offered with tenancy.projects.manage alone", async () => {
+    mockApi({});
+    renderPage(<ProjectGeneralPage />, "/acme/web/settings", ["tenancy.projects.manage"], "admin", project);
+    await screen.findByRole("checkbox", { name: "Uptime" });
+    expect(screen.queryByRole("button", { name: "Delete project" })).toBeNull();
+  });
+
+  it("is offered with tenancy.projects.delete", async () => {
+    mockApi({});
+    renderPage(<ProjectGeneralPage />, "/acme/web/settings", ["tenancy.projects.delete"], "admin", project);
+    expect(await screen.findByRole("button", { name: "Delete project" })).toBeTruthy();
+  });
+});
+
 describe("org deletion", () => {
   it("needs the slug typed in and sends it along", async () => {
     const calls = mockApi({ "/api/v1/orgs/acme": [200, acme] });

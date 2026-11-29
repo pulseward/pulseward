@@ -24,7 +24,7 @@ export const security: ModuleDef = {
     { label: "Actions", path: "actions", icon: Ban },
     // Per-project configuration (Project API routes).
     { label: "Policy", path: "policies", icon: FileLock, project: true, settings: true },
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "security.settings.manage", project: true, settings: true },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "security.alerts.manage", project: true, settings: true },
     { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {
@@ -81,7 +81,7 @@ export const security: ModuleDef = {
     env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/security`, key).env,
   },
   alerts: {
-    permission: "security.settings.manage",
+    permission: "security.alerts.manage",
     recommended: "High and critical findings, when opened or escalated",
     has: async (org, project) => (await api<{ rules: unknown[] }>(`${projectPath(org, project)}/security/alerts/rules`)).rules.length > 0,
     create: async (org, project, channels) => {

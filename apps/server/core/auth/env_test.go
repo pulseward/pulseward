@@ -71,6 +71,18 @@ func (a *recAuditor) has(action string) bool {
 	return false
 }
 
+// hasMeta reports whether an event of action carries meta key = v.
+func (a *recAuditor) hasMeta(action, key string, v any) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, e := range a.events {
+		if e.Action == action && e.Meta[key] == v {
+			return true
+		}
+	}
+	return false
+}
+
 // fakeMailer records mail; disabled unless enabled is set.
 type fakeMailer struct {
 	mu      sync.Mutex

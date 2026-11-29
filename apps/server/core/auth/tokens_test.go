@@ -5,6 +5,8 @@ package auth
 import (
 	"context"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -122,5 +124,33 @@ func TestAPITokens(t *testing.T) {
 	}
 	if _, err := authn(out["secret"].(string)); err != kernel.ErrUnauthenticated {
 		t.Errorf("disabled user's token: %v", err)
+	}
+}
+
+// Tokens naming security.settings.manage or tenancy.projects.manage get the permissions split off
+// them (migration 0009, idempotent).
+func TestSplitScopesMigration(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	e.setupAdmin()
+	ctx := context.Background()
+	var id string
+	if err := e.pool.QueryRow(ctx, `INSERT INTO auth.api_tokens (user_id, name, prefix, token_hash, scopes)
+		SELECT id, 't', 'pwt_x', '\x01', ARRAY['security.settings.manage', 'tenancy.projects.manage', 'uptime.*'] FROM auth.users LIMIT 1
+		RETURNING id::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	sql, err := os.ReadFile("migrations/0009_split_scopes.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := e.pool.Exec(ctx, string(sql)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var scopes []string
+	e.pool.QueryRow(ctx, `SELECT scopes FROM auth.api_tokens WHERE id = $1`, id).Scan(&scopes)
+	if strings.Join(scopes, ",") != "security.settings.manage,tenancy.projects.manage,uptime.*,security.alerts.manage,tenancy.projects.delete" {
+		t.Errorf("scopes: %v", scopes)
 	}
 }

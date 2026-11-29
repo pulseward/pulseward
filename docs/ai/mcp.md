@@ -12,7 +12,7 @@ Every instance serves an MCP endpoint (Streamable HTTP) at `<PULSEWARD_BASE_URL>
 In Pulseward open **Account > API tokens** and create a token:
 
 - **Access**: a preset or your own choice.
-  - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters, Observe privacy rules and the Security policy. No security actions (blocking), members, organization security or deletion. The Connect page's one-click setup token uses it.
+  - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters and Observe privacy rules. No security actions (blocking), Security policy changes, members, organization security or deletion. The Connect page's one-click setup token uses it.
   - **Triage**: read everything, resolve and comment on issues, triage findings, assign incidents: enough for the `fix` and `check` prompts.
   - **Read only**: investigate, change nothing.
   - **Full access**: everything you may do.
@@ -63,7 +63,7 @@ The server also offers three prompts (in Claude Code as slash commands):
 
 | Tool | Does |
 |---|---|
-| `list_organizations`, `list_projects` | what the token can see |
+| `list_organizations`, `list_projects` | what the token can see: slug, name, ID and disabled products, paged (`q` searches slug and name, `limit` up to 500, `offset`; the answer has `total` and `nextOffset`) |
 | `create_project` | one project per app |
 | `create_api_key` | an ingest or upload key for a product; returns the env vars for the app |
 | `get_setup_guide` | the setup guide and the product list; with `products` the integration prompt of each product |

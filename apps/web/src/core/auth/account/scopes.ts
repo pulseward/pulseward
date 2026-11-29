@@ -5,8 +5,9 @@
 /**
  * "App setup": what core/mcp/guide.md's workflow needs (read everything; create projects,
  * environments, keys, channels, monitors, status pages, alert rules, filters and privacy rules), never
- * security actions, members or org security. Permissions are coarse: the manage permissions also
- * delete projects, keys and issues and change the Security policy. Keep it in step with guide.md.
+ * security actions, the Security policy, project deletion, members or org security. Some manage
+ * permissions still reach further (they also revoke keys and delete issues). Keep it in step with
+ * guide.md.
  */
 export const SETUP_SCOPES = [
   "*.*.view",
@@ -20,7 +21,7 @@ export const SETUP_SCOPES = [
   "uptime.monitors.manage",
   "uptime.settings.manage",
   "uptime.statuspages.manage",
-  "security.settings.manage",
+  "security.alerts.manage",
 ];
 
 /** "Triage": read everything, resolve and comment on issues, triage findings, assign incidents (core/mcp/debug.md). */

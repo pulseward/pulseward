@@ -86,6 +86,17 @@ func TestTraceRootsAndSpanFilters(t *testing.T) {
 	if v, err := e.mod.evaluate(context.Background(), rule, time.Now(), false); err != nil || v == nil || *v < 0.33 || *v > 0.34 {
 		t.Errorf("error rate %v %v", v, err)
 	}
+	// root=true counts what the trace list lists by its received root: the q of the Traces page
+	// on root spans only ("cart" also names no child), root=false the other spans.
+	for filters, want := range map[string]float64{"root=true": 1, "root=true&q=cart": 1, "root=true&q=db": 0, "root=false&q=db": 1, "root=false": 5} {
+		rule := AlertRule{ProjectID: p.id, Signal: "spans", Agg: "count", Filters: filters, WindowMinutes: 60}
+		if v, err := e.mod.evaluate(context.Background(), rule, time.Now(), false); err != nil || v == nil || *v != want {
+			t.Errorf("%s: %v %v, want %v", filters, v, err, want)
+		}
+	}
+	if code, _, _ := e.do("GET", p.api("/spans/top?field=name&root=yes"), map[string]string{"X-Test-User": p.owner}, nil); code != 422 {
+		t.Errorf("bad root: %d", code)
+	}
 
 	// Narrowing one trace: error spans only, a limit, and the total of the trace.
 	type detail struct {
@@ -118,8 +129,9 @@ func TestTraceRootsAndSpanFilters(t *testing.T) {
 	}
 }
 
-// The orphan search probes at most 20 server spans per trace asked for: a page cut by that cap
-// ends at the last span probed, and the next pages continue below it without gaps.
+// The orphan search reads at most 20 server spans per trace asked for, whether they match the
+// filters or not: a page cut by that cap ends at the last span read, and the next pages continue
+// below it without gaps or duplicates.
 func TestTraceOrphanProbeCap(t *testing.T) {
 	e := newEnv(t)
 	p := e.project()
@@ -137,23 +149,28 @@ func TestTraceOrphanProbeCap(t *testing.T) {
 	}
 	e.export("/v1/traces", key, spansOfRes("api", "prod", spans...))
 
-	var got []string
-	path := "/traces?limit=1"
-	for range 5 {
-		pg := get[tracePage](e, p, path)
-		for _, tr := range pg.Traces {
-			got = append(got, tr.RootName)
+	pages := func(qs string) (got []string, sizes []int) {
+		path := "/traces?limit=1" + qs
+		for range 5 {
+			pg := get[tracePage](e, p, path)
+			for _, tr := range pg.Traces {
+				got = append(got, tr.RootName)
+			}
+			sizes = append(sizes, len(pg.Traces))
+			if pg.NextCursor == nil {
+				break
+			}
+			path = "/traces?limit=1" + qs + "&cursor=" + *pg.NextCursor
 		}
-		if pg.NextCursor == nil {
-			break
-		}
-		path = "/traces?limit=1&cursor=" + *pg.NextCursor
+		return got, sizes
 	}
-	if strings.Join(got, ",") != "GET /cart,POST /pay" {
-		t.Errorf("pages %q", got)
+	if got, sizes := pages(""); strings.Join(got, ",") != "GET /cart,POST /pay" || sizes[0] != 0 {
+		t.Errorf("pages %q %v", got, sizes)
 	}
-	if first := get[tracePage](e, p, "/traces?limit=1"); len(first.Traces) != 0 || first.NextCursor == nil {
-		t.Errorf("first page %+v", first)
+	// None of the 45 newer server spans matches q: the first page reads 40 of them and ends empty
+	// at the cap, the second reads the rest and finds the orphan.
+	if got, sizes := pages("&q=pay"); strings.Join(got, ",") != "POST /pay" || len(sizes) < 2 || sizes[0] != 0 {
+		t.Errorf("filtered pages %q %v", got, sizes)
 	}
 }
 

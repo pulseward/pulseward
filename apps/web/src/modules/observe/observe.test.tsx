@@ -486,6 +486,14 @@ describe("saved views and live tail", () => {
   });
 });
 
+/** Follows the page's "Create alert" link (a plain anchor without the app's LinkProvider). */
+async function createAlertFromLink() {
+  const href = (await screen.findByRole("link", { name: "Create alert" })).getAttribute("href")!;
+  expect(href).toContain("/observe/alerts?");
+  cleanup();
+  open(href);
+}
+
 describe("alerts page", () => {
   it("lists rules org-wide and creates one from a list page's filters in the project", async () => {
     const rule = {
@@ -505,6 +513,30 @@ describe("alerts page", () => {
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "Pager (alphorn)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"filters":"service=api"') && c.includes('"channels":["c2"]'))).toBe(true));
+  });
+
+  it("turns the Traces page's filters into a span rule and names the ones it cannot carry over", async () => {
+    mockApi({
+      [`${API}/traces`]: { traces: [], nextCursor: null },
+      [`${API}/services`]: { services: [] },
+      [`${API}/alerts`]: { rules: [] },
+      "/api/v1/orgs/acme/notify/channels": { channels: [] },
+    });
+    // Root span name and duration go to root spans; status (any span of a trace) and groupBy do not.
+    open("/acme/web/observe/traces?q=pay&minDuration=100&status=error&groupBy=name&range=1h");
+    await createAlertFromLink();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByDisplayValue("q=pay&minDuration=100&root=true")).toBeTruthy();
+    expect(within(dialog).getByText(/Not carried over from the Traces page: status\./)).toBeTruthy();
+  });
+
+  it("keeps the one-span filters of the Traces page and drops the root span's", async () => {
+    mockApi({ [`${API}/traces`]: { traces: [], nextCursor: null }, [`${API}/services`]: { services: [] }, [`${API}/alerts`]: { rules: [] }, "/api/v1/orgs/acme/notify/channels": { channels: [] } });
+    open("/acme/web/observe/traces?service=api&spanKind=server&status=error&q=pay");
+    await createAlertFromLink();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByDisplayValue("service=api&spanKind=server&status=error")).toBeTruthy();
+    expect(within(dialog).getByText(/Not carried over from the Traces page: q\./)).toBeTruthy();
   });
 
   it("narrows the list to the rule the Inbox links to", async () => {

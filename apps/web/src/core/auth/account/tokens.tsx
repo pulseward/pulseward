@@ -256,7 +256,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
             onValueChange={setAccess}
             columns={3}
             items={[
-              { value: "setup", label: "App setup", description: "An assistant setting up an app: projects, keys, channels, monitors, alert rules. No security actions or members." },
+              { value: "setup", label: "App setup", description: "An assistant setting up an app: projects, keys, channels, monitors, alert rules. No security actions, Security policy, members or project deletion." },
               { value: "triage", label: "Triage", description: "Read everything; resolve and comment on issues, triage findings, assign incidents." },
               { value: "read", label: "Read only", description: "View data and settings, change nothing." },
               { value: "full", label: "Full access", description: "Everything you may do, including deletes, members and security actions." },

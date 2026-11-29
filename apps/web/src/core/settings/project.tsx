@@ -51,6 +51,7 @@ export function ProjectGeneralPage() {
   const project = useProject();
   const navigate = useNavigate();
   const canManage = can("tenancy.projects.manage");
+  const canDelete = can("tenancy.projects.delete");
   const [v, setV] = useState({ name: project.name, slug: project.slug });
   const [confirmDelete, setConfirmDelete] = useState(false);
   const act = useAction();
@@ -111,7 +112,7 @@ export function ProjectGeneralPage() {
           refresh();
         }}
       />
-      {canManage && (
+      {canDelete && (
         <Panel title="Delete project" description="Deletes the project with its environments, API keys and all collected data. This cannot be undone.">
           <div>
             <Button variant="danger" onClick={() => setConfirmDelete(true)}>

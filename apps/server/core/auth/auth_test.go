@@ -4,12 +4,16 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 func TestSetupAndLogin(t *testing.T) {
@@ -326,6 +330,37 @@ func TestAdminDisableUser(t *testing.T) {
 	}
 }
 
+// Disabling never leaves the instance without an enabled admin, also when the caller's admin flag was
+// revoked while its request ran (the handler sees a principal from before the change).
+func TestAdminDisableLastAdmin(t *testing.T) {
+	e := newEnv(t, nil, func(c *Config) { c.OpenSignup = true })
+	admin := e.setupAdmin()
+	u := e.client()
+	u.must(200, `"ok"`, "POST", "/api/v1/auth/register", map[string]string{"name": "U", "email": "u@example.com", "password": pw})
+	uid := u.must(200, "", "GET", "/api/v1/account", nil)["id"].(string)
+	adminID := admin.must(200, "", "GET", "/api/v1/account", nil)["id"].(string)
+	ctx := context.Background()
+	if err := e.mod.CLIPromote(ctx, "u@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	admin.must(204, "", "POST", "/api/v1/auth/admin/users/"+uid+"/disable", nil) // another admin remains
+	admin.must(204, "", "POST", "/api/v1/auth/admin/users/"+uid+"/enable", nil)
+
+	e.pool.Exec(ctx, `UPDATE auth.users SET instance_admin = false WHERE id = $1`, adminID)
+	req := httptest.NewRequest("POST", "/api/v1/auth/admin/users/"+uid+"/disable", nil)
+	req.SetPathValue("id", uid)
+	req = req.WithContext(kernel.WithPrincipal(ctx, kernel.Principal{UserID: adminID, InstanceAdmin: true}))
+	err := e.mod.setDisabled(httptest.NewRecorder(), req, true)
+	if !errors.Is(err, errLastAdmin) {
+		t.Fatalf("disabling the last enabled admin: %v", err)
+	}
+	var disabled bool
+	e.pool.QueryRow(ctx, `SELECT disabled_at IS NOT NULL FROM auth.users WHERE id = $1`, uid).Scan(&disabled)
+	if disabled {
+		t.Error("last admin disabled")
+	}
+}
+
 func TestLoginRateLimit(t *testing.T) {
 	e := newEnv(t, nil, nil)
 	e.setupAdmin()
@@ -381,9 +416,22 @@ func TestAdminGrantAndCLI(t *testing.T) {
 		t.Error("promote of an unknown email")
 	}
 	e.pool.Exec(ctx, `INSERT INTO auth.totp (user_id, secret, enabled_at) VALUES ($1, '\x00', now())`, uid)
-	link, off, err := e.mod.CLIResetLink(ctx, "u@example.com")
+	// By default 2FA stays on; sessions are still revoked.
+	if _, off, err := e.mod.CLIResetLink(ctx, "u@example.com", false); err != nil || off {
+		t.Fatalf("reset keeping 2FA: %v %v", off, err)
+	}
+	u.must(401, "", "GET", "/api/v1/account", nil)
+	var totp int
+	e.pool.QueryRow(ctx, `SELECT count(*) FROM auth.totp WHERE user_id = $1`, uid).Scan(&totp)
+	if totp != 1 || !e.audit.hasMeta("auth.password_reset.created", "twoFactorDisabled", false) {
+		t.Errorf("2FA after a plain reset: %d rows", totp)
+	}
+	link, off, err := e.mod.CLIResetLink(ctx, "u@example.com", true)
 	if err != nil || !off || !strings.HasPrefix(link, e.srv.URL+"/reset-password/") {
 		t.Fatalf("reset link: %q %v %v", link, off, err)
+	}
+	if !e.audit.hasMeta("auth.password_reset.created", "twoFactorDisabled", true) {
+		t.Error("audit twoFactorDisabled missing")
 	}
 	u.must(401, "", "GET", "/api/v1/account", nil) // the reset signs the account out at once
 	anon := e.client()

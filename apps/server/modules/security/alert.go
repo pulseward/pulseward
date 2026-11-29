@@ -106,7 +106,7 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 	}
 }
 
-// Alert rule API (security.settings.manage), per project.
+// Alert rule API (security.alerts.manage), per project.
 //
 //	GET    /alerts/rules                  -> {rules: AlertRule[]}
 //	POST   /alerts/rules       RuleInput  -> 201 {rule}     audit security.alert_rule.created
@@ -117,7 +117,7 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 // RuleInput is {name, enabled, minSeverity, events?: [finding.opened | finding.escalated |
 // finding.resolved] (default opened and escalated), channels: [channel ID]}.
 func (m *Module) registerAlertAPI(r *kernel.Router) {
-	const perm = "security.settings.manage"
+	const perm = "security.alerts.manage"
 	r.Project("GET", "/alerts/rules", perm, m.listRules)
 	r.Project("POST", "/alerts/rules", perm, m.saveRule)
 	r.Project("PUT", "/alerts/rules/{id}", perm, m.saveRule)

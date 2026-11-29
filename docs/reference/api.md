@@ -11,7 +11,7 @@ Everything the dashboard does is available under `/api/v1/...`. JSON in, JSON ou
 
 Create one under **Account > API tokens**:
 
-- **Access**: the presets **App setup** (an assistant setting up an app: projects, keys, channels, monitors, alert rules; no security actions, members or deletes), **Triage** (read everything; resolve and comment on issues, triage findings, assign incidents), **Read only** and **Full access**, or **Custom**: per area plus single permissions. Scopes are permission patterns such as `*.*.view`, `uptime.*` or `tenancy.keys.manage`.
+- **Access**: the presets **App setup** (an assistant setting up an app: projects, keys, channels, monitors, alert rules; no security actions, Security policy changes, members or deletes), **Triage** (read everything; resolve and comment on issues, triage findings, assign incidents), **Read only** and **Full access**, or **Custom**: per area plus single permissions. Scopes are permission patterns such as `*.*.view`, `uptime.*` or `tenancy.keys.manage`.
 - Optionally restricted to **one organization**, and an **expiry**.
 - A token acts as you and can never do more than your account. Changing or resetting your password revokes all your tokens.
 

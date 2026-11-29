@@ -217,7 +217,7 @@ func (m *Module) exportTraces(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	traces, edge, err := m.queryTraces(ctx, q, cond, a, maxExport)
+	traces, edge, err := m.queryTraces(ctx, q, cond, a, maxExport, nil, nil)
 	if err != nil {
 		return err
 	}
