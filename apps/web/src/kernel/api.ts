@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 /** Error format of every JSON endpoint (kernel.APIError on the server). */
 export class ApiError extends Error {
   constructor(

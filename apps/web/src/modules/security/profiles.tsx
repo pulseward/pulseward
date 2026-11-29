@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { Ban, KeyRound, List, Network, TriangleAlert, UserX } from "lucide-react";
@@ -16,16 +18,29 @@ import { profileMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
 import { findingColumns } from "./findings";
-import { AccountLink, countryName, FilterLink, fmt, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
-import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
+import { Badge } from "@a31labs/rax/badge";
 import { EmptyState } from "@a31labs/rax/empty-state";
+import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import type { AccountProfile, AccountRow, Action, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
+
+/** Blocked, allowed or neither, from the active actions. */
+export function BlockStatus({ actions }: { actions: Action[] }) {
+  const active = actions.filter((a) => a.active && (a.type === "block" || a.type === "allow"));
+  const block = active.find((a) => a.type === "block");
+  const allow = active.find((a) => a.type === "allow");
+  if (block) return <Badge tone="danger">{`Blocked${block.kind === "cidr" ? ` (range ${block.value})` : ""} ${block.expiresAt ? `until ${fmtTime(block.expiresAt)}` : "until revoked"}`}</Badge>;
+  if (allow) return <Badge tone="ok">Allowed (exempt from rules)</Badge>;
+  return <Badge tone="idle">Not blocked</Badge>;
+}
+
+const failedAuth = { type: FAILED_AUTH_TYPES, outcome: "failed" }; // exactly the counted failed sign-ins
 
 export function Stats({ s, st, filter }: { s: Sec; st: ProfileStats; filter: Record<string, string> }) {
   const link = (n: number, extra: Record<string, string> = {}) => ({ value: fmt(n), href: s.href("/events", { range: "30d", ...filter, ...extra }) });
   return (
     <StatGrid separate>
       <Stat label="Events" {...link(st.events)} icon={<List />} />
-      <Stat label="Failed sign-ins" {...link(st.failedAuth, { outcome: "failed" })} icon={<UserX />} iconTone="danger" />
+      <Stat label="Failed sign-ins" {...link(st.failedAuth, failedAuth)} icon={<UserX />} iconTone="danger" />
       <Stat label="Sign-ins" {...link(st.logins, { type: "auth.login.succeeded" })} icon={<KeyRound />} iconTone="ok" />
       <Stat
         label="Denied or blocked"
@@ -117,6 +132,7 @@ export function IpPage() {
       <PageHeader
         icon={<Network />}
         title={`IP ${label}`}
+        description={<BlockStatus actions={p.actions} />}
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
@@ -149,7 +165,7 @@ export function IpPage() {
         rows={p.accounts}
         columns={[
           { id: "account", header: "Account", cell: (a) => <AccountLink s={s} account={a.account} />, sortValue: (a) => a.account },
-          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { range: "30d", ip: p.ip || p.ipHash, account: a.account, outcome: "failed" })}>{fmt(a.failed)}</FilterLink>, sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { range: "30d", ip: p.ip || p.ipHash, account: a.account, ...failedAuth })}>{fmt(a.failed)}</FilterLink>, sortValue: (a) => a.failed, firstSort: "desc", hideable: true },
           { id: "total", header: "Events", numeric: true, cell: (a) => <FilterLink to={s.href("/events", { range: "30d", ip: p.ip || p.ipHash, account: a.account })}>{fmt(a.total)}</FilterLink>, sortValue: (a) => a.total, firstSort: "desc", hideable: true },
         ]}
         getRowId={(a) => a.account}
@@ -172,14 +188,16 @@ export function AccountPage() {
   const res = useApi<AccountProfile>(s.api(`/accounts/${encodeURIComponent(account)}`));
   const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { account, from: since }));
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  const shortAccount = /^[0-9a-f]{64}$/.test(account) ? `${account.slice(0, 10)}…` : account;
-  const crumbs = [{ label: "Events", href: s.href("/events") }, { label: shortAccount }];
   const p = res.data;
+  // The server keys an email by its hash (like the SDK): show and copy that key, never the email in the URL.
+  const key = p?.account ?? (account.includes("@") ? "" : account);
+  const shortAccount = /^[0-9a-f]{64}$/.test(key) ? `${key.slice(0, 10)}…` : key;
+  const crumbs = [{ label: "Events", href: s.href("/events") }, { label: shortAccount || "Account" }];
   if (!p)
     return (
       <DetailFallback
         res={res}
-        header={<PageHeader icon={<KeyRound />} title={`Account ${shortAccount}`} breadcrumbs={crumbs} />}
+        header={<PageHeader icon={<KeyRound />} title={shortAccount ? `Account ${shortAccount}` : "Account"} breadcrumbs={crumbs} />}
         what="account"
         description="No security events of this account reached a project you can see."
         back={{ label: "Back to events", href: s.href("/events") }}
@@ -191,32 +209,33 @@ export function AccountPage() {
       <PageHeader
         icon={<KeyRound />}
         title={`Account ${shortAccount}`}
+        description={<BlockStatus actions={p.actions} />}
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
             {canAct && (
               <>
-                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "account", value: account })}>
+                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "account", value: key })}>
                   Block account
                 </Button>
-                <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: account })}>Require new sign-in</Button>
-                <Button onClick={() => setDraft({ type: "clear", kind: "account", value: account })}>Lift local blocks</Button>
+                <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: key })}>Require new sign-in</Button>
+                <Button onClick={() => setDraft({ type: "clear", kind: "account", value: key })}>Lift local blocks</Button>
               </>
             )}
-            <CopyForAI getText={() => profileMarkdown("account", account, p, events.data?.events ?? [])} />
+            <CopyForAI getText={() => profileMarkdown("account", key, p, events.data?.events ?? [])} />
           </div>
         }
       />
-      <Stats s={s} st={p.stats} filter={{ account }} />
+      <Stats s={s} st={p.stats} filter={{ account: key }} />
       <Summary
         s={s}
         st={p.stats}
-        filter={{ account }}
+        filter={{ account: key }}
         extra={[
-          { key: "Account", value: <Copyable value={account} what="account" mono /> },
+          { key: "Account", value: <Copyable value={key} what="account" mono /> },
           ...userLinkItems(p),
-          ...(p.actorIds.filter((x) => x !== account).length ? [{ key: "User IDs", value: <span className="flex flex-col">{p.actorIds.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
-          ...(p.emailHashes.filter((x) => x !== account).length ? [{ key: "Email hashes", value: <span className="flex flex-col">{p.emailHashes.filter((x) => x !== account).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
+          ...(p.actorIds.filter((x) => x !== key).length ? [{ key: "User IDs", value: <span className="flex flex-col">{p.actorIds.filter((x) => x !== key).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
+          ...(p.emailHashes.filter((x) => x !== key).length ? [{ key: "Email hashes", value: <span className="flex flex-col">{p.emailHashes.filter((x) => x !== key).map((x) => <AccountLink key={x} s={s} account={x} />)}</span> }] : []),
         ]}
       />
       <DataTable<IpRow>
@@ -227,8 +246,8 @@ export function AccountPage() {
         columns={[
           { id: "ip", header: "IP", cell: (r) => <IpLink s={s} ip={r.ip} hash={r.ipHash} />, sortValue: (r) => r.ip || r.ipHash },
           { id: "country", header: "Country", cell: (r) => (r.country ? countryName(r.country) : "–"), sortValue: (r) => (r.country ? countryName(r.country) : null), hideable: true },
-          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { range: "30d", account, ip: r.ip || r.ipHash, outcome: "failed" })}>{fmt(r.failed)}</FilterLink>, sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
-          { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { range: "30d", account, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink>, sortValue: (r) => r.total, firstSort: "desc", hideable: true },
+          { id: "failed", header: "Failed sign-ins", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { range: "30d", account: key, ip: r.ip || r.ipHash, ...failedAuth })}>{fmt(r.failed)}</FilterLink>, sortValue: (r) => r.failed, firstSort: "desc", hideable: true },
+          { id: "total", header: "Events", numeric: true, cell: (r) => <FilterLink to={s.href("/events", { range: "30d", account: key, ip: r.ip || r.ipHash })}>{fmt(r.total)}</FilterLink>, sortValue: (r) => r.total, firstSort: "desc", hideable: true },
         ]}
         getRowId={(r) => r.ipHash}
         pageSize={1000}

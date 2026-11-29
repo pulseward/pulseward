@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { RouteObject } from "react-router";
 
 // Owned by the tenancy area. The shell mounts these; it never imports anything else from here.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
@@ -237,4 +239,25 @@ func (m *Module) adminMailTest(w http.ResponseWriter, r *http.Request) error {
 		Meta: map[string]any{"ok": sendErr == nil}})
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// securityMail tells the account owner about a security change of their account (password changed,
+// two-factor authentication turned off, a new API token), when SMTP is configured, so a change made
+// with a stolen session does not go unnoticed. A failure is logged, never returned: the change is done.
+func (m *Module) securityMail(ctx context.Context, userID, subject, what string) {
+	if m.deps.Mail == nil || !m.deps.Mail.Enabled() {
+		return
+	}
+	var addr, name string
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT email, name FROM auth.users WHERE id = $1`, userID).Scan(&addr, &name); err != nil {
+		m.deps.Log.Error("security mail", "user_id", userID, "err", err)
+		return
+	}
+	err := m.deps.Mail.Send(ctx, kernel.Mail{To: []string{addr}, Subject: subject, Tag: "auth.security_notice",
+		Text: "Hello " + oneLine(name) + ",\n\n" + what + " on your Pulseward account at " + m.cfg.BaseURL + ".\n\n" +
+			"If this was you, nothing to do. If not, reset your password now (" + m.cfg.BaseURL + "/forgot-password), " +
+			"then check your sessions and API tokens under Account and tell an administrator of this Pulseward instance.\n"})
+	if err != nil {
+		m.deps.Log.Error("security mail", "user_id", userID, "err", err)
+	}
 }

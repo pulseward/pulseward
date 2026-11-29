@@ -1,11 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
 import { md, truncate } from "@/kernel/copy-for-ai";
-import { fmt } from "@/kernel/format";
-import type { ErrorEvent, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails } from "./types";
+import { fmt, personName } from "@/kernel/format";
+import type { Comment, Commit, ErrorEvent, Feedback, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails } from "./types";
 
 const MAX_FRAMES = 40; // per stack, newest first
 const MAX_CRUMBS = 30;
 const MAX_BLOCK = 2_000; // bodies, extra data
+const MAX_VARS = 500; // local variables of one in-app frame
+const MAX_COMMITS = 20;
 const CONTEXTS = ["runtime", "os", "client_os", "browser", "device", "app", "culture", "cloud_resource"];
 const HIDDEN_HEADERS = /^(cookie|set-cookie|authorization|proxy-authorization)$/i;
 
@@ -33,13 +37,14 @@ function frameSource(f: Frame) {
   return md.code(lines.map((l, i) => `${i === pre.length ? ">" : " "} ${first + i} | ${l}`).join("\n"));
 }
 
-/** Frames newest call first, in-app ones with their source. */
+/** Frames newest call first, in-app ones with their source and local variables. */
 function stack(trace: Stacktrace | undefined) {
   const frames = [...(trace?.frames ?? [])].reverse();
   if (!frames.length) return "No stack trace.";
   const shown = frames.slice(0, MAX_FRAMES).map((f) => {
-    const src = f.inApp ? frameSource(f) : "";
-    return src ? `${frameLine(f)}\n\n${src.replace(/^/gm, "  ")}` : frameLine(f);
+    const vars = f.inApp && f.vars && Object.keys(f.vars).length ? `Local variables: ${truncate(JSON.stringify(f.vars), MAX_VARS)}` : "";
+    const extra = [f.inApp ? frameSource(f) : "", vars].filter(Boolean).join("\n\n");
+    return extra ? `${frameLine(f)}\n\n${extra.replace(/^/gm, "  ")}` : frameLine(f);
   });
   if (frames.length > MAX_FRAMES) shown.push(`- ... ${frames.length - MAX_FRAMES} older frames ${"[truncated]"}`);
   return `Frames, newest call first:\n\n${shown.join("\n")}`;
@@ -59,6 +64,7 @@ export function eventMarkdown(ev: ErrorEvent, level = 2): string {
     h(0, `Event ${ev.eventId}`),
     md.kv([
       ["Time", ev.timestamp],
+      ["Trace ID", traceId(ev)],
       ["Level", ev.level],
       ["Platform", ev.platform],
       ["Environment", ev.environment],
@@ -68,6 +74,7 @@ export function eventMarkdown(ev: ErrorEvent, level = 2): string {
       ["Server", ev.serverName],
       ["Logger", ev.logger],
     ]),
+    !!ev.processingNotes?.length && md.join(h(1, "Processing notes"), ev.processingNotes.map((n) => `- ${n}`).join("\n")),
     ev.message && md.join(h(1, "Message"), md.code(truncate(ev.message, MAX_BLOCK))),
     chain.length > 0 &&
       md.join(
@@ -138,13 +145,35 @@ export function detailsText(d: StatusDetails | undefined): string {
   return "";
 }
 
+/** The event's trace ID (contexts.trace.trace_id), if the SDK sent one. */
+export const traceId = (ev: ErrorEvent) => {
+  const t = (ev.contexts?.trace as { trace_id?: unknown } | undefined)?.trace_id;
+  return typeof t === "string" ? t : undefined;
+};
+
+const activityText = (a: IssueDetail["activity"][number]) =>
+  ({
+    resolved: `resolved ${detailsText(a.data)}`.trim(),
+    ignored: `ignored ${detailsText(a.data) || "forever"}`,
+    unresolved: "reopened",
+    regression: `regression${a.data.release ? ` in release ${a.data.release}` : ""}`,
+    unignored: `back from ignored (${a.data.reason ?? "condition met"})`,
+  })[a.kind];
+
+/** What the issue page loads besides the detail, for its Copy for AI. */
+export type IssueExtras = { url?: string; comments?: Comment[]; feedback?: Feedback[]; commits?: Commit[]; commitsRelease?: string };
+
 /** One issue and, if given, the event shown with it. */
-export function issueMarkdown(project: string, shortId: string, d: IssueDetail, ev?: ErrorEvent): string {
+export function issueMarkdown(project: string, shortId: string, d: IssueDetail, ev?: ErrorEvent, x: IssueExtras = {}): string {
   const i = d.issue;
+  const comments = (x.comments ?? []).slice(-5);
+  const feedback = (x.feedback ?? []).slice(0, 5);
+  const commits = (x.commits ?? []).slice(0, MAX_COMMITS);
   return md.join(
     intro(project),
     md.heading(1, `Issue ${shortId}: ${i.title}`),
     md.kv([
+      ["Dashboard", x.url],
       ["Status", i.status],
       ["Status condition", detailsText(i.statusDetails) || (i.status === "ignored" ? "forever" : undefined)],
       ["Level", i.level],
@@ -159,7 +188,25 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
       ["First release", i.firstRelease],
       ["Last release", i.lastRelease],
       ["Environments", d.environments.map((e) => `${e.name} (${e.eventCount} events)`).join(", ")],
+      ["Assignee", i.assignee ? personName(i.assignee) : "unassigned"],
     ]),
+    d.activity.length > 0 &&
+      md.join(md.heading(2, "Activity (newest first)"), md.table(["Time", "Change", "By"], d.activity.slice(0, 10).map((a) => [a.createdAt, activityText(a), a.user ? personName(a.user) : "automatic"]))),
+    comments.length > 0 &&
+      md.join(
+        md.heading(2, `Comments (last ${comments.length}, oldest first)`),
+        md.table(["Time", "Author", "Comment"], comments.map((c) => [c.createdAt, c.author ? personName(c.author) : "deleted user", truncate(c.body, 1000)])),
+      ),
+    feedback.length > 0 &&
+      md.join(
+        md.heading(2, `User feedback (newest ${feedback.length})`),
+        md.table(["Time", "URL", "Comments"], feedback.map((f) => [f.createdAt, f.url, truncate(f.comments, 500)])),
+      ),
+    commits.length > 0 &&
+      md.join(
+        md.heading(2, `Commits of release ${x.commitsRelease}${x.commits!.length > commits.length ? ` (first ${commits.length})` : ""}`),
+        md.table(["Commit", "Repository", "Author", "Message"], commits.map((c) => [c.id.slice(0, 12), c.repository, c.author, truncate(c.message.split("\n")[0] ?? "", 200)])),
+      ),
     d.tags.length > 0 &&
       md.join(
         md.heading(2, "Top tags (most recent events)"),
@@ -242,7 +289,7 @@ export function releasesMarkdown(project: string, environment: string | null, re
   );
 }
 
-/** One release: its projects, environments, daily events and the issues new in it. */
+/** One release: its projects, environments, daily events, deploys, commits and the issues new in it. */
 export function releaseMarkdown(version: string, environment: string | null, d: ReleaseDetail, issues: Issue[]): string {
   return md.join(
     `A release of our app as seen by Pulseward (Sentry-compatible error tracking). Help me judge whether this release is healthy and which new issues it introduced.`,
@@ -252,6 +299,12 @@ export function releaseMarkdown(version: string, environment: string | null, d: 
     d.environments.length ? md.table(["Environment", "Events", "Last seen"], d.environments.map((x) => [x.name || "(none)", x.eventCount, x.lastSeen])) : "None.",
     md.heading(2, "Events per day, last 30 days (days without events left out)"),
     d.daily.some((b) => b.count) ? md.table(["Day", "Events"], d.daily.filter((b) => b.count).map((b) => [b.t.slice(0, 10), b.count])) : "No events.",
+    md.heading(2, "Deploys (newest first)"),
+    d.deploys.length ? md.table(["Project", "Environment", "Finished", "Name"], d.deploys.slice(0, 20).map((x) => [x.project, x.environment, x.dateFinished, x.name])) : "None recorded.",
+    md.heading(2, "Commits"),
+    d.commits.length
+      ? md.table(["Project", "Commit", "Repository", "Author", "Message"], d.commits.slice(0, 50).map((c) => [c.project, c.id.slice(0, 12), c.repository, c.author, truncate(c.message.split("\n")[0] ?? "", 200)]))
+      : "None recorded.",
     md.heading(2, "Issues first seen in this release"),
     issues.length ? issueRows(issues) : "None.",
   );

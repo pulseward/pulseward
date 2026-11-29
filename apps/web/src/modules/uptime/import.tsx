@@ -1,17 +1,30 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
+import { Link } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
+import { CodeBlock } from "@a31labs/rax/code-block";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { FileDrop } from "@a31labs/rax/file-drop";
 import { Textarea } from "@a31labs/rax/textarea";
 import { api, ApiError } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
-import { ProjectField, useDefaultProject, useUptime } from "./lib";
+import { ProjectField, textLink, useDefaultProject, useUptime } from "./lib";
 
 type Note = { name: string; reason: string };
 /** skipped: monitors not created; notes: imported only in part (and Kuma notifications not imported); channels: notification channels created. */
-type Result = { created: number; skipped: Note[]; notes?: Note[]; channels?: number };
+type Imported = { id?: string; name: string; type: string; paused: boolean; pushPath?: string; pushUrl?: string };
+type Result = { created: number; monitors?: Imported[]; skipped: Note[]; notes?: Note[]; channels?: number };
+
+/** `.env` lines with the push URL of each imported heartbeat, named after the monitor. */
+export function pushEnv(list: Imported[], origin: string) {
+  return list
+    .filter((m) => m.pushPath)
+    .map((m) => `PULSEWARD_HEARTBEAT_${m.name.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "URL"}=${m.pushUrl ?? origin + m.pushPath}`)
+    .join("\n");
+}
 
 function NoteList({ items }: { items: Note[] }) {
   return (
@@ -52,7 +65,7 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
       open
       onOpenChange={(o) => !o && onClose()}
       title="Import monitors"
-      description="A Pulseward export or an Uptime Kuma 1.x backup JSON (its webhook, Slack, Discord, Teams and Google Chat notifications become notification channels). Secrets are not part of exports: monitors that need one are skipped and listed."
+      description="A Pulseward export or an Uptime Kuma 1.x backup JSON (its webhook, Slack, Discord, Teams and Google Chat notifications become notification channels). Secrets are not part of exports: monitors that need one are created paused, enter it on their page."
       footer={
         result ? (
           <Button variant="primary" onClick={onClose}>
@@ -72,6 +85,25 @@ export function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone:
             {!!result.channels && ` ${result.channels} notification channels created from Uptime Kuma notifications.`}
           </Alert>
           {result.skipped.length > 0 && <NoteList items={result.skipped} />}
+          {!!result.monitors?.length && (
+            <ul className="m-0 flex max-h-48 flex-col gap-1 overflow-auto pl-5 text-sm">
+              {result.monitors.map((m, i) => (
+                <li key={m.id ?? i}>
+                  {m.id ? (
+                    <Link to={u.href(`/monitors/${m.id}`)} className={textLink}>
+                      {m.name}
+                    </Link>
+                  ) : (
+                    m.name
+                  )}
+                  {m.paused && " (paused)"}
+                </li>
+              ))}
+            </ul>
+          )}
+          {pushEnv(result.monitors ?? [], window.location.origin) && (
+            <CodeBlock title="Heartbeat push URLs (.env)" code={pushEnv(result.monitors ?? [], window.location.origin)} />
+          )}
           {!!result.notes?.length && (
             <>
               <h3 className="m-0 text-base font-semibold">Imported in part</h3>

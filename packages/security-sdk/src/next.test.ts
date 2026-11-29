@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 import { describe, expect, it } from "vitest";
 import { createSecurity } from "./client.js";
 import { clientIp, guard, requestInfo, securityProxy, withSecurity } from "./next.js";

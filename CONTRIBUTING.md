@@ -58,4 +58,4 @@ Maintainer setup (once, before the first external pull request): install the [CL
 
 ## License
 
-By contributing you agree that your contribution is licensed under the project's licenses: [AGPL-3.0-only](LICENSE) for the server and dashboard, [MIT](packages/security-sdk/LICENSE) for the security SDK in `packages/security-sdk`.
+By contributing you agree that your contribution is licensed under the project's licenses: [AGPL-3.0-only](LICENSE) for the server and dashboard, [MIT](packages/security-sdk/LICENSE) for the security SDK in `packages/security-sdk`. New source files start with the matching SPDX line (`// SPDX-License-Identifier: AGPL-3.0-only` or `MIT`); `pnpm run lint` checks it.

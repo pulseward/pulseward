@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { describe, expect, it } from "vitest";
 import { modules } from "@/modules";
 import { activeModule, guardRedirect, lastOrgKey, legacyTarget, moduleEnabled, rootTarget, summaryHref, visibleModules, visibleNav, withEnv, withFilters } from "./routing";

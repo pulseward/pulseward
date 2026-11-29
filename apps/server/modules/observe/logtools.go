@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package observe
 
 import (
@@ -12,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -28,8 +29,8 @@ import (
 //	GET /traces/export?format=csv|json (the /traces filters) -> attachment, likewise
 //	    JSON: {logs|traces, truncated}. CSV cells starting with = + - @ get a leading '.
 //	GET /logs/top?field= (the /logs filters)  -> TopField
-//	GET /spans/top?field= (span filters: service, status error|ok, minDuration, q = span name,
-//	    attr; each matched span by span, unlike the trace list) -> TopField
+//	GET /spans/top?field= (span filters, spanFilter: service, status error|ok, minDuration, q = span
+//	    name contains, spanName, spanKind, attr; each matched span by span, unlike the trace list) -> TopField
 //	    field: an attribute key (record attribute, else resource), or a built-in: service.name,
 //	    severity (logs), name and status (spans). Exact counts of the topN values over the range
 //	    (a missing attribute is the value null), the rest summed as other, and per bucket.
@@ -216,7 +217,7 @@ func (m *Module) exportTraces(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	traces, err := m.queryTraces(ctx, q, cond+" ORDER BY t.start_time DESC, t.trace_id DESC LIMIT "+a.add(maxExport), a)
+	traces, edge, err := m.queryTraces(ctx, q, cond, a, maxExport)
 	if err != nil {
 		return err
 	}
@@ -228,7 +229,7 @@ func (m *Module) exportTraces(w http.ResponseWriter, r *http.Request) error {
 		if traces == nil {
 			traces = []TraceSummary{}
 		}
-		kernel.WriteJSON(w, http.StatusOK, map[string]any{"traces": traces, "truncated": len(traces) == maxExport})
+		kernel.WriteJSON(w, http.StatusOK, map[string]any{"traces": traces, "truncated": len(traces) == maxExport || edge != nil})
 		return nil
 	}
 	rows := make([][]string, len(traces))
@@ -300,30 +301,7 @@ func (m *Module) topLogs(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) topSpans(w http.ResponseWriter, r *http.Request) error {
 	q := parseQuery(r, time.Now())
 	var a args
-	cond := q.base(&a, "start_time")
-	if s := q.qs.Get("service"); s != "" {
-		cond += " AND t.service = " + a.add(s)
-	}
-	switch q.qs.Get("status") {
-	case "":
-	case "error":
-		cond += " AND t.status_code = 2"
-	case "ok":
-		cond += " AND t.status_code <> 2"
-	default:
-		q.bad["status"] = "must be error or ok"
-	}
-	if s := q.qs.Get("minDuration"); s != "" {
-		ms, err := strconv.ParseFloat(s, 64)
-		if err != nil || !(ms >= 0 && ms <= 1e12) {
-			q.bad["minDuration"] = "must be a number of milliseconds"
-		}
-		cond += " AND t.duration_ns >= " + a.add(int64(ms*1e6))
-	}
-	if s := q.qs.Get("q"); s != "" {
-		cond += " AND t.name ILIKE " + a.add(db.Contains(s))
-	}
-	cond += q.attrConds(&a, "t")
+	cond := q.spanFilter(&a)
 	return m.top(w, r, q, "SELECT t.start_time AS ts, "+q.fieldExpr(&a, spanFields)+" AS v FROM observe.spans t WHERE "+cond, a)
 }
 

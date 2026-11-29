@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ChartLine, List } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
@@ -9,6 +11,8 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { Field } from "@a31labs/rax/field";
+import { FilterBar } from "@a31labs/rax/filter-bar";
+import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
@@ -19,18 +23,17 @@ import { SavedViews } from "./views";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { clip } from "@/kernel/format";
-import { alertFilters, FilterLink, LinesChart, LoadError, metricChart, TimeRangePicker, timeFmt, useApi, useObserve, useParam } from "./lib";
+import { alertFilters, FilterLink, LinesChart, LoadError, metricChart, serviceItems, TimeRangePicker, timeFmt, useApi, useObserve, useParam, useQueryParam } from "./lib";
 import { Switch } from "@a31labs/rax/switch";
 import type { Agg, Exemplar, MetricInfo, MetricSeries } from "./types";
 
 
-/** The metric page's filters an alert rule can use (service, attr, env): without the metric, aggregation and grouping. */
+/** The metric page's filters an alert rule can use (service, attr, env): without the metric, aggregation, grouping and catalog search. */
 const metricAlertFilters = (params: URLSearchParams) => {
   const p = new URLSearchParams(alertFilters(params));
-  for (const k of ["name", "agg", "groupBy", "compare"]) p.delete(k);
+  for (const k of ["name", "agg", "groupBy", "compare", "q"]) p.delete(k);
   return p.toString();
 };
-const histogram = (m: MetricInfo) => m.type === "histogram" || m.type === "exponential_histogram";
 
 const AGG_LABELS: Record<Agg, string> = {
   avg: "Average",
@@ -45,18 +48,9 @@ const AGG_LABELS: Record<Agg, string> = {
   p99: "p99",
 };
 
-/** Mirrors aggsFor in api.go: the aggregations a metric offers, the default first. */
+/** The aggregations a metric offers, the default first: the catalog's `aggs` (api.go aggsFor). */
 export function aggsFor(m: MetricInfo): { value: Agg; label: string }[] {
-  const list: Agg[] = histogram(m)
-    ? ["avg", "p50", "p95", "p99", "count", "rate", "sum", "min", "max"]
-    : m.type === "summary"
-      ? ["avg", "p50", "p95", "p99", "count", "rate", "sum"]
-      : m.type === "sum" && m.monotonic
-        ? ["rate", "increase", "avg", "sum", "min", "max"]
-        : m.type === "sum" && m.temporality === "delta"
-          ? ["sum", "avg", "min", "max"]
-          : ["avg", "sum", "min", "max"];
-  return list.map((value) => ({ value, label: AGG_LABELS[value] }));
+  return m.aggs.map((value) => ({ value, label: AGG_LABELS[value] }));
 }
 
 const typeLabel: Record<MetricInfo["type"], string> = { gauge: "Gauge", sum: "Sum", histogram: "Histogram", exponential_histogram: "Exp. histogram", summary: "Summary" };
@@ -76,6 +70,10 @@ export function MetricsPage() {
     });
   const catalog = useApi<{ metrics: MetricInfo[] }>(o.api("/metrics", { from: null, to: null }));
   const metrics = catalog.data?.metrics ?? [];
+  // The catalog table's search; the metric picker keeps the whole catalog.
+  const [text, setText, search] = useQueryParam("q");
+  const [attrText, setAttrText] = useState("");
+  const attrBad = attrText.trim() !== "" && !/^[^=!]+!?=/.test(attrText.trim());
   const name = params.get("name") ?? "";
   const metric = metrics.find((m) => m.name === name);
   const aggs = metric ? aggsFor(metric) : [];
@@ -90,6 +88,16 @@ export function MetricsPage() {
   const { rows, config, dashed } = metricChart(s, (g) => g ?? (groupBy ? "(none)" : name));
   const unit = metric?.unit && metric.unit !== "1" ? ` ${metric.unit}` : "";
   const fmtValue = (v: number) => `${v.toLocaleString(undefined, { maximumFractionDigits: 3 })}${unit}`;
+
+  const shown = metrics.filter(
+    (m) => (!service || m.services.includes(service)) && (!search || `${m.name} ${m.description}`.toLowerCase().includes(search.toLowerCase())),
+  );
+  const addAttr = () => {
+    const a = attrText.trim();
+    if (!a || attrBad) return;
+    if (!attrs.includes(a)) setAttrs([...attrs, a]);
+    setAttrText("");
+  };
 
   const allProjects = o.allProjects;
   const columns = useMemo<Column<MetricInfo>[]>(() => [
@@ -114,7 +122,11 @@ export function MetricsPage() {
                 Create alert
               </ButtonLink>
             )}
-            {s && <CopyForAI getText={() => metricMarkdown(s, o.aiContext({ service: params.get("service") ?? undefined }))} />}
+            {s && (
+              <CopyForAI
+                getText={() => metricMarkdown(s, o.aiContext({ service: service || undefined, attr: attrs, compare: compare ? "previous period (dashed series)" : undefined }))}
+              />
+            )}
           </div>
         }
       />
@@ -140,17 +152,47 @@ export function MetricsPage() {
             disabled={!metric}
           />
         </Field>
-        <TimeRangePicker range={o.range} />
-        <Switch label="Compare to previous period" checked={compare} onCheckedChange={(v) => set({ compare: v ? "previous" : null })} disabled={!metric} className="lg:pb-2" />
       </div>
-      <FilterChips
-        items={[...(service ? [{ value: "service", label: `service.name = ${clip(service)}` }] : []), ...attrs.map((a, i) => ({ value: `attr${i}`, label: clip(a.replace("!=", " ≠ ").replace("=", " = "), 60) }))]}
-        onRemove={(v) => {
-          if (v === "service") return set({ service: null });
-          const i = Number(v.slice(4));
-          setAttrs(attrs.filter((_, j) => j !== i));
-        }}
-      />
+      <FilterBar query={text} onQueryChange={setText} placeholder="Search the catalog">
+        <TimeRangePicker range={o.range} />
+        <Select
+          aria-label="Service"
+          className="w-full sm:w-48"
+          value={service}
+          onValueChange={(v) => set({ service: v || null })}
+          items={serviceItems((metric?.services ?? metrics.flatMap((m) => m.services)).map((n) => ({ name: n })), service)}
+        />
+        <div className="flex w-full flex-col gap-1 sm:w-48">
+          <Input
+            aria-label="Attribute filter (key=value or key!=value, Enter adds it)"
+            placeholder="key=value, Enter"
+            value={attrText}
+            onChange={(e) => setAttrText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addAttr();
+              }
+            }}
+            aria-invalid={attrBad || undefined}
+            aria-describedby={attrBad ? "metrics-attr-error" : undefined}
+          />
+          {attrBad && (
+            <p id="metrics-attr-error" className="m-0 text-sm text-danger-ink">
+              Enter key=value or key!=value.
+            </p>
+          )}
+        </div>
+        <Switch label="Compare to previous period" checked={compare} onCheckedChange={(v) => set({ compare: v ? "previous" : null })} disabled={!metric} />
+        <FilterChips
+          items={[...(service ? [{ value: "service", label: `service.name = ${clip(service)}` }] : []), ...attrs.map((a, i) => ({ value: `attr${i}`, label: clip(a.replace("!=", " ≠ ").replace("=", " = "), 60) }))]}
+          onRemove={(v) => {
+            if (v === "service") return set({ service: null });
+            const i = Number(v.slice(4));
+            setAttrs(attrs.filter((_, j) => j !== i));
+          }}
+        />
+      </FilterBar>
       {metric ? (
         <Panel
           icon={<ChartLine />}
@@ -193,14 +235,14 @@ export function MetricsPage() {
         label="Metric catalog"
         icon={<List />}
         title="Catalog"
-        rows={metrics}
+        rows={shown}
         columns={columns}
         getRowId={(m) => m.name}
         state={catalog.state}
         pageSize={50}
         rowHref={(m) => o.href("/metrics", { name: m.name, compare: compare ? "previous" : null })}
         onRowNavigate={(h) => navigate(h)}
-        empty={{ title: "No metrics yet", description: "Metrics appear once an app exports them over OTLP." }}
+        empty={metrics.length ? { title: "No matching metrics", description: "Change the search or the service." } : { title: "No metrics yet", description: "Metrics appear once an app exports them over OTLP." }}
       />
     </div>
   );

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { BellRing, Plus, Trash2 } from "lucide-react";
@@ -8,8 +10,10 @@ import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { Combobox } from "@a31labs/rax/combobox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
+import { FilterChips } from "@a31labs/rax/chip-group";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Drawer } from "@a31labs/rax/drawer";
+import { FilterBar } from "@a31labs/rax/filter-bar";
 import { Field, FieldGroup } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
@@ -23,8 +27,8 @@ import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } fr
 import { useAction } from "@/kernel/data";
 import { useDefaultProject } from "@/kernel/project-field";
 import { useTenant } from "@/kernel/context";
-import { LoadMore, useApi, useCursorList, useObserve, withProject } from "./lib";
-import { fmtDateTime } from "@/kernel/format";
+import { LoadMore, REQUEST_KINDS, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
+import { clip, fmtDateTime } from "@/kernel/format";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { alertHistoryMarkdown } from "./ai";
 import type { AlertHistoryEntry, AlertRule, MetricInfo } from "./types";
@@ -76,11 +80,30 @@ type Draft = {
 
 const page = { logs: "logs", spans: "traces", metrics: "metrics" } as const;
 
+/** What each signal's filters match (the hint under the rule's filters). */
+const FILTER_HINTS: Record<AlertRule["signal"], string> = {
+  logs: "The Logs page's query string, e.g. severity=error&service=api&q=timeout&attr=http.route%3D/cart",
+  spans: `Each span on its own: service, status=error|ok, minDuration (ms), q (span name contains), spanName, spanKind (${REQUEST_KINDS} = requests, as on Services) and attr, e.g. service=api&spanKind=${REQUEST_KINDS}`,
+  metrics: "service and attr (key=value or key!=value), e.g. service=api&attr=http.route%3D/cart",
+};
+
+const STATES = [
+  { value: "", label: "All states" },
+  { value: "firing", label: "Firing" },
+  { value: "no_data", label: "No data" },
+  { value: "error", label: "Query error" },
+  { value: "ok", label: "OK" },
+  { value: "disabled", label: "Disabled" },
+];
+
+/** The rule's state for the filter: disabled rules are "disabled" whatever they last evaluated to. */
+const stateOf = (r: AlertRule) => (r.enabled ? r.state : "disabled");
+
 /** Starting points for a new rule; each only sets the condition, "custom" keeps the blank rule. */
 export const TEMPLATES: { value: string; label: string; description: string; draft: Partial<Draft> }[] = [
   { value: "error_logs", label: "Error logs", description: "More than 10 error logs in 5 minutes.", draft: { name: "Error logs", signal: "logs", agg: "count", filters: "severity=error", threshold: "10" } },
-  { value: "error_rate", label: "Span error rate", description: "More than 5% of spans fail in 5 minutes.", draft: { name: "Span error rate", signal: "spans", agg: "error_rate", threshold: "0.05" } },
-  { value: "slow", label: "Slow requests", description: "p95 span duration above 1 s over 5 minutes.", draft: { name: "Slow requests", signal: "spans", agg: "p95", threshold: "1000" } },
+  { value: "error_rate", label: "Request error rate", description: "More than 5% of requests (server and consumer spans, as on Services) fail in 5 minutes.", draft: { name: "Request error rate", signal: "spans", agg: "error_rate", filters: `spanKind=${REQUEST_KINDS}`, threshold: "0.05" } },
+  { value: "slow", label: "Slow requests", description: "p95 duration of requests (server and consumer spans) above 1 s over 5 minutes.", draft: { name: "Slow requests", signal: "spans", agg: "p95", filters: `spanKind=${REQUEST_KINDS}`, threshold: "1000" } },
   { value: "no_logs", label: "Logs stop", description: "No logs arrive for 15 minutes.", draft: { name: "No logs", signal: "logs", agg: "count", op: "<", threshold: "1", windowMinutes: "15" } },
   { value: "metric", label: "Metric threshold", description: "A metric's average crosses a value.", draft: { signal: "metrics", agg: "avg" } },
   { value: "custom", label: "Custom", description: "Start from an empty rule.", draft: {} },
@@ -109,6 +132,21 @@ export function AlertsPage() {
   const t = useTenant();
   const [params] = useSearchParams();
   const list = useApi<{ rules: AlertRule[] }>(o.api("/alerts", { from: null, to: null }));
+  // Filters in the URL (`?rule=` from the Inbox, `?state=firing`); the list is loaded whole and filtered here.
+  const { params: urlParams, set: setParam } = useParam();
+  const [text, setText, search] = useQueryParam("q");
+  const stateFilter = urlParams.get("state") ?? "";
+  const typeFilter = urlParams.get("type") ?? "";
+  const ruleFilter = urlParams.get("rule") ?? "";
+  const all = list.data?.rules ?? [];
+  const rows = all.filter(
+    (r) =>
+      (!ruleFilter || r.id === ruleFilter) &&
+      (!stateFilter || stateOf(r) === stateFilter) &&
+      (!typeFilter || r.signal === typeFilter) &&
+      (!search || `${r.name} ${condition(r)}`.toLowerCase().includes(search.toLowerCase())),
+  );
+  const ruleName = all.find((r) => r.id === ruleFilter)?.name;
   // Rules belong to a project: the picker offers those where the user may manage alerts.
   const manageable = t.projectsWith(MANAGE);
   const canCreate = manageable.length > 0;
@@ -253,18 +291,23 @@ export function AlertsPage() {
           ) : undefined
         }
       />
-      <SilenceHint />
+      <SilenceHint source="observe" />
       {canCreate && <NoChannels channels={channels} />}
+      <FilterBar query={text} onQueryChange={setText} placeholder="Search rules">
+        <Select aria-label="State" className="w-full sm:w-36" value={stateFilter} onValueChange={(v) => setParam({ state: v || null })} items={STATES} />
+        <Select aria-label="Signal" className="w-full sm:w-36" value={typeFilter} onValueChange={(v) => setParam({ type: v || null })} items={[{ value: "", label: "All signals" }, ...SIGNALS]} />
+        <FilterChips items={ruleFilter ? [{ value: "rule", label: clip(`Rule: ${ruleName ?? ruleFilter}`) }] : []} onRemove={() => setParam({ rule: null })} />
+      </FilterBar>
       <DataTable
         label="Alert rules"
-        rows={list.data?.rules ?? []}
+        rows={rows}
         columns={columns}
         getRowId={(r) => r.id}
         state={list.state}
         error={list.error?.message}
         onRetry={list.reload}
         pageSize={100}
-        empty={{
+        empty={all.length ? { title: "No matching alert rules", description: "Change or clear the filters." } : {
           title: "No alert rules",
           description: canCreate
             ? "Create one with New alert rule, or with “Create alert” on the logs, traces or metrics page."
@@ -449,7 +492,7 @@ function RuleDrawer({
               </Field>
             )}
           </div>
-          <Field label="Filters (query string of the list page)" error={errors.filters} hint="e.g. severity=error&service=api&attr=http.route%3D/cart">
+          <Field label="Filters (query string of the list page)" error={errors.filters} hint={FILTER_HINTS[draft.signal]}>
             <Input value={draft.filters} onChange={(e) => set({ filters: e.target.value })} mono />
           </Field>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr_1fr]">

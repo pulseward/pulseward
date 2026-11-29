@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsRight, Ellipsis, FileText } from "lucide-react";

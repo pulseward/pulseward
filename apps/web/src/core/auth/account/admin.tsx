@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -231,15 +233,17 @@ function GeoPanel() {
 /** GET /api/v1/version as an instance admin sees it (core/shell's SidebarFooter reads the same). */
 type VersionInfo = { version: string; latest?: string; latestUrl?: string; updateAvailable?: boolean };
 
-/** /account/admin: for instance admins, the SMTP settings with a test email and the instance's users (disable, enable, password reset link). */
+/** /account/admin: for instance admins, the SMTP settings with a test email and the instance's users (disable, enable, admin role, password reset link). */
 export function InstanceAdminPage() {
-  const { user } = useSession();
+  const { user, refresh } = useSession();
   const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
   const versionInfo = useApi<VersionInfo>(user?.instanceAdmin ? "/api/v1/version" : null).data;
   const version = versionInfo?.version;
   const data = res.data;
   const [query, setQuery] = useState("");
   const [toggling, setToggling] = useState<AdminUser | null>(null);
+  const [granting, setGranting] = useState<AdminUser | null>(null);
+  const reauth = useReauth();
   const [reset, setReset] = useState<{ user: AdminUser; url?: string; error?: string } | null>(null);
 
   if (!user?.instanceAdmin) return <Alert tone="danger">Only instance administrators can see this page.</Alert>;
@@ -301,6 +305,9 @@ export function InstanceAdminPage() {
           <Button size="sm" variant="ghost" onClick={() => void createLink(u)}>
             Reset link
           </Button>
+          <Button size="sm" variant="ghost" onClick={() => setGranting(u)}>
+            {u.instanceAdmin ? "Remove admin" : "Make admin"}
+          </Button>
           {u.id !== user.id && (
             <Button size="sm" variant="ghost" onClick={() => setToggling(u)}>
               {u.disabledAt ? "Enable" : "Disable"}
@@ -358,6 +365,30 @@ export function InstanceAdminPage() {
           await api(`/api/v1/auth/admin/users/${toggling.id}/${toggling.disabledAt ? "enable" : "disable"}`, { method: "POST" });
           setToggling(null);
           res.reload();
+        }}
+      />
+      {reauth.dialog}
+      <ConfirmDialog
+        open={granting !== null}
+        onOpenChange={(o) => !o && setGranting(null)}
+        title={granting?.instanceAdmin ? `Remove ${granting.name} as instance admin?` : `Make ${granting?.name ?? "user"} an instance admin?`}
+        description={
+          granting?.instanceAdmin
+            ? granting.id === user.id
+              ? "You lose access to this page at once. Another instance admin can give it back."
+              : "They lose access to this page at once. The last enabled admin cannot be removed."
+            : "They can manage every user, the email settings and the organizations' limits of this instance."
+        }
+        confirmLabel={granting?.instanceAdmin ? "Remove admin" : "Make admin"}
+        onConfirm={async () => {
+          if (!granting) return;
+          const target = granting;
+          await reauth.guard(async () => {
+            await api(`/api/v1/auth/admin/users/${target.id}/admin`, { method: "POST", body: { admin: !target.instanceAdmin } });
+            if (target.id === user.id) await refresh();
+            else res.reload();
+          });
+          setGranting(null);
         }}
       />
       <Dialog

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /** Wire types of the Pulseward security API (POST /v1/events, GET /v1/policy) and the SDK's public types. */
 
 export type Outcome = "succeeded" | "failed" | "denied" | "blocked" | "detected";

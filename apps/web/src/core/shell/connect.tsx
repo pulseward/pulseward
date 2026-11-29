@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Bot, Plug } from "lucide-react";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { PageHeader } from "@a31labs/rax/page-header";

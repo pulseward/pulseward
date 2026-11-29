@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -6,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +19,8 @@ import (
 
 // Incidents and maintenance windows, org-wide.
 //
-//	GET    /incidents?status=open|resolved&monitor=&kind=&assignee=me|none|<id> -> {incidents, open}    uptime.monitors.view
+//	GET    /incidents?status=open|resolved&monitor=&kind=&assignee=me|none|<id>&before= -> {incidents, open, nextCursor}
+//	       (200 per page, newest first; before = a nextCursor)    uptime.monitors.view
 //	GET    /incidents/{id}                    -> {incident, timeline}            uptime.monitors.view
 //	PATCH  /incidents/{id}     {assignee}     -> {incident}                      uptime.incidents.manage (triage, not audited)
 //	GET    /maintenance                       -> {windows}                       uptime.monitors.view
@@ -53,9 +57,11 @@ type incidentJSON struct {
 const incidentCols = `i.id::text, i.project_id::text, i.monitor_id::text, m.name, m.type, i.kind, i.cause, i.started_at, i.resolved_at,
 	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int, i.assignee_id::text`
 
+const incidentPage = 200
+
 func (m *Module) queryIncidents(ctx context.Context, where string, args ...any) ([]incidentJSON, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+incidentCols+` FROM uptime.incidents i JOIN uptime.monitors m ON m.id = i.monitor_id
-		WHERE i.project_id = ANY($1)`+where+` ORDER BY i.started_at DESC LIMIT 200`, append([]any{kernel.ProjectIDs(ctx)}, args...)...)
+		WHERE i.project_id = ANY($1)`+where+` ORDER BY i.started_at DESC, i.id DESC LIMIT `+strconv.Itoa(incidentPage), append([]any{kernel.ProjectIDs(ctx)}, args...)...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[incidentJSON])
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
@@ -204,16 +210,31 @@ func (m *Module) listIncidents(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return kernel.Invalid(map[string]string{"assignee": "must be me, none or a user ID"})
 	}
+	if c := q.Get("before"); c != "" {
+		ts, id, _ := strings.Cut(c, "_")
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil || !uuidRe.MatchString(id) {
+			return kernel.Invalid(map[string]string{"before": "must be a cursor from nextCursor"})
+		}
+		args = append(args, t, id)
+		where += fmt.Sprintf(" AND (i.started_at, i.id) < ($%d, $%d::uuid)", len(args), len(args)+1)
+	}
 	list, err := m.queryIncidents(ctx, where, args...)
 	if err != nil {
 		return err
+	}
+	var next *string
+	if len(list) == incidentPage {
+		last := list[len(list)-1]
+		c := last.StartedAt.UTC().Format(time.RFC3339Nano) + "_" + last.ID
+		next = &c
 	}
 	var open int
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM uptime.incidents WHERE project_id = ANY($1) AND resolved_at IS NULL`,
 		kernel.ProjectIDs(ctx)).Scan(&open); err != nil {
 		return fmt.Errorf("count incidents: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"incidents": nonNil(list), "open": open})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"incidents": nonNil(list), "open": open, "nextCursor": next})
 	return nil
 }
 
@@ -543,6 +564,9 @@ func (m *Module) saveWindow(w http.ResponseWriter, r *http.Request) error {
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: kernel.OrgFrom(ctx).ID, ProjectID: projectID,
 		TargetType: "uptime_maintenance", TargetID: id, Meta: map[string]any{"title": in.Title, "mode": in.Mode, "startsAt": in.StartsAt,
 			"cron": in.Cron, "active": in.Active, "monitors": len(in.MonitorIDs)}})
+	if cur == nil && in.Mode != "manual" {
+		m.mailMaintenance(ctx, projectID, in.Title, in.MonitorIDs, occStart, occEnd)
+	}
 	list, err := m.loadWindows(ctx, " AND id = $2", id)
 	if err != nil || len(list) == 0 {
 		return errors.Join(err, errWindowMissing)

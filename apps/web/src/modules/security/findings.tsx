@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
@@ -21,8 +23,8 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
-import type { Action, Finding, FindingStatus, SecurityEvent } from "./types";
+import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, ModeNote, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, subjectQuery, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
+import type { Finding, FindingDetail, FindingStatus, RuleInfo } from "./types";
 
 
 export const subject = (s: Sec, f: Finding) => (f.subjectKind === "ip" ? <IpLink s={s} ip={f.ip} hash={f.subject} /> : <AccountLink s={s} account={f.subject} />);
@@ -54,8 +56,6 @@ export function findingColumns(s: Sec): Column<Finding>[] {
   ];
 }
 
-const RULES = ["brute_force_ip", "brute_force_account", "credential_stuffing", "distributed_attack", "multi_app", "impossible_travel", "new_country", "api_hammering", "probing", "scanner", "enumeration", "signup_flood", "reset_flood", "account_takeover", "compromise_after_attack", "token_reuse", "bulk_export", "webhook_forgery", "admin_burst", "sensitive_admin_action", "sdk_detection"];
-
 export function FindingsPage() {
   const s = useSecurity();
   const navigate = useNavigate();
@@ -68,6 +68,9 @@ export function FindingsPage() {
   const assignee = params.get("assignee") ?? "";
   const listPath = s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account") });
   const list = useCursorList<Finding>(listPath, "findings");
+  const catalog = useApi<{ rules: RuleInfo[] }>(s.entityApi("/detection-rules"));
+  const ruleItems = [{ value: "", label: "All rules" }, ...(catalog.data?.rules ?? []).map((r) => ({ value: r.name, label: r.title }))];
+  if (rule && !ruleItems.some((r) => r.value === rule)) ruleItems.push({ value: rule, label: capitalize(rule) });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // A new filter or scope clears the selection, so bulk actions never hit hidden findings.
   const [selectedFor, setSelectedFor] = useState(listPath);
@@ -85,11 +88,7 @@ export function FindingsPage() {
       {/* On phones the filters pair up: half the row minus half of FilterBar's 12px gap. */}
       <FilterBar
         query={params.get("ip") ?? params.get("account") ?? ""}
-        onQueryChange={(v) => {
-          const q = v.trim();
-          const ip = /^[0-9.]+$|:/.test(q);
-          set({ ip: ip && q ? q : null, account: !ip && q ? q : null }, true); // typing replaces the history entry
-        }}
+        onQueryChange={(v) => set(subjectQuery(v), true)} // typing replaces the history entry
         placeholder="IP, user ID, email or email hash"
       >
         <MultiSelect
@@ -107,7 +106,7 @@ export function FindingsPage() {
           onValueChange={(v) => set({ severity: v || null })}
           items={[{ value: "", label: "All severities" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: capitalize(v) }))]}
         />
-        <Select aria-label="Rule" className="w-[calc(50%-6px)] sm:w-48" value={rule} onValueChange={(v) => set({ rule: v || null })} items={[{ value: "", label: "All rules" }, ...RULES.map((r) => ({ value: r, label: capitalize(r) }))]} />
+        <Select aria-label="Rule" className="w-[calc(50%-6px)] sm:w-48" value={rule} onValueChange={(v) => set({ rule: v || null })} items={ruleItems} />
         <Select
           aria-label="Assignee"
           className="w-[calc(50%-6px)] sm:w-40"
@@ -198,13 +197,11 @@ function FindingBulkActions({ s, rows, selected, onClear, onDone }: { s: Sec; ro
   );
 }
 
-type Detail = { finding: Finding; evidence: SecurityEvent[]; actions: Action[] };
-
 export function FindingPage() {
   const s = useSecurity();
   const { id = "" } = useParams();
   const toast = useToast();
-  const res = useApi<Detail>(s.entityApi(`/findings/${encodeURIComponent(id)}`));
+  const res = useApi<FindingDetail>(s.entityApi(`/findings/${encodeURIComponent(id)}`));
   const [busy, setBusy] = useState("");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
   const crumbs = [{ label: "Findings", href: s.href("/findings") }, { label: res.data?.finding.title ?? "Finding" }];
@@ -255,7 +252,7 @@ export function FindingPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <FixWithAI org={s.org.slug} target={`finding:${f.id}`} />
-            <CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions)} />
+            <CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions, { rule: d.rule, policy: d.policy })} />
           </div>
         }
       />
@@ -267,7 +264,16 @@ export function FindingPage() {
               { key: "Severity", value: <Link to={s.href("/findings", { severity: f.severity, status: "all" })} title={`${f.severity} findings`}><SeverityBadge severity={f.severity} /></Link> },
               { key: "Status", value: <Link to={s.href("/findings", { status: f.status })} title="Findings with this status"><StatusBadge status={f.status} /></Link> },
               { key: f.subjectKind === "ip" ? "IP" : "Account", value: subject(s, f) },
-              { key: "Rule", value: <FilterLink to={s.href("/findings", { rule: f.rule, status: "all" })}>{f.rule}</FilterLink> },
+              {
+                key: "Rule",
+                value: (
+                  <span className="flex flex-col">
+                    <FilterLink to={s.href("/findings", { rule: f.rule, status: "all" })}>{d.rule?.title || f.rule}</FilterLink>
+                    {d.rule?.description && <span className="text-sm text-ink-2">{d.rule.description}</span>}
+                  </span>
+                ),
+              },
+              ...(d.policy ? [{ key: "Mode", value: <ModeNote s={s} enforce={d.policy.mode === "enforce" ? 1 : 0} of={1} project={f.project} autoBlock={d.policy.autoBlock} /> }] : []),
               ...(f.details.measured !== undefined
                 ? [{ key: "Measured", value: `${fmt(f.details.measured)} ${f.details.unit ?? ""} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
                 : []),
@@ -335,9 +341,11 @@ export function FindingPage() {
                     Lift local blocks
                   </Button>
                 )}
-                <Button size="sm" variant="ghost" onClick={() => setDraft({ type: "allow", kind, value, findingId: f.id, reason: "False positive: " + f.title })}>
-                  Allow
-                </Button>
+                {(f.subjectKind === "account" || ipKnown) && (
+                  <Button size="sm" variant="ghost" onClick={() => setDraft({ type: "allow", kind, value, findingId: f.id, reason: "False positive: " + f.title })}>
+                    Allow
+                  </Button>
+                )}
               </div>
             </Panel>
           )}

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Download } from "lucide-react";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button } from "@a31labs/rax/button";

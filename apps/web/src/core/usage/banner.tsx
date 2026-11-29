@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Alert } from "@a31labs/rax/alert";
 import { Link } from "react-router";
 import { orgPath } from "@/kernel/api";

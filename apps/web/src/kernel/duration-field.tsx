@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";

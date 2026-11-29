@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Usage, quotas and retention per organization (core/usage on the server).
 
 export type Product = "errors" | "observe" | "security" | "uptime";

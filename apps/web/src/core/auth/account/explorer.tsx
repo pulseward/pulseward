@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useState, type CSSProperties } from "react";
 import { ButtonLink } from "@a31labs/rax/button";
 import { ArrowLeft } from "lucide-react";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package auth is the core authentication module: users, sessions, passwords, OAuth/OIDC sign-in,
 // two-factor authentication. It implements kernel.Authenticator and kernel.Directory.
 package auth
@@ -70,6 +72,7 @@ type Module struct {
 	secure    bool // cookies get Secure when BaseURL is https
 	totpKey   []byte
 	codeKey   []byte // recovery code HMAC
+	failKey   []byte // auth.login_failures key HMAC
 	stateKey  []byte
 	byIP      *ratelimit.Window // rate limits per client IP
 	byAccount *ratelimit.Window // rate limits per email or user
@@ -89,6 +92,7 @@ func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
 		secure:     strings.HasPrefix(cfg.BaseURL, "https://"),
 		totpKey:    deriveKey(cfg.SecretKey, "totp"),
 		codeKey:    deriveKey(cfg.SecretKey, "recovery-codes"),
+		failKey:    deriveKey(cfg.SecretKey, "login-failures"),
 		stateKey:   deriveKey(cfg.SecretKey, "oauth-state"),
 		byIP:       ratelimit.NewWindow(),
 		byAccount:  ratelimit.NewWindow(),
@@ -152,6 +156,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("GET", "/auth/admin/users", m.adminListUsers)
 	r.User("POST", "/auth/admin/users/{id}/disable", m.adminDisableUser)
 	r.User("POST", "/auth/admin/users/{id}/enable", m.adminEnableUser)
+	r.User("POST", "/auth/admin/users/{id}/admin", m.adminSetAdmin)
 	r.User("GET", "/auth/admin/mail", m.adminMail)
 	r.User("PUT", "/auth/admin/mail", m.adminMailSave)
 	r.User("GET", "/auth/admin/geoip", m.adminGeoIP)

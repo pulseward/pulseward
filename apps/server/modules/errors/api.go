@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -37,7 +39,8 @@ import (
 //	       status: unresolved (default) | resolved | ignored | all; sort: lastSeen (default) | firstSeen | events
 //	       total (first page only): matching issues, counted up to 10001 (= more than 10000)
 //	       trend: 24h | 14d adds Issue.trend, events per UTC hour / day of the listed issues
-//	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, trace:, <tag>:, free
+//	       q: search syntax (search.go): is:, level:, release:, environment:, user.*:, trace:, age:, lastSeen:,
+//	       filename:, function:, module:, <tag>:, free
 //	       text (a substring of title or culprit, case-insensitive); is:<status> overrides status;
 //	       trace:<id> without is: and status lists every status (the Observe trace page links here)
 //	GET    /issues/{issue}                -> IssueDetail (tags over the 1000 most recent events)
@@ -46,10 +49,11 @@ import (
 //	GET    /issues/{issue}/events         -> {events: EventSummary[], nextCursor}
 //	GET    /issues/{issue}/events/{id}    -> {event: Event, prevEventId, nextEventId, position (1 = latest), eventCount (stored events; env applies)}
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
+//	       compact=true: a smaller event for assistants (compactEvent)
 //	GET    /events?q=                     -> {events: (EventSummary + project, issueNumber, issueTitle)[], nextCursor}
 //	       q: substring of the issue title, the message or the exception value
 //	       tag=key:value (repeatable), ip=, release=, user= (user id, email or username): exact
-//	       matches (also on /issues/{issue}/events)
+//	       matches (also on /issues/{issue}/events); issue=<short ID>: that issue's events
 //	GET    /releases                      -> {releases: Release[]} (per project, the 100 most recently seen)
 //	GET    /releases/{version}            -> ReleaseDetail (the version in every project in view, 404 if none;
 //	       incl. releases created by sentry-cli without events, with their deploys and commits)
@@ -280,8 +284,11 @@ func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error
 	}
 	// Assignees are shown as the issue's project sees them (people), one lookup per project.
 	ids := map[string][]string{}
+	org := kernel.OrgFrom(ctx).Slug
 	for i := range out {
 		out[i].Project = projectByID(ctx, out[i].ProjectID).Slug
+		out[i].ShortID = shortID(out[i].Project, out[i].Number)
+		out[i].URL = m.baseURL + "/" + org + "/errors/issues/" + out[i].ShortID
 		out[i].StatusDetails = out[i].details()
 		if a := out[i].AssigneeID; a != nil {
 			ids[out[i].ProjectID] = append(ids[out[i].ProjectID], *a)
@@ -475,6 +482,13 @@ func filterFrom(a *args, env string) string {
 // total of maxBulkFilter+1 and need another run of the action.
 const maxBulkFilter = 10000
 
+// listTimeout bounds the issue list's queries: stack frame terms (filename:, function:, module:)
+// walk the frames of every stored event in scope, which no index serves.
+var listTimeout = 15 * time.Second // a var for the test
+
+var errListTooSlow = kernel.Errorf(http.StatusUnprocessableEntity, "query_timeout",
+	"This search took too long: narrow it to a project or environment, or add other terms.")
+
 func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	qs := r.URL.Query()
 	env := qs.Get("env")
@@ -505,7 +519,12 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 	}
 	dir := strings.ToUpper(order) // a validated constant, never user text
 	sql += keysetDir(&a, col, "i.id", after, order == "asc") + fmt.Sprintf(" ORDER BY %s %s, i.id %s LIMIT %d", col, dir, dir, limit+1)
-	list, err := m.issues(r.Context(), sql, a)
+	ctx, cancel := context.WithTimeout(r.Context(), listTimeout)
+	defer cancel()
+	list, err := m.issues(ctx, sql, a)
+	if err != nil && ctx.Err() == context.DeadlineExceeded { // the error may also be the server's "canceled"
+		return errListTooSlow
+	}
 	if err != nil {
 		return err
 	}
@@ -527,7 +546,9 @@ func (m *Module) listIssues(w http.ResponseWriter, r *http.Request) error {
 		csql := "SELECT count(*) FROM (SELECT 1 FROM " + filterFrom(&ca, env) + issueFilter(r, &ca, bad) +
 			fmt.Sprintf(" LIMIT %d) t", maxBulkFilter+1)
 		var total int64
-		if err := m.deps.Pool.QueryRow(r.Context(), csql, ca...).Scan(&total); err != nil {
+		if err := m.deps.Pool.QueryRow(ctx, csql, ca...).Scan(&total); err != nil && ctx.Err() == context.DeadlineExceeded {
+			return errListTooSlow
+		} else if err != nil {
 			return fmt.Errorf("count issues: %w", err)
 		}
 		res["total"] = total
@@ -749,6 +770,12 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE ` + inScope(r.Context(), &a, "e.project_id")
 	if issueID != "" {
 		sql += " AND e.issue_id = " + a.add(issueID)
+	} else if s := qs.Get("issue"); s != "" {
+		p, n, ok := resolveShortID(s, kernel.ProjectsFrom(r.Context()))
+		if !ok {
+			return kernel.Invalid(map[string]string{"issue": "must be the short ID of an issue in the projects in view, like WEB-42"})
+		}
+		sql += " AND e.project_id = " + a.add(p.ID) + " AND i.number = " + a.add(n)
 	}
 	if env := qs.Get("env"); env != "" {
 		sql += " AND e.environment = " + a.add(env)
@@ -857,9 +884,49 @@ func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("query event: %w", err)
 	}
+	if r.URL.Query().Get("compact") == "true" {
+		if data, err = compactEvent(data); err != nil {
+			return err
+		}
+	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"event": json.RawMessage(data), "prevEventId": prev, "nextEventId": next,
 		"position": position, "eventCount": count})
 	return nil
+}
+
+// compactBreadcrumbs is how many of the newest breadcrumbs a compact event keeps.
+const compactBreadcrumbs = 30
+
+// compactEvent shrinks a stored event for assistants with a small response budget (?compact=true):
+// stacks keep their in-app frames (all frames when a stack has none), only the frame that raised
+// keeps its vars, the newest compactBreadcrumbs breadcrumbs stay, modules are dropped.
+func compactEvent(data []byte) ([]byte, error) {
+	var ev Event
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return nil, fmt.Errorf("decode event: %w", err)
+	}
+	trim := func(st *Stacktrace) {
+		if st == nil || len(st.Frames) == 0 {
+			return
+		}
+		for i := range st.Frames[:len(st.Frames)-1] { // the raising frame (the last) keeps its vars
+			st.Frames[i].Vars = nil
+		}
+		if keep := slices.DeleteFunc(slices.Clone(st.Frames), func(f Frame) bool { return !f.InApp }); len(keep) > 0 {
+			st.Frames = keep
+		}
+	}
+	for i := range ev.Exceptions {
+		trim(ev.Exceptions[i].Stacktrace)
+	}
+	for i := range ev.Threads {
+		trim(ev.Threads[i].Stacktrace)
+	}
+	if n := len(ev.Breadcrumbs); n > compactBreadcrumbs {
+		ev.Breadcrumbs = ev.Breadcrumbs[n-compactBreadcrumbs:]
+	}
+	ev.Modules = nil
+	return json.Marshal(ev)
 }
 
 func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {

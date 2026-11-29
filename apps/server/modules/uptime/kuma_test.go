@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -367,7 +369,7 @@ func TestTagsBulkImportExport(t *testing.T) {
 	viewer := e.member(p, "viewer")
 	e.must(404, "POST", p.api("/monitors/bulk"), viewer, map[string]any{"ids": []string{a["id"].(string)}, "action": "delete"})
 
-	// Export and import into another org: secrets are not exported (a monitor needing one is skipped).
+	// Export and import into another org: secrets are not exported (a monitor needing one is created paused).
 	e.create(p, map[string]any{"name": "db", "type": "redis", "config": map[string]any{"connectionString": "redis://:pw@cache.example"}})
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", p.api("/monitors/export"), nil)
@@ -378,7 +380,7 @@ func TestTagsBulkImportExport(t *testing.T) {
 	}
 	e.must(404, "GET", p.api("/monitors/export"), other.owner, nil)
 	res := e.must(200, "POST", other.api("/monitors/import"), other.owner, map[string]any{"project": "web", "data": json.RawMessage(rec.Body.Bytes())})
-	if res["created"] != 2.0 || len(res["skipped"].([]any)) != 1 {
+	if res["created"] != 3.0 || len(res["skipped"].([]any)) != 0 || !strings.Contains(fmt.Sprint(res["notes"]), "created paused: enter connectionString") {
 		t.Fatalf("import: %v", res)
 	}
 
@@ -738,4 +740,62 @@ func TestKumaImportNotificationsAndTypes(t *testing.T) {
 	if c := rpc["config"].(map[string]any); rpc["type"] != "grpc" || c["host"] != "rpc.example" || c["port"] != 50051.0 || c["tls"] != true {
 		t.Fatalf("grpc: %v", rpc)
 	}
+}
+
+func TestImportSecretsGroupsDryRun(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	group := e.create(p, map[string]any{"name": "Prod", "type": "group"})["id"].(string)
+	// The API stays strict about a missing secret; followRedirects defaults to true there.
+	e.must(422, "POST", p.api("/monitors"), p.owner, map[string]any{"project": "web", "name": "x", "type": "http",
+		"config": map[string]any{"url": "https://example.com", "authMethod": "bearer"}})
+	if next := e.must(200, "GET", p.api("/cron/next?cron=0+3+*+*+*&timezone=Europe/Vienna"), p.owner, nil)["next"].([]any); len(next) != 3 ||
+		!strings.Contains(next[0].(string), "T03:00:00+0") {
+		t.Fatalf("cron next: %v", next)
+	}
+	e.must(422, "GET", p.api("/cron/next?cron=61+*+*+*+*"), p.owner, nil)
+	e.must(422, "GET", p.api("/cron/next?cron=*+*+*+*+*&timezone=Mars/Base"), p.owner, nil)
+	h := e.create(p, map[string]any{"name": "h", "type": "http", "config": map[string]any{"url": "https://example.com"}})
+	if h["config"].(map[string]any)["followRedirects"] != true {
+		t.Fatalf("followRedirects default: %v", h["config"])
+	}
+	// Off, then a PUT without the field (a GET omits false) keeps it off.
+	put := map[string]any{"name": "h", "type": "http", "config": map[string]any{"url": "https://example.com", "followRedirects": false}}
+	e.must(200, "PUT", p.api("/monitors/"+h["id"].(string)), p.owner, put)
+	put["config"] = map[string]any{"url": "https://example.com"}
+	if c := e.must(200, "PUT", p.api("/monitors/"+h["id"].(string)), p.owner, put)["monitor"].(map[string]any)["config"].(map[string]any); c["followRedirects"] != nil {
+		t.Fatalf("followRedirects after PUT: %v", c)
+	}
+	data := `{"format":"pulseward-uptime","version":1,"monitors":[
+		{"name":"api","type":"http","group":"Prod","config":{"url":"https://example.com","authMethod":"bearer","headers":[{"name":"X-Key"}]},"interval":60,"timeout":5,"colour":"red"},
+		{"name":"cron","type":"heartbeat","group":"Nope","interval":3600,"timeout":0},
+		{"name":"bad","type":"tcp","config":{"port":0},"interval":5,"timeout":5}]}`
+	body := map[string]any{"project": "web", "data": json.RawMessage(data)}
+	dry := e.must(200, "POST", p.api("/monitors/import?dryRun=true"), p.owner, body)
+	if dry["created"] != 2.0 || dry["dryRun"] != true || len(e.must(200, "GET", p.api("/monitors"), p.owner, nil)["monitors"].([]any)) != 2 {
+		t.Fatalf("dry run: %v", dry)
+	}
+	res := e.must(200, "POST", p.api("/monitors/import"), p.owner, body)
+	notes, skipped := fmt.Sprint(res["notes"]), fmt.Sprint(res["skipped"])
+	if res["created"] != 2.0 || !strings.Contains(notes, `unknown field "colour" ignored`) || !strings.Contains(notes, "enter header X-Key, bearerToken") ||
+		!strings.Contains(notes, `group "Nope" not found`) || !strings.Contains(skipped, "config.host: ") || !strings.Contains(skipped, "; config.port: ") ||
+		!strings.Contains(skipped, "; interval: ") {
+		t.Fatalf("import: %v", res)
+	}
+	byName := map[string]map[string]any{}
+	for _, x := range res["monitors"].([]any) {
+		byName[x.(map[string]any)["name"].(string)] = x.(map[string]any)
+	}
+	if !strings.HasPrefix(byName["cron"]["pushPath"].(string), "/api/v1/uptime/heartbeat/") || byName["api"]["paused"] != true {
+		t.Fatalf("created: %v", res["monitors"])
+	}
+	api := e.must(200, "GET", p.api("/monitors/"+byName["api"]["id"].(string)), p.owner, nil)["monitor"].(map[string]any)
+	if api["parentId"] != group || api["paused"] != true || api["config"].(map[string]any)["followRedirects"] != nil {
+		t.Fatalf("imported monitor: %v", api)
+	}
+	if r := e.must(200, "GET", p.api("/incidents"), p.owner, nil); r["nextCursor"] != nil {
+		t.Fatalf("incident cursor: %v", r)
+	}
+	e.must(422, "GET", p.api("/incidents?before=x"), p.owner, nil)
+	e.must(200, "GET", p.api("/incidents?before=2026-01-01T00:00:00Z_"+group), p.owner, nil)
 }

@@ -1,11 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
@@ -24,10 +28,15 @@ import (
 //	POST /monitors/bulk {ids, action}           -> {affected}  pause|resume|delete|check   uptime.monitors.manage
 //	     add_channels|remove_channels with channelIds -> {affected, skipped} (see channelChange)
 //	GET  /monitors/export                       -> pulseward-uptime JSON (no secrets)      uptime.monitors.view
-//	POST /monitors/import {project, data}       -> {created, skipped, notes, channels}      uptime.monitors.manage
+//	POST /monitors/import[?dryRun=true] {project, data}
+//	     -> {created, monitors, skipped, notes, channels, dryRun}                         uptime.monitors.manage
 //	     data: a Pulseward export or an Uptime Kuma backup (monitorList, notificationList); at most
-//	     5 MB, 500 monitors. skipped: monitors not created, notes: what was imported only in part
+//	     5 MB, 500 monitors. monitors: [{id, name, type, paused, pushPath, pushUrl}] created,
+//	     skipped: monitors not created (every failing field), notes: what was imported only in part
 //	     (both [{name, reason}]), channels: notification channels created from Kuma notifications.
+//	     A monitor lacking a required secret (none are exported) is created paused with a note;
+//	     a group missing from the file is looked up by name in the project. dryRun validates the
+//	     same way and stores nothing (no ids).
 func (m *Module) registerOrgAPI(r *kernel.Router) {
 	const view, manage = "uptime.monitors.view", "uptime.monitors.manage"
 	r.OrgWide("GET", "/tags", view, m.listTags)
@@ -343,7 +352,7 @@ type importNote struct {
 // in items alerts and whose type maps, and returns Kuma ID -> channel ID. Needs
 // notify.channels.manage org-wide (else nothing is created and a note says why). Channels are
 // created again on every import (no matching against existing ones).
-func (m *Module) importKumaChannels(ctx context.Context, list []kumaNotification, items []importItem) (map[string]string, []importNote, error) {
+func (m *Module) importKumaChannels(ctx context.Context, list []kumaNotification, items []importItem, dryRun bool) (map[string]string, []importNote, error) {
 	used := map[string]bool{}
 	for _, it := range items {
 		if it.skip == "" {
@@ -394,6 +403,8 @@ func (m *Module) importKumaChannels(ctx context.Context, list []kumaNotification
 			notes = append(notes, importNote{name, "not imported: creating notification channels needs the permission to manage them"})
 		case strings.TrimSpace(url) == "":
 			notes = append(notes, importNote{name, "has no webhook URL"})
+		case dryRun:
+			out[strconv.Itoa(n.ID)] = "" // would be imported
 		default:
 			chName := cmp(strings.TrimSpace(n.Name), typ)
 			id, err := imp.ImportWebhook(ctx, kernel.OrgFrom(ctx), chName, target[0], strings.TrimSpace(url))
@@ -418,6 +429,7 @@ const maxImport = 500
 
 func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	dryRun := r.URL.Query().Get("dryRun") == "true"
 	var in struct {
 		Project string          `json:"project"`
 		Data    json.RawMessage `json:"data"`
@@ -428,7 +440,7 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 	}
 	var data struct {
 		Format           string             `json:"format"`
-		Monitors         []exportMonitor    `json:"monitors"`
+		Monitors         []json.RawMessage  `json:"monitors"`
 		MonitorList      []kumaMonitor      `json:"monitorList"`
 		NotificationList []kumaNotification `json:"notificationList"`
 	}
@@ -436,16 +448,28 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(map[string]string{"data": "is not a Pulseward export or an Uptime Kuma backup"})
 	}
 	var items []importItem
+	var fieldNotes []importNote // unknown fields of a Pulseward export entry
 	switch {
 	case data.Format == exportFormat:
-		for _, e := range data.Monitors {
+		for i, raw := range data.Monitors {
+			var e exportMonitor
+			strict := json.NewDecoder(bytes.NewReader(raw))
+			strict.DisallowUnknownFields()
+			if err := strict.Decode(&e); err != nil {
+				e = exportMonitor{}
+				if err := json.Unmarshal(raw, &e); err != nil {
+					return kernel.Invalid(map[string]string{"data": fmt.Sprintf("monitors[%d]: %v", i, err)})
+				}
+				fieldNotes = append(fieldNotes, importNote{e.Name, strings.TrimPrefix(err.Error(), "json: ") + " ignored"})
+			}
 			tags := make([]tagJSON, len(e.Tags))
 			for i, t := range e.Tags {
 				tags[i] = tagJSON{Name: t}
 			}
 			items = append(items, importItem{key: e.Name, parentKey: e.Group, paused: e.Paused, in: monitorInput{Project: in.Project, Name: e.Name,
-				Description: e.Description, Type: e.Type, Config: e.Config, Tags: tags, Interval: e.Interval, Timeout: e.Timeout, Retries: e.Retries,
-				RetryInterval: e.RetryInterval, ResendEvery: e.ResendEvery, UpsideDown: e.UpsideDown, NotifyMode: e.NotifyMode, ChannelIDs: e.ChannelIDs}})
+				Description: e.Description, Type: e.Type, Config: inputConfig{config: e.Config, FollowRedirects: &e.Config.FollowRedirects},
+				Tags: tags, Interval: e.Interval, Timeout: e.Timeout, Retries: e.Retries, RetryInterval: e.RetryInterval, ResendEvery: e.ResendEvery,
+				UpsideDown: e.UpsideDown, NotifyMode: e.NotifyMode, ChannelIDs: e.ChannelIDs}})
 		}
 	case data.MonitorList != nil:
 		for _, k := range data.MonitorList {
@@ -457,14 +481,26 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 	if len(items) > maxImport {
 		return kernel.Invalid(map[string]string{"data": fmt.Sprintf("at most %d monitors per import", maxImport)})
 	}
-	channels, notes, err := m.importKumaChannels(ctx, data.NotificationList, items)
+	channels, notes, err := m.importKumaChannels(ctx, data.NotificationList, items, dryRun)
 	if err != nil {
 		return err
 	}
+	notes = append(fieldNotes, notes...)
 	type skipped = importNote
 	skips := []skipped{}
-	created := 0
-	ids := map[string]string{} // key -> new monitor ID
+	created := []importedJSON{}
+	ids := map[string]string{} // key -> new monitor ID ("" in a dry run)
+	groupNames := map[string]string{}
+	for _, it := range items {
+		if it.in.Type == "group" {
+			groupNames[it.key] = it.in.Name
+		}
+	}
+	project := pickProject(ctx, in.Project, map[string]string{})
+	var dry *dryRunCount
+	if dryRun {
+		dry = &dryRunCount{}
+	}
 	// Groups first, so children can name them.
 	slices.SortStableFunc(items, func(a, b importItem) int { return boolInt(b.in.Type == "group") - boolInt(a.in.Type == "group") })
 	for _, it := range items {
@@ -473,18 +509,37 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		if it.parentKey != "" {
-			if id, ok := ids[it.parentKey]; ok {
+			id, ok := ids[it.parentKey]
+			if !ok && project.ID != "" {
+				// Not created by this import (already there, failed or not in the file): a group of
+				// that name in the project.
+				name := cmp(groupNames[it.parentKey], it.parentKey)
+				err := m.deps.Pool.QueryRow(ctx, `SELECT id::text FROM uptime.monitors WHERE project_id = $1 AND type = 'group' AND name = $2
+					ORDER BY created_at LIMIT 1`, project.ID, name).Scan(&id)
+				switch {
+				case errors.Is(err, pgx.ErrNoRows):
+					it.notes = append(it.notes, fmt.Sprintf("group %q not found; imported without a group", name))
+				case err != nil:
+					return fmt.Errorf("find group: %w", err)
+				}
+			}
+			if id != "" {
 				it.in.ParentID = &id
 			}
 		}
 		// Kuma alerts exactly the monitor's notifications: the imported ones become its only channels.
+		linked := 0
 		for _, k := range it.kumaNotes {
 			if id, ok := channels[k]; ok {
-				it.in.ChannelIDs = append(it.in.ChannelIDs, id)
+				linked++
+				if id != "" {
+					it.in.ChannelIDs = append(it.in.ChannelIDs, id)
+				}
 			}
 		}
 		switch {
-		case len(it.in.ChannelIDs) > 0 && len(it.kumaNotes) > 0:
+		case linked > 0 && dryRun: // the channels do not exist yet
+		case linked > 0:
 			it.in.NotifyMode = "only"
 		case len(it.kumaNotes) > 0:
 			it.notes = append(it.notes, "its Uptime Kuma notifications were not imported; it uses the default alert channels")
@@ -492,23 +547,24 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		if err := m.keepKnownChannels(ctx, &it.in); err != nil {
 			return err
 		}
-		token := ""
-		if it.pushToken != "" {
-			var taken bool
-			if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM uptime.monitors WHERE heartbeat_token = $1)`, it.pushToken).Scan(&taken); err != nil {
-				return fmt.Errorf("check token: %w", err)
-			}
-			if !taken && len(it.pushToken) >= 8 && len(it.pushToken) <= 64 {
-				token = it.pushToken
-			}
+		var missing []string
+		it.in.missing = &missing
+		var mo monitorJSON
+		if dryRun {
+			_, _, _, err = m.prepare(ctx, it.in, nil, dry)
+			mo = monitorJSON{Name: strings.TrimSpace(it.in.Name), Type: it.in.Type}
+		} else {
+			mo, _, err = m.create(ctx, it.in, nil, m.freePushToken(ctx, it.pushToken), true)
 		}
-		mo, _, err := m.create(ctx, it.in, nil, token, true)
 		var apiErr *kernel.APIError
 		if errors.As(err, &apiErr) {
 			reason := apiErr.Message
-			for f, msg := range apiErr.Fields {
-				reason = f + ": " + msg
-				break
+			if len(apiErr.Fields) > 0 {
+				var parts []string
+				for _, f := range slices.Sorted(maps.Keys(apiErr.Fields)) {
+					parts = append(parts, f+": "+apiErr.Fields[f])
+				}
+				reason = strings.Join(parts, "; ")
 			}
 			skips = append(skips, skipped{it.in.Name, reason})
 			continue
@@ -516,12 +572,22 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		created++
 		ids[it.key] = mo.ID
+		if len(missing) > 0 { // create stored it paused
+			for i, f := range missing {
+				missing[i] = strings.TrimPrefix(f, "config.")
+			}
+			it.notes = append(it.notes, "created paused: enter "+strings.Join(missing, ", ")+" on the monitor page, then resume it")
+		}
 		for _, n := range it.notes {
 			notes = append(notes, importNote{it.in.Name, n})
 		}
-		if it.paused {
+		row := importedJSON{ID: mo.ID, Name: mo.Name, Type: mo.Type, Paused: it.paused || len(missing) > 0, PushPath: mo.PushPath}
+		if mo.PushPath != "" && m.baseURL != "" {
+			row.PushURL = m.baseURL + mo.PushPath
+		}
+		created = append(created, row)
+		if it.paused && len(missing) == 0 && !dryRun {
 			cur, err := m.storedMonitor(ctx, mo.ID)
 			if err != nil {
 				return err
@@ -531,8 +597,31 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"created": created, "skipped": skips, "notes": notes, "channels": len(channels)})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"created": len(created), "monitors": created, "skipped": skips, "notes": notes,
+		"channels": len(channels), "dryRun": dryRun})
 	return nil
+}
+
+// importedJSON is a monitor an import created (or, in a dry run, would create).
+type importedJSON struct {
+	ID       string `json:"id,omitempty"` // empty in a dry run
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Paused   bool   `json:"paused"`
+	PushPath string `json:"pushPath,omitempty"` // heartbeat
+	PushURL  string `json:"pushUrl,omitempty"`  // heartbeat, with PULSEWARD_BASE_URL
+}
+
+// freePushToken returns an imported push token when it is valid and unused, else "" (a new one).
+func (m *Module) freePushToken(ctx context.Context, token string) string {
+	if len(token) < 8 || len(token) > 64 {
+		return ""
+	}
+	var taken bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM uptime.monitors WHERE heartbeat_token = $1)`, token).Scan(&taken); err != nil || taken {
+		return ""
+	}
+	return token
 }
 
 func boolInt(b bool) int {
@@ -580,7 +669,8 @@ func fromKuma(k kumaMonitor, project string) importItem {
 	case "http", "keyword", "json-query":
 		in.Type = "http"
 		c.URL, c.Method, c.Body, c.StatusCodes, c.IgnoreTLS = k.URL, k.Method, k.Body, k.StatusCodes, k.IgnoreTLS
-		c.FollowRedirects, c.MaxRedirects = k.MaxRedirects > 0, min(k.MaxRedirects, 20)
+		follow := k.MaxRedirects > 0
+		in.Config.FollowRedirects, c.MaxRedirects = &follow, min(k.MaxRedirects, 20)
 		if k.Type == "keyword" {
 			c.Keyword, c.KeywordAbsent = k.Keyword, k.InvertKeyword
 		}

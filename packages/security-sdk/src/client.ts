@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 import { DEFAULT_POLICY, Engine, OPT_IN_RULES, type Subject } from "./engine.js";
 import type { ClearEntry, Decision, Detection, EventFields, EventType, LocalRule, Logger, Mode, Outcome, Policy, PolicyEntry, RuleConfig, Severity, Sink, WireEvent } from "./types.js";
 
@@ -91,7 +93,7 @@ const TIMEOUT_MS = 10_000;
 export function deriveOutcome(type: string): Outcome | undefined {
   if (type.endsWith(".failed") || type.endsWith(".invalid")) return "failed";
   if (type.endsWith(".succeeded")) return "succeeded";
-  if (type.endsWith(".denied")) return "denied";
+  if (type.endsWith(".denied") || type === "redirect.rejected") return "denied";
   if (type === "rate.limited" || type.endsWith(".blocked") || type.endsWith(".locked")) return "blocked";
   if (type.startsWith("detection.")) return "detected";
   return undefined;

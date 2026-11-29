@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // The crash report dialog (Sentry.showReportDialog), wrapped by feedback.go as (function(o){...})(opts).
 // Built with DOM calls only: user-supplied values never go through innerHTML.
 var src = document.currentScript && document.currentScript.src;

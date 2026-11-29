@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { MessageSquare } from "lucide-react";
 import { Button } from "@a31labs/rax/button";

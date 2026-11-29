@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package observe
 
 import (
@@ -46,12 +48,18 @@ import (
 //	    conditions); severity: minimum level
 //	    (trace|debug|info|warn|error|fatal; trace also keeps logs without a severity); traceId: logs of one trace
 //	GET /logs/histogram (same filters) -> {interval, buckets: VolumeBucket[]} (errors = severity >= error)
-//	GET /traces?service=&status=&minDuration=&q=&attr= -> {traces: TraceSummary[], nextCursor}
-//	    Traces are listed by their root span (traces whose root has not arrived are not listed);
-//	    service, status (error|ok) and attr match any span of the trace; minDuration (ms) and q
-//	    (substring of the root span name) the root span.
-//	GET /traces/{traceId}             -> {traceId, spans: Span[]} (start order, at most 10000) or 404
-//	GET /metrics                      -> {metrics: MetricInfo[]} (catalog, by name)
+//	GET /traces?service=&status=&minDuration=&q=&attr=&spanName=&spanKind= -> {traces: TraceSummary[], nextCursor}
+//	    Traces are listed by their root span; a trace whose root never arrived by its earliest
+//	    server or consumer span (orphanRoot). service, status (error|ok) and attr match any span
+//	    of the trace; with spanName (exact) or spanKind (internal|server|client|producer|consumer,
+//	    comma-separated) one span must match those together with service, status and attr.
+//	    minDuration (ms) and q (substring of the root span name) match the root span. A page can
+//	    hold fewer traces than limit, even none, and still carry nextCursor (queryTraces' probe cap).
+//	GET /traces/{traceId}?status=error&service=&spanName=&limit= -> {traceId, spans: Span[], total}
+//	    spans in start order, at most limit (1..10000, default 10000), narrowed by the filters;
+//	    total = all spans of the trace. 404 when the trace has no span.
+//	GET /metrics?q=&service=          -> {metrics: MetricInfo[]} (catalog by name, each with its
+//	    aggs; q: name contains, service: reported by that service)
 //	GET /metrics/query?name=&agg=&groupBy=&service=&attr=&compare=previous -> MetricSeries
 //	    agg: one of MetricSeries.aggs (aggsFor): avg|sum|min|max, rate|increase for monotonic
 //	    sums (default rate), count|rate|p50|p95|p99 for histograms and summaries. rate, increase,
@@ -228,6 +236,8 @@ type MetricInfo struct {
 	LastSeen      time.Time `json:"lastSeen"`
 	// Projects that reported the metric (slugs); the catalog is merged by name across projects.
 	Projects []string `json:"projects" db:"-"`
+	// Aggs are the aggregations /metrics/query and alert rules accept for it, the default first.
+	Aggs []string `json:"aggs" db:"-"`
 }
 
 type Point struct {
@@ -603,7 +613,7 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	traces, err := m.queryTraces(ctx, q, cond+" ORDER BY t.start_time DESC, t.trace_id DESC LIMIT "+a.add(limit+1), a)
+	traces, edge, err := m.queryTraces(ctx, q, cond, a, limit+1)
 	if err != nil {
 		return err
 	}
@@ -611,6 +621,8 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 	if len(traces) > limit {
 		traces = traces[:limit]
 		next = cursor(traces[limit-1].Start, traces[limit-1].TraceID)
+	} else if edge != nil {
+		next = cursor(edge.Start, edge.TraceID)
 	}
 	if err := m.traceStats(ctx, q.projects, traces); err != nil {
 		return err
@@ -619,44 +631,123 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// queryTraces lists root spans of observe.spans t matching cond (ORDER BY and LIMIT included) as traces.
-func (m *Module) queryTraces(ctx context.Context, q *query, cond string, a args) ([]TraceSummary, error) {
-	sql := `SELECT t.project_id::text, encode(t.trace_id, 'hex'), t.name, t.service, t.start_time, t.duration_ns / 1e6::float8, 0::bigint, 0::bigint, '{}'::text[]
-		FROM observe.spans t WHERE ` + cond
-	rows, _ := m.db(ctx).Query(ctx, sql, a...)
-	traces, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
+// orphanRoot is true when span t is the root of a trace whose root span never arrived (an
+// uninstrumented caller or proxy passed a traceparent): t, a server or consumer span with a
+// parent, has no root span and no earlier server or consumer span in its trace (bounded like
+// spansOf). ponytail: a trace without a root and without any server or consumer span stays
+// unlisted; widening that needs a time index on every span.
+const orphanRoot = `NOT EXISTS (SELECT 1 FROM observe.spans e
+	WHERE e.project_id = t.project_id AND e.trace_id = t.trace_id AND e.start_time >= t.start_time - interval '1 hour' AND e.start_time <= t.end_time + interval '1 hour'
+	AND (e.parent_span_id IS NULL OR (e.kind IN (2, 5) AND (e.start_time, e.span_id) < (t.start_time, t.span_id))))`
+
+// traceCols are the TraceSummary columns of span t up to the stats traceStats fills.
+const traceCols = "t.project_id::text, encode(t.trace_id, 'hex'), t.name, t.service, t.start_time, t.duration_ns / 1e6::float8"
+
+// queryTraces lists the n newest traces whose root span t matches cond (traceFilter), newest
+// first: root spans, plus traces without a received root listed by their orphanRoot span. A
+// query probes at most 20 server or consumer spans per trace asked for (max 20000); when that
+// cap cuts the search, the list holds only traces down to edge, the last span probed, and the
+// next page continues below edge.
+func (m *Module) queryTraces(ctx context.Context, q *query, cond string, a args, n int) (traces []TraceSummary, edge *TraceSummary, err error) {
+	const order = " ORDER BY t.start_time DESC, t.trace_id DESC LIMIT "
+	rows, _ := m.db(ctx).Query(ctx, "SELECT "+traceCols+", 0::bigint, 0::bigint, '{}'::text[] FROM observe.spans t WHERE "+cond+
+		" AND t.parent_span_id IS NULL"+order+strconv.Itoa(n), a...)
+	traces, err = pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
 	if err != nil {
-		return nil, fmt.Errorf("query traces: %w", err)
+		return nil, nil, fmt.Errorf("query traces: %w", err)
 	}
+	oc, oa := cond+" AND t.parent_span_id IS NOT NULL AND t.kind IN (2, 5)", slices.Clone(a)
+	if len(traces) == n {
+		// Only orphans within the time span of the page of roots can be on the page.
+		oc += " AND t.start_time >= " + oa.add(traces[n-1].Start)
+	}
+	// orphanRoot in the select list runs only on the rows the LIMIT keeps, so the probes stay
+	// bounded however many server spans the range holds.
+	probes := min(20*n, 20000)
+	rows, _ = m.db(ctx).Query(ctx, "SELECT "+traceCols+", "+orphanRoot+" FROM observe.spans t WHERE "+oc+order+strconv.Itoa(probes), oa...)
+	var tr TraceSummary
+	var orphan bool
+	seen := 0
+	_, err = pgx.ForEachRow(rows, []any{&tr.ProjectID, &tr.TraceID, &tr.RootName, &tr.Service, &tr.Start, &tr.DurationMs, &orphan}, func() error {
+		if seen++; seen == probes {
+			last := tr
+			edge = &last
+		}
+		if orphan {
+			traces = append(traces, tr)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("query orphan traces: %w", err)
+	}
+	byNewest := func(x, y TraceSummary) int {
+		return cmp.Or(y.Start.Compare(x.Start), strings.Compare(y.TraceID, x.TraceID))
+	}
+	slices.SortFunc(traces, byNewest)
+	if edge != nil {
+		traces = slices.DeleteFunc(traces, func(t TraceSummary) bool { return byNewest(t, *edge) > 0 })
+	}
+	traces = traces[:min(len(traces), n)]
 	for i := range traces {
 		traces[i].Project = q.slugs[traces[i].ProjectID]
 	}
-	return traces, nil
+	return traces, edge, nil
 }
 
-// traceFilter is the WHERE condition of the trace list on root spans t.
-func (q *query) traceFilter(a *args) string {
-	cond := q.base(a, "start_time") + " AND t.parent_span_id IS NULL"
-	if s := q.qs.Get("service"); s != "" {
-		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + " AND s.service = " + a.add(s) + ")"
+var spanKinds = map[string]int16{"internal": 1, "server": 2, "client": 3, "producer": 4, "consumer": 5}
+
+// spanConds is the condition of spanName (exact) and spanKind (kind names, comma-separated) on
+// spans of alias t; set reports whether either was given.
+func (q *query) spanConds(a *args, t string) (cond string, set bool) {
+	if s := q.qs.Get("spanName"); s != "" {
+		cond += " AND " + t + ".name = " + a.add(s)
 	}
+	if s := q.qs.Get("spanKind"); s != "" {
+		var kinds []int16
+		for k := range strings.SplitSeq(s, ",") {
+			n, ok := spanKinds[strings.TrimSpace(k)]
+			if !ok {
+				q.bad["spanKind"] = "must be internal, server, client, producer or consumer (comma-separated)"
+			}
+			kinds = append(kinds, n)
+		}
+		cond += " AND " + t + ".kind = ANY(" + a.add(kinds) + "::smallint[])"
+	}
+	return cond, cond != ""
+}
+
+// statusCond is the status filter (error|ok) on spans of alias t.
+func (q *query) statusCond(t string) string {
 	switch q.qs.Get("status") {
 	case "":
-	case "error", "ok":
-		// Driven by the (few) error spans of the range, widened like spansOf: a semi or anti join
-		// instead of one probe per root span.
-		in := " IN "
-		if q.qs.Get("status") == "ok" {
-			in = " NOT IN "
-		}
-		cond += " AND t.trace_id" + in + "(SELECT s.trace_id FROM observe.spans s WHERE s.project_id = ANY(" + a.add(q.projects) + "::uuid[]) AND s.status_code = 2" +
-			" AND s.start_time >= " + a.add(q.from.Add(-time.Hour)) + " AND s.start_time < " + a.add(q.to.Add(time.Hour)) + ")"
+	case "error":
+		return " AND " + t + ".status_code = 2"
+	case "ok":
+		return " AND " + t + ".status_code <> 2"
 	default:
 		q.bad["status"] = "must be error or ok"
 	}
+	return ""
+}
+
+// spanFilter is the WHERE condition on spans t matched span by span (span alert rules,
+// /spans/top): service, status, minDuration, q (span name contains), spanName, spanKind, attr.
+func (q *query) spanFilter(a *args) string {
+	cond := q.base(a, "start_time")
+	if s := q.qs.Get("service"); s != "" {
+		cond += " AND t.service = " + a.add(s)
+	}
+	span, _ := q.spanConds(a, "t")
+	return cond + q.statusCond("t") + q.durationName(a) + span + q.attrConds(a, "t")
+}
+
+// durationName is the condition of minDuration (ms) and q (name contains) on span t.
+func (q *query) durationName(a *args) string {
+	cond := ""
 	if s := q.qs.Get("minDuration"); s != "" {
 		ms, err := strconv.ParseFloat(s, 64)
-		if err != nil || ms < 0 || math.IsInf(ms, 0) {
+		if err != nil || !(ms >= 0 && ms <= 1e12) {
 			q.bad["minDuration"] = "must be a number of milliseconds"
 		}
 		cond += " AND t.duration_ns >= " + a.add(int64(ms*1e6))
@@ -664,10 +755,40 @@ func (q *query) traceFilter(a *args) string {
 	if s := q.qs.Get("q"); s != "" {
 		cond += " AND t.name ILIKE " + a.add(db.Contains(s))
 	}
-	if len(q.qs["attr"]) > 0 {
-		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + q.attrConds(a, "s") + ")"
-	}
 	return cond
+}
+
+// traceFilter is the WHERE condition of the trace list on root spans t (queryTraces adds which
+// spans are roots). With spanName or spanKind, one span of the trace must match them together
+// with service, status and attr (the counts of Services and their operations link here);
+// without, each of service, status and attr may match a different span.
+func (q *query) traceFilter(a *args) string {
+	cond := q.base(a, "start_time")
+	if span, set := q.spanConds(a, "s"); set {
+		if s := q.qs.Get("service"); s != "" {
+			span += " AND s.service = " + a.add(s)
+		}
+		span += q.statusCond("s") + q.attrConds(a, "s")
+		cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + span + ")"
+	} else {
+		if s := q.qs.Get("service"); s != "" {
+			cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + " AND s.service = " + a.add(s) + ")"
+		}
+		if st := q.statusCond("s"); st != "" {
+			// Driven by the (few) error spans of the range, widened like spansOf: a semi or anti join
+			// instead of one probe per root span.
+			in := " IN "
+			if q.qs.Get("status") == "ok" {
+				in = " NOT IN "
+			}
+			cond += " AND t.trace_id" + in + "(SELECT s.trace_id FROM observe.spans s WHERE s.project_id = ANY(" + a.add(q.projects) + "::uuid[]) AND s.status_code = 2" +
+				" AND s.start_time >= " + a.add(q.from.Add(-time.Hour)) + " AND s.start_time < " + a.add(q.to.Add(time.Hour)) + ")"
+		}
+		if len(q.qs["attr"]) > 0 {
+			cond += " AND EXISTS (SELECT 1 FROM observe.spans s WHERE " + spansOf + q.attrConds(a, "s") + ")"
+		}
+	}
+	return cond + q.durationName(a)
 }
 
 // traceStats fills span and error counts and services of the listed traces.
@@ -736,24 +857,58 @@ func (m *Module) trace(w http.ResponseWriter, r *http.Request) error {
 		return errTraceNotFound
 	}
 	id, _ := hex.DecodeString(s)
-	rows, _ := m.db(r.Context()).Query(r.Context(), `SELECT project_id::text, encode(trace_id, 'hex'), encode(span_id, 'hex'), COALESCE(encode(parent_span_id, 'hex'), ''),
+	ctx := r.Context()
+	qs, bad := r.URL.Query(), map[string]string{}
+	a := args{kernel.ProjectIDs(ctx), id}
+	cond := ""
+	if v := qs.Get("status"); v == "error" {
+		cond += " AND status_code = 2"
+	} else if v != "" {
+		bad["status"] = "must be error"
+	}
+	if v := qs.Get("service"); v != "" {
+		cond += " AND service = " + a.add(v)
+	}
+	if v := qs.Get("spanName"); v != "" {
+		cond += " AND name = " + a.add(v)
+	}
+	limit := maxTraceSpans
+	if v := qs.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxTraceSpans {
+			bad["limit"] = fmt.Sprintf("must be between 1 and %d", maxTraceSpans)
+		}
+		limit = n
+	}
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	rows, _ := m.db(ctx).Query(ctx, `SELECT project_id::text, encode(trace_id, 'hex'), encode(span_id, 'hex'), COALESCE(encode(parent_span_id, 'hex'), ''),
 			name, kind, start_time, end_time, duration_ns / 1e6::float8, status_code, status_message, service, environment, scope,
 			resource, attributes, events, links, `+clientSQL+`
-		FROM observe.spans t WHERE project_id = ANY($1::uuid[]) AND trace_id = $2 ORDER BY start_time, span_id LIMIT $3`,
-		kernel.ProjectIDs(r.Context()), id, maxTraceSpans)
+		FROM observe.spans t WHERE project_id = ANY($1::uuid[]) AND trace_id = $2`+cond+` ORDER BY start_time, span_id LIMIT `+a.add(limit), a...)
 	spans, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Span])
 	if err != nil {
 		return fmt.Errorf("query trace: %w", err)
 	}
-	if len(spans) == 0 {
+	total := len(spans)
+	if cond != "" || total == limit {
+		if err := m.db(ctx).QueryRow(ctx, `SELECT count(*) FROM observe.spans WHERE project_id = ANY($1::uuid[]) AND trace_id = $2`, a[0], id).Scan(&total); err != nil {
+			return fmt.Errorf("count trace spans: %w", err)
+		}
+	}
+	if total == 0 {
 		return errTraceNotFound
 	}
-	slugs := kernel.ProjectSlugs(r.Context())
+	slugs := kernel.ProjectSlugs(ctx)
 	for i := range spans {
 		spans[i].Project = slugs[spans[i].ProjectID]
 		spans[i].Client = client(spans[i].ClientIP, spans[i].UserAgent)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traceId": s, "spans": spans})
+	if spans == nil {
+		spans = []Span{}
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"traceId": s, "spans": spans, "total": total})
 	return nil
 }
 
@@ -762,8 +917,18 @@ const metricColumnsSQL = "name, type, unit, description, temporality, monotonic,
 // catalog lists the metric catalog of projects merged by name (name "" = all metrics): type,
 // unit and description of the most recently seen project, services and attribute keys united.
 func (m *Module) catalog(ctx context.Context, projects []string, slugs map[string]string, name string) ([]MetricInfo, error) {
+	return m.catalogWhere(ctx, projects, slugs, name, "", "")
+}
+
+// catalogWhere is catalog narrowed to names containing search and metrics reported by service.
+func (m *Module) catalogWhere(ctx context.Context, projects []string, slugs map[string]string, name, search, service string) ([]MetricInfo, error) {
+	pattern := ""
+	if search != "" {
+		pattern = db.Contains(search)
+	}
 	rows, _ := m.db(ctx).Query(ctx, "SELECT project_id::text, "+metricColumnsSQL+` FROM observe.metrics
-		WHERE project_id = ANY($1::uuid[]) AND ($2 = '' OR name = $2) ORDER BY name, last_seen DESC LIMIT 20000`, projects, name)
+		WHERE project_id = ANY($1::uuid[]) AND ($2 = '' OR name = $2) AND ($3 = '' OR name ILIKE $3) AND ($4 = '' OR $4 = ANY(services))
+		ORDER BY name, last_seen DESC LIMIT 20000`, projects, name, pattern, service)
 	var out []MetricInfo
 	var pid string
 	var mi MetricInfo
@@ -782,6 +947,9 @@ func (m *Module) catalog(ctx context.Context, projects []string, slugs map[strin
 	if err != nil {
 		return nil, fmt.Errorf("query metrics: %w", err)
 	}
+	for i := range out {
+		out[i].Aggs = aggsFor(out[i])
+	}
 	return out, nil
 }
 
@@ -792,7 +960,8 @@ func union(a, b []string) []string {
 }
 
 func (m *Module) listMetrics(w http.ResponseWriter, r *http.Request) error {
-	list, err := m.catalog(r.Context(), kernel.ProjectIDs(r.Context()), kernel.ProjectSlugs(r.Context()), "")
+	qs := r.URL.Query()
+	list, err := m.catalogWhere(r.Context(), kernel.ProjectIDs(r.Context()), kernel.ProjectSlugs(r.Context()), "", qs.Get("q"), qs.Get("service"))
 	if err != nil {
 		return err
 	}
@@ -922,7 +1091,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		agg = aggs[0]
 	}
 	if !slices.Contains(aggs, agg) {
-		q.bad["agg"] = "is not available for this metric"
+		q.bad["agg"] = "must be one of " + strings.Join(aggs, ", ") + " for this metric"
 	}
 	cum := info.Temporality == "cumulative"
 	// Cumulative series need the point before the range to turn the first one into a delta.

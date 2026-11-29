@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -6,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 )
 
 // Issue search syntax, as in Sentry and GlitchTip. Terms are separated by spaces; values with
@@ -23,9 +27,13 @@ import (
 //	release:1.2.3                     has an event in that release
 //	firstRelease:1.2.3                first seen in that release (new in it)
 //	age:-24h                          first seen within the last 24 hours (m, h, d, w)
+//	lastSeen:-24h                     last seen within the last 24 hours (m, h, d, w)
 //	environment:production            seen in that environment (alias env:)
 //	user.id: user.email: user.username: user.ip:   has an event from that user
 //	ip:203.0.113.7                    has an event from that client or user IP
+//	filename:checkout.js              has an event with a stack frame whose filename or path contains it
+//	function:handleSubmit             ... whose function name contains it
+//	module:app.billing                ... whose module contains it (all three case-insensitive)
 //	<tag>:<value>                     has an event with that tag (browser:Chrome)
 //	anything else                     free text: a substring of the title or culprit
 //
@@ -126,9 +134,9 @@ func parseSearch(q string) (search, string) {
 			}
 		case "env":
 			k = "environment"
-		case "age":
+		case "age", "lastseen":
 			if !ageRe.MatchString(v) {
-				return s, "age: must be like -24h (m, h, d or w)"
+				return s, map[string]string{"age": "age", "lastseen": "lastSeen"}[k] + ": must be like -24h (m, h, d or w)"
 			}
 		case "assigned":
 			if v != "me" && v != "none" && !uuidExactRe.MatchString(v) {
@@ -157,6 +165,16 @@ func eventCond(a *args, t term) string {
 	case "ip":
 		p := a.add(t.value)
 		return "(e.data->'client'->>'ip' = " + p + " OR e.data->'user'->>'ip_address' = " + p + ")"
+	case "filename", "function", "module":
+		// ponytail: unindexed walk over the frames of every event in scope, bounded by listTimeout;
+		// a frames index (or a stored list of in-app functions) if this gets slow on large projects.
+		p := a.add(db.Contains(t.value))
+		c := "f->>'" + t.key + "' ILIKE " + p // t.key is one of the three constants
+		if t.key == "filename" {
+			c += " OR f->>'absPath' ILIKE " + p
+		}
+		return "EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.data->'exceptions', '[]') || COALESCE(e.data->'threads', '[]')) x," +
+			" jsonb_array_elements(COALESCE(x->'stacktrace'->'frames', '[]')) f WHERE " + c + ")"
 	}
 	b, _ := json.Marshal([][2]string{{t.key, t.value}})
 	return "e.data->'tags' @> " + a.add(string(b)) + "::jsonb"
@@ -194,11 +212,12 @@ func issueCond(a *args, t term, me string) string {
 		return "i.level = " + a.add(t.value)
 	case "firstrelease":
 		return "i.first_release = " + a.add(t.value)
-	case "age":
+	case "age", "lastseen":
 		m := ageRe.FindStringSubmatch(t.value)
 		unit := map[string]string{"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}[m[2]]
 		n, _ := strconv.Atoi(m[1])
-		return "i.first_seen >= now() - make_interval(" + unit + " => " + a.add(n) + ")"
+		col := map[string]string{"age": "i.first_seen", "lastseen": "i.last_seen"}[t.key]
+		return col + " >= now() - make_interval(" + unit + " => " + a.add(n) + ")"
 	case "environment":
 		return "EXISTS (SELECT 1 FROM errors.issue_environments x WHERE x.issue_id = i.id AND x.environment = " + a.add(t.value) + ")"
 	}

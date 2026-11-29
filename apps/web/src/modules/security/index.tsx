@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { lazy } from "react";
 import { Ban, BellRing, FileLock, LayoutDashboard, List, Plug, ShieldCheck, TriangleAlert } from "lucide-react";
 import { api, orgPath, projectPath, withQuery } from "@/kernel/api";
@@ -32,13 +34,14 @@ export const security: ModuleDef = {
       items: [
         { label: "open findings", value: o.totals.openFindings, path: "findings", tone: "danger" },
         { label: "events (24 h)", value: o.totals.events, path: "events", trend: o.volume.map((b) => b.total), trendStart: o.volume[0]?.t, trendStep: o.interval },
-        { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?outcome=failed", trend: o.volume.map((b) => b.failed), trendStart: o.volume[0]?.t, trendStep: o.interval },
+        { label: "failed sign-ins (24 h)", value: o.totals.failedAuth, path: "events?type=auth.*,api.key.invalid&outcome=failed", trend: o.volume.map((b) => b.failed), trendStart: o.volume[0]?.t, trendStep: o.interval },
       ],
     };
   },
   // Open = open high and critical findings; mine = active (open or acknowledged) and assigned to me.
   inbox: async (org, signal, { mine, project }) => {
-    const list = (q: Record<string, string>) => api<{ findings: Finding[] }>(withQuery(`${orgPath(org)}/security/findings`, { ...q, project }), { signal }).then((r) => r.findings);
+    const list = (q: Record<string, string>) =>
+      api<{ findings: Finding[]; nextCursor?: string | null }>(withQuery(`${orgPath(org)}/security/findings`, { ...q, limit: "10", project }), { signal });
     const item = (f: Finding): InboxItem => ({
       id: f.id,
       title: f.title,
@@ -50,10 +53,15 @@ export const security: ModuleDef = {
       path: `findings/${f.id}`,
       assignee: f.assignee,
     });
-    if (mine) return { items: (await list({ status: "active", assignee: "me" })).slice(0, 10).map(item), links: [{ label: "All active findings assigned to me", path: "findings?status=active&assignee=me" }] };
+    if (mine) {
+      const r = await list({ status: "active", assignee: "me" });
+      return { items: r.findings.map(item), more: !!r.nextCursor, links: [{ label: "All active findings assigned to me", path: "findings?status=active&assignee=me" }] };
+    }
     const [critical, high] = await Promise.all([list({ status: "open", severity: "critical" }), list({ status: "open", severity: "high" })]);
+    const all = [...critical.findings, ...high.findings];
     return {
-      items: [...critical, ...high].slice(0, 10).map(item),
+      items: all.slice(0, 10).map(item),
+      more: all.length > 10 || !!critical.nextCursor || !!high.nextCursor,
       links: [
         { label: "Open critical findings", path: "findings?status=open&severity=critical" },
         { label: "Open high findings", path: "findings?status=open&severity=high" },

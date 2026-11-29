@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link } from "react-router";
 import { Button } from "@a31labs/rax/button";

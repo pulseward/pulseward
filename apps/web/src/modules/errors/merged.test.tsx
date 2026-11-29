@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
@@ -16,6 +18,8 @@ const fp = (c: string) => c.repeat(64);
 const issue: Issue = {
   id: "i1",
   number: 42,
+  shortId: "WEB-42",
+  url: "/acme/errors/issues/WEB-42",
   project: "web",
   title: "TypeError: boom",
   culprit: "",

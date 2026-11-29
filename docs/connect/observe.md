@@ -1,0 +1,130 @@
+---
+title: Observe with OpenTelemetry
+label: Observe (OpenTelemetry)
+description: Send logs, traces and metrics from the official OpenTelemetry SDKs or the Collector. Loki push, Elasticsearch bulk, Prometheus remote write and JSON logs work too.
+order: 20
+---
+
+Pulseward speaks OTLP. Your app keeps the official OpenTelemetry SDKs (or an OpenTelemetry Collector); only the exporter points to Pulseward.
+
+## Endpoints
+
+| Protocol | Endpoint |
+|---|---|
+| OTLP/HTTP (protobuf or JSON, gzip optional) | `https://pulseward.example.com/ingest/observe` (the SDKs append `/v1/traces`, `/v1/metrics`, `/v1/logs`) |
+| OTLP/gRPC | the server address itself, `https://pulseward.example.com` (needs [h2c from your proxy](../getting-started/public-install.md#option-2-your-own-proxy)) |
+
+Auth: `Authorization: Bearer <observe ingest key>`. Create the key under **Connect > Observe** or **Project settings > API keys** (product Observe). It is a secret: server side only, never in a browser bundle. A request body may be at most 8 MB.
+
+## Configure the SDK
+
+Use the standard environment variables, so nothing is hard-coded:
+
+```sh
+# Pulseward Observe (OTLP)
+OTEL_EXPORTER_OTLP_ENDPOINT=https://pulseward.example.com/ingest/observe
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<observe ingest key>
+OTEL_SERVICE_NAME=api
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=production,service.version=<release>
+```
+
+- `service.name`: one per deployable (`web`, `api`, `worker`).
+- `deployment.environment.name`: the Pulseward environment slug; the dashboard's environment filter matches it.
+- `service.version`: the release or git SHA. Use the same value as the Sentry `release` if you also use [Errors](errors.md).
+
+Then add the SDK for your language as described on opentelemetry.io (for example `@opentelemetry/sdk-node` with `@opentelemetry/auto-instrumentations-node`, `opentelemetry-distro` for Python, the Java agent). All metric types, span events, links and exemplars are kept; log attributes become searchable fields.
+
+Runtime and HTTP metrics fill built-in cards under **Observe > Dashboards** by themselves (Node.js among them).
+
+## Servers: the OpenTelemetry Collector
+
+Host metrics (CPU, memory, disk, network), containers and a self-hosted PostgreSQL come from one Collector (contrib distribution) per host. They fill the **Hosts**, **Containers** and **PostgreSQL** dashboards. Minimal host config:
+
+```yaml
+receivers:
+  host_metrics:
+    root_path: /hostfs
+    collection_interval: 30s
+    scrapers:
+      cpu:
+      load:
+      memory:
+      filesystem:
+      disk:
+      network:
+
+processors:
+  resource_detection:
+    detectors: [env, system]
+  batch:
+    send_batch_max_size: 8192 # required: unbounded batches exceed the 8 MB request limit
+
+exporters:
+  otlp_http/pulseward:
+    endpoint: https://pulseward.example.com/ingest/observe
+    headers:
+      Authorization: Bearer ${env:PULSEWARD_OBSERVE_KEY}
+
+service:
+  pipelines:
+    metrics:
+      receivers: [host_metrics]
+      processors: [resource_detection, batch]
+      exporters: [otlp_http/pulseward]
+```
+
+Older Collector releases call these components `hostmetrics`, `resourcedetection` and `otlphttp`; check with `otelcol-contrib components`. The Connect page has complete tabs for hosts, containers (`docker_stats`), PostgreSQL, Traefik and a Compose service for the Collector.
+
+Traefik sends its metrics directly, no Collector needed:
+
+```yaml
+metrics:
+  otlp:
+    serviceName: traefik
+    addServicesLabels: true
+    http:
+      endpoint: https://pulseward.example.com/ingest/observe/v1/metrics
+      headers:
+        Authorization: Bearer <observe ingest key>
+```
+
+## Log shippers and Prometheus
+
+Same key everywhere. Where a tool only supports Basic auth, use any user name and the key as password.
+
+| Path under `/ingest/observe` | Accepts |
+|---|---|
+| `/v1/json` | JSON array or NDJSON of log objects (Fluent Bit `http`, Vector `http`) |
+| `/es/_bulk`, `/es/{index}/_bulk` | Elasticsearch bulk API (Filebeat, Logstash, Fluent Bit `es`, Vector `elasticsearch`) |
+| `/loki/api/v1/push` | Loki push (Promtail, Grafana Alloy) |
+| `/prometheus/api/v1/write` | Prometheus remote write 1.0 |
+
+```yaml
+# Promtail / Grafana Alloy: Loki push
+clients:
+  - url: https://pulseward.example.com/ingest/observe/loki/api/v1/push
+    bearer_token: <observe ingest key>
+
+# Prometheus: remote write
+remote_write:
+  - url: https://pulseward.example.com/ingest/observe/prometheus/api/v1/write
+    authorization:
+      credentials: <observe ingest key>
+```
+
+```yaml
+# Filebeat / Logstash: Elasticsearch bulk API
+output.elasticsearch:
+  hosts: ["https://pulseward.example.com/ingest/observe/es"]
+  username: "pulseward"
+  password: "<observe ingest key>"
+```
+
+## Privacy
+
+Keep secrets out of attributes and log fields. As a safety net, **Observe > Privacy** (per project) drops attribute keys and masks emails, card numbers, IBANs, tokens and IPs at ingest. `PULSEWARD_OBSERVE_STORE_IP=false` drops client IP attributes for the whole instance.
+
+## Alerts
+
+Alert rules watch logs (for example a count of `severity=error`), spans (error rate, p95 latency) or metrics, per project. See [Alerts and channels](alerts.md).

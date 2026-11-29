@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -301,10 +303,17 @@ func TestSymbolicateRelease(t *testing.T) {
 	if top.Filename != "src/cart.js" || top.Function != "totalPrice" || top.Lineno != 8 || top.RawColno != 513 {
 		t.Errorf("top frame %+v", top)
 	}
+	if notes := s.stored(s.webID, ev["event_id"].(string)).ProcessingNotes; len(notes) != 0 {
+		t.Errorf("symbolicated event has notes %v", notes)
+	}
 	ev = jsEvent("b", "https://shop.example.com/assets/b.min.js", "shop@1", nil) // other release: no map
 	s.send(envelopePath, s.key, envelopeOf(ev))
-	if top := s.stored(s.webID, ev["event_id"].(string)).Exceptions[0].Stacktrace.Frames[2]; top.Function != "l" || top.RawFilename != "" {
+	stored := s.stored(s.webID, ev["event_id"].(string))
+	if top := stored.Exceptions[0].Stacktrace.Frames[2]; top.Function != "l" || top.RawFilename != "" {
 		t.Errorf("unmatched release %+v", top)
+	}
+	if n := stored.ProcessingNotes; len(n) != 1 || !strings.HasPrefix(n[0], "3 in-app frames may be minified") || !strings.Contains(n[0], "release shop@1") {
+		t.Errorf("processing notes %v", n)
 	}
 }
 

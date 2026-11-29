@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package auth
 
 import (
@@ -340,4 +342,84 @@ func TestLoginRateLimit(t *testing.T) {
 		c.do("POST", "/api/v1/auth/login", map[string]string{"email": fmt.Sprintf("x%d@example.com", i), "password": "wrong password!!"})
 	}
 	c.must(429, "rate_limited", "POST", "/api/v1/auth/login", map[string]string{"email": "fresh@example.com", "password": "x"})
+}
+
+func TestAdminGrantAndCLI(t *testing.T) {
+	e := newEnv(t, nil, func(c *Config) { c.OpenSignup = true })
+	admin := e.setupAdmin()
+	u := e.client()
+	u.must(200, `"ok"`, "POST", "/api/v1/auth/register", map[string]string{"name": "U", "email": "u@example.com", "password": pw})
+	uid := u.must(200, "", "GET", "/api/v1/account", nil)["id"].(string)
+	adminID := admin.must(200, "", "GET", "/api/v1/account", nil)["id"].(string)
+
+	u.must(404, "not_found", "POST", "/api/v1/auth/admin/users/"+uid+"/admin", map[string]any{"admin": true})
+	admin.must(422, `"admin"`, "POST", "/api/v1/auth/admin/users/"+uid+"/admin", map[string]any{})
+	admin.must(409, "last_admin", "POST", "/api/v1/auth/admin/users/"+adminID+"/admin", map[string]any{"admin": false})
+	// A recent sign-in is needed.
+	e.pool.Exec(context.Background(), `UPDATE auth.sessions SET created_at = now() - interval '1 hour', reauth_at = NULL`)
+	if s, _ := admin.do("POST", "/api/v1/auth/admin/users/"+uid+"/admin", map[string]any{"admin": true}); s != http.StatusForbidden {
+		t.Fatalf("grant without recent auth: %d", s)
+	}
+	admin.must(200, `"ok"`, "POST", "/api/v1/account/reauth", map[string]string{"password": pw})
+	admin.must(204, "", "POST", "/api/v1/auth/admin/users/"+uid+"/admin", map[string]any{"admin": true})
+	u.must(200, `"email":"u@example.com"`, "GET", "/api/v1/auth/admin/users", nil) // at once
+	admin.must(204, "", "POST", "/api/v1/auth/admin/users/"+adminID+"/admin", map[string]any{"admin": false})
+	admin.must(404, "not_found", "GET", "/api/v1/auth/admin/users", nil)
+	for _, a := range []string{"auth.user.admin_granted", "auth.user.admin_revoked"} {
+		if !e.audit.has(a) {
+			t.Errorf("audit %s missing", a)
+		}
+	}
+
+	// CLI: promote by email, and a reset link that also turns 2FA off.
+	ctx := context.Background()
+	if err := e.mod.CLIPromote(ctx, "ADMIN@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	admin.must(200, "", "GET", "/api/v1/auth/admin/users", nil)
+	if err := e.mod.CLIPromote(ctx, "nobody@example.com"); err == nil {
+		t.Error("promote of an unknown email")
+	}
+	e.pool.Exec(ctx, `INSERT INTO auth.totp (user_id, secret, enabled_at) VALUES ($1, '\x00', now())`, uid)
+	link, off, err := e.mod.CLIResetLink(ctx, "u@example.com")
+	if err != nil || !off || !strings.HasPrefix(link, e.srv.URL+"/reset-password/") {
+		t.Fatalf("reset link: %q %v %v", link, off, err)
+	}
+	u.must(401, "", "GET", "/api/v1/account", nil) // the reset signs the account out at once
+	anon := e.client()
+	anon.must(200, `"ok"`, "POST", "/api/v1/auth/reset-password", map[string]string{"token": link[strings.LastIndex(link, "/")+1:], "password": "brand new password"})
+	anon.must(200, `"ok"`, "POST", "/api/v1/auth/login", map[string]string{"email": "u@example.com", "password": "brand new password"})
+	if v := anon.must(200, "", "GET", "/api/v1/account", nil)["emailVerified"]; v == true {
+		// registered without SMTP: unverified until a mailed link; the CLI link verifies nothing
+		t.Errorf("CLI link verified the email")
+	}
+}
+
+// Failed password sign-ins are counted in Postgres, so another instance sees them.
+func TestLoginFailuresShared(t *testing.T) {
+	e := newEnv(t, nil, nil)
+	ctx := context.Background()
+	other := New(e.mod.deps, e.mod.tenancy, e.mod.cfg)
+	for range limitPerEmail.n {
+		if err := e.mod.loginFailed(ctx, "login:email-ip:a@x|1.2.3.4", "login:email:a@x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, err := other.loginBlocked(ctx, "login:email-ip:a@x|1.2.3.4", "login:email:a@x"); err != nil || !b {
+		t.Errorf("pair not blocked on the other instance: %v %v", b, err)
+	}
+	if b, _ := other.loginBlocked(ctx, "login:email-ip:a@x|5.6.7.8", "login:email:a@x"); b {
+		t.Error("another source is blocked before the account cap")
+	}
+	// An expired window starts over.
+	e.pool.Exec(ctx, `UPDATE auth.login_failures SET window_start = now() - interval '20 minutes'`)
+	if b, _ := other.loginBlocked(ctx, "login:email-ip:a@x|1.2.3.4", "login:email:a@x"); b {
+		t.Error("blocked after the window")
+	}
+	_ = e.mod.loginFailed(ctx, "login:email-ip:a@x|1.2.3.4", "login:email:a@x")
+	var n int
+	e.pool.QueryRow(ctx, `SELECT max(failures) FROM auth.login_failures`).Scan(&n)
+	if n != 1 {
+		t.Errorf("failures after the window: %d", n)
+	}
 }

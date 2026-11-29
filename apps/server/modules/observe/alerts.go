@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package observe
 
 import (
@@ -15,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -37,8 +38,9 @@ import (
 // Changing rules needs observe.alerts.manage on the rule's project (Project routes: per-project
 // configuration). Signals and aggregations: logs count; spans count|errors|error_rate|p95 (ms);
 // metrics any aggregation of the metric (aggsFor). filters is the list page's query string
-// (logs: q, severity, service, traceId, attr, env; spans: service, status, minDuration, q
-// (span name), attr, env; metrics: service, attr, env).
+// (logs: q, severity, service, traceId, attr, env; spans: spanFilter, each span on its own:
+// service, status, minDuration, q (span name contains), spanName, spanKind, attr, env; metrics:
+// service, attr, env).
 
 const (
 	alertEvery   = time.Minute
@@ -338,30 +340,7 @@ func (m *Module) evaluate(ctx context.Context, rule AlertRule, now time.Time, dr
 	case "logs":
 		sql = "SELECT count(*)::float8 FROM observe.logs t WHERE " + q.logFilter(&a)
 	case "spans":
-		cond := q.base(&a, "start_time")
-		if s := qs.Get("service"); s != "" {
-			cond += " AND t.service = " + a.add(s)
-		}
-		switch qs.Get("status") {
-		case "":
-		case "error":
-			cond += " AND t.status_code = 2"
-		case "ok":
-			cond += " AND t.status_code <> 2"
-		default:
-			q.bad["status"] = "must be error or ok"
-		}
-		if s := qs.Get("minDuration"); s != "" {
-			ms, err := parseMs(s)
-			if err != nil {
-				q.bad["minDuration"] = "must be a number of milliseconds"
-			}
-			cond += " AND t.duration_ns >= " + a.add(int64(ms*1e6))
-		}
-		if s := qs.Get("q"); s != "" {
-			cond += " AND t.name ILIKE " + a.add(db.Contains(s))
-		}
-		cond += q.attrConds(&a, "t")
+		cond := q.spanFilter(&a)
 		expr := map[string]string{
 			"count": "count(*)::float8", "errors": "(count(*) FILTER (WHERE t.status_code = 2))::float8",
 			"error_rate": "(count(*) FILTER (WHERE t.status_code = 2))::float8 / NULLIF(count(*), 0)",
@@ -375,7 +354,7 @@ func (m *Module) evaluate(ctx context.Context, rule AlertRule, now time.Time, dr
 				return nil, err // a metric that has not arrived yet is allowed
 			}
 			if !slices.Contains(aggsFor(list[0]), rule.Agg) {
-				return nil, kernel.Errorf(http.StatusUnprocessableEntity, "invalid", "Aggregation %s is not available for %s.", rule.Agg, rule.Metric)
+				return nil, kernel.Errorf(http.StatusUnprocessableEntity, "invalid", "Aggregation %s is not available for %s: use one of %s.", rule.Agg, rule.Metric, strings.Join(aggsFor(list[0]), ", "))
 			}
 			return nil, nil
 		}
@@ -397,15 +376,6 @@ func (m *Module) evaluate(ctx context.Context, rule AlertRule, now time.Time, dr
 		return nil, fmt.Errorf("evaluate alert: %w", err)
 	}
 	return v, nil
-}
-
-func parseMs(s string) (float64, error) {
-	var ms float64
-	_, err := fmt.Sscan(s, &ms)
-	if err == nil && (ms < 0 || math.IsInf(ms, 0) || math.IsNaN(ms)) {
-		err = errors.New("out of range")
-	}
-	return ms, err
 }
 
 // defaultNoData: counts are never without data (0); aggregations that can be (metrics, a span

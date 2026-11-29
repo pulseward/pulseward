@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { type ReactNode } from "react";
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
@@ -148,6 +150,37 @@ export function FilterLink({ to, children }: { to: string; children: ReactNode }
 
 export const describeAction = (a: { type: string; kind: string }) =>
   ({ block: "Block", allow: "Allow", step_up: "Require new sign-in of", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + (a.kind === "cidr" ? "range" : a.kind);
+
+/**
+ * Whether detections block: Monitor detects without blocking (manual blocks still apply), Enforce
+ * blocks on the SDK rules. `enforce` of `of` projects are in enforce mode. Links to the Policy.
+ */
+export function ModeNote({ s, enforce, of, project, autoBlock }: { s: Sec; enforce: number; of: number; project?: string; autoBlock?: boolean }) {
+  const [tone, label, text]: ["warn" | "ok" | "info", string, string] =
+    enforce === 0
+      ? ["warn", "Monitor", "Detected, not blocked; manual blocks still apply."]
+      : enforce >= of
+        ? ["ok", "Enforce", autoBlock === undefined ? "SDK rules block in real time." : autoBlock ? "SDK rules block in real time; high and critical findings are blocked automatically." : "SDK rules block in real time; findings are not blocked automatically."]
+        : ["info", "Mixed", `${enforce} of ${of} projects enforce; the others detect without blocking. Manual blocks apply everywhere.`];
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <Badge tone={tone}>{label}</Badge>
+      <span>{text}</span>
+      <FilterLink to={s.href("/policies", project ? { project } : {})}>Policy</FilterLink>
+    </span>
+  );
+}
+
+/** Splits a search box value into an IP (address, IPv6 or IP hash) or an account filter. */
+export function subjectQuery(v: string): { ip: string | null; account: string | null } {
+  const q = v.trim();
+  // A dotted quad, hex with colons (IPv6) or 32 hex (IP hash): a numeric user ID stays an account.
+  const ip = /^\d{1,3}(\.\d{1,3}){3}$|^[0-9a-f.]*:[0-9a-f:.]*$|^[0-9a-f]{32}$/i.test(q);
+  return { ip: ip && q ? q : null, account: !ip && q ? q : null };
+}
+
+/** The event types failed sign-ins count (the server's failedAuthSQL): with outcome=failed exactly those events. */
+export const FAILED_AUTH_TYPES = "auth.*,api.key.invalid";
 
 /** A country code for display: Cloudflare's T1 is Tor, not a country. */
 export const countryName = (c: string) => (c === "T1" ? "Tor (T1)" : c);

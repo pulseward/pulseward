@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSecurity, deriveOutcome, hashEmail, isFailedAuth, isScannerPath, normalizePolicy, type SecurityOptions } from "./client.js";
 import type { WireEvent } from "./types.js";
@@ -317,6 +319,7 @@ it("derives outcomes and failed auth", () => {
   expect(isFailedAuth("api.key.invalid", "denied")).toBe(false);
   expect(deriveOutcome("auth.2fa.locked")).toBe("blocked");
   expect(deriveOutcome("webhook.denied")).toBe("denied");
+  expect(deriveOutcome("redirect.rejected")).toBe("denied"); // counts toward probing
   expect(isScannerPath("/.env")).toBe(true);
   expect(isScannerPath("/app/.git/config")).toBe(true);
   expect(isScannerPath("/wp-login.php")).toBe(true);

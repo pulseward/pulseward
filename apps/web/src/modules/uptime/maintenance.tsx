@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Plus, Trash2, Wrench } from "lucide-react";
@@ -19,10 +21,11 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { api } from "@/kernel/api";
+import { DurationField } from "@/kernel/duration-field";
 import { fmtDateTime, fromLocalInput, numOrNull, numText, toLocalInput } from "@/kernel/format";
 import { withProjectColumn } from "@/kernel/project-column";
 import { useAction } from "@/kernel/data";
-import { ProjectField, textLink, useApi, useDefaultProject, useUptime } from "./lib";
+import { ProjectField, textLink, TimezoneField, useApi, useDefaultProject, useUptime } from "./lib";
 import type { MaintenanceWindow, Monitor } from "./types";
 
 const toLocal = toLocalInput;
@@ -36,7 +39,7 @@ export function describeWindow(w: MaintenanceWindow) {
   return `${fmtDateTime(w.startsAt)} – ${w.endsAt ? fmtDateTime(w.endsAt) : "open"}`;
 }
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** A readable form of the cron expressions the window editor builds; other expressions as they are. */
 export function cronText(cron: string) {
   const [mi = "", h = "", dom = "", mon = "", dow = ""] = cron.split(" ");
@@ -150,10 +153,10 @@ export function MaintenancePage() {
   );
 }
 
-type Repeat = "daily" | "weekly" | "monthly" | "cron";
+export type Repeat = "daily" | "weekly" | "monthly" | "cron";
 
 /** Parses what the editor built back into its fields. */
-function fromCron(cron: string): { repeat: Repeat; time: string; days: string[]; dom: string } {
+export function fromCron(cron: string): { repeat: Repeat; time: string; days: string[]; dom: string } {
   const [mi = "", h = "", dom = "", mon = "", dow = ""] = cron.split(" ");
   const base = { time: /^\d+$/.test(mi ?? "") && /^\d+$/.test(h ?? "") ? `${h.padStart(2, "0")}:${mi.padStart(2, "0")}` : "02:00", days: ["0"], dom: "1" };
   if (!cron) return { repeat: "daily", ...base };
@@ -163,7 +166,7 @@ function fromCron(cron: string): { repeat: Repeat; time: string; days: string[];
   return { repeat: "cron", ...base };
 }
 
-function toCron(repeat: Repeat, time: string, days: string[], dom: string, cron: string) {
+export function toCron(repeat: Repeat, time: string, days: string[], dom: string, cron: string) {
   const [h, mi] = (time || "00:00").split(":").map((x) => String(Number(x)));
   if (repeat === "daily") return `${mi} ${h} * * *`;
   if (repeat === "weekly") return `${mi} ${h} * * ${[...days].sort().join(",") || "0"}`;
@@ -288,12 +291,14 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
                 <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
               </Field>
             )}
-            <Field label="Time zone" hint="IANA name; daylight saving time is followed." error={f.timezone}>
-              <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Europe/Vienna" />
-            </Field>
-            <Field label="Duration" hint="minutes" error={f.durationMinutes}>
-              <NumberInput min={1} value={numOrNull(duration)} onValueChange={(v) => setDuration(numText(v))} />
-            </Field>
+            <TimezoneField value={timezone} onChange={setTimezone} hint="Daylight saving time is followed." error={f.timezone} />
+            <DurationField
+              label="Duration"
+              hint="e.g. 30m or 2h"
+              error={f.durationMinutes}
+              value={duration ? Number(duration) * 60 : null}
+              onValueChange={(v) => setDuration(v == null ? "" : String(Math.max(1, Math.round(v / 60))))}
+            />
             <Field label="Active until" hint="Optional; empty = no end." error={f.endsAt}>
               <Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
             </Field>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Alert } from "@a31labs/rax/alert";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Panel } from "@a31labs/rax/panel";

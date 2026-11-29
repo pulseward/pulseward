@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { SVGProps } from "react";
 
 /** One stroke on a 24 grid: the shield's right wall turns inward and becomes the heartbeat, the tail leaves an opening. */

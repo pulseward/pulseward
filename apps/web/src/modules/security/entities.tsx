@@ -1,25 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useNavigate } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
-import { Badge } from "@a31labs/rax/badge";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { api, orgPath } from "@/kernel/api";
 import type { EntityContext } from "@/kernel/module";
 import { entityMarkdown } from "./ai";
-import { fmtTime, LoadError, useApi, useSecurity, type Sec } from "./lib";
-import { Related, Stats, Summary, userLinkItems } from "./profiles";
-import type { AccountProfile, Action, IpProfile } from "./types";
+import { LoadError, useApi, useSecurity, type Sec } from "./lib";
+import { BlockStatus, Related, Stats, Summary, userLinkItems } from "./profiles";
+import type { AccountProfile, IpProfile } from "./types";
 
 // Sections of the core entity pages (ModuleDef.entities): the Security profile of an IP or account.
-
-/** Blocked, allowed or neither, from the active actions. */
-function BlockStatus({ actions }: { actions: Action[] }) {
-  const active = actions.filter((a) => a.active && (a.type === "block" || a.type === "allow"));
-  const block = active.find((a) => a.type === "block");
-  const allow = active.find((a) => a.type === "allow");
-  if (block) return <Badge tone="danger">{`Blocked${block.kind === "cidr" ? ` (range ${block.value})` : ""} ${block.expiresAt ? `until ${fmtTime(block.expiresAt)}` : "until revoked"}`}</Badge>;
-  if (allow) return <Badge tone="ok">Allowed (exempt from rules)</Badge>;
-  return <Badge tone="idle">Not blocked</Badge>;
-}
 
 function Profile({ s, p, filter, profileHref, reload }: { s: Sec; p: IpProfile | AccountProfile; filter: Record<string, string>; profileHref: string; reload: () => void }) {
   const navigate = useNavigate();

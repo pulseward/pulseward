@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -507,5 +509,70 @@ func TestIncidentHistory(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `content="/status/`+slug+`"`) {
 		t.Fatalf("/history on the domain: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPostEditsAndMaintenanceMail(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	mails := e.mod.deps.Mail.(*fakeMail)
+	mails.mu.Lock()
+	mails.enabled = true
+	mails.mu.Unlock()
+	p, other := e.project(), e.project()
+	mon := e.create(p, map[string]any{"name": "Site", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	pg := e.page(p, map[string]any{"monitors": []map[string]string{{"monitorId": mon, "displayName": "Website"}}})
+	if _, err := e.pool.Exec(ctx, `DELETE FROM uptime.status_subscribers`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO uptime.status_subscribers (page_id, email, confirmed_at) VALUES ($1, 'r@example.com', now())`, pg["id"]); err != nil {
+		t.Fatal(err)
+	}
+	// Editing a post and an update: corrected in place, audited, nobody mailed.
+	base := p.api("/status-pages/" + pg["id"].(string) + "/posts")
+	post := e.must(201, "POST", base, p.owner, map[string]any{"title": "Slow", "impact": "minor", "status": "investigating", "body": "Lookng into it."})["post"].(map[string]any)
+	e.mod.wg.Wait()
+	mails.take()
+	upd := post["updates"].([]any)[0].(map[string]any)["id"].(string)
+	edited := e.must(200, "PUT", base+"/"+post["id"].(string), p.owner, map[string]any{"title": "Slow checkout", "impact": "major"})["post"].(map[string]any)
+	if edited["title"] != "Slow checkout" || edited["impact"] != "major" {
+		t.Fatalf("edit post: %v", edited)
+	}
+	edited = e.must(200, "PUT", base+"/"+post["id"].(string)+"/updates/"+upd, p.owner, map[string]any{"body": "Looking into it."})["post"].(map[string]any)
+	if edited["updates"].([]any)[0].(map[string]any)["body"] != "Looking into it." {
+		t.Fatalf("edit update: %v", edited)
+	}
+	e.must(422, "PUT", base+"/"+post["id"].(string)+"/updates/"+upd, p.owner, map[string]any{"body": " "})
+	e.must(404, "PUT", other.api("/status-pages/"+pg["id"].(string)+"/posts/"+post["id"].(string)), other.owner, map[string]any{"title": "x", "impact": "none"})
+	e.mod.wg.Wait()
+	if m := mails.take(); len(m) != 0 || !strings.Contains(strings.Join(e.audit.actions, " "), "uptime.status_post_update.edited") {
+		t.Fatalf("edits mailed (%d) or not audited: %v", len(m), e.audit.actions)
+	}
+	// A new scheduled window of a shown monitor is announced; one of another monitor is not.
+	start := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Minute)
+	e.must(201, "POST", p.api("/maintenance"), p.owner, map[string]any{"project": "web", "title": "DB upgrade", "mode": "once",
+		"startsAt": start, "endsAt": start.Add(time.Hour), "monitorIds": []string{mon}})
+	e.mod.wg.Wait()
+	if m := mails.take(); len(m) != 1 || !strings.Contains(m[0].Subject, "Scheduled maintenance: DB upgrade") || !strings.Contains(m[0].Text, "Ends: ") {
+		t.Fatalf("maintenance mail: %+v", m)
+	}
+	lone := e.create(p, map[string]any{"name": "Other", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 80}})["id"].(string)
+	e.must(201, "POST", p.api("/maintenance"), p.owner, map[string]any{"project": "web", "title": "Other", "mode": "once",
+		"startsAt": start, "endsAt": start.Add(time.Hour), "monitorIds": []string{lone}})
+	e.mod.wg.Wait()
+	if m := mails.take(); len(m) != 0 {
+		t.Fatalf("unrelated window mailed: %+v", m)
+	}
+	// A window naming the shown monitor's group covers it; a window already over mails nothing.
+	grp := e.create(p, map[string]any{"name": "G", "type": "group"})["id"].(string)
+	e.must(200, "PUT", p.api("/monitors/"+mon), p.owner, map[string]any{"name": "Site", "type": "tcp", "parentId": grp, "config": map[string]any{"host": "example.com", "port": 443}})
+	e.must(201, "POST", p.api("/maintenance"), p.owner, map[string]any{"project": "web", "title": "Group work", "mode": "once",
+		"startsAt": start, "endsAt": start.Add(time.Hour), "monitorIds": []string{grp}})
+	past := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Minute)
+	e.must(201, "POST", p.api("/maintenance"), p.owner, map[string]any{"project": "web", "title": "Done", "mode": "once",
+		"startsAt": past, "endsAt": past.Add(time.Hour), "monitorIds": []string{mon}})
+	e.mod.wg.Wait()
+	if m := mails.take(); len(m) != 1 || !strings.Contains(m[0].Subject, "Group work") {
+		t.Fatalf("group or past window mail: %+v", m)
 	}
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import type { ModuleDef } from "@/kernel/module";
 import { errors } from "./errors";
 import { observe } from "./observe";

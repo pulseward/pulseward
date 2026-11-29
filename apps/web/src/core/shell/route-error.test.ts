@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
 import { claimReload, isStaleChunk } from "./route-error";

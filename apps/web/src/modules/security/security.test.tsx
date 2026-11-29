@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
@@ -147,7 +149,45 @@ describe("security UI", () => {
     const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [], nextCursor: null } });
     open("/acme/security/findings?status=resolved");
     await screen.findByText("No findings");
-    expect(calls[0]!.url).toBe(`${ORG}/findings?project=web&status=resolved`);
+    expect(calls.find((c) => c.url.startsWith(`${ORG}/findings`))!.url).toBe(`${ORG}/findings?project=web&status=resolved`);
+  });
+
+  it("asks before switching to enforce and names the SDK rules that start blocking", async () => {
+    const PROJECT = "/api/v1/orgs/acme/projects/web/security";
+    const rule = { enabled: true, limit: 20, windowSeconds: 600, blockSeconds: 3600 };
+    const policy = {
+      settings: { mode: "monitor", rules: {}, autoBlock: false, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      rules: { brute_force_ip: rule },
+      catalog: [{ name: "brute_force_ip", title: "Brute force from an IP", description: "", where: "both", default: rule }],
+      document: {},
+      orgAutoBlock: false,
+      instanceStoreIp: true,
+    };
+    const calls = mockApi({ [`GET ${PROJECT}/policy`]: policy, [`PUT ${PROJECT}/policy`]: {}, [`GET ${ORG}/actions`]: { actions: [], nextCursor: null } });
+    open("/acme/security/policies");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Enforce" }));
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(await screen.findByText(/Brute force from an IP \(1 h\)/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Save and block" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"mode":"enforce"'));
+  });
+
+  it("events: the search box filters by IP or account", async () => {
+    const calls = mockApi({ [`GET ${ORG}/events`]: { events: [], nextCursor: null } });
+    open("/acme/security/events", { project: false });
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("searchbox"), "203.0.113.9");
+    await waitFor(() => expect(calls.some((c) => c.url.includes("ip=203.0.113.9"))).toBe(true));
+  });
+
+  it("actions: the search runs on the server", async () => {
+    const calls = mockApi({ [`GET ${ORG}/actions`]: { actions: [], nextCursor: null } });
+    open("/acme/security/actions", { project: false });
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("searchbox"), "someone@example.com");
+    await waitFor(() => expect(calls.some((c) => c.url.includes("q=someone%40example.com"))).toBe(true));
   });
 
   it("finding detail: evidence, triage and a block action on the finding's project", async () => {
@@ -167,6 +207,23 @@ describe("security UI", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/projects/web/security/actions"))).toBe(true));
     const body = JSON.parse(calls.find((c) => c.method === "POST")!.body!);
     expect(body).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", findingId: finding.id, minutes: 60 });
+  });
+
+  it("finding detail: rule description and monitor mode; no Allow for an IP known only by its hash", async () => {
+    mockApi({
+      [`GET ${ORG}/findings/${finding.id}`]: {
+        finding: { ...finding, ip: "" },
+        evidence: [],
+        actions: [],
+        rule: { name: "brute_force_ip", title: "Brute force from an IP", description: "Failed sign-ins from one IP." },
+        policy: { mode: "monitor", autoBlock: false },
+      },
+    });
+    open(`/acme/security/findings/${finding.id}`);
+    expect(await screen.findByText("Failed sign-ins from one IP.")).toBeTruthy();
+    expect(screen.getByText("Detected, not blocked; manual blocks still apply.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Block IP" })).toBeNull();
   });
 
   it("finding detail: lifting local blocks sends a clear action without a duration", async () => {

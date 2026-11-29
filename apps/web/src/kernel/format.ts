@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 /** A count with the viewer's digit grouping. */
 export const fmt = (n: number) => n.toLocaleString();
 

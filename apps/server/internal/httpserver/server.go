@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package httpserver wraps the platform mux (module routes) with health probes, JSON 404s for
 // unknown API paths, and the dashboard.
 package httpserver

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { lazy, Suspense } from "react";
 import { Activity, BellRing, Boxes, ChartLine, EyeOff, LayoutDashboard, LayoutGrid, Network, Plug, ScrollText, Waypoints } from "lucide-react";
 import { api, orgPath, projectPath } from "@/kernel/api";
@@ -8,6 +10,7 @@ import type { AlertRule, Overview as OverviewData } from "./types";
 export const otlpConnection = (key: string, origin: string) => [
   { label: "OTLP endpoint (OTEL_EXPORTER_OTLP_ENDPOINT)", value: `${origin}/ingest/observe` },
   { label: "Header (OTEL_EXPORTER_OTLP_HEADERS)", value: `Authorization=Bearer%20${key}` },
+  { label: "Protocol (OTEL_EXPORTER_OTLP_PROTOCOL)", value: "http/protobuf" },
 ];
 
 // Entity page sections load with their page.
@@ -54,9 +57,10 @@ export const observe: ModuleDef = {
   inbox: async (org, signal, { mine, project }) => {
     if (mine) return null;
     const r = await api<{ rules: AlertRule[] }>(`${orgPath(org)}/observe/alerts?${new URLSearchParams(project ? { project } : {})}`, { signal });
+    const open = r.rules.filter((a) => a.enabled && (a.state === "firing" || a.state === "no_data"));
     return {
-      items: r.rules
-        .filter((a) => a.enabled && (a.state === "firing" || a.state === "no_data"))
+      total: open.length,
+      items: open
         .slice(0, 10)
         .map((a) => ({
           id: a.id,
@@ -66,7 +70,7 @@ export const observe: ModuleDef = {
           label: a.state === "no_data" ? "No data" : a.level === "critical" ? "Critical" : "Warning",
           tone: a.level === "critical" ? "danger" : "warn",
           since: a.lastFiredAt ?? a.updatedAt,
-          path: "alerts",
+          path: `alerts?rule=${a.id}`,
         })),
       links: [{ label: "All alert rules", path: "alerts" }],
     };
@@ -74,12 +78,13 @@ export const observe: ModuleDef = {
   ingest: { connection: otlpConnection, env: async (key, origin) => (await import("./connect")).snippets(`${origin}/ingest/observe`, key).env },
   alerts: {
     permission: "observe.alerts.manage",
-    recommended: "Error rate above 5% over 5 minutes (spans of every service)",
+    recommended: "Request error rate above 5% over 5 minutes (server and consumer spans of every service, as on Services)",
     has: async (org, project) => (await api<{ rules: unknown[] }>(`${orgPath(org)}/observe/alerts?project=${encodeURIComponent(project)}`)).rules.length > 0,
     create: async (org, project, channels) => {
       await api(`${projectPath(org, project)}/observe/alerts`, {
         method: "POST",
-        body: { name: "Error rate above 5%", enabled: true, signal: "spans", filters: "", agg: "error_rate", op: ">", threshold: 0.05, windowMinutes: 5, cooldownMinutes: 60, channels },
+        // spanKind as lib.tsx REQUEST_KINDS (not imported: this file stays out of the page chunks).
+        body: { name: "Request error rate above 5%", enabled: true, signal: "spans", filters: "spanKind=server,consumer", agg: "error_rate", op: ">", threshold: 0.05, windowMinutes: 5, cooldownMinutes: 60, channels },
       });
     },
   },

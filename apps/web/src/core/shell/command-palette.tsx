@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useContext, useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { BookOpen, Bot, Building2, Copy, CornerDownLeft, FolderCog, FolderKanban, Globe, Inbox, LayoutGrid, Plug, Plus, Search, Settings, UserRound, type LucideIcon } from "lucide-react";

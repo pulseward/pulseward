@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package usage is the core usage module: it meters what the product modules ingest per
 // organization, project, module, unit and calendar month (UTC), enforces the monthly quotas an
 // instance admin sets per organization, and holds per-org retention (kernel.Usage).

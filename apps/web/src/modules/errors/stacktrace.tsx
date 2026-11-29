@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Stack traces of an event: exceptions and threads, grouped library frames, raw text.
 import { useState, type ReactNode } from "react";
 import { Copy } from "lucide-react";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Link } from "react-router";
 import { textLink } from "./entity-link";
 import { Alert } from "@a31labs/rax/alert";
@@ -5,6 +7,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { orgPath } from "./api";
 import { useTenant } from "./context";
 import { useApi } from "./data";
+import { fmtDateTime } from "./format";
 
 /** A notification channel of the org (core/notify `GET /notify/channels`): never hosts, URLs or secrets. */
 export type Channel = { id: string; name: string; type: string; enabled: boolean };
@@ -41,13 +44,38 @@ export function NoChannels({ channels }: { channels: Channels }) {
   );
 }
 
-/** One line for alert pages: where to pause notifications for a while (core/notify silences). */
-export function SilenceHint() {
-  const { org } = useTenant();
+type ActiveSilence = { id: string; name: string; endsAt: string; sources: string[]; projectIds: string[]; state: string };
+
+/**
+ * For alert pages: a warning while a silence (core/notify `GET /notify/silences`) holds back this
+ * product's notifications in the current scope, else one line on where to add one. `source` is the
+ * product's module ID (none = any product).
+ */
+export function SilenceHint({ source }: { source?: string }) {
+  const { org, project, can } = useTenant();
+  const res = useApi<{ silences: ActiveSilence[] }>(can("notify.channels.view") ? `${orgPath(org.slug)}/notify/silences` : null);
+  const href = `/${org.slug}/settings/notifications#silences`;
+  const active = (res.data?.silences ?? []).filter(
+    (s) =>
+      s.state === "active" &&
+      (!source || s.sources.length === 0 || s.sources.includes(source)) &&
+      (!project || s.projectIds.length === 0 || s.projectIds.includes(project.id)),
+  );
+  if (active.length > 0) {
+    const until = new Date(Math.max(...active.map((s) => Date.parse(s.endsAt))));
+    return (
+      <Alert tone="warn" title={active.length === 1 ? `Notifications are silenced: ${active[0]!.name || "Untitled silence"}` : `${active.length} silences are active`}>
+        Alerts still fire and show here, but their notifications are held back until {fmtDateTime(until.toISOString())}.{" "}
+        <Link to={href} className={textLink}>
+          See the silences
+        </Link>
+      </Alert>
+    );
+  }
   return (
     <p className="m-0 text-sm text-ink-2">
       Pausing alerts for a deployment or an incident?{" "}
-      <Link to={`/${org.slug}/settings/notifications#silences`} className={textLink}>
+      <Link to={href} className={textLink}>
         Add a silence
       </Link>{" "}
       in Organization settings: it holds back notifications of the whole organization, a product or a project for a while.

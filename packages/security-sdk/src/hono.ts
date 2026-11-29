@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /**
  * Hono adapter: middleware on the web standard Request/Response, so it runs wherever Hono and
  * the SDK run (Node.js, Bun, Deno, Cloudflare Workers). Uses minimal structural types and never

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package uptime
 
 import (
@@ -34,6 +36,8 @@ import (
 //	GET    /status-pages/{id}/posts?before=        -> {posts, nextCursor}         uptime.monitors.view, newest first
 //	POST   /status-pages/{id}/posts {title, impact, status, body}  -> 201 {post}  audit uptime.status_post.created
 //	POST   /status-pages/{id}/posts/{post}/updates {status, body}  -> 201 {post}  audit uptime.status_post.updated
+//	PUT    /status-pages/{id}/posts/{post} {title, impact}         -> {post}      audit uptime.status_post.edited (corrections, no mail)
+//	PUT    /status-pages/{id}/posts/{post}/updates/{update} {body} -> {post}      audit uptime.status_post_update.edited (no mail)
 //	DELETE /status-pages/{id}/posts/{post}                         -> 204         audit uptime.status_post.deleted
 //	GET    /api/v1/uptime/public/status-pages/{slug}/history?before=  -> {title, logoUrl, posts, nextCursor}  public incident history
 func (m *Module) registerStatusAPI(r *kernel.Router) {
@@ -47,6 +51,8 @@ func (m *Module) registerStatusAPI(r *kernel.Router) {
 	r.OrgWide("GET", "/status-pages/{id}/posts", view, m.listPosts)
 	r.OrgWide("POST", "/status-pages/{id}/posts", manage, m.createPost)
 	r.OrgWide("POST", "/status-pages/{id}/posts/{post}/updates", manage, m.addPostUpdate)
+	r.OrgWide("PUT", "/status-pages/{id}/posts/{post}", manage, m.editPost)
+	r.OrgWide("PUT", "/status-pages/{id}/posts/{post}/updates/{update}", manage, m.editPostUpdate)
 	r.OrgWide("DELETE", "/status-pages/{id}/posts/{post}", manage, m.deletePost)
 	r.Public("GET", "/public/status-pages/{slug}", m.publicPage)
 	r.Public("GET", "/public/status-pages/{slug}/history", m.publicHistory)
@@ -61,6 +67,7 @@ type pageMonitorJSON struct {
 }
 
 type postUpdateJSON struct {
+	ID        string    `json:"id"`
 	Status    string    `json:"status"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -139,7 +146,7 @@ func (m *Module) listPages(w http.ResponseWriter, r *http.Request) error {
 // posts returns up to limit posts of the page, newest first.
 func (m *Module) posts(ctx context.Context, pageID string, limit int, where string, args ...any) ([]postJSON, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.title, p.impact, p.created_at, p.resolved_at,
-			coalesce((SELECT json_agg(json_build_object('status', u.status, 'body', u.body, 'createdAt', u.created_at) ORDER BY u.created_at)
+			coalesce((SELECT json_agg(json_build_object('id', u.id, 'status', u.status, 'body', u.body, 'createdAt', u.created_at) ORDER BY u.created_at)
 				FROM uptime.status_post_updates u WHERE u.post_id = p.id), '[]')
 		FROM uptime.status_posts p WHERE p.page_id = $1`+where+` ORDER BY p.created_at DESC, p.id DESC LIMIT `+strconv.Itoa(limit), append([]any{pageID}, args...)...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[postJSON])
@@ -512,6 +519,80 @@ func (m *Module) addPostUpdate(w http.ResponseWriter, r *http.Request) error {
 		TargetType: "uptime_status_post", TargetID: postID, Meta: map[string]any{"page": p.Slug, "status": in.Status}})
 	m.mailPost(ctx, p, title, in.Status, in.Body)
 	return m.writePost(ctx, w, p.ID, postID, http.StatusCreated)
+}
+
+// editPost corrects a post's title and impact (no mail: subscribers got the original).
+func (m *Module) editPost(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, err := m.loadPage(ctx, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	postID := r.PathValue("post")
+	if !uuidRe.MatchString(postID) {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Post not found.")
+	}
+	var in struct {
+		Title  string `json:"title"`
+		Impact string `json:"impact"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	bad := map[string]string{}
+	in.Title = strings.TrimSpace(in.Title)
+	checkName(bad, "title", in.Title, 200)
+	if !slices.Contains(impacts, in.Impact) {
+		bad["impact"] = "must be none, minor, major or maintenance"
+	}
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	tag, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.status_posts SET title = $3, impact = $4 WHERE id = $1 AND page_id = $2`, postID, p.ID, in.Title, in.Impact)
+	if err != nil {
+		return fmt.Errorf("edit post: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Post not found.")
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.status_post.edited", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: m.pageProject(ctx, p),
+		TargetType: "uptime_status_post", TargetID: postID, Meta: map[string]any{"page": p.Slug, "title": in.Title, "impact": in.Impact}})
+	return m.writePost(ctx, w, p.ID, postID, http.StatusOK)
+}
+
+// editPostUpdate corrects the text of one update of a post (no mail).
+func (m *Module) editPostUpdate(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, err := m.loadPage(ctx, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	postID, updateID := r.PathValue("post"), r.PathValue("update")
+	if !uuidRe.MatchString(postID) || !uuidRe.MatchString(updateID) {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Update not found.")
+	}
+	var in struct {
+		Body string `json:"body"`
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	bad := map[string]string{}
+	validUpdate(bad, "update", in.Body)
+	if len(bad) > 0 {
+		return kernel.Invalid(bad)
+	}
+	tag, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.status_post_updates u SET body = $4 FROM uptime.status_posts p
+		WHERE u.id = $1 AND u.post_id = $2 AND p.id = u.post_id AND p.page_id = $3`, updateID, postID, p.ID, strings.TrimSpace(in.Body))
+	if err != nil {
+		return fmt.Errorf("edit update: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return kernel.Errorf(http.StatusNotFound, "not_found", "Update not found.")
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.status_post_update.edited", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: m.pageProject(ctx, p),
+		TargetType: "uptime_status_post", TargetID: postID, Meta: map[string]any{"page": p.Slug, "update": updateID}})
+	return m.writePost(ctx, w, p.ID, postID, http.StatusOK)
 }
 
 func (m *Module) deletePost(w http.ResponseWriter, r *http.Request) error {

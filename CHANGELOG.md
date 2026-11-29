@@ -4,6 +4,36 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
+### Added
+
+- Instance admins can make other users instance admins (and remove them, never the last one) on the admin page; `pulseward admin promote <email>` and `pulseward admin reset <email>` (one-time reset link, turns 2FA off and signs out every session and API token) recover an instance whose only admin is locked out.
+- API tokens: presets "App setup" and "Triage" plus single permissions under "Custom". The one-click setup token on the Connect page uses "App setup" instead of full access.
+- MCP: read-only `api_get` tool (`api_request` is for changes); query values can be lists; answers over 64 KB come back as a JSON summary instead of being cut off; `get_setup_guide` returns the guide and product list first, product prompts on request.
+- Security emails to the account owner (with SMTP) after a password change, turning off 2FA and creating an API token.
+- Inbox says when a product shows only its first items; alert pages warn while a silence mutes the product; Connect pages notice the first data without a reload; "Fix with AI" can copy the plain request for other assistants.
+- Errors: search by stack frame (`filename:`, `function:`, `module:`) and by last seen (`lastSeen:-24h`); issues in the API carry `shortId` and `url`; the events list filters by issue and the issue page's figures link there; compact events for AI assistants (`?compact=true`); a notice when JavaScript frames could not be mapped with a source map; "Filter like this" on the issue page; the issue list shows its total and a Status column for "All"; bulk actions report updated and skipped issues; Copy for AI for issues and releases includes activity, comments, feedback, commits, deploys and frame variables.
+- Observe: trace filters for span name and kind; trace detail API narrowing (`status=error`, `service`, `spanName`, `limit`); metric catalog search and allowed aggregations; filter bar on the metrics and alerts pages with deep links, Inbox items open their rule; trace page logs in order with "Open in Logs", span attributes filter traces, parent span link; "Errors in this trace" on log rows; Copy for AI for traces puts errors and logs first.
+- Security: mode badge on the overview and finding pages; confirmation before switching to enforce or turning on automatic blocks; rule descriptions on findings and rule titles in the filter; IP and account search on events; server-side search on actions (an IP also finds blocked ranges containing it); linked counts on the overview.
+- Uptime: import dry run; monitors that need a secret are imported paused instead of skipped; existing groups are found by name; the import dialog lists the created monitors with a copyable `.env` block of heartbeat push URLs; status page posts and updates can be corrected; subscribers are mailed when a maintenance window is announced; monitors can be added to a status page all at once or per group; heartbeat schedules have presets, a preview of the next runs and a time zone picker; "Fix with AI" on the monitor page; "Load more" for incidents; Prometheus scrape config snippet.
+
+### Changed
+
+- Uptime monitor list: grouped by group, the sections are per project ("<project>" for monitors outside a group, then "<project> - <group>"); with a project filter just the groups.
+- Failed password sign-ins are counted in Postgres, so the limits hold across several instances.
+- Observe's recommended alert and its templates measure requests (server and consumer spans), as the Services page does.
+- Security: the "Blocked" figure is now "Blocked or denied"; `redirect.rejected` counts toward probing (SDK and platform).
+- Uptime API: `followRedirects` is on by default when creating a monitor.
+- Errors tells Sentry SDKs to stop sending transactions, spans, profiles, replays, check-ins and logs for an hour, since it drops them.
+
+### Fixed
+
+- Observe lists traces whose root span never arrived; service and operation counts link to exactly the counted traces.
+- Security: an invalid `?ip=` on events and findings matched events without an IP (now 422); failed sign-in links show exactly the counted events; the account page no longer shows an email address from the URL; no "Allow" for IPs known only by their hash.
+- A failed overview panel shows "Could not load" with Retry instead of the setup steps.
+- MCP guide: the trace ID of an Errors event is `contexts.trace.trace_id`, and the trace route returns no logs.
+
 ## [0.8.0] - 2026-11-29
 
 ### Added

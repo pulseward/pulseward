@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package audit is the core audit log module. It implements kernel.Auditor and serves the
 // org audit log. It knows tenants only by the IDs callers pass; it never reads tenancy tables.
 package audit

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Pure routing decisions of the shell, kept free of React so they are easy to test.
 import type { ModuleDef } from "@/kernel/module";
 import type { Disabling } from "./scope";

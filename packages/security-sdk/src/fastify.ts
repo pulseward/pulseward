@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /**
  * Fastify adapter: a plugin (onRequest and onResponse hooks for every route) or the hook alone.
  * Uses minimal structural types and never imports "fastify".

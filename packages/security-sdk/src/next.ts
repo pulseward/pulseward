@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 /**
  * Next.js App Router adapter (proxy.ts / middleware.ts, route handlers, server actions). Uses only
  * the web standard Request/Response, so it runs in the Node.js and Edge runtimes and never imports

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { Activity, CircleAlert, Clock, History, Layers, ListChecks, Tag, Tags, UserRound, Users } from "lucide-react";
@@ -5,16 +7,14 @@ import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
-import { EmptyState } from "@a31labs/rax/empty-state";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
-import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Timeline } from "@a31labs/rax/timeline";
 import { api, ApiError } from "@/kernel/api";
-import { useAction } from "@/kernel/data";
+import { DetailFallback, useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { FixWithAI } from "@/kernel/fix-with-ai";
@@ -24,8 +24,8 @@ import { EventViewer, useEventDetail, validEvent } from "./event-viewer";
 import { IssueFeedbackPanel } from "./feedback";
 import { MergedPanel } from "./merged";
 import { AssigneeSelect, detailsText, StatusMenus, type StatusChange } from "./triage";
-import { EventsChart, fmt, LevelBadge, LoadError, personName, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
-import type { Activity as ActivityEntry, EventDetail, IssueDetail } from "./types";
+import { EventsChart, fmt, LevelBadge, personName, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
+import type { Activity as ActivityEntry, Comment, EventDetail, Feedback, IssueDetail, ReleaseDetail } from "./types";
 
 // URL values go into API paths (incl. PATCH and DELETE): accept only their real shapes, so a
 // crafted link (e.g. an encoded "../") can never point a request at another endpoint.
@@ -47,41 +47,35 @@ export function IssuePage() {
   // A link of the project-first model (/:org/:project/errors/issues/42) arrives as 42?project=web.
   if (!valid && e.project && param && /^[1-9]\d*$/.test(param))
     return <Navigate to={e.href(`/issues/${e.project.slug.toUpperCase()}-${param}`, { event: params.get("event") })} replace />;
-  if (!valid || (res.error instanceof ApiError && res.error.status === 404))
+  if (!valid || !res.data)
     return (
-      <div className="flex flex-col gap-6">
-        <PageHeader icon={<CircleAlert />} title={shortId} breadcrumbs={[{ label: "Issues", href: e.href("/issues") }, { label: shortId }]} />
-        <Panel>
-          <EmptyState
-            title="Issue not found"
-            description="It may have been deleted, or it belongs to a project you cannot see."
-            action={
-              <ButtonLink href={e.href("/issues")} variant="primary">
-                Back to issues
-              </ButtonLink>
-            }
-          />
-        </Panel>
-      </div>
-    );
-  if (res.error)
-    return (
-      <LoadError title="Could not load the issue" error={res.error} retry={res.reload} />
-    );
-  if (!res.data)
-    return (
-      <div className="grid place-items-center py-16">
-        <Spinner />
-      </div>
+      <DetailFallback
+        res={valid ? res : { error: new ApiError(404, "not_found", "Issue not found."), reload: res.reload }}
+        header={<PageHeader icon={<CircleAlert />} title={shortId} breadcrumbs={[{ label: "Issues", href: e.href("/issues") }, { label: shortId }]} />}
+        what="issue"
+        description="It may have been deleted, or it belongs to a project you cannot see."
+        back={{ label: "Back to issues", href: e.href("/issues") }}
+      />
     );
 
   const { issue, environments, tags, daily } = res.data;
   const detail = res.data;
-  // The event shown below (?event=, default latest), loaded again so the copy needs no lifted state.
+  // The event shown below (?event=, default latest), loaded again so the copy needs no lifted state,
+  // plus comments, feedback and the commits of the event's release; a part that fails is left out.
   const copyIssue = async () => {
     const which = validEvent(params.get("event"));
-    const ev = which ? await api<EventDetail>(e.issueApi(number, `/events/${which}`)).then((d) => d.event, () => undefined) : undefined;
-    return issueMarkdown(issue.project, shortId, detail, ev);
+    const opt = <T,>(p: Promise<T>) => p.then((v) => v, () => undefined);
+    const [ev, comments, feedback] = await Promise.all([
+      which ? opt(api<EventDetail>(e.issueApi(number, `/events/${which}`)).then((d) => d.event)) : undefined,
+      opt(api<{ comments: Comment[] }>(e.issueApi(number, "/comments")).then((d) => d.comments)),
+      opt(api<{ feedback: Feedback[] }>(e.issueApi(number, "/feedback")).then((d) => d.feedback)),
+    ]);
+    const release = ev?.release || issue.lastRelease;
+    const commits = release
+      ? await opt(api<ReleaseDetail>(e.api(`/releases/${encodeURIComponent(release)}`, { project: issue.project })).then((d) => d.commits.filter((c) => c.project === issue.project)))
+      : undefined;
+    const url = new URL(issue.url || e.href(`/issues/${shortId}`), window.location.origin).href;
+    return issueMarkdown(issue.project, shortId, detail, ev, { url, comments, feedback, commits, commitsRelease: release });
   };
   const releaseLink = (v: string) => <ReleaseLink e={e} version={v} project={issue.project} />;
   const setStatus = (change: StatusChange) =>
@@ -101,6 +95,11 @@ export function IssuePage() {
           <div className="flex flex-wrap gap-2">
             <FixWithAI org={e.org.slug} target={shortId} />
             <CopyForAI getText={copyIssue} />
+            {e.canIn(issue.project, "errors.settings.manage") && (
+              <ButtonLink href={e.href("/filters", { project: issue.project, message: filterPattern(issue.title) })} title="Drop new events like this one with an inbound filter of the project">
+                Filter like this
+              </ButtonLink>
+            )}
             {e.canIn(issue.project, "errors.issues.manage") &&
               (issue.status === "unresolved" ? (
                 <StatusMenus busy={act.running} onChange={(c) => void setStatus(c)} />
@@ -149,8 +148,8 @@ export function IssuePage() {
       {act.error && <Alert tone="danger">{act.error.message}</Alert>}
 
       <StatGrid separate>
-        <Stat label="Events" value={fmt(issue.eventCount)} icon={<Activity />} />
-        <Stat label="Users" value={fmt(issue.userCount)} icon={<Users />} />
+        <Stat label="Events" value={fmt(issue.eventCount)} icon={<Activity />} href={e.href("/events", { issue: shortId })} />
+        <Stat label="Users" value={fmt(issue.userCount)} icon={<Users />} hint="the events show who" href={e.href("/events", { issue: shortId })} />
         <Stat label="First seen" value={<RelativeTime date={issue.firstSeen} />} icon={<History />} iconTone="neutral" />
         <Stat label="Last seen" value={<RelativeTime date={issue.lastSeen} />} icon={<Clock />} iconTone="neutral" />
       </StatGrid>
@@ -234,6 +233,12 @@ export function IssuePage() {
     </div>
   );
 }
+
+/**
+ * The issue title as an inbound filter pattern: messages starting with it (the title holds only the first
+ * line of the first 200 characters of the message, and a pattern must match the whole message).
+ */
+const filterPattern = (title: string) => `${title.slice(0, 199)}*`;
 
 const unignoredBy: Record<string, string> = {
   until: "its ignore time ran out",

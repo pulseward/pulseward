@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link } from "react-router";
 import { textLink } from "@/kernel/entity-link";
@@ -48,8 +50,9 @@ import { securityProxy } from "@pulseward/security/next";
 const guardApp = securityProxy(security, {
   match: (p) => !p.startsWith("/api/health"),
   // the signed-in user, so account blocks and "Require new sign-in" reach live sessions
-  user: async (req) => { const s = await getSession(req); return s && { userId: s.user.id, sessionCreatedAt: s.session.createdAt }; },
-  signOut: async (req, user) => { await revokeAllSessions(user.userId); return redirectToSignIn(req); },
+  user: async (req) => { const s = await getSession(req); return s && { userId: s.user.id, email: s.user.email, sessionCreatedAt: s.session.createdAt }; },
+  // a blocked account or "Require new sign-in": end the sessions server-side, clear the cookies
+  signOut: async (req, user) => { await revokeAllSessions(user.userId); return redirectToSignInClearingCookies(req); },
 });
 
 export async function proxy(request: Request) {
@@ -87,7 +90,9 @@ export const security = createSecurity({
 import { deny, guard, requestFields, securityMiddleware } from "@pulseward/security/express";
 app.use(securityMiddleware(security, {
   match: (p) => p.startsWith("/api/"),
-  user: (req) => req.user && { userId: req.user.id },
+  // the signed-in user, so account blocks and "Require new sign-in" reach live sessions
+  user: (req) => req.user && { userId: req.user.id, email: req.user.email, sessionCreatedAt: req.session.createdAt },
+  signOut: async (req, res, user) => { await revokeAllSessions(user.userId); res.status(401).json({ error: "Signed out" }); },
 }));
 
 app.post("/api/login", async (req, res) => {
@@ -104,7 +109,11 @@ app.post("/api/login", async (req, res) => {
 });`,
     fastify: `// Fastify: onRequest guard + onResponse reporting on every route
 import { deny, guard, requestFields, securityPlugin } from "@pulseward/security/fastify";
-await app.register(securityPlugin(security, { match: (p) => p.startsWith("/api/"), user: (req) => req.user && { userId: req.user.id } }));
+await app.register(securityPlugin(security, {
+  match: (p) => p.startsWith("/api/"),
+  user: (req) => req.user && { userId: req.user.id, email: req.user.email, sessionCreatedAt: req.session.createdAt },
+  signOut: async (req, reply, user) => { await revokeAllSessions(user.userId); return reply.code(401).send({ error: "Signed out" }); },
+}));
 
 app.post("/api/login", async (request, reply) => {
   const d = await guard(security, request, { email: request.body.email });
@@ -115,7 +124,11 @@ app.post("/api/login", async (request, reply) => {
 // Hono (Node.js, Bun, Deno, Cloudflare Workers)
 import { guard, requestFields, securityMiddleware } from "@pulseward/security/hono";
 // Workers behind Cloudflare: createSecurity({ ..., clientIp: { header: "cf-connecting-ip" } })
-app.use(securityMiddleware(security, { match: (p) => p.startsWith("/api/") }));
+app.use(securityMiddleware(security, {
+  match: (p) => p.startsWith("/api/"),
+  user: (c) => { const u = c.get("user"); return u && { userId: u.id, email: u.email, sessionCreatedAt: u.sessionCreatedAt }; },
+  signOut: async (c, user) => { await revokeAllSessions(user.userId); return c.json({ error: "Signed out" }, 401); },
+}));
 
 app.post("/api/login", async (c) => {
   const { email } = await c.req.json();

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ExternalLink } from "lucide-react";

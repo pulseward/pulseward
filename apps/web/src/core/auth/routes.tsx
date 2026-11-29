@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Navigate, type RouteObject } from "react-router";
 import { AccountLayout } from "./account/layout";
 import { AuthLayout, ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage, SetupPage, TwoFactorPage, VerifyEmailPage } from "./pages";

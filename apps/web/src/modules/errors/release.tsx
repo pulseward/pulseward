@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { Activity, CircleAlert, Clock, FileCode, FolderKanban, GitCommitHorizontal, History, Layers, Rocket, Sparkles, Tag } from "lucide-react";

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Package db owns the Postgres pool and the migration runner.
 package db
 

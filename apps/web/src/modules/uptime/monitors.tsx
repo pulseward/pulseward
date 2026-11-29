@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { BellMinus, BellPlus, ChevronDown, ChevronRight, Download, Pause, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
@@ -14,7 +16,9 @@ import { MultiSelect, Select } from "@a31labs/rax/select";
 import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
+import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
+import { useTenant } from "@/kernel/context";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useAction } from "@/kernel/data";
 import { SetupOverlay } from "@/kernel/setup-guide";
@@ -86,8 +90,11 @@ const sorters: Record<string, (a: Monitor, b: Monitor) => number> = {
 
 type Section = { key: string; title: string; group?: Monitor; rows: Monitor[] };
 
-/** Splits the filtered rows into sections for "group by". */
-export function sections(all: Monitor[], shown: Monitor[], f: ListFilters): Section[] {
+/**
+ * Splits the filtered rows into sections for "group by". By group: "<project>" (not in a group), then
+ * "<project> - <group>" per project; `projectName` null (a project filter) leaves the project out.
+ */
+export function sections(all: Monitor[], shown: Monitor[], f: ListFilters, projectName: ((slug: string) => string) | null = null): Section[] {
   const sorted = [...shown].sort(sorters[f.sort] ?? sorters.status);
   if (f.group === "project" || f.group === "tag") {
     const by = new Map<string, Monitor[]>();
@@ -102,16 +109,21 @@ export function sections(all: Monitor[], shown: Monitor[], f: ListFilters): Sect
     return [...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, rows]) => ({ key: k, title: k, rows }));
   }
   if (f.group === "group") {
-    const out: Section[] = [];
+    const name = projectName ?? ((slug: string) => slug);
+    const out: (Section & { project: string; sub: string })[] = [];
     const inGroup = new Set<string>();
-    for (const g of all.filter((m) => m.type === "group").sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const g of all.filter((m) => m.type === "group")) {
       const rows = sorted.filter((m) => m.parentId === g.id);
       rows.forEach((m) => inGroup.add(m.id));
-      if (rows.length || shown.includes(g)) out.push({ key: g.id, title: g.name, group: g, rows });
+      if (rows.length || shown.includes(g))
+        out.push({ key: g.id, title: projectName ? `${projectName(g.project)} - ${g.name}` : g.name, group: g, rows, project: g.project, sub: g.name });
     }
-    const rest = sorted.filter((m) => m.type !== "group" && !inGroup.has(m.id));
-    if (rest.length) out.push({ key: "", title: out.length ? "Not in a group" : "", rows: rest });
-    return out;
+    const hasGroups = out.length > 0;
+    const rest = new Map<string, Monitor[]>();
+    for (const m of sorted) if (m.type !== "group" && !inGroup.has(m.id)) rest.set(m.project, [...(rest.get(m.project) ?? []), m]);
+    for (const [project, rows] of rest)
+      out.push({ key: `project:${project}`, title: projectName ? projectName(project) : hasGroups ? "Not in a group" : "", rows, project, sub: "" });
+    return out.sort((a, b) => name(a.project).localeCompare(name(b.project)) || a.sub.localeCompare(b.sub));
   }
   return [{ key: "", title: "", rows: sorted }];
 }
@@ -125,7 +137,12 @@ export function MonitorsPage() {
   usePoll(res.reload);
   const all = useMemo(() => res.data?.monitors ?? [], [res.data]);
   const shown = useMemo(() => filterMonitors(all, f), [all, f]);
-  const secs = useMemo(() => sections(all, shown, f), [all, shown, f]);
+  const { projects } = useTenant();
+  const projectName = useMemo(
+    () => (u.project ? null : (slug: string) => projects.find((p) => p.slug === slug)?.name ?? slug),
+    [u.project, projects],
+  );
+  const secs = useMemo(() => sections(all, shown, f, projectName), [all, shown, f, projectName]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // Changing a filter or the scope clears the selection, so bulk actions never hit hidden monitors.
   const scope = [u.api("/monitors"), f.q, f.status, f.type, f.tags].join("|");
@@ -136,6 +153,7 @@ export function MonitorsPage() {
   }
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const act = useAction();
+  const toast = useToast();
   const [confirm, setConfirm] = useState(false);
   const [importing, setImporting] = useState(false);
   const [channelAction, setChannelAction] = useState<ChannelAction | null>(null);
@@ -179,9 +197,11 @@ export function MonitorsPage() {
 
   const bulk = (action: "pause" | "resume" | "check" | "delete") =>
     act.run(async () => {
-      await api(`${u.apiBase}/monitors/bulk`, { method: "POST", body: { ids: [...selected], action } });
+      const r = await api<{ affected: number }>(`${u.apiBase}/monitors/bulk`, { method: "POST", body: { ids: [...selected], action } });
       if (action === "delete") setSelected(new Set());
       res.reload();
+      const done = { pause: "paused", resume: "resumed", check: "queued for a check", delete: "deleted" }[action];
+      toast.show({ title: `${r.affected} ${r.affected === 1 ? "monitor" : "monitors"} ${done}`, tone: "ok", duration: 4000 });
     }, action);
 
   const exportJson = () =>
@@ -344,7 +364,7 @@ export function MonitorsPage() {
           >
             <ul className="m-0 min-h-80 list-none p-0">
               {EXAMPLES.map((m) => (
-                <MonitorRow key={m.id} m={m} href="" showProject={false} selectable={false} selected={false} onToggle={() => {}} onTag={() => {}} onOpen={() => {}} />
+                <MonitorRow key={m.id} m={m} href="" selectable={false} selected={false} onToggle={() => {}} onTag={() => {}} onOpen={() => {}} />
               ))}
             </ul>
           </SetupOverlay>
@@ -410,7 +430,7 @@ export function MonitorsPage() {
                           key={m.id}
                           m={m}
                           href={u.href(`/monitors/${m.id}`)}
-                          showProject={!u.project}
+                          projectHref={u.project ? undefined : `/${u.org.slug}/uptime?project=${encodeURIComponent(m.project)}`}
                           selectable={canSelect(m)}
                           selected={selected.has(m.id)}
                           onToggle={toggle}
@@ -454,7 +474,7 @@ export function MonitorsPage() {
 const MonitorRow = memo(function MonitorRow(p: {
   m: Monitor;
   href: string;
-  showProject: boolean;
+  projectHref?: string; // unfiltered: the list filtered by the row's project
   selectable: boolean;
   selected: boolean;
   onToggle: (id: string) => void;
@@ -486,7 +506,14 @@ const MonitorRow = memo(function MonitorRow(p: {
         </span>
         <span className="truncate text-sm text-ink-2" title={m.target}>
           {TYPE_LABEL[m.type]} · {m.target}
-          {p.showProject && ` · ${m.project}`}
+          {p.projectHref && (
+            <>
+              {" · "}
+              <Link to={p.projectHref} className="hover:underline" title={`Monitors of project ${m.project}`}>
+                {m.project}
+              </Link>
+            </>
+          )}
         </span>
       </span>
       <span className="col-start-2 text-sm tabular-nums lg:col-start-auto lg:text-right" title="Uptime, last 24 hours">

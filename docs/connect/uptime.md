@@ -1,0 +1,71 @@
+---
+title: Uptime monitors
+label: Uptime monitors
+description: Monitors check your apps from the Pulseward server, scheduled jobs report with heartbeats. Import a monitor file or an Uptime Kuma backup.
+order: 40
+---
+
+Uptime needs nothing in your app. Monitors live in Pulseward and check from outside; scheduled jobs call a heartbeat URL.
+
+## Monitor types
+
+HTTP, TCP, ping, DNS, TLS, gRPC (health check), WebSocket, SMTP, PostgreSQL, MySQL, Redis, content change and heartbeat, plus groups. Every HTTPS check also watches the certificate (validity, host name, expiry).
+
+Checks run from the Pulseward server, so from one location, and reach only public addresses. To monitor private, loopback and CGNAT addresses of a self-hosted network, set `PULSEWARD_UPTIME_ALLOW_PRIVATE=true` (anyone who may create monitors can then probe your internal network; link-local addresses stay blocked).
+
+Create monitors under **Uptime > Monitors**. Incidents, maintenance windows, badges and public status pages (on your own domain, with the [Caddy profile](../getting-started/public-install.md#option-1-the-bundled-caddy) for automatic certificates) build on them.
+
+Status page posts and their updates can be corrected afterwards (the correction mails nobody). Subscribers of a published page get a mail when a scheduled or recurring maintenance window is created for one of its monitors (title and times only).
+
+## Heartbeats
+
+A heartbeat monitor goes down when no success arrives by the next expected run (cron expression and time zone, or an interval) plus a grace period. Each monitor gets its push URL when it is created:
+
+```sh
+# at the end of a cron job
+0 3 * * * /usr/local/bin/backup.sh && curl -fsS -m 10 --retry 3 "$PULSEWARD_HEARTBEAT_URL" > /dev/null
+```
+
+| Call | Means |
+|---|---|
+| `GET` or `POST /api/v1/uptime/heartbeat/<token>` | success |
+| `.../<token>/start` | the run started (records run time) |
+| `.../<token>/fail` | failure |
+| `.../<token>/<exit code>` | exit status, `0` is success |
+| `?msg=...` | adds a message; a POST body (first 10 KB) is kept with the ping |
+
+## Import a monitor file
+
+**Uptime > Monitors > Import** takes a Pulseward export or a monitor file into one project. The [integration prompt](../ai/integration-prompts.md) has a coding assistant write one for your app:
+
+```json
+{
+  "format": "pulseward-uptime",
+  "version": 1,
+  "monitors": [
+    { "name": "My App", "type": "group" },
+    { "name": "Website", "type": "http", "group": "My App", "interval": 60, "timeout": 10, "retries": 1,
+      "config": { "url": "https://example.com/", "warnDays": 14 } },
+    { "name": "Nightly backup", "type": "heartbeat", "group": "My App",
+      "config": { "cron": "0 3 * * *", "timezone": "Europe/Vienna", "graceSeconds": 900 } }
+  ]
+}
+```
+
+Imports are not deduplicated: importing the same file twice creates every monitor twice. **Dry run** (`?dryRun=true` on `POST /orgs/{org}/uptime/monitors/import`) validates the file and gives the same answer without creating anything. Secrets (basic auth passwords, bearer tokens, header values, client keys, connection strings) are never part of a file: a monitor that needs one is created paused with a note; enter the secret on the monitor's page, then resume it. A `group` that the file does not create is looked up by name in the project. Unknown fields are reported as notes. The dialog lists the created monitors and a copyable `.env` block with the push URLs of new heartbeats.
+
+When you create a monitor through the API, `followRedirects` is on unless you send `false` (as in the form); an update without the field keeps the current setting.
+
+## Import from Uptime Kuma
+
+The same Import dialog takes an Uptime Kuma 1.x backup JSON (in Kuma: Settings > Backup > Export). Monitors are imported where they map; webhook, Slack, Discord, Teams and Google Chat notifications become notification channels. Monitors that need a secret are created paused, like in a monitor file; types Pulseward does not have (Docker, MQTT, Kafka, game servers) are skipped and listed.
+
+Uptime Kuma push URLs work too: `/api/push/<token>?status=up&msg=OK&ping=`.
+
+## Metrics
+
+Prometheus can scrape a project's monitor metrics (Uptime Kuma metric names) from `https://pulseward.example.com/api/v1/uptime/metrics` with a read-only token, sent as a Bearer token or as the Basic auth password. Create the token under **Uptime > Alerts > Prometheus metrics**; push and ingest keys cannot read metrics.
+
+## Alerts
+
+Each project has one uptime alert rule (down, optionally degraded and recovery) to your [channels](alerts.md).

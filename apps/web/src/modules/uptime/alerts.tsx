@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState, type FormEvent } from "react";
 import { BellRing, Send } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { NumberInput } from "@a31labs/rax/number-input";
 import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
+import { CodeBlock } from "@a31labs/rax/code-block";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -13,7 +16,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { useToast } from "@a31labs/rax/toast";
 import { api, orgPath } from "@/kernel/api";
 import { numOrNull, numText } from "@/kernel/format";
-import { ChannelPicker, useChannels } from "@/kernel/channels";
+import { ChannelPicker, SilenceHint, useChannels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
 import { useApi, useUptime } from "./lib";
 import type { AlertRule } from "./types";
@@ -42,6 +45,7 @@ export function AlertsPage() {
   return (
     <div className="flex max-w-3xl flex-col gap-6">
       <PageHeader icon={<BellRing />} title="Alerts" />
+      <SilenceHint source="uptime" />
       <p className="m-0 text-ink-2">
         Default channels get the alerts of every monitor set to "use the default channels" (a monitor can add channels, use only its own, or be muted in its
         settings). A project's own rule replaces the organization defaults for its monitors.
@@ -112,6 +116,18 @@ function MetricsToken() {
           {tok.data?.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
           <span className="font-mono">authorization: credentials</span> (Bearer) in the scrape config.
         </p>
+        <CodeBlock
+          title="prometheus.yml"
+          language="yaml"
+          code={`scrape_configs:
+  - job_name: pulseward-uptime
+    scheme: ${new URL(url).protocol.replace(":", "")}
+    metrics_path: /api/v1/uptime/metrics
+    authorization:
+      credentials: ${secret ?? "<metrics token>"}
+    static_configs:
+      - targets: ["${new URL(url).host}"]`}
+        />
         {act.error && <Alert tone="danger">{act.error.message}</Alert>}
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => (tok.data?.token ? setConfirm("rotate") : void create())}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>

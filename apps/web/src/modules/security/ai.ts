@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { md } from "@/kernel/copy-for-ai";
 import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEvent } from "./types";
 
@@ -36,11 +38,14 @@ export function eventsMarkdown(events: SecurityEvent[], ctx: { scope: string; fr
   );
 }
 
-export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[]) {
+export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { mode: string; autoBlock: boolean } } = {}) {
   return md.join(
     md.heading(1, `Security finding: ${f.title}`),
     md.kv([
       ["Rule", f.rule],
+      ["Rule description", ctx.rule?.description],
+      ["Mode of the raising project", ctx.policy && (ctx.policy.mode === "enforce" ? "enforce (SDK rules block)" : "monitor (detected, not blocked; manual blocks still apply)")],
+      ["Automatic blocks", ctx.policy && (ctx.policy.autoBlock ? "on (high and critical findings, enforce mode only)" : "off")],
       ["Severity", f.severity],
       ["Status", f.status],
       ["Subject", `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`],

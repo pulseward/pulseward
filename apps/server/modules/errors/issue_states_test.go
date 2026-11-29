@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
@@ -246,6 +248,27 @@ func TestEnvelopeFeedbackAfterEvent(t *testing.T) {
 	a.h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("bad item alone: %d", rec.Code)
+	}
+}
+
+// Dropped item types get a rate limit for their categories; sessions and events do not.
+func TestEnvelopeDroppedItemsRateLimit(t *testing.T) {
+	a := newAlertEnv(t)
+	send := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", envelopePath, strings.NewReader(body))
+		req.Header.Set("X-Sentry-Auth", "Sentry sentry_version=7, sentry_key="+a.key)
+		rec := httptest.NewRecorder()
+		a.h.ServeHTTP(rec, req)
+		return rec
+	}
+	event, _ := json.Marshal(ev("Limited", "x", nil))
+	rec := send("{}\n" + `{"type":"event"}` + "\n" + string(event) + "\n" + `{"type":"transaction"}` + "\n{}\n" +
+		`{"type":"replay_event"}` + "\n{}\n" + `{"type":"replay_recording"}` + "\nx\n" + `{"type":"session"}` + "\n{}\n")
+	if got := rec.Header().Get("X-Sentry-Rate-Limits"); rec.Code != 200 || got != "3600:transaction;replay:project" {
+		t.Fatalf("got %d, X-Sentry-Rate-Limits %q", rec.Code, got)
+	}
+	if got := send("{}\n" + `{"type":"session"}` + "\n{}\n").Header().Get("X-Sentry-Rate-Limits"); got != "" {
+		t.Errorf("sessions only: %q", got)
 	}
 }
 

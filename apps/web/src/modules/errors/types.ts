@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Mirrors apps/server/modules/errors/model.go and the contract in api.go. Keep both in sync.
 
 export type Level = "fatal" | "error" | "warning" | "info" | "debug";
@@ -9,6 +11,10 @@ export type Issue = {
   number: number;
   /** Project slug. */
   project: string;
+  /** <PROJECT SLUG>-<number>, e.g. WEB-42. */
+  shortId: string;
+  /** The issue's dashboard page: absolute with PULSEWARD_BASE_URL, else a path. */
+  url: string;
   title: string;
   culprit: string;
   type: string;
@@ -180,6 +186,8 @@ export type ErrorEvent = {
   sdk?: { name: string; version: string };
   fingerprint?: string[];
   modules?: Record<string, string>;
+  /** What ingestion could not do, e.g. minified JavaScript frames without a matching source map. */
+  processingNotes?: string[];
 };
 
 type Client = {

@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package errors
 
 import (
+	"context"
 	"net/url"
 	"reflect"
 	"slices"
@@ -47,6 +50,8 @@ func TestAPIIssueSearch(t *testing.T) {
 	e.event(one, now, "production", "1.0.0", func(ev *Event) {
 		ev.Tags = [][2]string{{"browser", "Mobile Safari"}}
 		ev.User = map[string]any{"email": "ann@example.com", "id": "42", "ip_address": "198.51.100.4"}
+		ev.Exceptions = []Exception{{Type: "TypeError", Stacktrace: &Stacktrace{Frames: []Frame{
+			{Filename: "src/Checkout.tsx", AbsPath: "https://shop.example/src/Checkout.tsx", Function: "handleSubmit", Module: "app.checkout"}}}}}
 	})
 	two := e.issue(p, 2, apiIssue{"ReferenceError: b", "other", "warning", "resolved"})
 	e.event(two, now, "staging", "2.0.0", func(ev *Event) { ev.Tags = [][2]string{{"browser", "Chrome"}}; ev.User = nil })
@@ -76,6 +81,13 @@ func TestAPIIssueSearch(t *testing.T) {
 		{"environment:production level:error", []int64{1}},
 		{"env:staging", []int64{}},
 		{"typeerror", []int64{1}},
+		{"filename:checkout.tsx", []int64{1}},
+		{"filename:shop.example/src", []int64{1}}, // the absolute path
+		{"function:handlesubmit", []int64{1}},
+		{"module:app.checkout", []int64{1}},
+		{"function:other", []int64{}},
+		{"!function:handleSubmit", []int64{}},
+		{"lastSeen:-1h", []int64{1}},
 	} {
 		got := numbers(apiGet[issuePage](e, b+url.QueryEscape(c.q), o.owner).Issues)
 		if !slices.Equal(got, c.want) {
@@ -91,4 +103,14 @@ func TestAPIIssueSearch(t *testing.T) {
 		t.Errorf("env=staging release:2.0.0: got %v", got)
 	}
 	e.want("GET", b+url.QueryEscape("is:open"), o.owner, nil, 422)
+	e.want("GET", b+url.QueryEscape("lastSeen:yesterday"), o.owner, nil, 422)
+	if _, err := e.pool.Exec(context.Background(), `UPDATE errors.issues SET last_seen = now() - interval '2 days' WHERE id = $1`, one); err != nil {
+		t.Fatal(err)
+	}
+	if got := numbers(apiGet[issuePage](e, b+url.QueryEscape("lastSeen:-24h"), o.owner).Issues); len(got) != 0 {
+		t.Errorf("lastSeen:-24h after 2 days: got %v", got)
+	}
+	defer func(d time.Duration) { listTimeout = d }(listTimeout)
+	listTimeout = time.Nanosecond // a search that runs out of time answers 422, not 500
+	e.want("GET", b+url.QueryEscape("function:x"), o.owner, nil, 422)
 }

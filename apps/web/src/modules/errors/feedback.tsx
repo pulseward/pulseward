@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Link, useNavigate } from "react-router";
 import { MessageSquareText } from "lucide-react";
 import { DataTable, type Column } from "@a31labs/rax/data-table";

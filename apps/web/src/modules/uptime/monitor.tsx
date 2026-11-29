@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { memo, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -47,6 +49,7 @@ import { DetailFallback, useAction } from "@/kernel/data";
 import { useChannels } from "@/kernel/channels";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { FixWithAI } from "@/kernel/fix-with-ai";
 import { changesMarkdown, monitorMarkdown } from "./ai";
 import {
   CertBadge,
@@ -171,14 +174,16 @@ export function MonitorPage() {
     }, verb);
 
   const aiText = async () => {
-    const r = await api<{ results: CheckResult[] }>(
-      u.api(`/monitors/${id}/results`),
-    );
+    const [r, p] = await Promise.all([
+      api<{ results: CheckResult[] }>(u.api(`/monitors/${id}/results`)),
+      m!.type === "heartbeat" ? api<{ pings: Ping[] }>(u.api(`/monitors/${id}/pings`)) : null,
+    ]);
     return monitorMarkdown(
       m!,
       stats,
       r.results,
       incidents.data?.incidents ?? [],
+      p?.pings ?? [],
     );
   };
   const beats: Beat[] = [...(recent.data?.results ?? [])]
@@ -203,6 +208,7 @@ export function MonitorPage() {
         actions={
           m && (
             <div className="flex flex-wrap gap-2">
+              <FixWithAI org={u.org.slug} target={`monitor:${m.id}`} />
               <CopyForAI getText={aiText} />
               {canManage && checks && !m.paused && (
                 <Button

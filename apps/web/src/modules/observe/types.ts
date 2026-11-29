@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 // Mirrors the contract in apps/server/modules/observe/api.go. Keep both in sync.
 // Times are RFC 3339 strings, ids lowercase hex, durations milliseconds. The API is org-wide
 // (?project=<slug> narrows it); rows carry their project's slug.
@@ -90,7 +92,8 @@ export type Span = {
   client?: ClientInfo;
 };
 
-export type TraceDetail = { traceId: string; spans: Span[] };
+/** `total`: all spans of the trace (the answer holds at most 10,000, or fewer with `status`, `service`, `spanName`, `limit`). */
+export type TraceDetail = { traceId: string; spans: Span[]; total: number };
 
 type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
 
@@ -106,6 +109,8 @@ export type MetricInfo = {
   lastSeen: string;
   /** Slugs of the projects reporting it (the catalog is merged by name). */
   projects: string[];
+  /** Aggregations /metrics/query and alert rules accept, the default first. */
+  aggs: Agg[];
 };
 
 export type Agg = "avg" | "sum" | "min" | "max" | "count" | "rate" | "increase" | "p50" | "p95" | "p99";

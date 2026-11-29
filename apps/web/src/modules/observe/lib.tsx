@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { type ReactNode } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
@@ -201,6 +203,9 @@ export function SpanStatusBadge({ code }: { code: number }) {
     <Badge tone="idle">Unset</Badge>
   );
 }
+
+/** Requests as on the Services page: server and consumer spans (api.go redSpans), as a spanKind filter. */
+export const REQUEST_KINDS = "server,consumer";
 
 export const SPAN_KINDS = [
   "Unspecified",

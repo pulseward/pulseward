@@ -1,6 +1,33 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 package config
 
-import "testing"
+import (
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// docs/operations/configuration.md (published on the website) names every variable of .env.example,
+// set or commented out; per-provider OIDC examples are covered by its PULSEWARD_OIDC_<ID>_* row.
+func TestConfigurationDocs(t *testing.T) {
+	env, err := os.ReadFile("../../../../.env.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := os.ReadFile("../../../../docs/operations/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	example := regexp.MustCompile(`^PULSEWARD_OIDC_[A-Z0-9]+_(ISSUER|CLIENT_ID|CLIENT_SECRET|LABEL)$`)
+	for _, m := range regexp.MustCompile(`(?m)^#? ?([A-Z][A-Z0-9_]+)=`).FindAllSubmatch(env, -1) {
+		v := string(m[1])
+		if !example.MatchString(v) && !strings.Contains(string(doc), "`"+v+"`") {
+			t.Errorf("%s is in .env.example but not in docs/operations/configuration.md", v)
+		}
+	}
+}
 
 func TestInt(t *testing.T) {
 	const key = "PULSEWARD_CONFIG_TEST_INT"

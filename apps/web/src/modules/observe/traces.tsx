@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
 import { FilterChips } from "@a31labs/rax/chip-group";
@@ -63,7 +65,10 @@ export function TracesPage() {
   const service = params.get("service") ?? "";
   const status = params.get("status") ?? "";
   const attr = params.getAll("attr");
-  const filters = { q, service, status, minDuration: /^\d+(\.\d+)?$/.test(minDuration) ? minDuration : "", attr };
+  // Span filters (Services links set them): one span of the trace matches them with service, status and attr.
+  const spanName = params.get("spanName") ?? "";
+  const spanKind = params.get("spanKind") ?? "";
+  const filters = { q, service, status, minDuration: /^\d+(\.\d+)?$/.test(minDuration) ? minDuration : "", attr, spanName, spanKind };
   const minBad = !/^(\d+(\.\d*)?)?$/.test(minText.trim()); // ignored by the filter above: say so
   const list = useCursorList<TraceSummary>(o.api("/traces", filters), "traces");
   const services = useApi<{ services: ServiceSummary[] }>(o.api("/services"));
@@ -71,12 +76,13 @@ export function TracesPage() {
   const fields = useApi<FieldList>(o.api("/spans/fields", { service, attr }));
   const top = useApi<TopField>(groupBy ? o.api("/spans/top", { ...filters, field: groupBy }) : null);
   const { pathname } = useLocation();
-  // Spans have filters for the service, error status and attributes; span names and other statuses none.
+  // Spans have filters for the service, span name, error status and attributes; other statuses none.
   const valueHref = (v: string | null) => {
-    if (v === null || groupBy === "name" || (groupBy === "status" && v !== "error")) return undefined;
+    if (v === null || (groupBy === "status" && v !== "error")) return undefined;
     const p = new URLSearchParams(params);
     p.delete("cursor");
     if (groupBy === "service.name") p.set("service", v);
+    else if (groupBy === "name") p.set("spanName", v);
     else if (groupBy === "status") p.set("status", v);
     else if (!attr.includes(`${groupBy}=${v}`)) p.append("attr", `${groupBy}=${v}`);
     return `${pathname}?${p}`;
@@ -127,11 +133,23 @@ export function TracesPage() {
           )}
         </div>
         <GroupByPicker value={groupBy} onChange={(v) => set({ groupBy: v || null })} builtins={SPAN_FIELDS} fields={fields.stale} />
-        <FilterChips items={attr.map((a) => ({ value: a, label: clip(a) }))} onRemove={(a) => setParams((p) => {
-          p.delete("attr");
-          for (const x of attr) if (x !== a) p.append("attr", x);
-          return p;
-        })} />
+        <FilterChips
+          items={[
+            ...(spanName ? [{ value: "spanName", label: clip(`span name = ${spanName}`) }] : []),
+            ...(spanKind ? [{ value: "spanKind", label: `span kind: ${spanKind.replaceAll(",", ", ")}` }] : []),
+            ...attr.map((a) => ({ value: a, label: clip(a) })),
+          ]}
+          onRemove={(a) => setParams((p) => {
+            p.delete("cursor");
+            if (a === "spanName" || a === "spanKind") {
+              p.delete(a);
+              return p;
+            }
+            p.delete("attr");
+            for (const x of attr) if (x !== a) p.append("attr", x);
+            return p;
+          })}
+        />
         <ExportMenu href={(format) => o.api("/traces/export", { ...filters, format })} />
       </FilterBar>
       {groupBy && (
@@ -150,7 +168,7 @@ export function TracesPage() {
         pageSize={1000}
         rowHref={(t) => o.href(`/traces/${t.traceId}`)}
         onRowNavigate={(h) => navigate(h)}
-        empty={{ title: "No traces in this range", description: "Traces are listed once their root span has arrived. Widen the time range or change the filters." }}
+        empty={{ title: "No traces in this range", description: "Traces are listed by their root span, or by their first server or consumer span while the root is missing. Widen the time range or change the filters." }}
       />
       <LoadMore list={list} />
     </div>

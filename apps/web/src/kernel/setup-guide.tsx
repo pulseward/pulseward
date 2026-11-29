@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { textLink } from "./entity-link";
@@ -102,18 +104,47 @@ export function SetupDone({ done, title, description, children }: { done: boolea
   );
 }
 
+/** How often a Connect page checks for the first data while it is not set up. */
+export const CONNECT_POLL_MS = 5000;
+
 /** A product's Connect page body: done once the product ever received data in the current scope (`summary().setUp`). */
 export function ConnectStatus({ module: m, children }: { module: ModuleDef; children: ReactNode }) {
   const { org, project } = useTenant();
   const key = `${org.slug}|${project?.slug ?? ""}`;
   const [state, setState] = useState<{ key: string; setUp: boolean } | null>(null);
   useEffect(() => {
-    if (!m.summary) return;
+    const summary = m.summary;
+    if (!summary) return;
     const ctl = new AbortController();
-    m.summary(org.slug, ctl.signal, project?.slug)
-      .then((s) => s.setUp, () => false) // a failed check shows the instructions
-      .then((setUp) => !ctl.signal.aborted && setState({ key, setUp }));
-    return () => ctl.abort();
+    // Until data arrives, check again every CONNECT_POLL_MS while the tab is visible, so the page
+    // turns to "set up" while the user sends the first event; stops once set up or unmounted.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let done = false;
+    const check = () => {
+      timer = undefined;
+      if (done || running || document.hidden) return; // a hidden tab resumes on visibilitychange
+      running = true;
+      summary(org.slug, ctl.signal, project?.slug)
+        .then((s) => s.setUp, () => false) // a failed check shows the instructions
+        .then((setUp) => {
+          running = false;
+          if (ctl.signal.aborted) return;
+          setState({ key, setUp });
+          done = setUp;
+          if (!setUp) timer = setTimeout(check, CONNECT_POLL_MS);
+        });
+    };
+    const onVisibility = () => {
+      if (!document.hidden && timer === undefined) check();
+    };
+    check();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      ctl.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers org and project
   }, [m, key]);
   const done = !m.summary ? false : state?.key === key ? state.setUp : null;

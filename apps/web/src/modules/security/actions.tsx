@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Ban, Plus } from "lucide-react";
@@ -278,7 +280,8 @@ export function ActionsPage() {
   const { params, set } = useParam();
   const active = params.get("active") === "true";
   const [query, setQuery, applied] = useDebouncedParam("q");
-  const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null }), "actions");
+  // The server searches (q: an IP, also within blocked ranges, an account or text), so older actions are found too.
+  const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null, q: applied.trim() || null }), "actions");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
   const actIn = s.projectsWith("security.actions.manage");
   return (
@@ -297,7 +300,7 @@ export function ActionsPage() {
           </div>
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search value or reason">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="IP, account, or text in value or reason">
         <SegmentedControl
           label="Show"
           value={active ? "active" : "all"}
@@ -314,7 +317,6 @@ export function ActionsPage() {
         rows={list.rows}
         columns={actionColumns(s, list.reload)}
         getRowId={(a) => a.id}
-        globalFilter={applied}
         state={list.state}
         error={list.error?.message}
         onRetry={list.reload}

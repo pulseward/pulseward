@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Token scope presets, apart from the token page so the Connect page's setup token does not pull it in.
+
+/**
+ * "App setup": what core/mcp/guide.md's workflow needs (read everything; create projects,
+ * environments, keys, channels, monitors, status pages, alert rules, filters and privacy rules), never
+ * security actions, members or org security. Permissions are coarse: the manage permissions also
+ * delete projects, keys and issues and change the Security policy. Keep it in step with guide.md.
+ */
+export const SETUP_SCOPES = [
+  "*.*.view",
+  "tenancy.projects.manage",
+  "tenancy.environments.manage",
+  "tenancy.keys.manage",
+  "notify.channels.manage",
+  "errors.settings.manage",
+  "observe.alerts.manage",
+  "observe.settings.manage",
+  "uptime.monitors.manage",
+  "uptime.settings.manage",
+  "uptime.statuspages.manage",
+  "security.settings.manage",
+];
+
+/** "Triage": read everything, resolve and comment on issues, triage findings, assign incidents (core/mcp/debug.md). */
+export const TRIAGE_SCOPES = ["*.*.view", "errors.issues.manage", "security.findings.manage", "uptime.incidents.manage"];
