@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Uptime: "Test now" on HTTP monitors shows the full response body (first 64 KB) under "Show response body", so a failed keyword or JSON check can be traced.
+
 ## [0.6.1] - 2026-11-28
 
 ### Fixed

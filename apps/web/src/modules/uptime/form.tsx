@@ -4,6 +4,7 @@ import { Plus, Radio, Send, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { numOrNull, numText } from "@/kernel/format";
 import { NumberInput } from "@a31labs/rax/number-input";
+import { CodeBlock } from "@a31labs/rax/code-block";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
@@ -753,6 +754,12 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
               <StatusBadge status={test.status} /> {fmtMs(test.responseMs)} {test.message && `· ${test.message}`}
               {test.tlsInfo && ` · certificate ${test.tlsInfo.valid ? "valid" : "invalid"} until ${new Date(test.tlsInfo.notAfter).toLocaleDateString()}`}
             </span>
+            {test.body && (
+              <details className="mt-2">
+                <summary className="cursor-pointer">Show response body</summary>
+                <CodeBlock className="mt-1 max-h-96 overflow-auto" title="Response body" code={test.body} wrap />
+              </details>
+            )}
           </Alert>
         )}
         {general && <Alert tone="danger">{general}</Alert>}

@@ -76,6 +76,7 @@ func TestMonitorTypesValidationAndSecrets(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, pw, _ := r.BasicAuth()
 		seen.Store(u + ":" + pw)
+		_, _ = w.Write([]byte("hello body"))
 	}))
 	defer srv.Close()
 	mo := e.create(p, map[string]any{"name": "auth", "type": "http", "config": map[string]any{"url": srv.URL, "authMethod": "basic", "basicUser": "ann", "basicPass": "s3cret"}})
@@ -90,7 +91,7 @@ func TestMonitorTypesValidationAndSecrets(t *testing.T) {
 	}
 	res := e.must(200, "POST", p.api("/monitors/test"), p.owner, map[string]any{"cloneFrom": id, "name": "copy", "type": "http",
 		"config": map[string]any{"url": srv.URL, "authMethod": "basic", "basicUser": "bob"}})["result"].(map[string]any)
-	if res["status"] != "up" || seen.Load() != "bob:s3cret" {
+	if res["status"] != "up" || seen.Load() != "bob:s3cret" || res["body"] != "hello body" {
 		t.Fatalf("test with clone source: %v %v", res, seen.Load())
 	}
 	// Stored secrets never follow the monitor (or a copy, or a test run) to another destination.

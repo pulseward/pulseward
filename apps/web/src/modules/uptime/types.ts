@@ -179,6 +179,8 @@ export type CheckResult = {
   responseMs: number | null;
   message: string;
   tlsInfo?: TLSInfo;
+  /** /monitors/test only: the HTTP response body (first 64 KiB). */
+  body?: string;
 };
 /** A single check (bucketSeconds 0) or a bucket with min/avg/max and the worst status. */
 type ChartPoint = {
