@@ -403,7 +403,7 @@ func (c *checker) tcp(ctx context.Context, m monitor) result {
 	return result{Status: resUp}
 }
 
-func (c *checker) httpClient(cfg config, maxBody int64) (*http.Client, error) {
+func (c *checker) httpClient(cfg config) (*http.Client, error) {
 	tc, err := c.tlsConfig(cfg, "") // server name per request (redirects may change the host)
 	if err != nil {
 		return nil, err
@@ -413,7 +413,7 @@ func (c *checker) httpClient(cfg config, maxBody int64) (*http.Client, error) {
 		redirects = cmpInt(cfg.MaxRedirects, 10)
 	}
 	return safehttp.New(safehttp.Options{AllowPrivate: c.allowPrivate, Timeout: maxTimeout, MaxRedirects: redirects, TLS: tc,
-		DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily), MaxBody: maxBody}), nil
+		DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily), MaxBody: httpMaxBody}), nil
 }
 
 func (c *checker) http(ctx context.Context, m monitor) result {
@@ -456,11 +456,7 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 			req.Header.Set(h.Name, v)
 		}
 	}
-	var maxBody int64 // safehttp's 64 KiB
-	if m.Type == "change" {
-		maxBody = changeMaxBody
-	}
-	client, err := c.httpClient(cfg, maxBody)
+	client, err := c.httpClient(cfg)
 	if err != nil {
 		return down("%v", err)
 	}
@@ -469,7 +465,7 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 	if err != nil {
 		return c.failed(ctx, m, err)
 	}
-	b, err := io.ReadAll(res.Body) // capped by safehttp (64 KiB, change: changeMaxBody)
+	b, err := io.ReadAll(res.Body) // capped by safehttp at httpMaxBody
 	_ = res.Body.Close()
 	if err != nil {
 		return c.failed(ctx, m, err)

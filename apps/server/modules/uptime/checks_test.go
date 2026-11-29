@@ -42,6 +42,8 @@ func TestHTTPChecks(t *testing.T) {
 			}
 		case "/hang":
 			time.Sleep(3 * time.Second)
+		case "/big":
+			_, _ = w.Write([]byte(strings.Repeat("x", 1<<20) + "needle"))
 		default:
 			_, _ = w.Write([]byte("hello world"))
 		}
@@ -61,6 +63,7 @@ func TestHTTPChecks(t *testing.T) {
 		{"keyword present", httpMon(srv.URL, config{Keyword: "world"}), resUp, ""},
 		{"keyword missing", httpMon(srv.URL, config{Keyword: "nope"}), resDown, `Keyword "nope" not found`},
 		{"keyword must be absent", httpMon(srv.URL, config{Keyword: "hello", KeywordAbsent: true}), resDown, `Keyword "hello" found`},
+		{"keyword past 1 MB", httpMon(srv.URL+"/big", config{Keyword: "needle"}), resUp, ""},
 		{"json path", httpMon(srv.URL+"/json", config{JSONPath: "$.data.items[0].n", JSONExpected: "3"}), resUp, ""},
 		{"json mismatch", httpMon(srv.URL+"/json", config{JSONPath: "status", JSONExpected: "down"}), resDown, `JSON status is "ok", expected "down"`},
 		{"json missing", httpMon(srv.URL+"/json", config{JSONPath: "nope"}), resDown, `"nope" not found`},

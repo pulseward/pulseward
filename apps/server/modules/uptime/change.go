@@ -17,7 +17,7 @@ import (
 )
 
 // Content change monitors (type change) watch a web page or a file at a URL. The fetch is the
-// http check (status codes, auth, headers, redirects, certificate), reading up to changeMaxBody.
+// http check (status codes, auth, headers, redirects, certificate), reading up to httpMaxBody.
 // The compared content is the body, or only the value at jsonPath, with every match of the
 // ignore patterns removed (timestamps, nonces). Its SHA-256 differing from the stored one is a
 // change: the monitor stays up, record stores the change with a line diff in content_changes
@@ -25,11 +25,11 @@ import (
 // the baseline; test runs store nothing.
 
 const (
-	changeMaxBody = 10 << 20 // bytes read and hashed per check
-	snapshotMax   = 64 << 10 // text kept for the next diff
-	diffMax       = 16 << 10 // characters of a stored diff
-	keepChanges   = 100
-	maxIgnore     = 10
+	httpMaxBody = 10 << 20 // bytes read per http/change check (keyword, JSON path, hash)
+	snapshotMax = 64 << 10 // text kept for the next diff
+	diffMax     = 16 << 10 // characters of a stored diff
+	keepChanges = 100
+	maxIgnore   = 10
 )
 
 // content is what a change check compared.
