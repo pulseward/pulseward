@@ -1197,10 +1197,8 @@ type resultJSON struct {
 	ResponseMs *int      `json:"responseMs"`
 	Message    string    `json:"message"`
 	TLS        *tlsInfo  `json:"tlsInfo,omitempty"` // /monitors/test only
-	Body       string    `json:"body,omitempty"`    // /monitors/test only: the HTTP response body, first testBodyCap bytes
+	Body       string    `json:"body,omitempty"`    // /monitors/test only: the HTTP response body (up to httpMaxBody)
 }
-
-const testBodyCap = 64 << 10 // safehttp's default read cap; change monitors read up to 10 MB
 
 // testMonitor runs a check of the submitted settings once without storing anything.
 func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
@@ -1236,11 +1234,7 @@ func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
 			TargetType: "uptime_monitor", TargetID: cur.ID, Meta: map[string]any{"name": mon.Name, "target": target(mon)}})
 	}
 	res := m.checks.run(ctx, mon)
-	body := res.body
-	if len(body) > testBodyCap {
-		body = body[:testBodyCap]
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"result": resultJSON{CheckedAt: time.Now(), Status: statusCode[res.Status], ResponseMs: res.Ms, Message: res.Msg, TLS: res.TLS, Body: strings.ToValidUTF8(string(body), "\uFFFD")}})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"result": resultJSON{CheckedAt: time.Now(), Status: statusCode[res.Status], ResponseMs: res.Ms, Message: res.Msg, TLS: res.TLS, Body: strings.ToValidUTF8(string(res.body), "\uFFFD")}})
 	return nil
 }
 

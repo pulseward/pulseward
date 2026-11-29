@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-29
+
+### Fixed
+
+- Uptime: HTTP monitors read up to 10 MB of the response (was 64 KB), so keywords and JSON paths further down a large page are found, and "Test now" shows the whole body instead of its first 64 KB.
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
