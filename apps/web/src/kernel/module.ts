@@ -71,8 +71,10 @@ export type ModuleDef = {
   /**
    * Sidebar entries. `path` is relative to /:org/<id> ("" = module home). `project`: the page is
    * per-project configuration (alerts, settings); without a project filter the shell asks for one.
+   * `settings`: a configuration page (alert rules, per-project settings), listed under "Configure"
+   * after the data pages; the entry with path "connect" always comes last.
    */
-  nav: { label: string; path: string; icon?: LucideIcon; permission?: string; project?: boolean }[];
+  nav: { label: string; path: string; icon?: LucideIcon; permission?: string; project?: boolean; settings?: boolean }[];
   /** Child routes of /:org/<id>. Use lazy imports for anything heavy. */
   routes: RouteObject[];
   /**

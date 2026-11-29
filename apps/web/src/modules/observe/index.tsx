@@ -34,8 +34,8 @@ export const observe: ModuleDef = {
     { label: "Metrics", path: "metrics", icon: ChartLine },
     { label: "Services", path: "services", icon: Boxes },
     { label: "Service map", path: "servicemap", icon: Network },
-    { label: "Alerts", path: "alerts", icon: BellRing },
-    { label: "Privacy", path: "privacy", icon: EyeOff, permission: "observe.settings.manage", project: true },
+    { label: "Alerts", path: "alerts", icon: BellRing, settings: true },
+    { label: "Privacy", path: "privacy", icon: EyeOff, permission: "observe.settings.manage", project: true, settings: true },
     { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {

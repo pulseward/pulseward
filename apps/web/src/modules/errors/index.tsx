@@ -21,12 +21,12 @@ export const errors: ModuleDef = {
     { label: "Events", path: "events", icon: List },
     { label: "Releases", path: "releases", icon: Tag },
     { label: "Feedback", path: "feedback", icon: MessageSquareText },
-    { label: "Connect", path: "connect", icon: Plug },
     // Org-wide alert rules with a project filter of their own.
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage" },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "errors.settings.manage", settings: true },
     // Per-project configuration (Project API routes).
-    { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true },
-    { label: "Inbound filters", path: "filters", icon: Filter, permission: "errors.settings.manage", project: true },
+    { label: "Source maps", path: "sourcemaps", icon: FileCode, permission: "errors.settings.manage", project: true, settings: true },
+    { label: "Inbound filters", path: "filters", icon: Filter, permission: "errors.settings.manage", project: true, settings: true },
+    { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {
     const o = await api<Overview>(`${orgPath(org)}/errors/overview?${new URLSearchParams(project ? { project } : {})}`, { signal });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { Globe, SlidersHorizontal } from "lucide-react";
 import { Badge } from "@a31labs/rax/badge";
 import { Dialog } from "@a31labs/rax/dialog";
 import { FieldGroup } from "@a31labs/rax/field";
@@ -7,7 +7,6 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { useMode } from "@a31labs/rax/theme-toggle";
 import { useApi } from "@/kernel/data";
-import { LogoMark } from "./logo";
 
 const website = "https://pulseward.dev";
 const repo = "https://github.com/pulseward/pulseward";
@@ -23,16 +22,12 @@ type VersionInfo = { version: string; latest?: string; latestUrl?: string; updat
 
 const iconLink = "inline-flex size-8 shrink-0 items-center justify-center rounded-ctl text-ink-3 hover:bg-surface-2 hover:text-ink";
 
-/** Bottom of the sidebar: the product with its website and running version, the source, and the interface settings. */
+/** Bottom of the subnav: the running version, the website, the source, and the interface settings (the top bar has logo and name). */
 export function SidebarFooter() {
   const info = useApi<VersionInfo>("/api/v1/version").data;
   const version = info?.version;
   return (
     <div className="flex items-center gap-1 text-sm">
-      <a href={website} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 rounded-ctl px-1.5 py-1 font-semibold text-ink-2 hover:bg-surface-2 hover:text-ink" title="pulseward.dev">
-        <LogoMark size={16} className="shrink-0 text-accent" />
-        Pulseward
-      </a>
       {version && (
         <a
           href={releaseURL(version)}
@@ -51,6 +46,9 @@ export function SidebarFooter() {
         </a>
       )}
       <span className="ml-auto flex shrink-0 items-center">
+        <a href={website} target="_blank" rel="noreferrer" className={iconLink} aria-label="pulseward.dev" title="pulseward.dev">
+          <Globe aria-hidden className="size-4" />
+        </a>
         <a href={repo} target="_blank" rel="noreferrer" className={iconLink} aria-label="Pulseward on GitHub" title="Pulseward on GitHub">
           <GitHubMark />
         </a>

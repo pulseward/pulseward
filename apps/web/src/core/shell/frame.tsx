@@ -1,32 +1,29 @@
-import { useContext, type ReactNode } from "react";
-import { Link, Outlet, useLocation } from "react-router";
+import { useContext, useState, type ReactNode } from "react";
+import { Outlet, useLocation } from "react-router";
 import { useParam } from "@/kernel/url-state";
-import { ChevronLeft } from "lucide-react";
+import { RailShell } from "@a31labs/rax/rail-shell";
 import { Select } from "@a31labs/rax/select";
-import { SidebarShell } from "@a31labs/rax/sidebar-shell";
 import { TenantCtx, useSession } from "@/kernel/context";
 import { modules } from "@/modules";
 import { InterfaceSettings, SidebarFooter } from "./about";
 import { ProductDisabled } from "./disabled";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
-import { navGroups, TopBar } from "./sidebar";
+import { Brand, railNav, TopBar, TopBarActions } from "./sidebar";
 import { ScopeCtx } from "./scope";
 
-
-
-const backLink = "inline-flex max-w-full items-center gap-1 self-start rounded-ctl px-2 py-1 text-sm text-ink-2 hover:bg-surface-2 hover:text-ink";
-
 /**
- * The signed-in frame: a top bar with the context pickers (organization / scope (all projects or one) / product / page)
- * and the user menu, a sidebar with the current level's navigation (a drawer below 1024px), and the
- * page. `children` replaces the routed page (loading and error states).
+ * The signed-in frame (rax RailShell): a top bar with the context pickers (organization / scope (all projects or one) /
+ * product / page) and the user menu, a rail with overview, connect, the products and settings (a bottom tab bar on
+ * phones), the current section's pages beside it (a row above the page below 1024px), and the page.
+ * `children` replaces the routed page (loading and error states).
  */
 export function Frame({ children }: { children?: ReactNode }) {
   const { user } = useSession();
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
   const { pathname } = useLocation();
+  const [collapsed, setCollapsed] = useCollapsed();
   // Signed out (only /invite/:token gets here): the page without navigation.
   if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
 
@@ -41,35 +38,24 @@ export function Frame({ children }: { children?: ReactNode }) {
     ) : module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? (
       <ChooseProject module={module} />
     ) : undefined);
-  let navStart: ReactNode;
-  if (!org) {
-    navStart = (
-      <Link to="/" className={backLink}>
-        <ChevronLeft aria-hidden className="size-4" />
-        Back to Pulseward
-      </Link>
-    );
-  } else if (module && scope) {
-    // Up from a product: to the overview of the filtered project, else the org's.
-    const up = tenant.project ? { to: `/${org.slug}/${tenant.project.slug}`, name: tenant.project.name } : { to: `/${org.slug}`, name: org.name };
-    navStart = (
-      <div className="flex flex-col gap-2">
-        <Link to={up.to} className={backLink}>
-          <ChevronLeft aria-hidden className="size-4 shrink-0" />
-          <span className="truncate">Back to {up.name}</span>
-        </Link>
-        {/* The top bar has the environment from 768px; below, its pickers give way to the sidebar. */}
-        <div className="md:hidden">
-          <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
-        </div>
-      </div>
-    );
-  }
+  const nav = railNav(tenant, scope, pathname);
+  // The version line sits at the bottom of the section's pages.
+  const subnav = nav.subnav && { ...nav.subnav, footer: <SidebarFooter />, collapsedFooter: <InterfaceSettings /> };
 
   return (
-    <SidebarShell className="bg-bg" topbar={<TopBar />} navStart={navStart} nav={navGroups(tenant, scope, pathname)} footer={<SidebarFooter />} collapsedFooter={<InterfaceSettings />} collapsible>
+    <RailShell className="bg-bg" brand={<Brand />} context={<TopBar />} actions={<TopBarActions />} rail={nav.rail} railEnd={nav.railEnd} subnav={subnav} subnavCollapsible subnavCollapsed={collapsed} onSubnavCollapsedChange={setCollapsed}>
+      {/* The top bar has the environment from 768px; below, it sits above the page. */}
+      {module && tenant && scope && (
+        <div className="mb-4 md:hidden">
+          <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
+        </div>
+      )}
       {page ?? <Outlet />}
-    </SidebarShell>
+      {/* Without a subnav, and below 1024px where the subnav is a row, the page ends with it. */}
+      <footer className={subnav ? "mt-12 border-t border-line pt-3 lg:hidden" : "mt-12 border-t border-line pt-3"}>
+        <SidebarFooter />
+      </footer>
+    </RailShell>
   );
 }
 
@@ -84,4 +70,27 @@ function EnvironmentSelect({ environments, current }: { environments: { slug: st
       onValueChange={(v) => set({ env: v })}
     />
   );
+}
+
+const collapsedKey = "pulseward:subnav-collapsed";
+
+/** Whether the subnav is collapsed to its icons, kept per browser. */
+function useCollapsed(): [boolean, (v: boolean) => void] {
+  const [collapsed, setState] = useState(() => {
+    try {
+      return localStorage.getItem(collapsedKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const set = (v: boolean) => {
+    setState(v);
+    try {
+      if (v) localStorage.setItem(collapsedKey, "1");
+      else localStorage.removeItem(collapsedKey);
+    } catch {
+      // ponytail: storage blocked, the state then lasts until reload
+    }
+  };
+  return [collapsed, set];
 }
