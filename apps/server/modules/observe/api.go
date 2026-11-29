@@ -54,7 +54,7 @@ import (
 //	    of the trace; with spanName (exact) or spanKind (internal|server|client|producer|consumer,
 //	    comma-separated) one span must match those together with service, status and attr.
 //	    minDuration (ms) and q (substring of the root span name) match the root span. A page can
-//	    hold fewer traces than limit, even none, and still carry nextCursor (queryTraces' probe cap).
+//	    hold fewer traces than limit, even none, and still carry nextCursor (queryTraces' candidate cap).
 //	GET /traces/{traceId}?status=error&service=&spanName=&limit= -> {traceId, spans: Span[], total}
 //	    spans in start order, at most limit (1..10000, default 10000), narrowed by the filters;
 //	    total = all spans of the trace. 404 when the trace has no span.
@@ -602,9 +602,10 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 	var a args
 	cond := q.traceFilter(&a)
 	limit, after, afterID := q.page()
+	var id []byte
 	if after != nil {
-		id, err := hex.DecodeString(afterID)
-		if err != nil {
+		var err error
+		if id, err = hex.DecodeString(afterID); err != nil {
 			q.bad["cursor"] = "is invalid"
 		}
 		cond += " AND (t.start_time, t.trace_id) < (" + a.add(*after) + ", " + a.add(id) + ")"
@@ -613,7 +614,7 @@ func (m *Module) listTraces(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	traces, edge, err := m.queryTraces(ctx, q, cond, a, limit+1)
+	traces, edge, err := m.queryTraces(ctx, q, cond, a, limit+1, after, id)
 	if err != nil {
 		return err
 	}
@@ -644,32 +645,44 @@ const orphanRoot = `NOT EXISTS (SELECT 1 FROM observe.spans e
 const traceCols = "t.project_id::text, encode(t.trace_id, 'hex'), t.name, t.service, t.start_time, t.duration_ns / 1e6::float8"
 
 // queryTraces lists the n newest traces whose root span t matches cond (traceFilter), newest
-// first: root spans, plus traces without a received root listed by their orphanRoot span. A
-// query probes at most 20 server or consumer spans per trace asked for (max 20000); when that
-// cap cuts the search, the list holds only traces down to edge, the last span probed, and the
-// next page continues below edge.
-func (m *Module) queryTraces(ctx context.Context, q *query, cond string, a args, n int) (traces []TraceSummary, edge *TraceSummary, err error) {
-	const order = " ORDER BY t.start_time DESC, t.trace_id DESC LIMIT "
+// first, below the cursor (after, afterID; nil for the first page): root spans, plus traces
+// without a received root listed by their orphanRoot span. Those are searched among the newest
+// server and consumer spans of each project, at most 20 per trace asked for (max 20000), read in
+// index order (spans_red_idx) before cond and the orphan probe run on them; when that cap cuts
+// the search, the list holds only traces down to edge, the last candidate read, and the next
+// page continues below edge. ponytail: the cap applies per project, so an unfiltered view of P
+// projects reads up to P times it; merge the projects in one index scan if that gets slow.
+func (m *Module) queryTraces(ctx context.Context, q *query, cond string, a args, n int, after *time.Time, afterID []byte) (traces []TraceSummary, edge *TraceSummary, err error) {
+	const order = " ORDER BY t.start_time DESC, t.trace_id DESC"
 	rows, _ := m.db(ctx).Query(ctx, "SELECT "+traceCols+", 0::bigint, 0::bigint, '{}'::text[] FROM observe.spans t WHERE "+cond+
-		" AND t.parent_span_id IS NULL"+order+strconv.Itoa(n), a...)
+		" AND t.parent_span_id IS NULL"+order+" LIMIT "+strconv.Itoa(n), a...)
 	traces, err = pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
 	if err != nil {
 		return nil, nil, fmt.Errorf("query traces: %w", err)
 	}
-	oc, oa := cond+" AND t.parent_span_id IS NOT NULL AND t.kind IN (2, 5)", slices.Clone(a)
+	// Candidates: only the project, the range and the cursor, so the index scan stops after cap
+	// rows however few of them match cond.
+	oa := slices.Clone(a)
+	scan := "t.project_id = p.id AND t.kind IN (2, 5) AND t.start_time >= " + oa.add(q.from) + " AND t.start_time < " + oa.add(q.to)
+	if after != nil {
+		scan += " AND t.start_time <= " + oa.add(*after) + " AND (t.start_time, t.trace_id) < (" + oa.add(*after) + ", " + oa.add(afterID) + ")"
+	}
 	if len(traces) == n {
 		// Only orphans within the time span of the page of roots can be on the page.
-		oc += " AND t.start_time >= " + oa.add(traces[n-1].Start)
+		scan += " AND t.start_time >= " + oa.add(traces[n-1].Start)
 	}
-	// orphanRoot in the select list runs only on the rows the LIMIT keeps, so the probes stay
-	// bounded however many server spans the range holds.
-	probes := min(20*n, 20000)
-	rows, _ = m.db(ctx).Query(ctx, "SELECT "+traceCols+", "+orphanRoot+" FROM observe.spans t WHERE "+oc+order+strconv.Itoa(probes), oa...)
+	// Ties within a trace come earliest span first, so a cut never separates an orphan root from
+	// a later sibling of the same start time.
+	limit := min(20*n, 20000)
+	lim := strconv.Itoa(limit)
+	rows, _ = m.db(ctx).Query(ctx, "SELECT "+traceCols+", CASE WHEN t.parent_span_id IS NOT NULL AND "+cond+" THEN "+orphanRoot+" ELSE false END"+
+		" FROM unnest("+oa.add(q.projects)+"::uuid[]) p(id), LATERAL (SELECT * FROM observe.spans t WHERE "+scan+order+", t.span_id LIMIT "+lim+") t"+
+		order+", t.span_id LIMIT "+lim, oa...)
 	var tr TraceSummary
 	var orphan bool
-	seen := 0
+	read := 0
 	_, err = pgx.ForEachRow(rows, []any{&tr.ProjectID, &tr.TraceID, &tr.RootName, &tr.Service, &tr.Start, &tr.DurationMs, &orphan}, func() error {
-		if seen++; seen == probes {
+		if read++; read == limit {
 			last := tr
 			edge = &last
 		}
@@ -732,11 +745,22 @@ func (q *query) statusCond(t string) string {
 }
 
 // spanFilter is the WHERE condition on spans t matched span by span (span alert rules,
-// /spans/top): service, status, minDuration, q (span name contains), spanName, spanKind, attr.
+// /spans/top): service, status, minDuration, q (span name contains), spanName, spanKind, attr,
+// root (true: root spans only, one per trace with its root, as the trace list counts them;
+// false: child spans only).
 func (q *query) spanFilter(a *args) string {
 	cond := q.base(a, "start_time")
 	if s := q.qs.Get("service"); s != "" {
 		cond += " AND t.service = " + a.add(s)
+	}
+	switch q.qs.Get("root") {
+	case "":
+	case "true":
+		cond += " AND t.parent_span_id IS NULL"
+	case "false":
+		cond += " AND t.parent_span_id IS NOT NULL"
+	default:
+		q.bad["root"] = "must be true or false"
 	}
 	span, _ := q.spanConds(a, "t")
 	return cond + q.statusCond("t") + q.durationName(a) + span + q.attrConds(a, "t")

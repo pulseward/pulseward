@@ -17,7 +17,7 @@ import { tracesMarkdown } from "./ai";
 import { SavedViews } from "./views";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { alertFilters, fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
+import { fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, traceAlertFilters, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import type { FieldList, ServiceSummary, TopField, TraceSummary } from "./types";
 
 /** Built-in fields of spans for Group by (logtools.go spanFields). */
@@ -76,6 +76,8 @@ export function TracesPage() {
   const fields = useApi<FieldList>(o.api("/spans/fields", { service, attr }));
   const top = useApi<TopField>(groupBy ? o.api("/spans/top", { ...filters, field: groupBy }) : null);
   const { pathname } = useLocation();
+  const trace = traceAlertFilters(params);
+  const alertLink = { filters: trace.filters, dropped: trace.dropped.join(",") || undefined };
   // Spans have filters for the service, span name, error status and attributes; other statuses none.
   const valueHref = (v: string | null) => {
     if (v === null || (groupBy === "status" && v !== "error")) return undefined;
@@ -94,7 +96,7 @@ export function TracesPage() {
           <div className="flex flex-wrap items-center gap-2">
             <SavedViews page="traces" />
             {o.can("observe.alerts.manage") && (
-              <ButtonLink href={o.href("/alerts", { signal: "spans", filters: alertFilters(params), project: o.project?.slug })} variant="outline">
+              <ButtonLink href={o.href("/alerts", { signal: "spans", ...alertLink, project: o.project?.slug })} variant="outline">
                 Create alert
               </ButtonLink>
             )}

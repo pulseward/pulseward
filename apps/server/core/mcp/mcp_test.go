@@ -247,6 +247,32 @@ func TestMCP(t *testing.T) {
 	if text, isErr := callTool(full, "create_api_key", map[string]any{"org": "acme", "project": "api", "product": "demo", "name": "app"}); isErr || !strings.Contains(text, `"secret": "pwk_`) {
 		t.Errorf("create_api_key: %s", text)
 	}
+	// Paged, compact lists: q, limit, offset, total, nextOffset.
+	page := func(args map[string]any) map[string]any {
+		t.Helper()
+		text, isErr := callTool(full, "list_projects", args)
+		var out map[string]any
+		if isErr || !strings.HasPrefix(text, "HTTP 200\n") || json.Unmarshal([]byte(strings.TrimPrefix(text, "HTTP 200\n")), &out) != nil {
+			t.Fatalf("list_projects %v: %s", args, text)
+		}
+		return out
+	}
+	first := page(map[string]any{"org": "acme", "limit": 1})
+	if ps := first["projects"].([]any); len(ps) != 1 || first["total"] != float64(2) || first["nextOffset"] != float64(1) || len(ps[0].(map[string]any)) != 4 {
+		t.Errorf("first page: %v", first)
+	}
+	if last := page(map[string]any{"org": "acme", "limit": 1, "offset": 1}); len(last["projects"].([]any)) != 1 || last["nextOffset"] != nil {
+		t.Errorf("last page: %v", last)
+	}
+	if found := page(map[string]any{"org": "acme", "q": "AP"}); found["total"] != float64(1) || found["projects"].([]any)[0].(map[string]any)["slug"] != "api" {
+		t.Errorf("q: %v", found)
+	}
+	if text, isErr := callTool(full, "list_projects", map[string]any{"org": "acme", "limit": 501}); !isErr || !strings.Contains(text, "limit") {
+		t.Errorf("limit over the max: %s", text)
+	}
+	if text, isErr := callTool(full, "list_organizations", map[string]any{"q": "nothing-like-it"}); isErr || !strings.Contains(text, `"total":0`) {
+		t.Errorf("list_organizations q: %s", text)
+	}
 	if text, isErr := callTool(full, "list_projects", map[string]any{"org": "../x"}); !isErr || !strings.Contains(text, "slug") {
 		t.Errorf("list_projects with a bad slug: %s", text)
 	}

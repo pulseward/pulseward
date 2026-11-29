@@ -2,6 +2,8 @@
 reviews/
 node_modules/
 /dist/
+# go build output in apps/server (pnpm run build writes dist/pulseward)
+/apps/server/pulseward
 packages/*/dist/
 .env
 .env.*

@@ -24,7 +24,7 @@ describe("token scopes", () => {
     expect(scopesFor("setup", {})).toBe(SETUP_SCOPES);
     expect(scopesFor("triage", {})).toBe(TRIAGE_SCOPES);
     // The setup preset never covers security actions, members, org security or deletion.
-    for (const k of ["security.actions.manage", "tenancy.members.manage", "tenancy.org.security", "tenancy.org.delete"]) expect(SETUP_SCOPES).not.toContain(k);
+    for (const k of ["security.actions.manage", "security.settings.manage", "tenancy.projects.delete", "tenancy.members.manage", "tenancy.org.security", "tenancy.org.delete"]) expect(SETUP_SCOPES).not.toContain(k);
     expect(accessLabels([...SETUP_SCOPES].reverse())).toEqual(["App setup"]);
     expect(accessLabels(["*.*.view", "uptime.*"])).toEqual(["Read only", "uptime: full"]);
   });

@@ -279,6 +279,7 @@ export function OrgProjectsPage() {
   const navigate = useNavigate();
   const res = useApi<{ projects: Project[] }>(`${orgPath(org.slug)}/projects`);
   const canManage = can("tenancy.projects.manage");
+  const canDelete = can("tenancy.projects.delete");
   // ?new (the top bar's "Create project") opens the dialog and goes to the new project afterwards.
   const [params, setParams] = useSearchParams();
   const fromTopBar = params.has("new");
@@ -290,19 +291,23 @@ export function OrgProjectsPage() {
   const columns: Column<Project>[] = [
     { id: "name", header: "Name", cell: (p) => p.name, sortValue: (p) => p.name, subtitle: (p) => p.slug },
   ];
-  if (canManage)
+  if (canManage || canDelete)
     columns.push({
       id: "actions",
       header: "Actions",
       actions: true,
       cell: (p) => (
         <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setRenaming(p)}>
-            Rename
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setDeleting(p)}>
-            Delete
-          </Button>
+          {canManage && (
+            <Button size="sm" variant="ghost" onClick={() => setRenaming(p)}>
+              Rename
+            </Button>
+          )}
+          {canDelete && (
+            <Button size="sm" variant="ghost" onClick={() => setDeleting(p)}>
+              Delete
+            </Button>
+          )}
         </div>
       ),
     });

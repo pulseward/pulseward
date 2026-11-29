@@ -4,6 +4,24 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-11-29
+
+### Added
+
+- Permissions `security.alerts.manage` (Security alert rules) and `tenancy.projects.delete` (deleting a project), so alert rules and project management can be granted without the Security policy or project deletion. Existing grants and API token scopes of `security.settings.manage` and `tenancy.projects.manage` get the new permission, so nobody loses access. The "App setup" token preset now includes `security.alerts.manage` instead of `security.settings.manage` and no longer allows deleting projects or changing the Security policy.
+
+### Changed
+
+- `pulseward admin reset <email>` keeps two-factor authentication on; `--disable-2fa` turns it off (for a user who lost the second factor and has no recovery codes). Sessions and API tokens are still revoked.
+- Observe: "Create alert" on the Traces page builds a span rule that counts what the list shows (root spans by root span name and duration, or the one matching span with span name or kind); filters a span rule cannot express are named in the rule form. Span filters gain `root=true|false`.
+- MCP: `list_organizations` and `list_projects` return slug, name, ID and disabled products, paged with `q`, `limit` (up to 500) and `offset`, plus `total` and `nextOffset`.
+
+### Fixed
+
+- The last enabled instance admin can no longer be disabled (409 `last_admin`), also not by two concurrent changes.
+- Observe: the search for traces without a received root reads a bounded number of spans per page, so wide ranges with few root spans no longer run into the query timeout; "Create alert" no longer copies the group-by or the opened log record into the rule's filters.
+- MCP: organizations or projects whose list exceeded the 64 KB answer limit came back as a shape summary without their slugs and could not be paged.
+
 ## [0.9.0] - 2026-11-29
 
 ### Added

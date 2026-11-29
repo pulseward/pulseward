@@ -118,7 +118,9 @@ func (m *Module) Permissions() []kernel.Permission {
 		{Key: "tenancy.members.view", Label: "View members", Scope: kernel.ScopeOrg, MinRole: kernel.RoleMember},
 		{Key: "tenancy.members.manage", Label: "Invite and remove members, change roles and permissions", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
 			Sensitive: "Can pass on every permission the holder has", Requires: []string{"tenancy.members.view"}},
-		{Key: "tenancy.projects.manage", Label: "Create, rename and delete projects", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
+		{Key: "tenancy.projects.manage", Label: "Create and rename projects", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
+			Requires: []string{"tenancy.org.view"}},
+		{Key: "tenancy.projects.delete", Label: "Delete projects", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin,
 			Sensitive: "Deleting a project deletes all of its data", Requires: []string{"tenancy.org.view"}},
 		{Key: "tenancy.environments.manage", Label: "Create, rename and delete environments", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Requires: []string{"tenancy.project.view"}},
@@ -144,7 +146,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Org("GET", "/projects", "tenancy.org.view", m.listProjects)
 	r.Org("POST", "/projects", "tenancy.projects.manage", m.createProject)
 	r.Org("PATCH", "/projects/{project}", "tenancy.projects.manage", m.updateProject)
-	r.Org("DELETE", "/projects/{project}", "tenancy.projects.manage", m.deleteProject)
+	r.Org("DELETE", "/projects/{project}", "tenancy.projects.delete", m.deleteProject)
 
 	r.Org("GET", "/members", "tenancy.members.view", m.listMembers)
 	r.Org("PATCH", "/members/{user}", "tenancy.members.manage", m.changeRole)

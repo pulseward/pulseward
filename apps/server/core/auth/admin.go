@@ -79,6 +79,31 @@ func (m *Module) setDisabled(w http.ResponseWriter, r *http.Request, disable boo
 		return kernel.Errorf(http.StatusUnprocessableEntity, "self", "You cannot disable your own account.")
 	}
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if disable {
+			// Same lock order as setInstanceAdmin (every admin row, in ID order), so a concurrent
+			// disable or demotion waits and the instance keeps one enabled admin.
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM auth.users WHERE instance_admin ORDER BY id FOR UPDATE`); err != nil {
+				return err
+			}
+			var admin, enabled bool
+			err := tx.QueryRow(ctx, `SELECT instance_admin, disabled_at IS NULL FROM auth.users WHERE id::text = $1 FOR UPDATE`, target).Scan(&admin, &enabled)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if admin && enabled {
+				var others int
+				if err := tx.QueryRow(ctx, `SELECT count(*) FROM auth.users
+					WHERE instance_admin AND disabled_at IS NULL AND id::text <> $1`, target).Scan(&others); err != nil {
+					return err
+				}
+				if others == 0 {
+					return errLastAdmin
+				}
+			}
+		}
 		tag, err := tx.Exec(ctx, `UPDATE auth.users SET disabled_at = CASE WHEN $2 THEN coalesce(disabled_at, now()) END, updated_at = now()
 			WHERE id::text = $1`, target, disable)
 		if err != nil {
@@ -221,11 +246,12 @@ func (m *Module) CLIPromote(ctx context.Context, email string) error {
 }
 
 // CLIResetLink recovers an account from the server's shell (pulseward admin reset): a one-time reset
-// link (resetTTL) and, since whoever runs it controls the server anyway, two-factor authentication
-// off, so a user who lost both password and second factor gets back in; every session and API token
-// is revoked at once, as using a reset link does. created_by is the user itself, not NULL: the link
-// was not mailed, so using it verifies no email address.
-func (m *Module) CLIResetLink(ctx context.Context, email string) (url string, twoFactorOff bool, err error) {
+// link (resetTTL); every session and API token is revoked at once, as using a reset link does.
+// Two-factor authentication stays on unless disable2FA (pulseward admin reset --disable-2fa: the user
+// lost the second factor and has no recovery codes; whoever runs it controls the server anyway).
+// created_by is the user itself, not NULL: the link was not mailed, so using it verifies no email
+// address.
+func (m *Module) CLIResetLink(ctx context.Context, email string, disable2FA bool) (url string, twoFactorOff bool, err error) {
 	tok, hash := newToken()
 	var id string
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
@@ -243,6 +269,9 @@ func (m *Module) CLIResetLink(ctx context.Context, email string) (url string, tw
 		if _, err := tx.Exec(ctx, `INSERT INTO auth.password_resets (token_hash, user_id, created_by, expires_at)
 			VALUES ($1, $2, $2, now() + make_interval(secs => $3))`, hash, id, resetTTL.Seconds()); err != nil {
 			return err
+		}
+		if !disable2FA {
+			return nil
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM auth.totp WHERE user_id = $1`, id)
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,10 +51,14 @@ func run(log *slog.Logger) error {
 	}
 	// "pulseward migrate" creates the database if missing, applies all migrations and exits.
 	migrateOnly := len(os.Args) > 1 && os.Args[1] == "migrate"
-	// "pulseward admin reset|promote <email>" recovers instance access from the server's shell.
+	// "pulseward admin reset [--disable-2fa] <email>|promote <email>" recovers instance access from the server's shell.
 	adminCmd := len(os.Args) > 1 && os.Args[1] == "admin"
-	if adminCmd && (len(os.Args) != 4 || (os.Args[2] != "reset" && os.Args[2] != "promote")) {
-		return errors.New("usage: pulseward admin reset <email> (prints a one-time password reset link and turns two-factor authentication off) | pulseward admin promote <email> (makes the user an instance admin)")
+	var adminArgs []string
+	if adminCmd {
+		var ok bool
+		if adminArgs, ok = parseAdminArgs(os.Args[2:]); !ok {
+			return errors.New("usage: pulseward admin reset [--disable-2fa] <email> (prints a one-time password reset link and revokes every session and API token; two-factor authentication stays on unless --disable-2fa, for a user who lost the second factor and has no recovery codes) | pulseward admin promote <email> (makes the user an instance admin)")
+		}
 	}
 	if len(os.Args) > 1 && !migrateOnly && !adminCmd {
 		return fmt.Errorf("unknown command %q (usage: pulseward [migrate|version|admin])", os.Args[1])
@@ -144,7 +149,7 @@ func run(log *slog.Logger) error {
 		return nil
 	}
 	if adminCmd {
-		return runAdmin(ctx, au, os.Args[2], os.Args[3])
+		return runAdmin(ctx, au, adminArgs)
 	}
 	if err := ml.Reload(ctx); err != nil {
 		log.Error("load mail settings", "err", err) // email stays off; the admin page can fix it
@@ -196,9 +201,31 @@ func newServer(addr string, h http.Handler) *http.Server {
 	return srv
 }
 
-// runAdmin runs "pulseward admin reset|promote <email>" and prints the outcome (the reset link goes to
-// stdout only, never to the log).
-func runAdmin(ctx context.Context, au *auth.Module, cmd, email string) error {
+// parseAdminArgs checks the arguments after "admin" and returns [command, email] or, for a reset
+// with --disable-2fa (before or after the email), [command, email, "--disable-2fa"].
+func parseAdminArgs(args []string) ([]string, bool) {
+	var flag bool
+	var rest []string
+	for _, a := range args {
+		if a == "--disable-2fa" && !flag {
+			flag = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) != 2 || (rest[0] != "reset" && rest[0] != "promote") || (flag && rest[0] != "reset") || strings.HasPrefix(rest[1], "-") {
+		return nil, false
+	}
+	if flag {
+		rest = append(rest, "--disable-2fa")
+	}
+	return rest, true
+}
+
+// runAdmin runs "pulseward admin reset [--disable-2fa]|promote <email>" (args from parseAdminArgs) and
+// prints the outcome (the reset link goes to stdout only, never to the log).
+func runAdmin(ctx context.Context, au *auth.Module, args []string) error {
+	cmd, email := args[0], args[1]
 	if cmd == "promote" {
 		if err := au.CLIPromote(ctx, email); err != nil {
 			return err
@@ -206,7 +233,7 @@ func runAdmin(ctx context.Context, au *auth.Module, cmd, email string) error {
 		fmt.Println(email, "is an instance admin.")
 		return nil
 	}
-	link, twoFactorOff, err := au.CLIResetLink(ctx, email)
+	link, twoFactorOff, err := au.CLIResetLink(ctx, email, len(args) == 3)
 	if err != nil {
 		return err
 	}
@@ -214,6 +241,8 @@ func runAdmin(ctx context.Context, au *auth.Module, cmd, email string) error {
 	fmt.Println(link)
 	if twoFactorOff {
 		fmt.Println("Two-factor authentication was turned off for this account; set it up again after signing in.")
+	} else if len(args) == 2 {
+		fmt.Println("Two-factor authentication (if on) stays on. If the user lost the second factor and has no recovery codes, run it again with --disable-2fa.")
 	}
 	return nil
 }

@@ -518,9 +518,26 @@ export function ClientSummary({
   );
 }
 
-/** A list page's filters (env included, not the time range or project) as an alert rule's filters. */
+/** A list page's filters (env included; not the time range, project, paging, grouping or an opened record) as an alert rule's filters. */
 export function alertFilters(params: URLSearchParams) {
   const p = new URLSearchParams(params);
-  for (const k of ["range", "from", "to", "refresh", "project", "cursor"]) p.delete(k);
+  for (const k of ["range", "from", "to", "refresh", "project", "cursor", "groupBy", "log", "at"]) p.delete(k);
   return p.toString();
+}
+
+/**
+ * The Traces page's filters as a span rule's (spanFilter checks each span on its own), counting
+ * what the list shows as far as one span can: with spanName or spanKind, one span matches them
+ * with service, status and attr, in the list and the rule (q and minDuration, which refer to the
+ * root span, are dropped); without, the rule counts root spans (root=true) by q and minDuration,
+ * and service, status and attr, which may match any span of a trace, are dropped. `dropped`
+ * names what was left out, for the rule form to say.
+ */
+export function traceAlertFilters(params: URLSearchParams) {
+  const p = new URLSearchParams(alertFilters(params));
+  const perSpan = p.has("spanName") || p.has("spanKind");
+  const dropped = (perSpan ? ["q", "minDuration"] : ["service", "status", "attr"]).filter((k) => p.has(k));
+  for (const k of dropped) p.delete(k);
+  if (!perSpan) p.set("root", "true");
+  return { filters: p.toString(), dropped };
 }

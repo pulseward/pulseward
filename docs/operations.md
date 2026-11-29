@@ -124,19 +124,21 @@ Without limits (the default) nothing is refused. Every organization's usage (Org
 
 ## Instance admins and account recovery
 
-The first account (created at `/setup`) is the instance admin. Under **Account > Instance users** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin cannot be demoted, so keep a second admin.
+The first account (created at `/setup`) is the instance admin. Under **Account > Instance users** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin can neither be demoted nor disabled, so keep a second admin.
 
 From the server's shell, without signing in (through the image's entrypoint, which loads the generated secret key and database password):
 
 ```sh
 # make a user an instance admin
 docker compose exec pulseward docker-entrypoint.sh admin promote admin@example.com
-# print a one-time password reset link (1 hour), turn the account's two-factor authentication off
-# and sign out all its sessions and API tokens
+# print a one-time password reset link (1 hour) and sign out all the account's sessions and API
+# tokens; two-factor authentication stays on
 docker compose exec pulseward docker-entrypoint.sh admin reset admin@example.com
+# the same, and turn the account's two-factor authentication off
+docker compose exec pulseward docker-entrypoint.sh admin reset --disable-2fa admin@example.com
 ```
 
-Outside Docker, run `pulseward admin promote|reset <email>` with the server's environment (`DATABASE_URL`, `PULSEWARD_SECRET_KEY`, `PULSEWARD_BASE_URL`). `admin reset` is for an admin who lost the password and the second factor, also without SMTP. Using the link also unlinks the account's sign-in providers, like every reset link; the user sets up two-factor authentication again afterwards. Both commands are audited.
+Outside Docker, run `pulseward admin promote <email>` or `pulseward admin reset [--disable-2fa] <email>` with the server's environment (`DATABASE_URL`, `PULSEWARD_SECRET_KEY`, `PULSEWARD_BASE_URL`). `admin reset` is for an admin who lost the password, also without SMTP: after the reset they sign in with the new password and their second factor (or a recovery code). Add `--disable-2fa` only when the user also lost the second factor and has no recovery codes left; they set up two-factor authentication again after signing in. Using the link also unlinks the account's sign-in providers, like every reset link. Both commands are audited (`auth.password_reset.created` records `twoFactorDisabled`).
 
 Several instances on one database share the failed password sign-in limits (stored in Postgres); the other rate limits count per instance.
 

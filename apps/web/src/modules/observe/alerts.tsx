@@ -74,6 +74,8 @@ type Draft = {
   /** "" = the server's default for the aggregation. */
   noData: string;
   channels: string[];
+  /** Filters of the list page a "Create alert" link could not carry over (Traces: traceAlertFilters). */
+  dropped?: string[];
 };
 
 /** A notification channel of the organization (core/notify). */
@@ -83,9 +85,13 @@ const page = { logs: "logs", spans: "traces", metrics: "metrics" } as const;
 /** What each signal's filters match (the hint under the rule's filters). */
 const FILTER_HINTS: Record<AlertRule["signal"], string> = {
   logs: "The Logs page's query string, e.g. severity=error&service=api&q=timeout&attr=http.route%3D/cart",
-  spans: `Each span on its own: service, status=error|ok, minDuration (ms), q (span name contains), spanName, spanKind (${REQUEST_KINDS} = requests, as on Services) and attr, e.g. service=api&spanKind=${REQUEST_KINDS}`,
+  spans: `Each span on its own: service, status=error|ok, minDuration (ms), q (span name contains), spanName, spanKind (${REQUEST_KINDS} = requests, as on Services), root=true (root spans: one per trace) and attr, e.g. service=api&spanKind=${REQUEST_KINDS}`,
   metrics: "service and attr (key=value or key!=value), e.g. service=api&attr=http.route%3D/cart",
 };
+
+/** Why traceAlertFilters drops a filter: the list matches it on another span than the rule counts. */
+const DROPPED_WHY =
+  "On the Traces page they match a different span of the trace (q and minDuration the root span, service, status and attr any span) than the one this rule counts; add them as conditions of that span if you mean it.";
 
 const STATES = [
   { value: "", label: "All states" },
@@ -170,6 +176,7 @@ export function AlertsPage() {
     cooldownMinutes: "30",
     noData: "",
     channels: [],
+    dropped: fromLink === "spans" ? (params.get("dropped") ?? "").split(",").filter(Boolean) : [],
   });
   // A new rule starts with a template, unless a list page's link already says what to watch.
   const [open, setOpen] = useState<{ draft: Draft; template: boolean } | null>(fromLink && canCreate ? { draft: blank(), template: false } : null);
@@ -495,6 +502,11 @@ function RuleDrawer({
           <Field label="Filters (query string of the list page)" error={errors.filters} hint={FILTER_HINTS[draft.signal]}>
             <Input value={draft.filters} onChange={(e) => set({ filters: e.target.value })} mono />
           </Field>
+          {draft.signal === "spans" && !!draft.dropped?.length && (
+            <Alert tone="warn">
+              Not carried over from the Traces page: {draft.dropped.join(", ")}. {DROPPED_WHY}
+            </Alert>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr_1fr]">
             <Field label="Operator" error={errors.op}>
               <Select value={draft.op} onValueChange={(v) => set({ op: v })} items={OPS} />

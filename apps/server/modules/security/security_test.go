@@ -862,6 +862,35 @@ func TestPolicyAndActions(t *testing.T) {
 	}
 }
 
+// security.alerts.manage alone manages alert rules but not the policy (security.settings.manage).
+func TestAlertRulePermission(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	ctx := context.Background()
+	lead := e.user()
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.memberships (org_id, user_id, role) SELECT id, $2, 'member' FROM tenancy.organizations WHERE slug = $1`, p.org, lead); err != nil {
+		t.Fatal(err)
+	}
+	lh := map[string]string{"X-Test-User": lead}
+	rule := map[string]any{"name": "Pager", "enabled": true, "minSeverity": "high", "channels": []string{"ch1"}}
+	if code, _, _ := e.do("POST", p.papi("/alerts/rules"), lh, rule); code != 404 {
+		t.Fatalf("member without grant: %d", code)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO tenancy.grants (org_id, user_id, permission, project_id)
+		SELECT org_id, $2, 'security.alerts.manage', id FROM tenancy.projects WHERE id = $1`, p.id, lead); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, body := e.do("POST", p.papi("/alerts/rules"), lh, rule); code != 201 {
+		t.Fatalf("alert rule with security.alerts.manage: %d %s", code, body)
+	}
+	if code, _, _ := e.do("GET", p.papi("/alerts/rules"), lh, nil); code != 200 {
+		t.Errorf("list rules: %d", code)
+	}
+	if code, _, _ := e.do("PUT", p.papi("/policy"), lh, map[string]any{"mode": "enforce"}); code != 404 {
+		t.Errorf("policy with security.alerts.manage only: %d", code)
+	}
+}
+
 func TestAlerts(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")

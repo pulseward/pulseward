@@ -52,7 +52,7 @@ export function SetupToken({ org }: { org: { slug: string; name: string } }) {
         <KeyRound aria-hidden /> Create setup token
       </Button>
       <p className="m-0 text-sm text-ink-2">
-        Acts as you in {org.name} only, for {SETUP_TOKEN_DAYS} days, with the “App setup” access: it can create projects, keys, channels, monitors and alert rules, but no security actions, members or deletes of the organization. Revoke it any time in Account &gt; API tokens.
+        Acts as you in {org.name} only, for {SETUP_TOKEN_DAYS} days, with the “App setup” access: it can create projects, keys, channels, monitors and alert rules, but no security actions, Security policy changes, members, or deleting projects or the organization. Revoke it any time in Account &gt; API tokens.
       </p>
     </div>
   );

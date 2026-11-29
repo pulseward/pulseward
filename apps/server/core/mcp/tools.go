@@ -42,21 +42,21 @@ var (
 
 var tools = map[string]tool{
 	"list_organizations": {
-		def: map[string]any{"description": "List the organizations the token can access, with your role in each.",
-			"inputSchema": obj(map[string]any{}), "annotations": readOnly},
-		run: func(m *Module, r *http.Request, _ kernel.Principal, _ map[string]any) (string, bool) {
-			return apiText(must(m.call(r, "GET", "/orgs", nil, nil)))
+		def: map[string]any{"description": "List the organizations the token can access: slug, name, id, your role and the products it disabled. Paged: `q` filters by slug or name, `limit` (default 100, max 500) and `offset` page through `total`; `nextOffset` is the next page's offset (null on the last).",
+			"inputSchema": obj(listProps(nil)), "annotations": readOnly},
+		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
+			return m.listTool(r, args, "/orgs", "orgs", []string{"slug", "name", "id", "role", "disabledModules"})
 		},
 	},
 	"list_projects": {
-		def: map[string]any{"description": "List the projects of an organization. One Pulseward project per app.",
-			"inputSchema": obj(map[string]any{"org": orgProp}, "org"), "annotations": readOnly},
+		def: map[string]any{"description": "List the projects of an organization (one Pulseward project per app): slug, name, id and the products it disabled. Paged: `q` filters by slug or name, `limit` (default 100, max 500) and `offset` page through `total`; `nextOffset` is the next page's offset (null on the last). A project's environments: api_get /orgs/{org}/projects/{project}/environments.",
+			"inputSchema": obj(listProps(map[string]any{"org": orgProp}), "org"), "annotations": readOnly},
 		run: func(m *Module, r *http.Request, _ kernel.Principal, args map[string]any) (string, bool) {
 			org, err := slugArg(args, "org")
 			if err != nil {
 				return err.Error(), true
 			}
-			return apiText(must(m.call(r, "GET", "/orgs/"+org+"/projects", nil, nil)))
+			return m.listTool(r, args, "/orgs/"+org+"/projects", "projects", []string{"slug", "name", "id", "disabledModules"})
 		},
 	},
 	"create_project": {
@@ -262,6 +262,71 @@ func (m *Module) disabledProducts(r *http.Request, org, project string) ([]strin
 		out = append(out, ps.Projects[i].DisabledModules...)
 	}
 	return out, ""
+}
+
+const (
+	listLimit    = 100
+	maxListLimit = 500
+)
+
+// listProps adds the paging arguments of list_organizations and list_projects to props.
+func listProps(props map[string]any) map[string]any {
+	if props == nil {
+		props = map[string]any{}
+	}
+	props["q"] = prop("string", "Only entries whose slug or name contains this (case-insensitive)")
+	props["limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": maxListLimit, "description": fmt.Sprintf("Entries per page (default %d, max %d)", listLimit, maxListLimit)}
+	props["offset"] = map[string]any{"type": "integer", "minimum": 0, "description": "Entries to skip: the previous answer's nextOffset"}
+	return props
+}
+
+// listTool reads a list route in full (it has no paging) and answers one page of it with only the
+// fields keep, so a large organization stays under maxResponse: {<key>: [...], total, nextOffset}.
+func (m *Module) listTool(r *http.Request, args map[string]any, path, key string, keep []string) (string, bool) {
+	limit, offset := listLimit, 0
+	if v, ok := args["limit"]; ok {
+		f, isNum := v.(float64)
+		if !isNum || f != float64(int(f)) || f < 1 || f > maxListLimit {
+			return fmt.Sprintf("limit: a whole number from 1 to %d", maxListLimit), true
+		}
+		limit = int(f)
+	}
+	if v, ok := args["offset"]; ok {
+		f, isNum := v.(float64)
+		if !isNum || f != float64(int(f)) || f < 0 {
+			return "offset: a whole number from 0 (the previous answer's nextOffset)", true
+		}
+		offset = int(f)
+	}
+	q := strings.ToLower(strings.TrimSpace(str(args, "q")))
+	status, body, err := m.call(r, "GET", path, nil, nil)
+	var all map[string][]map[string]any
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, &all) != nil {
+		return apiText(must(status, body, err))
+	}
+	page := []map[string]any{}
+	total := 0
+	for _, e := range all[key] {
+		slug, _ := e["slug"].(string)
+		name, _ := e["name"].(string)
+		if q != "" && !strings.Contains(strings.ToLower(slug), q) && !strings.Contains(strings.ToLower(name), q) {
+			continue
+		}
+		total++
+		if total <= offset || len(page) == limit {
+			continue
+		}
+		o := make(map[string]any, len(keep))
+		for _, k := range keep {
+			o[k] = e[k]
+		}
+		page = append(page, o)
+	}
+	var next any
+	if offset+len(page) < total {
+		next = offset + len(page)
+	}
+	return apiText(status, mustJSON(map[string]any{key: page, "total": total, "nextOffset": next}))
 }
 
 // toolList is tools in a stable order for tools/list.
