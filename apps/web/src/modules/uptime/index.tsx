@@ -16,7 +16,7 @@ export const uptime: ModuleDef = {
     { label: "Incidents", path: "incidents", icon: Siren },
     { label: "Status pages", path: "status-pages", icon: Globe },
     { label: "Maintenance", path: "maintenance", icon: Wrench },
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "uptime.settings.manage" },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "uptime.settings.manage", settings: true },
     { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {

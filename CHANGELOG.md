@@ -4,9 +4,15 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
 ### Added
 
 - Uptime: "Test now" on HTTP monitors shows the full response body (first 64 KB) under "Show response body", so a failed keyword or JSON check can be traced.
+
+### Changed
+
+- **New navigation**: a rail on the left holds Overview and the products, with Connect and Settings at the bottom (a tab bar on phones); beside it the current section's pages. Every product lists its pages in the same order: data pages, then "Configure" (alerts and settings), then Connect. Project settings moved under Settings, next to the organization's. Rail and pages collapse to their icons, kept per browser; the version sits at the bottom of the pages.
 
 ## [0.6.1] - 2026-11-28
 

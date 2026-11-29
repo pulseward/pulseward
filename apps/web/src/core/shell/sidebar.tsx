@@ -4,7 +4,7 @@ import { Building2, ChevronDown, FolderKanban, Globe, Layers, LayoutGrid, Plug, 
 import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
-import type { SidebarGroup } from "@a31labs/rax/sidebar-shell";
+import type { RailItem, RailShellProps } from "@a31labs/rax/rail-shell";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useApi } from "@/kernel/data";
@@ -16,61 +16,91 @@ import { LogoMark } from "./logo";
 import { activeModule, visibleModules, visibleNav, withFilters } from "./routing";
 import { projectsWith, ScopeCtx, type Scope } from "./scope";
 
-/** The sidebar of the current level: account, organization (and project settings), or a product. */
-export function navGroups(tenant: TenantContext | null, scope: Scope | null, pathname: string): SidebarGroup[] {
+type Nav = { rail: RailItem[]; railEnd: RailItem[]; subnav?: RailShellProps["subnav"] };
+
+/**
+ * The rail (overview, connect, the products, settings) and the subnav of the current section:
+ * a product's pages, the projects under the overview, or the account pages outside an org.
+ */
+export function railNav(tenant: TenantContext | null, scope: Scope | null, pathname: string): Nav {
   if (!tenant) {
-    return [
-      {
-        items: accountNav.map((n) => ({ label: n.label, href: `/account/${n.path}`, icon: <n.icon />, current: pathname.startsWith(`/account/${n.path}`) })),
-      },
-    ];
+    const account = pathname.startsWith("/account");
+    return {
+      rail: [
+        { label: "Overview", href: "/", icon: <LayoutGrid />, current: !account },
+        { label: "Account", href: "/account/profile", icon: <UserRound />, current: account },
+      ],
+      railEnd: [],
+      subnav: account
+        ? { title: "Account", items: accountNav.map((n) => ({ label: n.label, href: `/account/${n.path}`, icon: <n.icon />, current: pathname.startsWith(`/account/${n.path}`) })) }
+        : undefined,
+    };
   }
   const { org, project, environment: env, can } = tenant;
-  const settings = (href: string, label: string) => ({ label, href, icon: <Settings />, current: pathname.startsWith(href) });
-  const projectAdmin =
-    project && (can("tenancy.environments.manage") || can("tenancy.keys.manage"))
-      ? [{ label: "Project", items: [settings(`/${org.slug}/${project.slug}/settings`, `${project.name} settings`)] }]
-      : [];
-
+  const base = `/${org.slug}`;
   const { module, entry } = activeModule(modules, pathname, org.slug);
-  if (module && visibleModules([module], can, tenant.moduleEnabled).length) {
-    return [
-      {
-        items: visibleNav(module, can).map((n) => ({
-          label: n.label,
-          href: withFilters(`/${org.slug}/${module.id}${n.path ? `/${n.path}` : ""}`, { project: project?.slug, env }),
-          icon: n.icon ? <n.icon /> : undefined,
-          current: n === entry,
-        })),
-      },
-      ...projectAdmin,
-    ];
-  }
+  const products = visibleModules(modules, can, tenant.moduleEnabled);
+  const shown = module && products.includes(module) ? module : undefined;
+  const connectPage = pathname === `${base}/connect`;
+  // Project settings belong to Settings, beside the organization's.
+  const projectSettings = /^\/[^/]+\/[^/]+\/settings(\/|$)/.test(pathname);
+  const settingsPage = pathname.startsWith(`${base}/settings`) || projectSettings;
+  // Everything else under the org (overviews, entity pages) belongs to the overview.
+  const overview = !module && !settingsPage && !connectPage;
 
-  // Org overview, org settings and project settings: products, projects, administration.
-  const admin = can("tenancy.members.view") ? [{ label: "Administration", items: [settings(`/${org.slug}/settings`, "Organization settings")] }] : [];
-  return [
-    {
-      items: [
-        { label: "Overview", href: `/${org.slug}`, icon: <LayoutGrid />, current: pathname === `/${org.slug}` },
-        { label: "Connect", href: withFilters(`/${org.slug}/connect`, { project: project?.slug }), icon: <Plug />, current: pathname === `/${org.slug}/connect` },
-      ],
-    },
-    {
-      label: "Products",
-      items: visibleModules(modules, can, tenant.moduleEnabled).map((m) => ({ label: m.label, href: withFilters(`/${org.slug}/${m.id}`, { project: project?.slug }), icon: <m.icon /> })),
-    },
-    {
-      label: "Projects",
-      collapsible: true,
-      items: (scope?.projects ?? []).map((p) => ({ label: p.name, href: `/${org.slug}/${p.slug}`, icon: <FolderKanban />, current: pathname === `/${org.slug}/${p.slug}` })),
-    },
-    ...projectAdmin,
-    ...admin,
+  // The project settings the user may open: environments or keys, as on the settings pages.
+  const settingsProjects = (scope?.projects ?? []).filter((p) => ["tenancy.environments.manage", "tenancy.keys.manage"].some((k) => scope!.permissions.includes(k) || scope!.projectPermissions[p.slug]?.includes(k)));
+  const orgSettings = can("tenancy.members.view");
+  const settingsHref = orgSettings ? `${base}/settings` : settingsProjects[0] && `${base}/${(settingsProjects.find((p) => p.slug === project?.slug) ?? settingsProjects[0]).slug}/settings`;
+
+  const rail: RailItem[] = [
+    { label: "Overview", href: project ? `${base}/${project.slug}` : base, icon: <LayoutGrid />, current: overview },
+    // A line sets the products apart from the overview.
+    ...products.map((m, i) => ({ label: m.label, href: withFilters(`${base}/${m.id}`, { project: project?.slug, env: shown ? env : null }), icon: <m.icon />, current: m === shown, divider: i === 0 })),
   ];
+  const railEnd: RailItem[] = [
+    { label: "Connect", href: withFilters(`${base}/connect`, { project: project?.slug }), icon: <Plug />, current: connectPage },
+    ...(settingsHref ? [{ label: "Settings", href: settingsHref, icon: <Settings />, current: settingsPage }] : []),
+  ];
+
+  let subnav: Nav["subnav"];
+  if (shown) {
+    // The same order in every product: its data pages, then "Configure", then Connect.
+    const item = (n: (typeof shown.nav)[number]) => ({
+      label: n.label,
+      href: withFilters(`${base}/${shown.id}${n.path ? `/${n.path}` : ""}`, { project: project?.slug, env }),
+      icon: n.icon ? <n.icon /> : undefined,
+      current: n === entry,
+    });
+    const nav = visibleNav(shown, can);
+    const connect = nav.filter((n) => n.path === "connect");
+    const configure = nav.filter((n) => n.settings && n.path !== "connect");
+    subnav = {
+      title: shown.label,
+      items: nav.filter((n) => !n.settings && n.path !== "connect").map(item),
+      groups: [{ label: "Configure", items: configure.map(item) }, { items: connect.map(item) }],
+    };
+  } else if (overview && scope) {
+    subnav = {
+      items: [{ label: "All projects", href: base, icon: <Layers />, current: pathname === base }],
+      groups: [{ label: "Projects", items: scope.projects.map((p) => ({ label: p.name, href: `${base}/${p.slug}`, icon: <FolderKanban />, current: pathname === `${base}/${p.slug}` })) }],
+    };
+  } else if (settingsPage) {
+    subnav = {
+      title: "Settings",
+      items: orgSettings ? [{ label: "Organization", href: `${base}/settings`, icon: <Building2 />, current: pathname.startsWith(`${base}/settings`) }] : [],
+      groups: [
+        {
+          label: "Projects",
+          items: settingsProjects.map((p) => ({ label: p.name, href: `${base}/${p.slug}/settings`, icon: <FolderKanban />, current: pathname.startsWith(`${base}/${p.slug}/settings`) })),
+        },
+      ],
+    };
+  }
+  return { rail, railEnd, subnav };
 }
 
-/** Brand, then the path Organization / Scope / Product / Page as pickers, and the user's controls. */
+/** The path Organization / Scope / Product / Page as pickers. */
 export function TopBar() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
@@ -159,48 +189,63 @@ export function TopBar() {
       />,
     );
   }
-  // Below 768px one picker stays: the scope where there is one, else the innermost; the sidebar covers the rest.
+  // Below 768px one picker stays: the scope where there is one, else the innermost; the rail covers the rest.
   const mobileCrumb = scopeCrumb >= 0 ? scopeCrumb : crumbs.length - 1;
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1">
-      <Link to="/" className="mr-2 flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2" aria-label="Pulseward home">
-        <LogoMark className="text-accent" />
-        <span className="hidden sm:inline">Pulseward</span>
-      </Link>
-      <div className="flex min-w-0 items-center gap-1">
-        {crumbs.map((c, i) => (
-          <span key={i} className={i === mobileCrumb ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 md:flex"}>
-            {i > 0 && (
-              <span aria-hidden className="hidden text-ink-3 md:inline">
-                /
-              </span>
-            )}
-            {c}
-          </span>
-        ))}
-        {page && page !== active.module?.label && (
-          <span className="hidden items-center gap-1 lg:flex">
-            <span aria-hidden className="text-ink-3">
+    <>
+      {crumbs.map((c, i) => (
+        <span key={i} className={i === mobileCrumb ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 md:flex"}>
+          {i > 0 && (
+            <span aria-hidden className="hidden text-ink-3 md:inline">
               /
             </span>
-            <span className="truncate px-2 font-semibold whitespace-nowrap" aria-current="page">
-              {page}
-            </span>
+          )}
+          {c}
+        </span>
+      ))}
+      {page && page !== active.module?.label && (
+        <span className="hidden items-center gap-1 lg:flex">
+          <span aria-hidden className="text-ink-3">
+            /
           </span>
-        )}
-      </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1 pr-2">
-        {org && scope && active.module && (
-          <span className="hidden md:flex">
-            <EnvironmentPicker environments={scope.environments} current={env} pathname={pathname} search={search} />
+          <span className="truncate px-2 font-semibold whitespace-nowrap" aria-current="page">
+            {page}
           </span>
-        )}
-        <CommandPalette />
-        <ThemeToggle />
-        <UserMenu />
-      </div>
-    </div>
+        </span>
+      )}
+    </>
+  );
+}
+
+/** The logo, leading home. */
+export function Brand() {
+  return (
+    <Link to="/" className="flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2" aria-label="Pulseward home">
+      <LogoMark className="text-accent" />
+      <span className="hidden sm:inline">Pulseward</span>
+    </Link>
+  );
+}
+
+/** Right side of the top bar: the environment on product pages (from 768px), the quick menu, theme and the user menu. */
+export function TopBarActions() {
+  const tenant = useContext(TenantCtx);
+  const scope = useContext(ScopeCtx);
+  const { pathname, search } = useLocation();
+  const org = tenant?.org;
+  const product = org && activeModule(modules, pathname, org.slug).module;
+  return (
+    <>
+      {product && scope && (
+        <span className="hidden md:flex">
+          <EnvironmentPicker environments={scope.environments} current={tenant.environment} pathname={pathname} search={search} />
+        </span>
+      )}
+      <CommandPalette />
+      <ThemeToggle />
+      <UserMenu />
+    </>
   );
 }
 

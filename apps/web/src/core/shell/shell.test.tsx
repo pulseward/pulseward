@@ -84,8 +84,11 @@ describe("navigation", () => {
     expect(screen.getByRole("button", { name: "Project: Web" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Logs" }).getAttribute("href")).toBe("/beta/observe/logs?project=web&env=prod");
     expect(await screen.findByRole("button", { name: "Environment: Production" })).toBeTruthy();
-    // The sidebar leads up to the filtered project's overview, or the org's without a filter.
-    expect(screen.getByRole("link", { name: "Back to Web" }).getAttribute("href")).toBe("/beta/web");
+    // The rail's Overview leads to the filtered project's overview, or the org's without a filter.
+    const rail = within(screen.getByRole("navigation", { name: "Main" }));
+    expect(rail.getByRole("link", { name: "Overview" }).getAttribute("href")).toBe("/beta/web");
+    expect(rail.getByRole("link", { name: "Observe" }).getAttribute("aria-current")).toBe("page");
+    expect(rail.queryByRole("link", { name: "Errors" })).toBeNull();
 
     await userEvent.click(picker);
     expect(screen.queryByRole("menuitem", { name: /Errors/ })).toBeNull();
@@ -93,6 +96,23 @@ describe("navigation", () => {
     await waitFor(() => expect(at()).toBe("/beta/uptime?project=web&env=prod"));
     // The module's pages load lazily, so its nav may render a tick after the URL changed.
     await waitFor(() => expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page"));
+  });
+
+  it("lists a product's pages, then Configure, then Connect, and project settings only under Settings", async () => {
+    mockApi(acme(["errors.overview.view", "errors.settings.manage", "tenancy.keys.manage", "tenancy.members.view"]));
+    open("/beta/errors/issues?project=web");
+    const sub = within(await screen.findByRole("navigation", { name: "Errors" }));
+    // The subnav's own pages; its footer links out (website, release notes, GitHub).
+    const labels = sub.getAllByRole("link").filter((a) => !a.getAttribute("href")!.startsWith("http")).map((a) => a.textContent);
+    expect(labels).toEqual(["Overview", "Issues", "Events", "Releases", "Feedback", "Alerts", "Source maps", "Inbound filters", "Connect"]);
+    expect(sub.getByText("Configure")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Web settings" })).toBeNull();
+    // The rail: Overview and the products; Connect and Settings at the bottom.
+    const rail = within(screen.getByRole("navigation", { name: "Main" }));
+    expect(rail.getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Errors", "Connect", "Settings"]);
+    await userEvent.click(rail.getByRole("link", { name: "Settings" }));
+    const settings = within(await screen.findByRole("navigation", { name: "Settings" }));
+    expect(settings.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => !h!.startsWith("http"))).toEqual(["/beta/settings", "/beta/api/settings", "/beta/web/settings"]);
   });
 
   it("asks for a project before rendering a per-project page", async () => {
@@ -106,7 +126,7 @@ describe("navigation", () => {
     mockApi(acme([], { web: ["errors.overview.view"], api: [] }));
     const at = open("/beta/errors/issues?status=all");
     const scopePicker = await screen.findByRole("button", { name: "Project: All projects" });
-    expect(screen.getByRole("link", { name: "Back to Beta" }).getAttribute("href")).toBe("/beta");
+    expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Overview" }).getAttribute("href")).toBe("/beta");
     await userEvent.click(scopePicker);
     expect(screen.queryByRole("menuitem", { name: "Api" })).toBeNull();
     await userEvent.click(await screen.findByRole("menuitem", { name: "Web" }));
@@ -118,17 +138,25 @@ describe("navigation", () => {
     expect(await screen.findByRole("heading", { name: "Select a project" })).toBeTruthy();
   });
 
-  it("shows the version in the sidebar footer and switches to the compact density", async () => {
+  it("shows the version in the subnav footer and switches to the compact density", async () => {
     mockApi({ ...acme(["errors.overview.view"]), "/api/v1/version": [200, { version: "0.5.1" }] });
     open("/beta");
     await screen.findByRole("heading", { name: "Beta" });
-    expect((await screen.findByRole("link", { name: "Version 0.5.1, release notes" })).getAttribute("href")).toBe("https://github.com/pulseward/pulseward/releases/tag/v0.5.1");
+    // In the subnav from 1024px, at the end of the page below (CSS shows one; jsdom renders both).
+    expect((await screen.findAllByRole("link", { name: "Version 0.5.1, release notes" }))[0]!.getAttribute("href")).toBe("https://github.com/pulseward/pulseward/releases/tag/v0.5.1");
     expect(screen.queryByRole("link", { name: /is available/ })).toBeNull();
     await userEvent.click(screen.getAllByRole("button", { name: "Interface settings" })[0]!);
     await userEvent.click(await screen.findByRole("button", { name: "Compact" }));
     expect(document.documentElement.dataset.density).toBe("compact");
     await userEvent.click(screen.getByRole("button", { name: "Default" }));
     expect(document.documentElement.dataset.density).toBeUndefined();
+    await userEvent.keyboard("{Escape}");
+    // The subnav collapses to its icons; the browser keeps that across reloads.
+    await userEvent.click(screen.getByRole("button", { name: "Collapse navigation" }));
+    expect(localStorage.getItem("pulseward:subnav-collapsed")).toBe("1");
+    cleanup();
+    open("/beta");
+    expect(await screen.findByRole("button", { name: "Expand navigation" })).toBeTruthy();
   });
 
   it("points instance admins to a newer release", async () => {

@@ -20,8 +20,8 @@ export const security: ModuleDef = {
     { label: "Events", path: "events", icon: List },
     { label: "Actions", path: "actions", icon: Ban },
     // Per-project configuration (Project API routes).
-    { label: "Policy", path: "policies", icon: FileLock, project: true },
-    { label: "Alerts", path: "alerts", icon: BellRing, permission: "security.settings.manage", project: true },
+    { label: "Policy", path: "policies", icon: FileLock, project: true, settings: true },
+    { label: "Alerts", path: "alerts", icon: BellRing, permission: "security.settings.manage", project: true, settings: true },
     { label: "Connect", path: "connect", icon: Plug },
   ],
   summary: async (org, signal, project) => {
