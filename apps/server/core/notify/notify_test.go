@@ -196,6 +196,19 @@ func TestVendorRequests(t *testing.T) {
 		!strings.Contains(string(rq.body), `"severity":"info"`) || !strings.Contains(string(rq.body), `"dedup_key":"`+id+`"`) {
 		t.Errorf("pagerduty keyless resolution: %s", rq.body)
 	}
+	// Fields live under their own key: a field named "org" leaves the fixed org key alone.
+	clash := sample
+	clash.Fields = [][2]string{{"org", "spoofed"}}
+	rq, _ = build("pagerduty", testSecrets["pagerduty"], &clash, id)
+	var pd struct {
+		Payload struct {
+			Details map[string]any `json:"custom_details"`
+		} `json:"payload"`
+	}
+	_ = json.Unmarshal(rq.body, &pd)
+	if f, _ := pd.Payload.Details["fields"].(map[string]any); pd.Payload.Details["org"] != "Acme" || f["org"] != "spoofed" {
+		t.Errorf("pagerduty fields: %s", rq.body)
+	}
 	rq, _ = build("ntfy", testSecrets["ntfy"], &sample, id)
 	if rq.url != "https://ntfy.example/base/" || rq.header["Authorization"] != "Bearer tk_test0123" || !strings.Contains(string(rq.body), `"topic":"pw-alerts"`) {
 		t.Errorf("ntfy: %s %v %s", rq.url, rq.header, rq.body)
@@ -645,6 +658,16 @@ func TestChannelAPI(t *testing.T) {
 	}
 	if a := e.aud.json(); !strings.Contains(a, `"previousHost":"hooks.slack.com"`) || !strings.Contains(a, `"urlChanged":true`) || strings.Contains(a, "/collect") {
 		t.Fatalf("URL change audit: %s", a)
+	}
+	// Switching the type never drops the stored secret silently: re-enter it or clear it.
+	apiErr.Error.Fields = nil
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+c.ID, admin, map[string]any{"name": "Hooks", "type": "alphorn"}, 422), &apiErr)
+	if !strings.Contains(apiErr.Error.Fields["secret"], "type changed") {
+		t.Fatalf("type change kept or dropped the secret: %+v", apiErr.Error.Fields)
+	}
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+c.ID, admin, map[string]any{"name": "Hooks", "type": "alphorn", "secret": ""}, 200), &u)
+	if u.Channel.Type != "alphorn" || u.Channel.HasSecret {
+		t.Fatalf("type change with cleared secret: %+v", u.Channel)
 	}
 	e.want("PUT", b+"/channels/"+c.ID, admin, map[string]any{"name": "Hooks", "type": "webhook", "url": good["url"], "secret": ""}, 200)
 	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+c.ID, admin, map[string]any{"name": "Hooks", "type": "webhook", "secret": ""}, 200), &u)

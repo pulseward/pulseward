@@ -2,7 +2,10 @@
 
 package uptime
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIncidentAssignee(t *testing.T) {
 	e := newEnv(t)
@@ -138,6 +141,9 @@ func TestIncidentAcknowledge(t *testing.T) {
 	}
 	if code, _ := e.do("PATCH", path, member, map[string]any{"acknowledged": false}); code != 422 {
 		t.Fatalf("resolved unack: %d", code)
+	}
+	if code, body := e.do("PATCH", path, member, map[string]any{"assignee": "me"}); code != 422 || !strings.Contains(string(body), `"assignee"`) {
+		t.Fatalf("resolved assign: %d %s", code, body)
 	}
 	other := e.project()
 	if code, _ := e.do("PATCH", other.api("/incidents/"+id), other.owner, map[string]any{"acknowledged": true}); code != 404 {

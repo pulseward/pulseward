@@ -185,8 +185,13 @@ func pagerDuty(key string, m *message, id string) []byte {
 	if m.Body != "" {
 		details["body"] = m.Body
 	}
-	for _, f := range fields(m) {
-		details[f.Name] = f.Value
+	// Fields get their own key, so a field named like a fixed key (org, event, ...) overwrites nothing.
+	if fs := fields(m); len(fs) > 0 {
+		named := map[string]string{}
+		for _, f := range fs {
+			named[f.Name] = f.Value
+		}
+		details["fields"] = named
 	}
 	payload := map[string]any{"summary": cut(headline(m), 1024), "source": "Pulseward", "severity": severity,
 		"timestamp": m.Time.UTC().Format("2006-01-02T15:04:05Z"), "component": m.Source, "class": m.Event, "custom_details": details}

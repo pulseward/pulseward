@@ -411,3 +411,60 @@ func TestMentions(t *testing.T) {
 		t.Errorf("mentioned %v, want alice and bob (not %s)", got, outsider)
 	}
 }
+
+// TestActor: items show who caused them while that person is a member; after leaving the org or
+// being deleted they become a former member without name; account items and system sends have none.
+func TestActor(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	owner, anna, ben, bob := e.user("Owner"), e.user("Anna Lee"), e.user("Ben"), e.user("Bob")
+	o := e.org(owner)
+	web := e.project(o, owner, "web")
+	for _, u := range []string{anna, ben, bob} {
+		e.member(o, u, kernel.RoleMember)
+	}
+	as := func(u string) context.Context {
+		return kernel.WithPrincipal(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: u})
+	}
+	for _, s := range []struct{ by, title string }{{anna, "by anna"}, {ben, "by ben"}, {"", "by system"}} {
+		c := ctx
+		if s.by != "" {
+			c = as(s.by)
+		}
+		if err := e.m.NotifyUsers(c, &o, []string{bob}, kernel.CategoryAssigned, note(web, s.title)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = e.m.NotifyUsers(as(anna), nil, []string{bob}, kernel.CategoryAccount, kernel.Notification{Source: "auth", Event: "account.security", Title: "account"})
+	actors := func() map[string]*kernel.Person {
+		out := map[string]*kernel.Person{}
+		for _, it := range e.list(bob, "").Items {
+			out[it.Title] = it.Actor
+		}
+		return out
+	}
+	a := actors()
+	if p := a["by anna"]; p == nil || p.ID != anna || p.Name != "Anna Lee" || p.Former {
+		t.Fatalf("anna: %+v", p)
+	}
+	if a["by system"] != nil || a["account"] != nil {
+		t.Fatalf("no actor expected: %+v %+v", a["by system"], a["account"])
+	}
+	// Anna leaves the org, Ben's account is deleted: both stay as former members, without names.
+	if _, err := e.pool.Exec(ctx, `DELETE FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, o.ID, anna); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `DELETE FROM auth.users WHERE id = $1`, ben); err != nil {
+		t.Fatal(err)
+	}
+	a = actors()
+	for _, k := range []string{"by anna", "by ben"} {
+		if p := a[k]; p == nil || !p.Former || p.Name != "" || p.AvatarURL != "" {
+			t.Errorf("%s: %+v", k, p)
+		}
+	}
+	// The JSON never carries an email.
+	if b := e.want("GET", "/api/v1/notifications", bob, nil, 200); strings.Contains(string(b), "@example.com") {
+		t.Errorf("email in list: %s", b)
+	}
+}

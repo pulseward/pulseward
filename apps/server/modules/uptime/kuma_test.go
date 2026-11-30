@@ -778,9 +778,9 @@ func TestImportSecretsGroupsDryRun(t *testing.T) {
 		t.Fatalf("followRedirects after PUT: %v", c)
 	}
 	data := `{"format":"pulseward-uptime","version":1,"monitors":[
-		{"name":"api","type":"http","group":"Prod","config":{"url":"https://example.com","authMethod":"bearer","headers":[{"name":"X-Key"}]},"interval":60,"timeout":5,"colour":"red"},
+		{"name":"api","type":"http","group":"Prod","config":{"url":"https://example.com","authMethod":"bearer","headers":[{"name":"X-Key"}]},"interval":60,"timeout":5,"colour":"red","size":1},
 		{"name":"cron","type":"heartbeat","group":"Nope","interval":3600,"timeout":0},
-		{"name":"bad","type":"tcp","config":{"port":0},"interval":5,"timeout":5}]}`
+		{"name":"bad","type":"tcp","config":{"port":0,"hots":"x"},"interval":5,"timeout":5}]}`
 	body := map[string]any{"project": "web", "data": json.RawMessage(data)}
 	dry := e.must(200, "POST", p.api("/monitors/import?dryRun=true"), p.owner, body)
 	if dry["created"] != 2.0 || dry["dryRun"] != true || len(e.must(200, "GET", p.api("/monitors"), p.owner, nil)["monitors"].([]any)) != 2 {
@@ -788,7 +788,7 @@ func TestImportSecretsGroupsDryRun(t *testing.T) {
 	}
 	res := e.must(200, "POST", p.api("/monitors/import"), p.owner, body)
 	notes, skipped := fmt.Sprint(res["notes"]), fmt.Sprint(res["skipped"])
-	if res["created"] != 2.0 || !strings.Contains(notes, `unknown field "colour" ignored`) || !strings.Contains(notes, "enter header X-Key, bearerToken") ||
+	if res["created"] != 2.0 || !strings.Contains(notes, `unknown fields "colour", "size" ignored`) || !strings.Contains(notes, `unknown fields "config.hots" ignored`) || !strings.Contains(notes, "enter header X-Key, bearerToken") ||
 		!strings.Contains(notes, `group "Nope" not found`) || !strings.Contains(skipped, "config.host: ") || !strings.Contains(skipped, "; config.port: ") ||
 		!strings.Contains(skipped, "; interval: ") {
 		t.Fatalf("import: %v", res)

@@ -3,6 +3,7 @@
 package notifications
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +19,7 @@ import (
 
 // Routes (all session-only: API tokens get 403):
 //
-//	GET  /notifications?before=&unread=1&limit=   -> {items, nextCursor, unread}  newest first, visible items only
+//	GET  /notifications?before=&unread=1&limit=   -> {items, nextCursor, unread}  newest first, visible items only (item.actor: kernel.Person or null)
 //	GET  /notifications/unread                    -> {count}                      for the bell
 //	POST /notifications/read {ids} | {all: true}  -> {updated}
 //	GET  /notifications/preferences               -> {categories: [{key, label, description, enabled}]}
@@ -110,6 +111,8 @@ type item struct {
 	Read      bool      `json:"read"`
 	Org       *ref      `json:"org"`
 	Project   *ref      `json:"project"`
+	// Actor caused the item (org items only): a former member without name once they left the org.
+	Actor *kernel.Person `json:"actor"`
 }
 
 func (m *Module) unreadCount(ctx context.Context, v visibility) (int, error) {
@@ -160,7 +163,7 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 	}
 	pr, _ := kernel.PrincipalFrom(ctx)
 	sql := `SELECT i.id::text, i.source, i.event, i.category, i.severity, i.title, i.body, i.path, i.count, i.created_at,
-			i.updated_at, i.read_at IS NOT NULL, COALESCE(i.org_id::text, ''), COALESCE(i.project_id::text, '')
+			i.updated_at, i.read_at IS NOT NULL, COALESCE(i.org_id::text, ''), COALESCE(i.project_id::text, ''), COALESCE(i.actor_id::text, '')
 		FROM notifications.items i WHERE i.user_id = $1` + visibleSQL
 	args := []any{pr.UserID, v.sources, v.projects}
 	if q.Get("unread") == "1" {
@@ -179,10 +182,15 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 	rows, _ := m.deps.Pool.Query(ctx, sql, args...)
 	out := []item{}
 	var it item
-	var orgID, projectID string
+	var orgID, projectID, actorID string
+	orgOf := map[*kernel.Person]string{} // actor -> org of its item
 	if _, err := pgx.ForEachRow(rows, []any{&it.ID, &it.Source, &it.Event, &it.Category, &it.Severity, &it.Title, &it.Body, &it.Path,
-		&it.Count, &it.CreatedAt, &it.UpdatedAt, &it.Read, &orgID, &projectID}, func() error {
-		it.Org, it.Project = nil, nil
+		&it.Count, &it.CreatedAt, &it.UpdatedAt, &it.Read, &orgID, &projectID, &actorID}, func() error {
+		it.Org, it.Project, it.Actor = nil, nil, nil
+		if actorID != "" && orgID != "" {
+			it.Actor = &kernel.Person{ID: actorID, Former: true}
+			orgOf[it.Actor] = orgID
+		}
 		if o, ok := v.org[orgID]; ok && o.ID != "" {
 			it.Org = &ref{Slug: o.Slug, Name: o.Name}
 		}
@@ -193,6 +201,9 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}); err != nil {
 		return fmt.Errorf("list notifications: %w", err)
+	}
+	if err := m.actors(ctx, orgOf); err != nil {
+		return err
 	}
 	var next *string
 	if len(out) > limit {
@@ -206,6 +217,44 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "nextCursor": next, "unread": n})
+	return nil
+}
+
+// actors names the actors who are still members of their item's org; the others stay Former
+// (left the org or deleted), without name or avatar.
+// ponytail: loads each org's member list per page; a batch membership check if orgs grow large.
+func (m *Module) actors(ctx context.Context, orgOf map[*kernel.Person]string) error {
+	if len(orgOf) == 0 || m.ten == nil || m.dir == nil {
+		return nil
+	}
+	members := map[string]map[string]time.Time{}
+	var ids []string
+	for p, org := range orgOf {
+		if _, ok := members[org]; !ok {
+			ms, err := m.ten.MembersSince(ctx, org)
+			if err != nil {
+				return fmt.Errorf("actors: members: %w", err)
+			}
+			members[org] = ms
+		}
+		if _, ok := members[org][p.ID]; ok {
+			ids = append(ids, p.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	users, err := m.dir.Users(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("actors: users: %w", err)
+	}
+	for p, org := range orgOf {
+		if u, ok := users[p.ID]; ok {
+			if _, member := members[org][p.ID]; member {
+				*p = kernel.Person{ID: p.ID, Name: cmp.Or(u.Name, "Unnamed member"), AvatarURL: u.AvatarURL}
+			}
+		}
+	}
 	return nil
 }
 

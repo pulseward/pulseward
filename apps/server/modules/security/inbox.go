@@ -4,6 +4,10 @@ package security
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
+	"net/url"
+	"slices"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -21,6 +25,37 @@ func (m *Module) notifyAssigned(ctx context.Context, f findingJSON, to *string) 
 		Title: "Finding " + f.Title + " was assigned to you", Body: "Severity " + f.Severity + ", " + f.Status + ".", Project: &p, DedupKey: f.ID,
 		URL: config.BaseURL() + "/" + org.Slug + "/security/findings/" + f.ID + "?project=" + f.Project}
 	if err := m.deps.UserNotify.NotifyUsers(ctx, &org, []string{*to}, kernel.CategoryAssigned, n); err != nil {
+		m.deps.Log.Error("user notification", "event", n.Event, "err", err)
+	}
+}
+
+// notifyBulkAssigned sends one notice for the findings a bulk update newly assigned (not one per
+// finding, which would fill the assignee's hourly cap), linking to their findings assigned to them.
+func (m *Module) notifyBulkAssigned(ctx context.Context, list []findingJSON, in findingUpdate) {
+	if len(list) <= 1 {
+		for _, f := range list {
+			m.notifyAssigned(ctx, f, in.Assignee)
+		}
+		return
+	}
+	if m.deps.UserNotify == nil {
+		return
+	}
+	org := kernel.OrgFrom(ctx)
+	f := list[0]
+	// The assignee sees every project (checkUpdate), so the first one carries the notice.
+	p := kernel.Project{ID: f.ProjectID, OrgID: org.ID, Slug: f.Project}
+	q := url.Values{"assignee": {"me"}, "status": {"all"}}
+	if in.Status != nil {
+		q.Set("status", *in.Status)
+	}
+	if !slices.ContainsFunc(list, func(o findingJSON) bool { return o.ProjectID != f.ProjectID }) {
+		q.Set("project", f.Project)
+	}
+	n := kernel.Notification{Source: "security", Event: "finding.assigned", Severity: kernel.SeverityInfo,
+		Title: fmt.Sprintf("%d findings were assigned to you", len(list)), Body: "Assigned in one bulk action.",
+		Project: &p, DedupKey: "bulk:" + rand.Text(), URL: config.BaseURL() + "/" + org.Slug + "/security/findings?" + q.Encode()}
+	if err := m.deps.UserNotify.NotifyUsers(ctx, &org, []string{*in.Assignee}, kernel.CategoryAssigned, n); err != nil {
 		m.deps.Log.Error("user notification", "event", n.Event, "err", err)
 	}
 }

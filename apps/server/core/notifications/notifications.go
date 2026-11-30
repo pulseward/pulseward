@@ -130,7 +130,7 @@ func (m *Module) NotifyUsers(ctx context.Context, org *kernel.Org, users []strin
 		}
 		orgID, projectID = &org.ID, &n.Project.ID
 		if p, ok := kernel.PrincipalFrom(ctx); ok {
-			actor = p.UserID // never notify people about their own action
+			actor = p.UserID // shown on the item; never notify people about their own action
 		}
 	}
 	key := ""
@@ -159,15 +159,15 @@ func (m *Module) NotifyUsers(ctx context.Context, org *kernel.Org, users []strin
 		// exempt from the cap, so other members cannot crowd out a security warning); a repeat of an
 		// unread item (same dedup key) bumps it instead of adding one.
 		if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO notifications.items
-				(user_id, org_id, project_id, source, event, category, severity, title, body, path, dedup_key)
-			SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11
+				(user_id, org_id, project_id, source, event, category, severity, title, body, path, dedup_key, actor_id)
+			SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($13, '')::uuid
 			WHERE NOT EXISTS (SELECT 1 FROM notifications.preferences WHERE user_id = $1::uuid AND category = $6 AND mode = 'off')
 			  AND ($6 = 'account' OR (SELECT count(*) FROM notifications.items WHERE user_id = $1::uuid AND updated_at > now() - interval '1 hour') < $12)
 			ON CONFLICT (user_id, dedup_key) WHERE read_at IS NULL AND dedup_key <> '' DO UPDATE SET
 				count = notifications.items.count + 1, severity = EXCLUDED.severity, title = EXCLUDED.title,
-				body = EXCLUDED.body, path = EXCLUDED.path, updated_at = now()`,
+				body = EXCLUDED.body, path = EXCLUDED.path, actor_id = EXCLUDED.actor_id, updated_at = now()`,
 			u, orgID, projectID, n.Source, n.Event, cat, string(n.Severity), clip(n.Title, maxTitle), clip(n.Body, maxBody),
-			pathOf(n.URL), key, hourlyCap); err != nil {
+			pathOf(n.URL), key, hourlyCap, actor); err != nil {
 			return fmt.Errorf("notifications: insert: %w", err)
 		}
 	}

@@ -406,6 +406,13 @@ var (
 	postStatuses = []string{"investigating", "identified", "monitoring", "resolved", "update"}
 )
 
+func validPost(bad map[string]string, title, impact string) {
+	checkName(bad, "title", title, 200)
+	if !slices.Contains(impacts, impact) {
+		bad["impact"] = "must be none, minor, major or maintenance"
+	}
+}
+
 func validUpdate(bad map[string]string, status, body string) {
 	if !slices.Contains(postStatuses, status) {
 		bad["status"] = "must be investigating, identified, monitoring, resolved or update"
@@ -434,10 +441,7 @@ func (m *Module) createPost(w http.ResponseWriter, r *http.Request) error {
 	}
 	bad := map[string]string{}
 	in.Title = strings.TrimSpace(in.Title)
-	checkName(bad, "title", in.Title, 200)
-	if !slices.Contains(impacts, in.Impact) {
-		bad["impact"] = "must be none, minor, major or maintenance"
-	}
+	validPost(bad, in.Title, in.Impact)
 	validUpdate(bad, in.Status, in.Body)
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
@@ -541,10 +545,7 @@ func (m *Module) editPost(w http.ResponseWriter, r *http.Request) error {
 	}
 	bad := map[string]string{}
 	in.Title = strings.TrimSpace(in.Title)
-	checkName(bad, "title", in.Title, 200)
-	if !slices.Contains(impacts, in.Impact) {
-		bad["impact"] = "must be none, minor, major or maintenance"
-	}
+	validPost(bad, in.Title, in.Impact)
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}

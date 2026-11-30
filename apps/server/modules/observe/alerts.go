@@ -4,6 +4,8 @@ package observe
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +63,7 @@ const (
 	// maxAlertGroups caps the groups a rule with groupBy evaluates (and notifies) per evaluation.
 	maxAlertGroups = 50
 	groupForget    = 24 * time.Hour // a group without data this long resolves and is deleted
+	maxDedupKey    = 200            // longer group DedupKeys use a SHA-256 of the group value
 )
 
 var (
@@ -217,8 +220,10 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	id := r.PathValue("id")
+	var old AlertRule
 	if id != "" {
-		if _, err := m.loadAlert(ctx, proj.ID, id); err != nil {
+		var err error
+		if old, err = m.loadAlert(ctx, proj.ID, id); err != nil {
 			return err
 		}
 	}
@@ -334,23 +339,43 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-	var rows pgx.Rows
-	if id == "" {
-		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO observe.alert_rules (project_id, name, enabled, signal, filters, metric, agg, op, threshold,
-			window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data, critical, group_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING `+alertCols,
-			proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData, in.Critical, in.GroupBy)
-	} else {
-		// A changed condition starts over (state ok, no groups, evaluated on the next tick).
-		rows, _ = m.deps.Pool.Query(ctx, `WITH g AS (DELETE FROM observe.alert_groups WHERE rule_id::text = $2) UPDATE observe.alert_rules SET name = $3, enabled = $4, signal = $5, filters = $6, metric = $7, agg = $8,
-			op = $9, threshold = $10, window_minutes = $11, cooldown_minutes = $12, channel_ids = $13, state = 'ok', last_error = '', last_eval_at = NULL,
-			project_slug = $14, org_slug = $15, no_data = $16, critical = $17, level = '', fired_level = '', group_by = $18, groups_over = 0, updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
-			proj.ID, id, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels,
-			proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData, in.Critical, in.GroupBy)
-	}
-	saved, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AlertRule])
+	// A changed condition (or disabling) starts over: state ok, no groups, evaluated on the next tick.
+	// What was firing or without data resolves first, so external incidents close.
+	reset := id != "" && (old.Signal != in.Signal || old.Filters != in.Filters || old.Metric != in.Metric || old.Agg != in.Agg ||
+		old.Op != in.Op || !sameFloat(old.Threshold, in.Threshold) || !sameFloat(old.Critical, in.Critical) ||
+		old.WindowMinutes != in.WindowMinutes || old.GroupBy != in.GroupBy || old.NoData != in.NoData || (old.Enabled && !in.Enabled))
+	var saved AlertRule
+	var resolved []clearedGroup
+	now := time.Now()
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		var rows pgx.Rows
+		if id == "" {
+			rows, _ = tx.Query(ctx, `INSERT INTO observe.alert_rules (project_id, name, enabled, signal, filters, metric, agg, op, threshold,
+				window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data, critical, group_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING `+alertCols,
+				proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData, in.Critical, in.GroupBy)
+		} else {
+			if reset {
+				var err error
+				if resolved, err = m.resolveStates(ctx, tx, old, now); err != nil {
+					return err
+				}
+			}
+			rows, _ = tx.Query(ctx, `WITH g AS (DELETE FROM observe.alert_groups WHERE $19 AND rule_id::text = $2) UPDATE observe.alert_rules SET name = $3, enabled = $4, signal = $5, filters = $6, metric = $7, agg = $8,
+				op = $9, threshold = $10, window_minutes = $11, cooldown_minutes = $12, channel_ids = $13, project_slug = $14, org_slug = $15, no_data = $16, critical = $17, group_by = $18,
+				state = CASE WHEN $19 THEN 'ok' ELSE state END, last_error = CASE WHEN $19 THEN '' ELSE last_error END, last_eval_at = CASE WHEN $19 THEN NULL ELSE last_eval_at END,
+				level = CASE WHEN $19 THEN '' ELSE level END, fired_level = CASE WHEN $19 THEN '' ELSE fired_level END, groups_over = CASE WHEN $19 THEN 0 ELSE groups_over END,
+				updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
+				proj.ID, id, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels,
+				proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData, in.Critical, in.GroupBy, reset)
+		}
+		var err error
+		saved, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AlertRule])
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("save alert: %w", err)
 	}
+	m.notifyResolved(ctx, old, resolved, now)
 	action, code := "observe.alert_rule.created", http.StatusCreated
 	if id != "" {
 		action, code = "observe.alert_rule.updated", http.StatusOK
@@ -368,13 +393,70 @@ func (m *Module) deleteAlert(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM observe.alert_rules WHERE id = $1`, rule.ID); err != nil {
+	// What was firing or without data resolves, so external incidents close (the history goes with the rule).
+	var resolved []clearedGroup
+	now := time.Now()
+	if err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		var err error
+		if resolved, err = m.resolveStates(ctx, tx, rule, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM observe.alert_rules WHERE id = $1`, rule.ID)
+		return err
+	}); err != nil {
 		return fmt.Errorf("delete alert: %w", err)
 	}
+	m.notifyResolved(ctx, rule, resolved, now)
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "observe.alert_rule.deleted", OrgID: proj.OrgID, ProjectID: proj.ID, TargetType: "alert_rule",
 		TargetID: rule.ID, Meta: map[string]any{"name": rule.Name}})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func sameFloat(a, b *float64) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
+}
+
+// clearedGroup is a group (ungrouped rules: "") that was firing or without data.
+type clearedGroup struct {
+	group string
+	value *float64
+}
+
+// resolveStates records a resolved history entry in tx for each group of rule (as loaded before the
+// change) that is firing or without data, and returns them for notifyResolved after the commit.
+func (m *Module) resolveStates(ctx context.Context, tx pgx.Tx, rule AlertRule, now time.Time) ([]clearedGroup, error) {
+	var list []clearedGroup
+	if rule.GroupBy == "" {
+		if rule.State == "firing" || rule.State == "no_data" {
+			list = append(list, clearedGroup{"", rule.LastValue})
+		}
+	} else {
+		rows, _ := tx.Query(ctx, `SELECT grp, last_value FROM observe.alert_groups WHERE rule_id = $1 AND state IN ('firing', 'no_data') ORDER BY grp FOR UPDATE`, rule.ID)
+		var c clearedGroup
+		if _, err := pgx.ForEachRow(rows, []any{&c.group, &c.value}, func() error {
+			list = append(list, c)
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("alert groups: %w", err)
+		}
+	}
+	for _, c := range list {
+		if _, err := tx.Exec(ctx, `INSERT INTO observe.alert_history (rule_id, project_id, at, kind, level, value, threshold, grp) VALUES ($1, $2, $3, 'resolved', '', $4, NULL, $5)`,
+			rule.ID, rule.ProjectID, now, c.value, c.group); err != nil {
+			return nil, fmt.Errorf("alert history: %w", err)
+		}
+	}
+	return list, nil
+}
+
+// notifyResolved sends alert.resolved for the groups resolveStates returned.
+func (m *Module) notifyResolved(ctx context.Context, rule AlertRule, list []clearedGroup, now time.Time) {
+	for _, c := range list {
+		if err := m.notify(ctx, rule, "alert.resolved", "", c.group, c.value, now); err != nil {
+			m.deps.Log.Error("observe alert notify", "rule", rule.ID, "err", err)
+		}
+	}
 }
 
 // testAlert evaluates the rule now (without changing its state) and sends a test notification.
@@ -1053,6 +1135,10 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event, level, group
 		fields = append([][2]string{{"Group", gl}}, fields...)
 		title += " (" + gl + ")"
 		dedup += ":" + group
+		if len(dedup) > maxDedupKey { // core/notify cuts keys, so long values sharing a prefix would collide
+			sum := sha256.Sum256([]byte(group))
+			dedup = "observe.alert:" + rule.ID + ":" + hex.EncodeToString(sum[:])
+		}
 		what += " for " + gl
 	}
 	body := fmt.Sprintf("%s over %d min = %s (%s)", what, rule.WindowMinutes, fmtValue(v), cond)

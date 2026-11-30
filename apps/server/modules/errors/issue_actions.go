@@ -277,16 +277,16 @@ func (m *Module) validate(ctx context.Context, p kernel.Project, u issueUpdate, 
 	return set, nil
 }
 
-// apply updates project p's issues with the given numbers and returns how many exist.
+// apply updates project p's issues with the given numbers and returns how many exist and how many
+// got a different assignee.
 // Triage (status, assignee) is not audited: the issue row records who changed the status last and
 // its activity lists every status change.
-func (m *Module) apply(ctx context.Context, p kernel.Project, numbers []int64, u issueUpdate, s statusSet) (int64, error) {
+func (m *Module) apply(ctx context.Context, p kernel.Project, numbers []int64, u issueUpdate, s statusSet) (n, reassigned int64, err error) {
 	pr, _ := kernel.PrincipalFrom(ctx)
 	// The same status without conditions, before and after, is a no-op: status_changed_* stay and
 	// no activity is recorded. ignore_events/users count from the issue's current totals.
 	// ponytail: until escalating scans the issue's last week of events once per issue; bounded by maxBulk.
-	var n int64
-	err := m.deps.Pool.QueryRow(ctx, `WITH u AS (UPDATE errors.issues i SET
+	err = m.deps.Pool.QueryRow(ctx, `WITH u AS (UPDATE errors.issues i SET
 			status = COALESCE($3::text, status),
 			resolution = CASE WHEN $3::text IS NULL THEN resolution ELSE $6 END,
 			resolution_release = CASE WHEN $3::text IS NULL THEN resolution_release ELSE $7 END,
@@ -305,16 +305,17 @@ func (m *Module) apply(ctx context.Context, p kernel.Project, numbers []int64, u
 				OR num_nonnulls(ignore_until, ignore_events, ignore_users, ignore_rate) > 0)),
 			assignee_id = CASE WHEN $5::text IS NULL THEN assignee_id ELSE NULLIF($5::text, '')::uuid END
 		WHERE project_id = $1 AND number = ANY($2)
-		RETURNING i.id, i.status, old.status_changed_at IS DISTINCT FROM i.status_changed_at AS changed),
+		RETURNING i.id, i.status, old.status_changed_at IS DISTINCT FROM i.status_changed_at AS changed,
+			old.assignee_id IS DISTINCT FROM i.assignee_id AS reassigned),
 		a AS (INSERT INTO errors.issue_activity (issue_id, user_id, kind, data)
 			SELECT id, $4::uuid, status, $14::jsonb FROM u WHERE changed)
-		SELECT count(*) FROM u`,
+		SELECT count(*), count(*) FILTER (WHERE reassigned) FROM u`,
 		p.ID, numbers, u.Status, pr.UserID, u.Assignee,
-		s.resolution, s.release, s.after, s.until, s.events, s.users, s.escalating, s.data != (statusDetails{}), s.data).Scan(&n)
+		s.resolution, s.release, s.after, s.until, s.events, s.users, s.escalating, s.data != (statusDetails{}), s.data).Scan(&n, &reassigned)
 	if err != nil {
-		return 0, fmt.Errorf("update issues: %w", err)
+		return 0, 0, fmt.Errorf("update issues: %w", err)
 	}
-	return n, nil
+	return n, reassigned, nil
 }
 
 func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
@@ -336,7 +337,7 @@ func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(bad)
 	}
 	prev := m.assigneeOf(r.Context(), p, n)
-	if _, err := m.apply(r.Context(), p, []int64{n}, u, set); err != nil {
+	if _, _, err := m.apply(r.Context(), p, []int64{n}, u, set); err != nil {
 		return err
 	}
 	iss, err := m.loadIssue(r)
@@ -367,7 +368,9 @@ func (m *Module) bulkTargets(r *http.Request, ids []string, bad map[string]strin
 	if len(bad) > 0 {
 		return nil, nil
 	}
-	rows, _ := m.deps.Pool.Query(ctx, sql+fmt.Sprintf(" ORDER BY i.last_seen DESC, i.id DESC LIMIT %d", maxBulkFilter), a...)
+	qctx, cancel := context.WithTimeout(ctx, listTimeout) // frame terms walk unindexed, as in the list
+	defer cancel()
+	rows, _ := m.deps.Pool.Query(qctx, sql+fmt.Sprintf(" ORDER BY i.last_seen DESC, i.id DESC LIMIT %d", maxBulkFilter), a...)
 	out := map[kernel.Project][]int64{}
 	var pid string
 	var n int64
@@ -376,6 +379,9 @@ func (m *Module) bulkTargets(r *http.Request, ids []string, bad map[string]strin
 		out[p] = append(out[p], n)
 		return nil
 	}); err != nil {
+		if qctx.Err() == context.DeadlineExceeded {
+			return nil, errListTooSlow
+		}
 		return nil, fmt.Errorf("match issues: %w", err)
 	}
 	return out, nil
@@ -415,14 +421,21 @@ func (m *Module) bulkUpdate(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(bad)
 	}
 	var n int64
+	assigned := map[kernel.Project]int64{} // newly assigned issues per project
 	for p, numbers := range byProject {
 		for chunk := range slices.Chunk(numbers, maxBulk) { // apply's per-issue work stays bounded per statement
-			c, err := m.apply(ctx, p, chunk, body.issueUpdate, sets[p])
+			c, ra, err := m.apply(ctx, p, chunk, body.issueUpdate, sets[p])
 			if err != nil {
 				return err
 			}
 			n += c
+			if ra > 0 {
+				assigned[p] += ra
+			}
 		}
+	}
+	if body.Assignee != nil && *body.Assignee != "" {
+		m.notifyBulkAssigned(ctx, *body.Assignee, assigned)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"updated": n})
 	return nil

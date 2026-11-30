@@ -208,6 +208,21 @@ describe("uptime", () => {
     expect(screen.queryByRole("heading", { name: "Advanced" })).toBeNull();
   });
 
+  it("debounces the heartbeat cron preview while typing", async () => {
+    const calls = mockApi({ [`GET ${API}/cron/next`]: { body: { next: ["2026-12-01T03:05:00Z"] } } });
+    open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
+    await pickType(/^Heartbeat \/ push/);
+    await userEvent.click(screen.getByText("Cron schedule"));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Repeat" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Cron expression" }));
+    const preview = () => calls.filter((c) => c.url.includes("/cron/next")).map((c) => new URL(c.url, "http://x").searchParams.get("cron"));
+    await waitFor(() => expect(preview()).toEqual(["0 3 * * *"])); // the form's default
+    const input = await screen.findByLabelText(/^Cron expression/);
+    await userEvent.clear(input);
+    await userEvent.type(input, "*/5 * * * *");
+    await waitFor(() => expect(preview()).toEqual(["0 3 * * *", "*/5 * * * *"])); // one request after typing, none per keystroke
+  });
+
   it("shows server validation next to the fields of the monitor form", async () => {
     const calls = mockApi({
       [`POST ${API}/monitors`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { "config.url": "must be a public address" } } } },
@@ -294,7 +309,7 @@ describe("uptime", () => {
       kind: "down" as const,
       cause: "HTTP 503",
       startedAt: "2026-11-27T10:00:00Z",
-      resolvedAt: null,
+      resolvedAt: null as string | null,
       durationSeconds: 60,
       assignee: null,
       acknowledgedAt: null as string | null,
@@ -310,9 +325,23 @@ describe("uptime", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Acknowledge" }));
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ acknowledged: true }));
     expect(incidentMarkdown(acked, [])).toContain("by Ada (reminders stopped)");
+    const closed = incidentMarkdown({ ...acked, resolvedAt: "2026-11-27T11:00:00Z" }, []);
+    expect(closed).toContain("by Ada");
+    expect(closed).not.toContain("reminders stopped");
 
     await uptime.inbox!("acme", new AbortController().signal, { mine: false });
     expect(calls.some((c) => c.url.includes("/incidents?") && c.url.includes("ack=false") && c.url.includes("status=open"))).toBe(true);
+  });
+
+  it("offers no assignment on a resolved incident", async () => {
+    const id = "0190a000-0000-7000-8000-0000000000aa";
+    const incident = { id, project: "web", monitorId: monitor.id, monitorName: "API health", monitorType: "http", kind: "down", cause: "HTTP 503",
+      startedAt: "2026-11-27T10:00:00Z", resolvedAt: "2026-11-27T11:00:00Z", durationSeconds: 3600, assignee: { id: "u1", name: "Ada" }, acknowledgedAt: null, acknowledgedBy: null };
+    mockApi({ [`GET ${API}/incidents/${id}`]: { body: { incident, timeline: [] } } });
+    open(`/acme/uptime/incidents/${id}`, ["uptime.monitors.view", "uptime.incidents.manage"], null, () => true);
+    expect(await screen.findByRole("heading", { name: "API health down" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Assign to me" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Unassign" })).toBeNull();
   });
 
   it("tells a failed load from a missing monitor", async () => {

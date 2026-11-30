@@ -78,6 +78,8 @@ type Draft = {
   groupBy: string;
   /** Filters of the list page a "Create alert" link could not carry over (Traces: traceAlertFilters). */
   dropped?: string[];
+  /** Opened from the Traces page's "Create alert" (the drawer then says a span rule counts spans). */
+  fromTraces?: boolean;
 };
 
 /** A notification channel of the organization (core/notify). */
@@ -194,6 +196,7 @@ export function AlertsPage() {
     channels: [],
     groupBy: "",
     dropped: fromLink === "spans" ? (params.get("dropped") ?? "").split(",").filter(Boolean) : [],
+    fromTraces: fromLink === "spans" && params.get("origin") === "traces",
   });
   // A new rule starts with a template, unless a list page's link already says what to watch.
   const [open, setOpen] = useState<{ draft: Draft; template: boolean } | null>(fromLink && canCreate ? { draft: blank(), template: false } : null);
@@ -532,6 +535,9 @@ function RuleDrawer({
             <Alert tone="warn">
               Not carried over from the Traces page: {draft.dropped.join(", ")}. {DROPPED_WHY}
             </Alert>
+          )}
+          {draft.signal === "spans" && draft.fromTraces && /(^|&)span(Name|Kind)=/.test(draft.filters) && (
+            <Alert tone="info">This rule counts matching spans, not traces: a trace with several matching spans counts each of them.</Alert>
           )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr_1fr]">
             <Field label="Operator" error={errors.op}>

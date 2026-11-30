@@ -11,6 +11,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api } from "@/kernel/api";
 import { TenantCtx } from "@/kernel/context";
 import { ListSkeleton, LoadError, useApi } from "@/kernel/data";
+import { personName, type Person } from "@/kernel/format";
 import { modules } from "@/modules";
 
 /** One personal notification (core/notifications `item`). */
@@ -27,6 +28,8 @@ export type NotificationItem = {
   read: boolean;
   org: { slug: string; name: string } | null;
   project: { slug: string; name: string } | null;
+  /** Who caused it (org items only); `former` once they left the org. */
+  actor: Person | null;
 };
 
 const POLL_MS = 60_000;
@@ -122,9 +125,9 @@ export function NotificationBell() {
   );
 }
 
-/** A notification as a button row: source icon, title (bold while unread), body, project and time. */
+/** A notification as a button row: source icon, title (bold while unread), body, who, project and time. */
 export function NotificationRow({ item: it, onSelect }: { item: NotificationItem; onSelect: () => void }) {
-  const where = [it.project?.name, it.org?.name].filter(Boolean).join(" · ");
+  const where = [it.actor && `by ${personName(it.actor)}`, it.project?.name, it.org?.name].filter(Boolean).join(" · ");
   return (
     <button type="button" onClick={onSelect} className="flex w-full cursor-pointer gap-3 rounded-md px-2 py-2 text-left hover:bg-surface-2">
       {createElement(sourceIcon(it.source), { "aria-hidden": true, className: "mt-0.5 size-4 shrink-0 text-ink-2" })}

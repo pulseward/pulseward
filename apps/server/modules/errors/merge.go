@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -113,6 +114,12 @@ func merge(ctx context.Context, tx pgx.Tx, projectID string, numbers []int64) (p
 			WHERE issue_id = ANY($2::uuid[]) ON CONFLICT DO NOTHING`,
 		`UPDATE errors.issue_comments SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`UPDATE errors.issue_activity SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
+		// The merged issue keeps maxIssueLinks links, one per URL: its own first (it has at most that
+		// many), then the newest of the others.
+		`DELETE FROM errors.issue_links WHERE issue_id = ANY($2::uuid[]) AND id NOT IN (
+			SELECT id FROM (SELECT DISTINCT ON (url) id, issue_id, created_at FROM errors.issue_links
+				WHERE issue_id = $1 OR issue_id = ANY($2::uuid[]) ORDER BY url, issue_id = $1 DESC, created_at DESC, id DESC) d
+			ORDER BY issue_id = $1 DESC, created_at DESC, id DESC LIMIT ` + strconv.Itoa(maxIssueLinks) + `)`,
 		`UPDATE errors.issue_links SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`UPDATE errors.issue_aliases SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`INSERT INTO errors.issue_aliases (project_id, fingerprint, issue_id) SELECT project_id, fingerprint, $1 FROM errors.issues

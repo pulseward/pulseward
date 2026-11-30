@@ -190,10 +190,12 @@ export function IncidentPage() {
                       Unacknowledge
                     </Button>
                   )}
-                  <Button loading={busy === "me"} onClick={() => void update("me", { assignee: "me" })}>
-                    Assign to me
-                  </Button>
-                  {i.assignee && (
+                  {!i.resolvedAt && (
+                    <Button loading={busy === "me"} onClick={() => void update("me", { assignee: "me" })}>
+                      Assign to me
+                    </Button>
+                  )}
+                  {!i.resolvedAt && i.assignee && (
                     <Button variant="ghost" loading={busy === "un"} onClick={() => void update("un", { assignee: "" })}>
                       Unassign
                     </Button>

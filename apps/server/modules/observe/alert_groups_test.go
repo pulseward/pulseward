@@ -203,3 +203,97 @@ func TestAlertGroups(t *testing.T) {
 		t.Errorf("forgotten history %s", b)
 	}
 }
+
+// Changing a grouped rule's condition resolves its firing groups (notified, in the history) before
+// clearing them, a rename keeps them, deleting resolves too, and a long group value gets a hashed
+// DedupKey.
+func TestAlertGroupsResolveOnChange(t *testing.T) {
+	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example")
+	e := newEnv(t)
+	n := &notes{}
+	e.mod.deps.Notify = n
+	ctx := context.Background()
+	if _, err := e.pool.Exec(ctx, `UPDATE observe.alert_rules SET enabled = false`); err != nil {
+		t.Fatal(err)
+	}
+	p := e.project()
+	key := e.key(p, "observe")
+	rules := "/api/v1/orgs/" + p.org + "/projects/" + p.slug + "/observe/alerts"
+	send := func(method, path string, body any) (int, []byte) {
+		b, _ := json.Marshal(body)
+		code, _, out := e.do(method, path, map[string]string{"X-Test-User": p.owner, "Content-Type": "application/json"}, b)
+		return code, out
+	}
+	in := map[string]any{"name": "Errors", "enabled": true, "signal": "logs", "filters": "severity=error", "op": ">=", "threshold": 1,
+		"windowMinutes": 5, "channels": []string{"c1"}, "groupBy": "user"}
+	code, b := send("POST", rules, in)
+	var out struct{ Rule AlertRule }
+	if err := json.Unmarshal(b, &out); code != 201 || err != nil {
+		t.Fatalf("create: %d %s", code, b)
+	}
+	rule := out.Rule
+	long := strings.Repeat("u", 190) // attribute values may be cut at ingest, so stay short of that
+	now := time.Now()
+	e.export("/v1/logs", key, logsOf("api", "prod", logRecord(now.Add(-time.Minute), 17, "boom", nil, str("user", "a")),
+		logRecord(now.Add(-time.Minute), 17, "boom", nil, str("user", long+"1")), logRecord(now.Add(-time.Minute), 17, "boom", nil, str("user", long+"2"))))
+	if err := e.mod.evaluateDue(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, x := range n.take() {
+		if len(x.DedupKey) > maxDedupKey+20 {
+			t.Errorf("long DedupKey %d", len(x.DedupKey))
+		}
+		keys[x.DedupKey] = true
+	}
+	if len(keys) != 3 || !keys["observe.alert:"+rule.ID+":a"] {
+		t.Fatalf("fired %v", keys)
+	}
+	groups := func() int {
+		var c int
+		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM observe.alert_groups WHERE rule_id = $1`, rule.ID).Scan(&c)
+		return c
+	}
+	// A rename keeps the groups and sends nothing.
+	in["name"] = "Errors per user"
+	if code, b := send("PUT", rules+"/"+rule.ID, in); code != 200 {
+		t.Fatalf("rename: %d %s", code, b)
+	}
+	if got := n.take(); len(got) != 0 || groups() != 3 {
+		t.Fatalf("rename sent %+v, groups %d", got, groups())
+	}
+	// A new threshold resolves every firing group first.
+	in["threshold"] = 5
+	if code, b := send("PUT", rules+"/"+rule.ID, in); code != 200 {
+		t.Fatalf("change: %d %s", code, b)
+	}
+	got := n.take()
+	if len(got) != 3 || groups() != 0 {
+		t.Fatalf("change sent %d, groups %d", len(got), groups())
+	}
+	for _, x := range got {
+		if x.Event != "alert.resolved" || !keys[x.DedupKey] {
+			t.Errorf("resolved %+v", x)
+		}
+	}
+	var resolved int
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM observe.alert_history WHERE rule_id = $1 AND kind = 'resolved'`, rule.ID).Scan(&resolved)
+	if resolved != 3 {
+		t.Errorf("history resolved %d", resolved)
+	}
+	// Deleting a firing rule resolves its groups too.
+	in["threshold"] = 1
+	send("PUT", rules+"/"+rule.ID, in)
+	if err := e.mod.evaluateDue(ctx, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.take(); len(got) != 3 {
+		t.Fatalf("refired %d", len(got))
+	}
+	if code, b := send("DELETE", rules+"/"+rule.ID, nil); code != 204 {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	if got := n.take(); len(got) != 3 || got[0].Event != "alert.resolved" {
+		t.Fatalf("delete sent %+v", got)
+	}
+}

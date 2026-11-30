@@ -13,11 +13,13 @@
     "class": "issue.new_issue",
     "component": "errors",
     "custom_details": {
-      "Environment": "production",
-      "Events": "3",
-      "Level": "error",
       "body": "app.js in run",
       "event": "issue.new_issue",
+      "fields": {
+        "Environment": "production",
+        "Events": "3",
+        "Level": "error"
+      },
       "org": "Acme",
       "project": "web"
     },
