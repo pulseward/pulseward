@@ -33,8 +33,8 @@ import (
 // org-wide actions: they apply to every project of the org, including later ones. They need
 // security.actions.manage org-wide (role or org-wide grant); a project grant is not enough.
 //
-//	GET  /policy -> {settings, rules, catalog, document, orgAutoBlock}
-//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes, userLink, blockCountries, storeIp?} -> same   audit security.policy.updated
+//	GET  /policy -> {settings, rules, catalog, document, orgAutoBlock, instanceStoreIp, reputationSources}
+//	PUT  /policy {mode, rules, autoBlock, autoBlockMinutes, userLink, blockCountries, storeIp?, allowCountries?, reputation?, reputationBlock?} -> same   audit security.policy.updated
 //
 // Org route (security.settings.manage org-wide; a project grant is not enough):
 //
@@ -385,7 +385,12 @@ func (m *Module) writePolicy(w http.ResponseWriter, ctx context.Context) error {
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT auto_block_org_wide FROM security.org_policies WHERE org_id = $1), false)`, p.OrgID).Scan(&orgAuto); err != nil {
 		return fmt.Errorf("load org policy: %w", err)
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc, "orgAutoBlock": orgAuto, "instanceStoreIp": m.storeIP})
+	sources, err := m.repSources(ctx)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": mergeRules(s.Rules), "catalog": allRules(), "document": doc, "orgAutoBlock": orgAuto,
+		"instanceStoreIp": m.storeIP, "reputationSources": sources})
 	return nil
 }
 
@@ -423,9 +428,26 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		UserLink         string                `json:"userLink"`
 		BlockCountries   []string              `json:"blockCountries"`
 		StoreIP          *bool                 `json:"storeIp"` // absent: unchanged
+		// Absent: unchanged (clients older than these settings send none of them).
+		AllowCountries  *[]string `json:"allowCountries"`
+		Reputation      *bool     `json:"reputation"`
+		ReputationBlock *[]string `json:"reputationBlock"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
+	}
+	cur, err := m.settings(ctx, m.deps.Pool, p.ID)
+	if err != nil {
+		return err
+	}
+	if in.AllowCountries == nil {
+		in.AllowCountries = &cur.AllowCountries
+	}
+	if in.Reputation == nil {
+		in.Reputation = &cur.Reputation
+	}
+	if in.ReputationBlock == nil {
+		in.ReputationBlock = &cur.ReputationBlock
 	}
 	bad := map[string]string{}
 	in.UserLink = strings.TrimSpace(in.UserLink)
@@ -437,6 +459,26 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		bad["blockCountries"] = cerr.Error()
 	}
 	in.BlockCountries = countries
+	allow, aerr := countryList(*in.AllowCountries)
+	switch {
+	case aerr != nil:
+		bad["allowCountries"] = aerr.Error()
+	case len(allow) > 0 && len(countries) > 0:
+		bad["allowCountries"] = "cannot be combined with blocked countries: use either an allowlist or a blocklist of countries"
+	}
+	in.AllowCountries = &allow
+	repBlock := []string{}
+	for _, c := range *in.ReputationBlock {
+		if !slices.Contains(repBlockable, c) {
+			bad["reputationBlock"] = "must list only " + strings.Join(repBlockable, ", ") + " (datacenter is a tag, not a block)"
+			break
+		}
+		if !slices.Contains(repBlock, c) {
+			repBlock = append(repBlock, c)
+		}
+	}
+	slices.Sort(repBlock)
+	in.ReputationBlock = &repBlock
 	if in.Mode != "monitor" && in.Mode != "enforce" {
 		bad["mode"] = "must be monitor or enforce"
 	}
@@ -459,6 +501,12 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		if c.BlockSeconds < 0 || c.BlockSeconds > 30*86400 {
 			bad[f+"blockSeconds"] = "must be between 0 and 30 days"
 		}
+		if c.Severity != "" && !slices.Contains(ruleSeverities, c.Severity) {
+			bad[f+"severity"] = "must be low, medium, high or critical (empty: the rule's default)"
+		}
+		if c.AutoBlock != nil && known[name].AutoBlock == nil {
+			bad[f+"autoBlock"] = "only applies to rules the platform evaluates"
+		}
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
@@ -467,17 +515,31 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		in.Rules = map[string]ruleConfig{}
 	}
 	for name, c := range in.Rules { // store only what differs from the defaults
-		if known[name] == c {
+		if p := platformRuleByName(name); p != nil {
+			if c.Severity == p.Severity {
+				c.Severity = ""
+			}
+			if c.AutoBlock != nil && *c.AutoBlock == *defaultAutoBlock(p, c.Severity) {
+				c.AutoBlock = nil // the default of its severity: follows a later severity change
+			}
+			in.Rules[name] = c
+		}
+		d := known[name]
+		d.AutoBlock = nil
+		if d.same(c) {
 			delete(in.Rules, name)
 		}
 	}
-	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var storeIP bool
-		if err := tx.QueryRow(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link, block_countries, store_ip)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, true)) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
+		if err := tx.QueryRow(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link, block_countries, store_ip,
+			allow_countries, reputation, reputation_block)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8, true), $9, $10, $11) ON CONFLICT (project_id) DO UPDATE SET mode = $2, rules = $3, auto_block = $4,
 			auto_block_minutes = $5, user_link = $6, block_countries = $7, store_ip = COALESCE($8, security.policies.store_ip),
+			allow_countries = $9, reputation = $10, reputation_block = $11,
 			version = security.policies.version + 1, updated_at = now() RETURNING store_ip`,
-			p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink, in.BlockCountries, in.StoreIP).Scan(&storeIP); err != nil {
+			p.ID, in.Mode, in.Rules, in.AutoBlock, in.AutoBlockMinutes, in.UserLink, in.BlockCountries, in.StoreIP,
+			*in.AllowCountries, *in.Reputation, *in.ReputationBlock).Scan(&storeIP); err != nil {
 			return fmt.Errorf("save policy: %w", err)
 		}
 		if storeIP {
@@ -495,11 +557,15 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.policy.updated", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "policy",
 		TargetID: p.ID, Meta: map[string]any{"mode": in.Mode, "autoBlock": in.AutoBlock, "autoBlockMinutes": in.AutoBlockMinutes, "userLink": in.UserLink,
-			"blockCountries": in.BlockCountries, "storeIp": in.StoreIP, "overrides": slices.Sorted(maps.Keys(in.Rules))}})
+			"blockCountries": in.BlockCountries, "storeIp": in.StoreIP, "overrides": slices.Sorted(maps.Keys(in.Rules)),
+			"allowCountries": *in.AllowCountries, "reputation": *in.Reputation, "reputationBlock": *in.ReputationBlock}})
+	if *in.Reputation && !cur.Reputation {
+		m.rep.wake() // first download soon after it is first turned on
+	}
 	return m.writePolicy(w, ctx)
 }
 
-// countryList normalizes blocked countries: upper case, unique, sorted ISO 3166-1 alpha-2 codes or T1 (Tor).
+// countryList normalizes a country list (blocked or allowed): upper case, unique, sorted ISO 3166-1 alpha-2 codes or T1 (Tor).
 func countryList(in []string) ([]string, error) {
 	out := []string{}
 	for _, c := range in {

@@ -26,6 +26,8 @@ PULSEWARD_SECURITY_KEY=<security ingest key>
 
 Without both, the SDK runs local-only: detection and blocking work, events go only to your `sink`.
 
+The SDK sends its version with every request (`X-Pulseward-SDK`). When a project runs an older SDK than the one your Pulseward server ships, the Security overview and the coverage panel on **Connect > Security** say so and name the features an update brings. Update with `pnpm up @pulseward/security`.
+
 ## Create the client
 
 One client per process. In Next.js keep it on `globalThis`, so the proxy and route handlers share the detection windows:
@@ -100,14 +102,33 @@ The middleware reports and blocks scanner paths (`/.env`, `/.git/`, `/wp-login.p
 
 ## Monitor and enforce
 
-- **monitor** (the default): rules never block; `check` answers `{ allowed: true, wouldBlock: true }`.
+- **monitor** (the default): rules never block; `check` answers `{ allowed: true, wouldBlock: true }` and the SDK reports such requests as `access.would_block` events (once a minute per rule and subject, with their count).
 - **enforce**: tripped rules block for their block time.
 
-Manual blocks from the dashboard and blocked countries apply in both modes; the allow list wins over everything. Switch the mode centrally in Pulseward once the data looks right.
+Manual blocks from the dashboard, blocked or allowed countries and blocked IP reputation categories apply in both modes; the allow list wins over everything. Switch the mode centrally in Pulseward once the data looks right: in monitor mode the overview shows what enforce would have blocked in the range (requests the SDK rules would have refused, findings that would have been blocked automatically, and how many IPs and accounts), and the confirmation before switching names the numbers of the last 7 days.
 
 ## Detection rules
 
-The SDK evaluates `brute_force_ip`, `brute_force_account`, `credential_stuffing`, `enumeration`, `probing`, `scanner`, `hammering`, `authz_probe`, `harvest`, `signup_flood` and `reset_flood` locally. Pulseward adds rules across all apps of the organization, among them distributed attacks, impossible travel, new countries, account takeover and attacks across apps. Defaults and thresholds are in the [SDK README](https://github.com/pulseward/pulseward/blob/main/packages/security-sdk/README.md#detection-and-policy).
+The SDK evaluates `brute_force_ip`, `brute_force_account`, `credential_stuffing`, `enumeration`, `probing`, `scanner`, `hammering`, `authz_probe`, `harvest`, `signup_flood` and `reset_flood` locally. Pulseward adds rules across all apps of the organization, among them distributed attacks, impossible travel, new countries, account takeover, attacks across apps and bot traffic (bots and automation clients such as curl, python-requests or headless browsers by their user agent; Googlebot and Bingbot count only on sign-in and API key endpoints; scanners stay their own rule). Bot traffic is medium and blocks nothing automatically by default. It cannot tell your own automation from someone else's: your services, monitors or test runs calling the app with such clients count too, so raise its limit or turn it off when they do. A user agent can be faked: claiming to be Googlebot only keeps public-page requests out of this one rule, every other rule counts them.
+
+Each rule's threshold, window, severity and automatic block are set per project on the Policy page. By default findings of high and critical rules block their IP or account automatically (only in enforce mode with automatic blocks on); a platform rule's Block column sets its own block duration (0 = the project's automatic block duration). Findings of the SDK's own detections come from the rule "Detected by the SDK", so its Auto block decides for all of them (by default those the SDK reports as high or critical). In monitor mode, or with automatic blocks off, a finding records the block it would have created instead (`details.wouldBlock`) and nothing is blocked. Defaults and thresholds are in the [SDK README](https://github.com/pulseward/pulseward/blob/main/packages/security-sdk/README.md#detection-and-policy).
+
+## Countries and IP reputation
+
+On the Policy page each project can refuse guarded requests by country, in every mode. Use either **blocked countries** or **allowed countries** (only these may sign in or call the guarded routes), not both. Both need a country header your edge sets and the SDK's `country` option (for example `{ header: "cf-ipcountry" }` behind Cloudflare). With allowed countries, a request without a known country passes: a missing or misconfigured header would otherwise lock everyone out. `T1` is Tor in Cloudflare's header.
+
+**IP reputation** is off by default. When a project turns it on, Pulseward downloads free public lists once a day and tags that project's events from listed IPs (the tag is stored with the event; the events list filters by it, and IP pages and Copy for AI show it):
+
+| Category | Source | Terms |
+| --- | --- | --- |
+| `tor` | Tor Project exit list (`check.torproject.org/torbulkexitlist`) | public data |
+| `spamhaus` | Spamhaus DROP for IPv4 and IPv6 (`www.spamhaus.org/drop/drop_v4.json`, `drop_v6.json`; EDROP is part of DROP since 2024) | free under the [DROP terms](https://www.spamhaus.org/drop/terms/) |
+| `botnet` | abuse.ch Feodo Tracker botnet C2 IPs, recommended list (`feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt`) | CC0 |
+| `datacenter` | the event's network (ASN) is one of a short built-in list of hosting and cloud providers (AWS, Google Cloud, Azure, Oracle, DigitalOcean, Hetzner, OVH, Linode, Vultr, Scaleway, Contabo, Alibaba, Tencent, Leaseweb, M247) | tag only |
+
+Per category you can also **block** `tor`, `spamhaus` and `botnet`: the policy then carries those ranges (at most 20000 in all, IPv6 at most /64) and the SDK refuses guarded requests from them in every mode with `403`, reported as `access.blocked` with `attributes.reason` `reputation:<category>` (once a minute per IP and category, with a `count`). `datacenter` cannot be blocked: the SDK sees addresses, not networks. When the categories together exceed 20000 ranges, they are filled in the order `tor`, `botnet`, `spamhaus`. Downloads happen only while at least one project on the instance has reputation on, at most once an hour per list (a failed download waits an hour, a successful one a day, also with several instances); the Policy page shows each list's size, age and last error, and for Spamhaus DROP the credit with the list's own copyright text and date.
+
+**Spamhaus DROP terms, for operators.** Your Pulseward installation downloads DROP itself, so you, the operator, are the DROP user and its [terms](https://www.spamhaus.org/drop/terms/) apply to you: free use, including commercial use, with credit (shown on the Policy page), no redistribution of the data, no warranty, and the Spamhaus name must not appear in marketing or promotional material. If you offer Pulseward as a hosted service to third parties, get a licence from Spamhaus Technology before you or your customers turn on the `spamhaus` category. The Tor exit list and abuse.ch's Feodo Tracker (CC0) need no credit.
 
 ## Privacy
 
@@ -118,6 +139,6 @@ Emails are hashed (SHA-256 of the trimmed, lowercased address) before anything l
 Send the same events over HTTP with the Security ingest key (`Authorization: Bearer <key>`):
 
 - `POST https://pulseward.example.com/ingest/security/v1/events` with `{"events": [...]}` (at most 500 events, 1 MB). Each event: `id` (UUID), `type` (for example `auth.login.failed`), `timestamp` (RFC 3339) and optional `actor`, `ip`, `route`, `status`, ...
-- `GET https://pulseward.example.com/ingest/security/v1/policy` (with ETag): apply the allow list, block list and blocked countries in a middleware.
+- `GET https://pulseward.example.com/ingest/security/v1/policy` (with ETag): apply the allow list, block list, blocked or allowed countries and blocked reputation ranges in a middleware.
 
 Detection then runs in Pulseward. The Connect page has PHP and curl snippets.

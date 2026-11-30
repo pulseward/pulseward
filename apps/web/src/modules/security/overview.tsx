@@ -2,6 +2,7 @@
 
 import { useNavigate } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
+import { Alert } from "@a31labs/rax/alert";
 import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, TriangleAlert, UserX } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { SetupOverlay } from "@/kernel/setup-guide";
@@ -9,7 +10,7 @@ import { TimeBars } from "@/kernel/time-bars";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
-import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, IpLink, LoadError, ModeNote, RangePicker, useApi, useSecurity } from "./lib";
+import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, IpLink, LoadError, ModeNote, RangePicker, SdkNotice, type Sec, useApi, useSecurity } from "./lib";
 import { findingColumns } from "./findings";
 import { overviewMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -54,6 +55,8 @@ export function OverviewPage() {
           <Stat label="Blocked or denied" {...stat(d && d.totals.blocked + d.totals.denied, s.href("/events", { ...range, outcome: "blocked,denied" }))} icon={<Ban />} iconTone="warn" />
           <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
         </StatGrid>
+        {d && d.enforce.length < d.projects && <WouldBlock s={s} d={d} range={range} />}
+        {d?.sdk?.map((p) => <SdkNotice key={p.project} sdk={p} project={s.project ? undefined : p.project} />)}
         <Panel icon={<List />} title="Event volume" description="All events, failed sign-ins and blocked or denied requests.">
           <VolumeChart data={d} />
         </Panel>
@@ -138,6 +141,34 @@ export function OverviewPage() {
         {!!d?.countries.length && <GeoAttribution className="-mt-4 mb-0 text-sm text-ink-2" />}
       </SetupOverlay>
     </div>
+  );
+}
+
+/**
+ * Monitor mode: what enforce would have blocked in the range. Requests the SDKs' local rules would
+ * have refused (access.would_block events) and findings whose automatic block was not created.
+ */
+function WouldBlock({ s, d, range }: { s: Sec; d: Overview; range: { range: string | null } }) {
+  const w = d.wouldBlock;
+  return (
+    <Alert tone="info" title="What enforce mode would have blocked">
+      {w.requests + w.findings === 0 ? (
+        "Nothing in this range: no SDK rule would have refused a request and no finding would have been blocked automatically."
+      ) : (
+        <>
+          Would have blocked:{" "}
+          <FilterLink to={s.href("/events", { ...range, type: "access.would_block" })}>
+            {fmt(w.requests)} {w.requests === 1 ? "request" : "requests"}
+          </FilterLink>{" "}
+          by SDK rules and{" "}
+          <FilterLink to={s.href("/findings", { status: "all", wouldBlock: "true", from: s.range.from, to: s.range.to })}>
+            {fmt(w.findings)} {w.findings === 1 ? "finding" : "findings"}
+          </FilterLink>{" "}
+          automatically, {fmt(w.subjects)} {w.subjects === 1 ? "IP or account" : "IPs and accounts"} in the range.
+          {d.enforce.length > 0 && " Projects already in enforce mode add only findings their automatic blocks (off) did not block."}
+        </>
+      )}
+    </Alert>
   );
 }
 

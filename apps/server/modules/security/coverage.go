@@ -17,7 +17,8 @@ import (
 // Integration coverage: which event classes of the SDK catalog (INTEGRATION_PROMPT.md) each project
 // has sent recently, so a user (or their coding assistant) can see what the integration still misses.
 //
-//	GET /coverage?project -> {since, projects: [{project, checks: [{key, label, hint, optional, type, lastSeen, count}]}]}
+//	GET /coverage?project -> {since, projects: [{project, checks: [{key, label, hint, optional, type, lastSeen, count}],
+//	                          sdk: {versions: [{version, lastSeen}], running, latest, outdated, missing} | null}]}
 //
 // Every visible project is listed (in kernel.ProjectsFrom order); the environment filter is ignored,
 // because test events from development count too.
@@ -75,6 +76,7 @@ type coverageItem struct {
 type projectCoverage struct {
 	Project string         `json:"project"`
 	Checks  []coverageItem `json:"checks"`
+	SDK     *sdkStatus     `json:"sdk"` // null: no SDK version seen in 30 days (or an HTTP integration without the SDK)
 }
 
 func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
@@ -135,6 +137,13 @@ func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err != nil {
 		return fmt.Errorf("coverage: %w", err)
+	}
+	sdks, err := m.sdkStatuses(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("coverage sdk: %w", err)
+	}
+	for id, pc := range byID {
+		pc.SDK = sdks[id]
 	}
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil

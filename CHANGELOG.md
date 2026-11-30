@@ -8,6 +8,18 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ### Added
 
+- Security: bot traffic detection. A new platform rule flags bots and automation clients (curl, python-requests, Go-http-client, headless browsers) by their user agent; Googlebot and Bingbot count only on sign-in and API key endpoints. Events from bots show a "bot" badge.
+- Security: what enforce mode would have blocked. In monitor mode the SDK reports requests its rules would have refused (`access.would_block`, SDK change), findings record the automatic block they would have created, and the overview shows "would have blocked: N requests, M IPs and accounts" with links; the Policy page's confirmation before enforcing names the numbers of the last 7 days.
+- Security: per-rule severity, automatic block and block duration. The rule table on the Policy page sets each rule's severity (also the severity the SDK reports), whether its findings block automatically (default: high and critical rules, as before) and, for platform rules, their own block duration.
+- Security: IP reputation, off by default per project (Policy page). When on, Pulseward downloads free public lists daily (Tor exit nodes, Spamhaus DROP, abuse.ch Feodo Tracker botnet C2s) and tags events from listed IPs and well-known data center networks; the events list filters by the tag (`reputation=`), IP pages and Copy for AI show it. Tor, botnet and Spamhaus can also be blocked: the SDK refuses guarded requests from those ranges in every mode and reports them as `access.blocked` (SDK change). Downloads happen only while a project uses it.
+- Security: SDK version detection. The security SDK names its version in every request to Pulseward (`X-Pulseward-SDK`, SDK change), and the Security overview and the Connect page's coverage panel say when a project still runs an older SDK than the one this server ships, with the features an update brings. HTTP integrations without the SDK show nothing.
+- Security SDK 0.4.0: reputation blocking, allowed countries, would-block reporting in monitor mode, rule severities from the dashboard (for blocking detections; alert-only and opt-in detections stay at most medium, so they are never blocked automatically) and the version header.
+- Security: allowed countries. Instead of blocking countries, a project can list the only countries guarded requests may come from (SDK change); requests without a known country pass.
+
+## [0.11.0] - 2026-11-30
+
+### Added
+
 - Uptime: edit several monitors at once. Select monitors in the list, choose Edit settings and set interval, timeout, retries, retry interval or alert resend, or add and remove tags, for all of them; empty fields stay as they are.
 
 ### Changed

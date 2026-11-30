@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { VERSION } from "./version.js";
 import { DEFAULT_POLICY, Engine, OPT_IN_RULES, type Subject } from "./engine.js";
 import type { ClearEntry, Decision, Detection, EventFields, EventType, LocalRule, Logger, Mode, Outcome, Policy, PolicyEntry, RuleConfig, Severity, Sink, WireEvent } from "./types.js";
 
@@ -88,6 +89,15 @@ const MAX_BODY = 900_000; // under the server's 1 MB
 const MAX_ATTRS = 8192;
 const MAX_BACKOFF_MS = 60_000;
 const TIMEOUT_MS = 10_000;
+/** Names the SDK and its version to the platform, so the dashboard can say when an update brings missing features. */
+const SDK_HEADER = { "X-Pulseward-SDK": `@pulseward/security/${VERSION}` };
+/** Monitor mode: requests a local rule would have refused (the platform's wouldBlockType). */
+const WOULD_BLOCK = "access.would_block";
+/** Repeats of one would-be block or reputation refusal are reported once per minute with their count, for at most this many subjects. */
+const REPEAT_EVERY_MS = 60_000;
+const MAX_REPEAT_KEYS = 10_000;
+/** Local rules whose subject is an account (the others track IPs). */
+const ACCOUNT_RULES = new Set<string>(["brute_force_account", "authz_probe", "harvest"]);
 
 /** Outcome derived from the type when the app gives none (the platform's deriveOutcome in model.go: change both together). */
 export function deriveOutcome(type: string): Outcome | undefined {
@@ -95,7 +105,7 @@ export function deriveOutcome(type: string): Outcome | undefined {
   if (type.endsWith(".succeeded")) return "succeeded";
   if (type.endsWith(".denied") || type === "redirect.rejected") return "denied";
   if (type === "rate.limited" || type.endsWith(".blocked") || type.endsWith(".locked")) return "blocked";
-  if (type.startsWith("detection.")) return "detected";
+  if (type.startsWith("detection.") || type === WOULD_BLOCK) return "detected";
   return undefined;
 }
 
@@ -249,7 +259,7 @@ export function createSecurity(options: SecurityOptions = {}) {
     try {
       res = await doFetch(`${endpoint}/v1/events`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json" },
+        headers: { Authorization: `Bearer ${options.key}`, "Content-Type": "application/json", ...SDK_HEADER },
         body: JSON.stringify({ events: batch }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -288,7 +298,7 @@ export function createSecurity(options: SecurityOptions = {}) {
     refreshing ??= run(async () => {
       try {
         const res = await doFetch(`${endpoint}/v1/policy`, {
-          headers: { Authorization: `Bearer ${options.key}`, ...(etag && { "If-None-Match": etag }) },
+          headers: { Authorization: `Bearer ${options.key}`, ...SDK_HEADER, ...(etag && { "If-None-Match": etag }) },
           signal: AbortSignal.timeout(timeoutMs),
         });
         policyAt = Date.now();
@@ -322,12 +332,94 @@ export function createSecurity(options: SecurityOptions = {}) {
     enqueue(
       build(`detection.${d.rule}`, {
         outcome: d.blocks && enforce ? "blocked" : "detected",
-        // Opt-in rules stay medium: the platform auto-blocks only high findings, everywhere.
-        severity: d.blocks && !OPT_IN_RULES.has(d.rule) ? "high" : "medium",
+        severity: severityOf(d),
         ...ctx,
         ...(d.subject.kind === "ip" && { ip: d.subject.id }),
         attributes: { rule: d.rule, count: d.count, limit: d.limit, windowSeconds: d.windowSeconds, blockSeconds: d.blockSeconds, subjectKind: d.subject.kind, mode: engine.mode },
       }, actor),
+    );
+  }
+
+  // The rule's severity override (dashboard) applies to blocking detections. Alert-only and opt-in
+  // detections stay at most medium: the platform auto-blocks high findings, and those must never lock
+  // anyone out (staff paging lists, the account a mail flood targets).
+  function severityOf(d: Detection): Severity {
+    const s = engine.rule(d.rule).severity;
+    if (!d.blocks || OPT_IN_RULES.has(d.rule)) return s === "low" ? "low" : "medium";
+    return s ?? "high";
+  }
+
+  // Repeated would-be blocks (monitor mode) and reputation refusals: the first of a subject is
+  // reported at once, the repeats within the minute after it as one event with their count when the
+  // minute is over (one timer), at shutdown, or when the subject is evicted at the cap.
+  const repeats = new Map<string, { at: number; n: number; make: (count: number) => WireEvent }>();
+  let repeatTimer: ReturnType<typeof setTimeout> | undefined;
+  function drainRepeats(all: boolean) {
+    clearTimeout(repeatTimer);
+    repeatTimer = undefined;
+    const now = Date.now();
+    let waiting = false;
+    for (const [key, r] of repeats) {
+      if (!all && now - r.at < REPEAT_EVERY_MS) {
+        waiting ||= r.n > 0;
+        continue;
+      }
+      repeats.delete(key);
+      if (r.n) enqueue(r.make(r.n));
+    }
+    if (waiting && !closed) armRepeats();
+  }
+  function armRepeats() {
+    repeatTimer ??= setTimeout(() => drainRepeats(false), REPEAT_EVERY_MS);
+    unref(repeatTimer);
+  }
+  function reportRepeat(key: string, make: (count: number) => WireEvent) {
+    const r = repeats.get(key);
+    if (r && Date.now() - r.at < REPEAT_EVERY_MS) {
+      r.n++;
+      r.make = make;
+      armRepeats();
+      return;
+    }
+    repeats.delete(key);
+    if (repeats.size >= MAX_REPEAT_KEYS) {
+      const [oldest, o] = repeats.entries().next().value!;
+      repeats.delete(oldest);
+      if (o.n) enqueue(o.make(o.n));
+    }
+    repeats.set(key, { at: Date.now(), n: 0, make });
+    enqueue(make((r?.n ?? 0) + 1));
+  }
+
+  // Monitor mode: what enforce would have refused, so the dashboard can count it.
+  function reportWouldBlock(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
+    const userId = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
+    const emailHash = accounts.find((a) => a !== userId);
+    reportRepeat(`w|${d.rule}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
+      build(WOULD_BLOCK, {
+        outcome: "detected",
+        ip,
+        route: o.route,
+        method: o.method,
+        userAgent: o.userAgent ?? undefined,
+        country: o.country ?? undefined,
+        attributes: { rule: d.rule, reason: d.reason, count, subjectKind: ACCOUNT_RULES.has(d.rule!) ? "account" : "ip", retryAfterSeconds: d.retryAfterSeconds },
+      }, { ...(userId && { id: userId }), ...(emailHash && { emailHash }) }),
+    );
+  }
+
+  // Requests refused by IP reputation (every mode): access.blocked per category and IP.
+  function reportReputation(d: Decision, o: CheckOptions, ip: string | undefined) {
+    reportRepeat(`r|${d.category}|${ip ?? ""}`, (count) =>
+      build("access.blocked", {
+        ip,
+        route: o.route,
+        method: o.method,
+        status: 403,
+        userAgent: o.userAgent ?? undefined,
+        country: o.country ?? undefined,
+        attributes: { reason: `reputation:${d.category}`, count },
+      }),
     );
   }
 
@@ -478,7 +570,10 @@ export function createSecurity(options: SecurityOptions = {}) {
           if (d) report(d, { ip, route: o.route, method: o.method, userAgent: o.userAgent ?? undefined });
         }
         const created = o.sessionCreatedAt == null ? NaN : new Date(o.sessionCreatedAt).getTime();
-        return engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined, ...(!isNaN(created) && { sessionCreatedAt: created }) }, now);
+        const d = engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined, ...(!isNaN(created) && { sessionCreatedAt: created }) }, now);
+        if (d.wouldBlock && !closed) reportWouldBlock(d, o, ip, accounts);
+        if (d.reason === "reputation" && !closed) reportReputation(d, o, ip);
+        return d;
       }, { allowed: true } as Decision),
 
     /** Lifts local blocks and counters of an IP or account (user id or email). */
@@ -519,6 +614,7 @@ export function createSecurity(options: SecurityOptions = {}) {
     /** Flushes and stops timers. Call on shutdown; later events are ignored. */
     shutdown: async (): Promise<void> => {
       try {
+        drainRepeats(true);
         await api.flush();
       } finally {
         closed = true;
@@ -530,13 +626,31 @@ export function createSecurity(options: SecurityOptions = {}) {
   };
 
   // Best effort: flush when Node's event loop drains. No signal handlers (they change exit behaviour).
-  const proc = (globalThis as { process?: { once?: (e: string, f: () => void) => void; removeListener?: (e: string, f: () => void) => void } }).process;
-  const onExit = () => void api.flush();
-  if (typeof proc?.once === "function") proc.once("beforeExit", onExit);
+  const onExit = () => {
+    drainRepeats(true);
+    void api.flush();
+  };
+  atExit(onExit);
   function offExit() {
-    proc?.removeListener?.("beforeExit", onExit);
+    atExit(onExit, false);
   }
   return api;
+}
+
+// One beforeExit listener for all instances (one each would warn about a listener leak beyond 10).
+const proc = (globalThis as { process?: { once?: (e: string, f: () => void) => void; removeListener?: (e: string, f: () => void) => void } }).process;
+const exitFlushes = new Set<() => void>();
+function runExitFlushes() {
+  const fns = [...exitFlushes];
+  exitFlushes.clear();
+  for (const f of fns) f();
+}
+function atExit(f: () => void, add = true) {
+  if (typeof proc?.once !== "function") return;
+  if (add) {
+    if (!exitFlushes.size) proc.once("beforeExit", runExitFlushes);
+    exitFlushes.add(f);
+  } else if (exitFlushes.delete(f) && !exitFlushes.size) proc.removeListener?.("beforeExit", runExitFlushes);
 }
 
 function safe(fn: () => void) {
@@ -567,6 +681,7 @@ export function normalizePolicy(raw: unknown): Policy | null {
       const c: Partial<RuleConfig> = {};
       if (typeof v.enabled === "boolean") c.enabled = v.enabled;
       for (const n of ["limit", "windowSeconds", "blockSeconds"] as const) if (typeof v[n] === "number" && v[n]! > 0) c[n] = v[n];
+      if (typeof v.severity === "string" && ["low", "medium", "high", "critical"].includes(v.severity)) c.severity = v.severity;
       rules[k] = c as RuleConfig;
     }
   }
@@ -578,9 +693,31 @@ export function normalizePolicy(raw: unknown): Policy | null {
     blocklist: entries(r.blocklist),
     allowlist: entries(r.allowlist),
     stepUp: entries(r.stepUp),
-    blockCountries: Array.isArray(r.blockCountries) ? r.blockCountries.filter((c): c is string => typeof c === "string").map((c) => c.toUpperCase()) : [],
+    blockCountries: countries(r.blockCountries),
+    allowCountries: countries(r.allowCountries),
+    blockReputation: reputationLists(r.blockReputation),
     clear: Array.isArray(r.clear)
       ? r.clear.filter((e): e is ClearEntry => !!e && typeof e === "object" && ["ip", "account"].includes((e as ClearEntry).kind) && typeof (e as ClearEntry).value === "string" && typeof (e as ClearEntry).id === "string")
       : [],
   };
+}
+
+function countries(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((c): c is string => typeof c === "string").map((c) => c.toUpperCase()) : [];
+}
+
+/** At most this many reputation ranges are applied, like the platform's cap. */
+const MAX_REPUTATION_RANGES = 20_000;
+
+function reputationLists(v: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  let left = MAX_REPUTATION_RANGES;
+  for (const [category, list] of Object.entries(v as Record<string, unknown>)) {
+    if (!/^[a-z_]{1,32}$/.test(category) || !Array.isArray(list)) continue;
+    const cidrs = list.filter((c): c is string => typeof c === "string" && c.length <= 64).slice(0, left);
+    left -= cidrs.length;
+    out[category] = cidrs;
+  }
+  return out;
 }

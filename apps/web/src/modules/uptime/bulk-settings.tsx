@@ -68,18 +68,18 @@ export function BulkSettingsDialog({ ids, apiBase, tags, onClose, onDone }: { id
           <p className="m-0 text-sm text-ink-2">Only the fields you fill in change; empty fields keep each monitor's value.</p>
           {act.message && <Alert tone="danger">{act.message}</Alert>}
           {act.field("settings") && <Alert tone="danger">{act.field("settings")}</Alert>}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <DurationField label="Interval" hint="20 seconds to 1 day (heartbeats: 1 minute to 30 days)" error={err("interval")} value={s.interval} onValueChange={set("interval")} />
-            <DurationField label="Timeout" hint="1 to 30 seconds" error={err("timeout")} value={s.timeout} onValueChange={set("timeout")} />
+          <div className="grid gap-4 sm:grid-cols-2 [&>*]:min-w-0">
+            <DurationField label="Interval" hint="20 s to 1 day; heartbeats 1 min to 30 days" error={err("interval")} value={s.interval} onValueChange={set("interval")} />
+            <DurationField label="Timeout" hint="1 to 30 s" error={err("timeout")} value={s.timeout} onValueChange={set("timeout")} />
             <Field label="Retries before down" hint="0 to 10" error={err("retries")}>
               <NumberInput min={0} max={10} value={s.retries} onValueChange={set("retries")} />
             </Field>
-            <DurationField label="Retry interval" hint="0 = automatic (the interval, at most 20 seconds)" error={err("retryInterval")} value={s.retryInterval} onValueChange={set("retryInterval")} />
+            <DurationField label="Retry interval" hint="0 = automatic (interval, max. 20 s)" error={err("retryInterval")} value={s.retryInterval} onValueChange={set("retryInterval")} />
             <Field label="Resend alert every" hint="down checks; 0 = once" error={err("resendEvery")}>
               <NumberInput min={0} value={s.resendEvery} onValueChange={set("resendEvery")} />
             </Field>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="flex flex-col gap-4">
             <Field label="Add tags" hint="Enter or comma adds a tag" error={err("addTags")}>
               <TagInput value={addTags} onValueChange={setAddTags} max={20} suggestions={tags} />
             </Field>

@@ -8,7 +8,8 @@
 // Files: model.go is the event and policy contract, ingest.go receives events and serves the
 // policy, detect.go holds the platform rules and raises findings, api.go serves the dashboard,
 // actions.go the response actions and policy settings, alert.go the alert rules (notification channels),
-// partitions.go creates and drops the day partitions (retention).
+// partitions.go creates and drops the day partitions (retention), reputation.go keeps the IP
+// reputation lists.
 package security
 
 import (
@@ -44,6 +45,8 @@ type Module struct {
 	dir       kernel.Directory // assignee names
 	tenancy   kernel.Tenancy   // who may be assigned
 	det       *detector        // background detection queue
+	rep       *reputation      // IP reputation lists (reputation.go)
+	sdk       sdkSeen          // SDK version write throttle (sdk.go)
 }
 
 // New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 30), PULSEWARD_SECURITY_RATE_LIMIT (events
@@ -64,6 +67,7 @@ func New(deps kernel.Deps) *Module {
 	h.Write([]byte("pulseward/security/ip-hash"))
 	m.ipKey = h.Sum(nil)
 	m.det = newDetector(deps.Log, maxPendingChecks)
+	m.rep = newReputation()
 	return m
 }
 
@@ -106,6 +110,7 @@ func (m *Module) Run(ctx context.Context) error {
 		m.runDetect(ctx)
 		close(done)
 	}()
+	go m.runReputation(ctx)
 	go partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "security", m.retention, "project_id = ANY($1::uuid[])")
 	err := m.runPartitions(ctx)
 	<-done

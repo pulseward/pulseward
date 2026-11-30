@@ -39,6 +39,8 @@ export type EventType =
   | "access.unauthenticated"
   | "access.not_found"
   | "access.scanner"
+  | "access.blocked"
+  | "access.would_block"
   | "rate.limited"
   | "input.rejected"
   | "admin.action"
@@ -91,7 +93,14 @@ export type EventFields = {
   attributes?: Record<string, unknown>;
 };
 
-export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
+export type RuleConfig = {
+  enabled: boolean;
+  limit: number;
+  windowSeconds: number;
+  blockSeconds: number;
+  /** Severity the rule's detections are reported with (set in the dashboard); default: high when it blocks, else medium. */
+  severity?: Severity;
+};
 
 /** Rules the SDK evaluates in-process. The policy may carry more (platform rules); the SDK ignores those. */
 export type LocalRule =
@@ -134,13 +143,25 @@ export type Policy = {
   clear: ClearEntry[];
   /** Countries (ISO 3166-1 alpha-2, "T1" = Tor) refused on guarded requests, in every mode. */
   blockCountries: string[];
+  /**
+   * When not empty: the only countries guarded requests may come from, in every mode. A request
+   * without a known country passes (no country header configured, or the edge did not know).
+   */
+  allowCountries: string[];
+  /**
+   * IP ranges per reputation category ("tor", "botnet", "spamhaus") the project blocks, refused on
+   * guarded requests in every mode. At most 20000 ranges in all; IPv6 ranges are at most /64.
+   */
+  blockReputation: Record<string, string[]>;
 };
 
 /** Result of `check` / `guard`. */
 export type Decision = {
   allowed: boolean;
   /** Why it was denied (or would have been, see wouldBlock). */
-  reason?: "blocklist" | "rule" | "country";
+  reason?: "blocklist" | "rule" | "country" | "reputation";
+  /** reason "reputation": the category whose list contains the IP. */
+  category?: string;
   rule?: string;
   retryAfterSeconds?: number;
   /** Monitor mode: a local rule would have blocked this request. */

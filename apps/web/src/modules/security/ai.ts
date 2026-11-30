@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { md } from "@/kernel/copy-for-ai";
+import { sdkUpdateText } from "./lib";
 import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEvent } from "./types";
 
 // "Copy for AI" texts: self-contained Markdown with the data and a request for analysis. Account
@@ -8,7 +9,7 @@ import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEven
 
 const eventRows = (events: SecurityEvent[]) =>
   md.table(
-    ["Time", "Project", "Type", "Outcome", "Account", "IP", "Country", "Request", "Attributes"],
+    ["Time", "Project", "Type", "Outcome", "Account", "IP", "Country", "Reputation", "Request", "Attributes"],
     events.map((e) => [
       e.timestamp,
       e.project,
@@ -17,6 +18,7 @@ const eventRows = (events: SecurityEvent[]) =>
       e.emailHash ? `email:${e.emailHash.slice(0, 12)}` : e.actorId,
       e.ip || (e.ipHash ? `hash:${e.ipHash.slice(0, 12)}` : ""),
       e.country,
+      (e.reputation ?? []).join(", "),
       [e.method, e.route, e.status].filter(Boolean).join(" "),
       Object.keys(e.attributes ?? {}).length ? JSON.stringify(e.attributes) : "",
     ]),
@@ -52,6 +54,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
       ["Country", f.country],
       ["Projects", f.projects.join(", ")],
       ["Measured", f.details.measured !== undefined ? `${f.details.measured} ${f.details.unit ?? ""} (limit ${f.details.limit} in ${f.details.windowSeconds} s)` : undefined],
+      ["Would have blocked", f.details.wouldBlock ? `${f.details.wouldBlock.kind} ${f.details.wouldBlock.value} for ${f.details.wouldBlock.seconds} s (enforce mode with automatic blocks)` : undefined],
       ["Events", f.eventCount],
       ["First seen", f.firstSeen],
       ["Last seen", f.lastSeen],
@@ -72,6 +75,7 @@ export function profileMarkdown(kind: "IP" | "account", id: string, p: IpProfile
   return md.join(
     md.heading(1, `Security profile of ${kind} ${id}`),
     md.kv([
+      ["IP reputation", "reputation" in p && p.reputation.length ? `${p.reputation.join(", ")} (public lists: Tor exit nodes, Spamhaus DROP, abuse.ch Feodo Tracker botnet C2; datacenter = a hosting network's ASN)` : undefined],
       ["First seen", st.firstSeen],
       ["Last seen", st.lastSeen],
       ["Events", st.events],
@@ -135,7 +139,12 @@ export function overviewMarkdown(o: Overview, ctx: { scope: string; from: string
       ["Blocked", o.totals.blocked],
       ["Denied", o.totals.denied],
       ["Open findings", o.totals.openFindings],
+      ["Projects in enforce mode", `${o.enforce.length} of ${o.projects}`],
+      ...(o.wouldBlock && o.enforce.length < o.projects
+        ? ([["Enforce would have blocked", `${o.wouldBlock.requests} requests by SDK rules, ${o.wouldBlock.findings} findings automatically, ${o.wouldBlock.subjects} IPs and accounts`]] as [string, string][])
+        : []),
     ]),
+    ...(o.sdk?.length ? [md.heading(2, "Outdated security SDK"), md.kv(o.sdk.map((p) => [p.project, sdkUpdateText(p)]))] : []),
     md.heading(2, "Top attacked accounts"),
     o.topAccounts.length ? md.table(["Account", "Failed", "Events"], o.topAccounts.map((a) => [a.account, a.failed, a.total])) : "None.",
     md.heading(2, "Top IPs"),

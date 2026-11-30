@@ -212,6 +212,9 @@ describe("ip parsing", () => {
   it("matches CIDRs per family", () => {
     expect(inCidr(parseIp("192.168.1.77")!, "192.168.1.0/24")).toBe(true);
     expect(inCidr(parseIp("192.168.2.1")!, "192.168.1.0/24")).toBe(false);
+    // an empty or non-decimal prefix never widens to /0
+    expect(inCidr(parseIp("8.8.8.8")!, "1.2.3.4/")).toBe(false);
+    expect(inCidr(parseIp("8.8.8.8")!, "1.2.3.4/0x8")).toBe(false);
     expect(inCidr(parseIp("192.168.2.1")!, "0.0.0.0/0")).toBe(true);
     expect(inCidr(parseIp("::ffff:10.0.0.1")!, "10.0.0.0/8")).toBe(true);
     expect(inCidr(parseIp("10.0.0.1")!, "::/0")).toBe(false);
@@ -275,5 +278,28 @@ describe("new rules", () => {
     expect(e.decide({ ip: "8.8.8.8", country: "AT" }, T)).toEqual({ allowed: true });
     e.setPolicy(policy({ blockCountries: ["RU"], allowlist: [{ kind: "ip", value: "8.8.8.8" }] }));
     expect(e.decide({ ip: "8.8.8.8", country: "RU" }, T)).toEqual({ allowed: true }); // the allowlist wins
+  });
+
+  it("policy: allowed countries, unknown country passes", () => {
+    const e = new Engine();
+    e.setPolicy(policy({ allowCountries: ["AT", "DE"] }));
+    expect(e.decide({ ip: "8.8.8.8", country: "at" }, T)).toEqual({ allowed: true });
+    expect(e.decide({ ip: "8.8.8.8", country: "US" }, T)).toMatchObject({ allowed: false, reason: "country" });
+    expect(e.decide({ ip: "8.8.8.8" }, T)).toEqual({ allowed: true }); // no country header: not refused
+  });
+
+  it("policy: reputation ranges block in every mode, IPv6 by its /64, the allowlist wins", () => {
+    const e = new Engine({}, "monitor");
+    e.setPolicy(policy({ blockReputation: { tor: ["203.0.113.66/32", "2001:db8:66::1/128"], spamhaus: ["198.51.100.0/24", "junk", "1.2.3.4/99", "9.9.9.9/", "9.9.9.9/0x8"] } }));
+    expect(e.decide({ ip: "203.0.113.66" }, T)).toEqual({ allowed: false, reason: "reputation", category: "tor" });
+    expect(e.decide({ ip: "203.0.113.67" }, T)).toEqual({ allowed: true }); // also: no malformed range became a /0
+    expect(e.decide({ ip: "198.51.100.200" }, T)).toMatchObject({ allowed: false, category: "spamhaus" });
+    expect(e.decide({ ip: "2001:db8:66::abcd" }, T)).toMatchObject({ allowed: false, category: "tor" }); // same /64
+    expect(e.decide({ ip: "2001:db8:67::1" }, T)).toEqual({ allowed: true });
+    expect(e.decide({ ip: "::ffff:203.0.113.66" }, T)).toMatchObject({ allowed: false, category: "tor" });
+    e.setPolicy(policy({ blockReputation: { tor: ["203.0.113.66/32"] }, allowlist: [{ kind: "ip", value: "203.0.113.66" }] }));
+    expect(e.decide({ ip: "203.0.113.66" }, T)).toEqual({ allowed: true });
+    e.setPolicy(policy({}));
+    expect(e.decide({ ip: "198.51.100.200" }, T)).toEqual({ allowed: true }); // a new policy replaces the ranges
   });
 });

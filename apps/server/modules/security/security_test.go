@@ -1244,7 +1244,7 @@ func TestDetectRunsAllRules(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
 	broken := &platformRule{Name: "broken", Title: "Broken", Severity: "high", Subject: "ip", Match: func(ev *event) bool { return ev.failedAuth() },
-		Where: "true", Measure: "no_such_function()", Default: ruleConfig{true, 1, 600, 0}}
+		Where: "true", Measure: "no_such_function()", Default: rc(true, 1, 600, 0)}
 	platformRules = append([]*platformRule{broken}, platformRules...)
 	t.Cleanup(func() { platformRules = platformRules[1:] })
 	for range 20 {

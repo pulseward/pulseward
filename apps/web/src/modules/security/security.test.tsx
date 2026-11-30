@@ -174,6 +174,60 @@ describe("security UI", () => {
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"mode":"enforce"'));
   });
 
+  it("enforce confirmation names what enforce would have blocked; rule severity and auto block are saved", async () => {
+    const PROJECT = "/api/v1/orgs/acme/projects/web/security";
+    const rule = { enabled: true, limit: 3, windowSeconds: 600, blockSeconds: 0, autoBlock: false };
+    const policy = {
+      settings: { mode: "monitor", rules: {}, autoBlock: true, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      rules: { api_hammering: rule },
+      catalog: [{ name: "api_hammering", title: "API hammering", description: "", where: "platform", severity: "medium", default: rule }],
+      document: {},
+      orgAutoBlock: false,
+      instanceStoreIp: true,
+    };
+    const calls = mockApi({
+      [`GET ${PROJECT}/policy`]: policy,
+      [`PUT ${PROJECT}/policy`]: {},
+      [`GET ${ORG}/actions`]: { actions: [], nextCursor: null },
+      [`GET ${ORG}/overview`]: { wouldBlock: { requests: 42, findings: 3, subjects: 5 } },
+    });
+    open("/acme/security/policies");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("switch", { name: "api_hammering automatic block" }));
+    await user.click(screen.getByRole("button", { name: "Enforce" }));
+    await user.click(screen.getByRole("button", { name: "Save policy" }));
+    expect(await screen.findByText(/would have blocked 42 requests by SDK rules and 3 findings automatically, 5 IPs and accounts/)).toBeTruthy();
+    expect(screen.getByText(/New findings of 1 rule with Auto block/)).toBeTruthy();
+    expect(calls.find((c) => c.url.startsWith(`${ORG}/overview`))!.url).toMatch(/project=web&from=/);
+    await user.click(screen.getByRole("button", { name: "Save and block" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"api_hammering":{"enabled":true,"limit":3,"windowSeconds":600,"blockSeconds":0,"autoBlock":true}'));
+  });
+
+  it("overview in monitor mode links what enforce would have blocked", async () => {
+    const overview = {
+      setUp: true,
+      interval: 3600,
+      totals: { events: 1, failedAuth: 0, logins: 0, blocked: 0, denied: 0, ips: 1, accounts: 0, openFindings: 0 },
+      volume: [],
+      topIps: [],
+      topAccounts: [],
+      countries: [],
+      openBySeverity: {},
+      recentFindings: [],
+      enforce: [],
+      projects: 1,
+      wouldBlock: { requests: 12, findings: 2, subjects: 3 },
+      sdk: [{ project: "web", versions: [{ version: "0.3.1", lastSeen: "2026-11-22T10:00:00Z" }], running: "0.3.1", latest: "0.4.0", outdated: true, missing: ["allowed countries"] }],
+    };
+    mockApi({ [`GET ${ORG}/overview`]: overview });
+    open("/acme/security");
+    expect(await screen.findByText(/SDK 0.3.1 in use, 0.4.0 available: update to get allowed countries/)).toBeTruthy();
+    const requests = await screen.findByRole("link", { name: "12 requests" });
+    expect(requests.getAttribute("href")).toContain("type=access.would_block");
+    expect(screen.getByRole("link", { name: "2 findings" }).getAttribute("href")).toContain("wouldBlock=true");
+    expect(screen.getByText(/3 IPs and accounts in the range/)).toBeTruthy();
+  });
+
   it("events: the search box filters by IP or account", async () => {
     const calls = mockApi({ [`GET ${ORG}/events`]: { events: [], nextCursor: null } });
     open("/acme/security/events", { project: false });
@@ -306,6 +360,16 @@ describe("integration coverage", () => {
         projects: [
           {
             project: "web",
+            sdk: {
+              versions: [
+                { version: "0.4.0", lastSeen: "2026-11-22T10:00:00Z" },
+                { version: "0.3.1", lastSeen: "2026-11-22T09:00:00Z" },
+              ],
+              running: "0.3.1",
+              latest: "0.4.0",
+              outdated: true,
+              missing: ["blocking by IP reputation", "allowed countries"],
+            },
             checks: [check("events", "", "2026-11-22T10:00:00Z", 3), check("password_reset", "auth.password_reset.*", "2026-11-22T10:00:00Z", 2), check("signup", "auth.signup", null), check("two_factor", "auth.2fa.*", null, 0, true), check("unknown_user", "auth.*", "2026-11-22T10:00:00Z", 1, true)],
           },
         ],
@@ -320,6 +384,25 @@ describe("integration coverage", () => {
     // A check matched by attributes.reason links to its closest type filter.
     const reason = screen.getByRole("link", { name: /1 in 7 days/ });
     expect(new URL(reason.getAttribute("href")!, "http://x").searchParams.get("type")).toBe("auth.*");
+    // Two instances on different versions: the older one counts.
+    expect(screen.getByText(/SDK 0.3.1 in use, 0.4.0 available: update to get blocking by IP reputation, allowed countries\./)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "@pulseward/security releases" })).toBeTruthy();
+  });
+
+  it("shows no SDK notice when up to date or unknown", async () => {
+    const checks = [{ key: "events", label: "events", hint: "", optional: false, type: "", lastSeen: "2026-11-22T10:00:00Z", count: 1 }];
+    mockApi({
+      [`GET ${ORG}/coverage`]: {
+        since: "2026-11-16T10:00:00Z",
+        projects: [
+          { project: "web", checks, sdk: { versions: [{ version: "0.4.0", lastSeen: "2026-11-22T10:00:00Z" }], running: "0.4.0", latest: "0.4.0", outdated: false, missing: [] } },
+          { project: "php", checks, sdk: null },
+        ],
+      },
+    });
+    open("/acme/security/connect", { project: false });
+    expect(await screen.findAllByText("1 of 1 required event classes seen.")).toHaveLength(2);
+    expect(screen.queryByText(/available/)).toBeNull();
   });
 });
 

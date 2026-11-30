@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ChevronDown, ChevronRight, List } from "lucide-react";
+import { Badge } from "@a31labs/rax/badge";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { FilterBar } from "@a31labs/rax/filter-bar";
@@ -16,6 +17,7 @@ import { eventsMarkdown } from "./ai";
 import { AccountLink, capitalize, countryName, FAILED_AUTH_TYPES, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, subjectQuery, useCursorList, useParam, useSecurity } from "./lib";
 import { clip } from "@/kernel/format";
 import type { SecurityEvent } from "./types";
+import { REPUTATION, ReputationBadges } from "./reputation";
 import { ListSkeleton } from "@/kernel/data";
 import { EmptyState } from "@a31labs/rax/empty-state";
 
@@ -32,6 +34,7 @@ const TYPES = [
   { value: "auth.login.succeeded", label: "Sign-ins" },
   { value: "access.denied", label: "Access denied" },
   { value: "access.scanner", label: "Scanner requests" },
+  { value: "access.would_block", label: "Would have been blocked (monitor mode)" },
   { value: "rate.limited", label: "Rate limited" },
   { value: "input.rejected", label: "Input rejected" },
   { value: "admin.action", label: "Admin actions" },
@@ -54,6 +57,10 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
           {fmtTime(e.timestamp)}
         </time>
         <span className="min-w-0 flex-1 truncate font-mono text-sm" title={e.type}>{e.type}</span>
+        {c.deviceType === "bot" && <Badge tone="info">bot</Badge>}
+        <span className="max-sm:hidden">
+          <ReputationBadges tags={e.reputation} />
+        </span>
         <OutcomeBadge outcome={e.outcome} />
         <span className="w-40 shrink-0 truncate text-sm text-ink-2 max-md:hidden">{e.route}</span>
       </button>
@@ -71,6 +78,7 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
               { key: "IP", value: <IpLink s={s} ip={e.ip} hash={e.ipHash} /> },
               ...(place ? [{ key: "Location", value: place }] : []),
               ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
+              ...(e.reputation?.length ? [{ key: "Reputation", value: <ReputationBadges s={s} tags={e.reputation} /> }] : []),
               ...(c.browser ? [{ key: "Browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
               ...(e.route ? [{ key: "Request", value: <span className="font-mono">{e.method} <FilterLink to={s.href("/events", { route: e.route })}>{e.route}</FilterLink> {e.status ?? ""}</span> }] : []),
               ...(e.service ? [{ key: "Service", value: <FilterLink to={s.href("/events", { service: e.service })}>{e.service}</FilterLink> }] : []),
@@ -110,6 +118,7 @@ export function EventsPage() {
     service: params.get("service") ?? "",
     route: params.get("route") ?? "",
     country: params.get("country") ?? "",
+    reputation: params.get("reputation") ?? "",
   };
   const list = useCursorList<SecurityEvent>(s.api("/events", { ...filters, from: s.range.from, to: s.range.to }), "events");
   const typeItems = [{ value: "", label: "All types" }, ...TYPES];
@@ -133,6 +142,13 @@ export function EventsPage() {
           value={filters.outcome}
           onValueChange={(v) => set({ outcome: v || null })}
           items={outcomeItems}
+        />
+        <Select
+          aria-label="Reputation"
+          className="w-full sm:w-44"
+          value={filters.reputation}
+          onValueChange={(v) => set({ reputation: v || null })}
+          items={[{ value: "", label: "Any reputation" }, ...Object.entries(REPUTATION).map(([value, label]) => ({ value, label }))]}
         />
         <FilterChips items={chips.map((k) => ({ value: k, label: `${k}: ${clip(k === "country" ? countryName(filters[k]) : filters[k], 24)}` }))} onRemove={(k) => set({ [k]: null })} />
       </FilterBar>

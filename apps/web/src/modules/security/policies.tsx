@@ -14,14 +14,19 @@ import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
+import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Switch } from "@a31labs/rax/switch";
 import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { useAction } from "@/kernel/data";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
+import { reputationLabel, ReputationField } from "./reputation";
 import { fmtSeconds, LoadError, LoadMore, useApi, useCursorList, useSecurity } from "./lib";
-import type { Action, PolicyResponse, RuleConfig } from "./types";
+import type { Action, Overview, PolicyResponse, RuleConfig, RuleInfo } from "./types";
+
+type WouldBlock = Overview["wouldBlock"];
+const WOULD_BLOCK_DAYS = 7;
 
 const WHERE = { sdk: "In the app (SDK)", platform: "Platform", both: "SDK and platform" } as const;
 
@@ -92,17 +97,24 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [userLink, setUserLink] = useState(data.settings.userLink);
   const [countries, setCountries] = useState(data.settings.blockCountries.join(", "));
   const [storeIp, setStoreIp] = useState(data.settings.storeIp);
+  const [allowCountries, setAllowCountries] = useState((data.settings.allowCountries ?? []).join(", "));
+  const [reputation, setReputation] = useState(data.settings.reputation ?? false);
+  const [repBlock, setRepBlock] = useState(data.settings.reputationBlock ?? []);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const [confirmIp, setConfirmIp] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState("");
+  // What enforce would have blocked lately, for the confirmation before blocking starts.
+  const [since] = useState(() => new Date(Date.now() - WOULD_BLOCK_DAYS * 86400e3).toISOString());
+  const wouldBlock = useApi<Overview>(s.api("/overview", { from: since, project: slug, env: null })).data?.wouldBlock;
+  const effects = () => [blockingEffects(data, { mode, autoBlock, minutes: Number(minutes), rules }, wouldBlock), reputationEffects(data, reputation, repBlock), allowEffects(data, allowCountries)].filter(Boolean).join(" ");
   const act = useAction();
   const { busy, error: err } = act;
   // Rule table cells have no Field of their own: their errors are listed in the alert.
-  const ruleErrors = Object.entries(act.fields).filter(([k]) => k !== "autoBlockMinutes" && k !== "userLink" && k !== "blockCountries");
+  const ruleErrors = Object.entries(act.fields).filter(([k]) => k !== "autoBlockMinutes" && k !== "userLink" && k !== "blockCountries" && k !== "allowCountries" && k !== "reputationBlock");
   const setRule = (name: string, patch: Partial<RuleConfig>) => setRules((r) => ({ ...r, [name]: { ...r[name]!, ...patch } }));
   const save = () =>
     act.run(async () => {
-    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink, blockCountries: countries.split(/[\s,]+/).filter(Boolean), storeIp } });
+    await api(s.projectApi(slug, "/policy"), { method: "PUT", body: { mode, autoBlock, autoBlockMinutes: Number(minutes), rules, userLink, blockCountries: countries.split(/[\s,]+/).filter(Boolean), storeIp, allowCountries: allowCountries.split(/[\s,]+/).filter(Boolean), reputation, reputationBlock: repBlock } });
     toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
     onSaved();
     });
@@ -130,9 +142,9 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
               variant="primary"
               loading={busy}
               onClick={() => {
-                const effects = blockingEffects(data, { mode, autoBlock, minutes: Number(minutes), rules });
+                const e = effects();
                 if (data.settings.storeIp && !storeIp && data.instanceStoreIp) setConfirmIp(true);
-                else if (effects) setConfirmBlock(effects);
+                else if (e) setConfirmBlock(e);
                 else void save();
               }}
             >
@@ -157,9 +169,9 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
               { value: "enforce", label: "Enforce" },
             ]}
           />
-          <Switch label="Automatically block the IP or account of new high and critical findings (enforce mode only)" checked={autoBlock} onCheckedChange={setAutoBlock} disabled={!edit} />
+          <Switch label="Automatically block the IP or account of new findings of rules with Auto block on (enforce mode only)" checked={autoBlock} onCheckedChange={setAutoBlock} disabled={!edit} />
           {autoBlock && (
-            <Field label="Automatic block duration (minutes)" error={err?.fields.autoBlockMinutes}>
+            <Field label="Automatic block duration (minutes)" error={err?.fields.autoBlockMinutes} hint="For rules without a block duration of their own (platform rules: Block in the rule table).">
               <Input className="w-32" inputMode="numeric" value={minutes} disabled={!edit} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
             </Field>
           )}
@@ -177,6 +189,14 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           >
             <Input mono className="sm:w-80" value={countries} disabled={!edit} onChange={(e) => setCountries(e.target.value)} placeholder="T1, KP" />
           </Field>
+          <Field
+            label="Allowed countries"
+            error={err?.fields.allowCountries}
+            hint="Optional, instead of blocked countries. When set, guarded requests from any other country are refused in every mode. Requests without a known country pass, so a missing country header never locks everyone out."
+          >
+            <Input mono className="sm:w-80" value={allowCountries} disabled={!edit} onChange={(e) => setAllowCountries(e.target.value)} placeholder="AT, DE, CH" />
+          </Field>
+          <ReputationField edit={edit} on={reputation} setOn={setReputation} block={repBlock} setBlock={setRepBlock} sources={data.reputationSources ?? []} error={err?.fields.reputationBlock} />
           <Field
             label="Privacy"
             hint={
@@ -202,8 +222,8 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         confirmLabel="Remove IPs and save"
         onConfirm={() => {
           setConfirmIp(false);
-          const effects = blockingEffects(data, { mode, autoBlock, minutes: Number(minutes), rules });
-          if (effects) setConfirmBlock(effects);
+          const e = effects();
+          if (e) setConfirmBlock(e);
           else void save();
         }}
       />
@@ -242,7 +262,46 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           { id: "on", header: "On", cell: (r) => <Switch aria-label={`${r.name} enabled`} checked={rules[r.name]?.enabled ?? false} disabled={!edit} onCheckedChange={(v) => setRule(r.name, { enabled: v })} />, sortValue: (r) => (rules[r.name]?.enabled ? 1 : 0), firstSort: "desc", hideable: true },
           { id: "limit", header: "Limit", cell: (r) => num(r.name, "limit", "limit"), hideable: true },
           { id: "window", hideBelow: "sm", header: "Window (s)", cell: (r) => <span title={fmtSeconds(rules[r.name]?.windowSeconds ?? 0)}>{num(r.name, "windowSeconds", "window")}</span>, hideable: true },
-          { id: "block", hideBelow: "sm", header: "Block (s)", cell: (r) => (r.where === "platform" ? "–" : num(r.name, "blockSeconds", "block")), hideable: true },
+          {
+            id: "severity",
+            hideBelow: "sm",
+            header: "Severity",
+            cell: (r) => (
+              <Select
+                aria-label={`${r.name} severity`}
+                className="w-36"
+                value={rules[r.name]?.severity ?? ""}
+                disabled={!edit}
+                onValueChange={(v) => {
+                  const severity = (v || undefined) as RuleConfig["severity"];
+                  // Auto block at its default follows the severity's default (the server stores it as the default).
+                  const follows = r.where !== "sdk" && rules[r.name]?.autoBlock === autoBlockDefault(r, rules[r.name]?.severity);
+                  setRule(r.name, { severity, ...(follows && { autoBlock: autoBlockDefault(r, severity) }) });
+                }}
+                items={[{ value: "", label: defaultSeverity(r) }, ...SEVERITIES.map((v) => ({ value: v, label: v }))]}
+              />
+            ),
+            sortValue: (r) => severityOrder(rules[r.name]?.severity || r.severity),
+            firstSort: "desc",
+            hideable: true,
+          },
+          {
+            id: "autoBlock",
+            hideBelow: "sm",
+            header: "Auto block",
+            cell: (r) => (r.where === "sdk" ? "–" : <Switch aria-label={`${r.name} automatic block`} checked={rules[r.name]?.autoBlock ?? false} disabled={!edit} onCheckedChange={(v) => setRule(r.name, { autoBlock: v })} />),
+            sortValue: (r) => (r.where === "sdk" ? -1 : rules[r.name]?.autoBlock ? 1 : 0),
+            firstSort: "desc",
+            hideable: true,
+          },
+          {
+            id: "block",
+            hideBelow: "sm",
+            header: "Block (s)",
+            // Platform-only rules: their automatic block, 0 = the project's duration. Shared rules: the SDK's local block.
+            cell: (r) => <span title={r.where === "platform" ? "Automatic block of findings; 0 = the automatic block duration above" : r.where === "both" ? "The SDK's local block; automatic blocks of findings use the duration above" : undefined}>{num(r.name, "blockSeconds", "block")}</span>,
+            hideable: true,
+          },
         ]}
       />
     </>
@@ -283,11 +342,21 @@ function OrgAutoBlock({ s, on, onSaved }: { s: ReturnType<typeof useSecurity>; o
   );
 }
 
+const SEVERITIES = ["low", "medium", "high", "critical"] as const;
+const severityOrder = (s: string | undefined) => ["", "low", "medium", "high", "critical"].indexOf(s ?? "");
+/** Auto block's default for a severity: high and critical (no severity: the SDK's, checked per finding). Mirrors defaultAutoBlock in model.go. */
+const autoBlockDefault = (r: RuleInfo, severity: string | undefined) => {
+  const sev = severity || r.severity;
+  return !sev || sev === "high" || sev === "critical";
+};
+/** The label of a rule's default severity. */
+const defaultSeverity = (r: RuleInfo) => (r.severity ? `Default (${r.severity})` : r.where === "platform" ? "From the SDK" : "Default");
+
 /**
  * What saving starts to block, or "" when it starts nothing: switching to enforce (the SDKs block on
  * their enabled rules) or turning on automatic blocks while enforcing.
  */
-function blockingEffects(data: PolicyResponse, next: { mode: string; autoBlock: boolean; minutes: number; rules: Record<string, RuleConfig> }) {
+function blockingEffects(data: PolicyResponse, next: { mode: string; autoBlock: boolean; minutes: number; rules: Record<string, RuleConfig> }, wouldBlock?: WouldBlock) {
   const enforcing = next.mode === "enforce" && data.settings.mode !== "enforce";
   const autoOn = next.mode === "enforce" && next.autoBlock && (!data.settings.autoBlock || enforcing);
   const parts: string[] = [];
@@ -299,8 +368,38 @@ function blockingEffects(data: PolicyResponse, next: { mode: string; autoBlock: 
         : "The SDKs block in real time, but no SDK rule with a block duration is enabled.",
     );
   }
-  if (autoOn) parts.push(`New high and critical findings block their IP or account automatically for ${fmtSeconds(next.minutes * 60)}. Apps sending events over HTTP without the SDK get only these platform blocks.`);
+  if (autoOn) {
+    const auto = data.catalog.filter((r) => r.where !== "sdk" && next.rules[r.name]?.enabled && next.rules[r.name]?.autoBlock);
+    parts.push(
+      auto.length
+        ? `New findings of ${auto.length} ${auto.length === 1 ? "rule" : "rules"} with Auto block block their IP or account automatically (for ${fmtSeconds(next.minutes * 60)} unless the rule sets its own duration). Apps sending events over HTTP without the SDK get only these platform blocks.`
+        : "Automatic blocks are on, but no enabled rule has Auto block.",
+    );
+  }
   else if (enforcing) parts.push("Apps sending events over HTTP without the SDK block nothing on their own: only automatic blocks of findings (off) reach them.");
   if (!parts.length) return "";
+  if (wouldBlock) {
+    parts.push(
+      wouldBlock.requests + wouldBlock.findings
+        ? `In the last ${WOULD_BLOCK_DAYS} days enforce mode would have blocked ${wouldBlock.requests} ${wouldBlock.requests === 1 ? "request" : "requests"} by SDK rules and ${wouldBlock.findings} ${wouldBlock.findings === 1 ? "finding" : "findings"} automatically, ${wouldBlock.subjects} ${wouldBlock.subjects === 1 ? "IP or account" : "IPs and accounts"} (with the settings of that time).`
+        : `In the last ${WOULD_BLOCK_DAYS} days enforce mode would have blocked nothing.`,
+    );
+  }
   return `${parts.join(" ")} Manual blocks apply as before; you can switch back to monitor at any time.`;
+}
+
+/** What saving starts to block by IP reputation (in every mode), or "". */
+function reputationEffects(data: PolicyResponse, on: boolean, block: string[]) {
+  const before = data.settings.reputation ? (data.settings.reputationBlock ?? []) : [];
+  const added = on ? block.filter((c) => !before.includes(c)) : [];
+  if (!added.length) return "";
+  return `Guarded requests from ${added.map(reputationLabel).join(", ")} IPs are refused in every mode, also in monitor mode.`;
+}
+
+/** The allowed countries newly refuse countries: the list is new or lost entries. */
+function allowEffects(data: PolicyResponse, text: string) {
+  const next = text.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const before = data.settings.allowCountries ?? [];
+  if (!next.length || (before.length && before.every((c) => next.includes(c)))) return "";
+  return `Guarded requests from countries other than ${[...new Set(next)].join(", ")} are refused in every mode, also in monitor mode (requests without a known country pass).`;
 }

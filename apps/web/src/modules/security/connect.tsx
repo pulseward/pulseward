@@ -16,7 +16,7 @@ import { ConnectStatus } from "@/kernel/setup-guide";
 import { ConnectKey, useConnectKey } from "@/kernel/connect-key";
 import { security } from ".";
 import prompt from "@pulseward/security/INTEGRATION_PROMPT.md?raw";
-import { fmt, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import { fmt, LoadError, SdkNotice, useApi, useSecurity, type Sec } from "./lib";
 import type { Coverage, CoverageCheck } from "./types";
 
 const KEY = "<your security ingest key>";
@@ -200,7 +200,8 @@ curl -X POST "$PULSEWARD_SECURITY_ENDPOINT/v1/events" \\
 curl "$PULSEWARD_SECURITY_ENDPOINT/v1/policy" -H "Authorization: Bearer $PULSEWARD_SECURITY_KEY"
 # -> {"blocklist":[{"kind":"ip","value":"203.0.113.7"}],"allowlist":[],"stepUp":[],"blockCountries":[],...}
 # In a middleware: allowlist wins; refuse blocklisted IPs, CIDRs and accounts with 403, except
-# account entries with "exceptKnownIps" for an IP the account signed in from before.
+# account entries with "exceptKnownIps" for an IP the account signed in from before; also refuse
+# IPs in "blockReputation" ranges and countries outside a non-empty "allowCountries".
 # A blocked account also loses its sessions; "stepUp" entries ("Require new sign-in") end the
 # account's sessions created before their "since".`,
   };
@@ -313,6 +314,7 @@ export function CoveragePanel({ s }: { s: Sec }) {
                 <p className="m-0 text-sm text-ink-2">
                   {done} of {required.length} required event classes seen.
                 </p>
+                <SdkNotice sdk={p.sdk} />
                 <Steps orientation="vertical" items={p.checks.map((c) => checkItem(s, p.project, c))} />
               </section>
             );

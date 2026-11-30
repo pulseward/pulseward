@@ -22,6 +22,7 @@ import { Badge } from "@a31labs/rax/badge";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, Action, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
+import { ReputationBadges } from "./reputation";
 
 /** Blocked, allowed or neither, from the active actions. */
 export function BlockStatus({ actions }: { actions: Action[] }) {
@@ -156,6 +157,7 @@ export function IpPage() {
         extra={[
           ...(p.ip ? [{ key: "IP", value: <Copyable value={p.ip} what="IP" mono /> }] : []),
           { key: "IP hash", value: <Copyable value={p.ipHash} what="IP hash" mono /> },
+          ...(p.reputation?.length ? [{ key: "Reputation", value: <ReputationBadges s={s} tags={p.reputation} /> }] : []),
         ]}
       />
       <DataTable<AccountRow>

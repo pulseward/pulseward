@@ -33,7 +33,7 @@ const LOCAL_RULES = Object.keys(DEFAULT_RULES) as LocalRule[];
 /** Harvest raises one alert-only detection at this share of its limit. */
 const HARVEST_ALERT_AT = 0.6;
 
-export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [], blockCountries: [] };
+export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [], blockCountries: [], allowCountries: [], blockReputation: {} };
 
 const SWEEP_EVERY_MS = 60_000;
 
@@ -76,6 +76,8 @@ export class Engine {
   // "<rule>|<kind>|<key>" -> blocked until (ms), per class: see blockClass.
   private blocks = { account: new Map<string, number>(), ip: new Map<string, number>(), hammering: new Map<string, number>() };
   private nextSweepAt = 0;
+  // blockReputation as "<v>|<bits>|<network hex>" -> category, plus the prefix lengths present per family.
+  private reputation = { nets: new Map<string, string>(), lens: { 4: [] as number[], 6: [] as number[] } };
   policy: Policy = DEFAULT_POLICY;
 
   constructor(
@@ -98,7 +100,19 @@ export class Engine {
   setPolicy(p: Policy) {
     const seen = new Set(this.policy.clear.map((c) => c.id));
     for (const c of p.clear) if (!seen.has(c.id)) this.clear({ kind: c.kind, id: c.value });
+    if (p.blockReputation !== this.policy.blockReputation) this.reputation = reputationIndex(p.blockReputation);
     this.policy = p;
+  }
+
+  /** The reputation category whose blocked ranges contain the IP. */
+  private reputationOf(ip: string | undefined): string | undefined {
+    const a = ip ? parseIp(ip) : null;
+    if (!a) return undefined;
+    for (const l of this.reputation.lens[a.v]) {
+      const c = this.reputation.nets.get(netKey(a, l));
+      if (c) return c;
+    }
+    return undefined;
   }
 
   allowed(ip: string | undefined, accounts: string[], now: number): boolean {
@@ -243,8 +257,12 @@ export class Engine {
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
       return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(signOut && { signOut }) };
     }
+    const category = this.reputationOf(ip);
+    if (category) return { allowed: false, reason: "reputation", category, ...(signOut && { signOut }) };
     const country = input.country?.trim().toUpperCase();
-    if (country && this.policy.blockCountries.includes(country)) return { allowed: false, reason: "country", ...(signOut && { signOut }) };
+    const allow = this.policy.allowCountries;
+    // Unknown country passes the allowlist: without a country header every request would be refused.
+    if (country && (this.policy.blockCountries.includes(country) || (allow.length > 0 && !allow.includes(country)))) return { allowed: false, reason: "country", ...(signOut && { signOut }) };
     let blockedUntil = 0;
     let rule: LocalRule | undefined;
     const consider = (r: LocalRule, key: string) => {
@@ -318,6 +336,32 @@ function subjectKey(s: Subject): string {
   if (!a) return s.id;
   if (a.v === 4) return [24, 16, 8, 0].map((sh) => Number((a.n >> BigInt(sh)) & 255n)).join(".");
   return `${(a.n >> 64n).toString(16)}::/64`;
+}
+
+function netKey(a: Addr, bits: number): string {
+  return `${a.v}|${bits}|${(a.n >> BigInt((a.v === 4 ? 32 : 128) - bits)).toString(16)}`;
+}
+
+/** Indexes blockReputation for lookups in a few map probes (IPv6 ranges longer than /64 count as their /64). */
+function reputationIndex(lists: Record<string, string[]>) {
+  const nets = new Map<string, string>();
+  const lens = { 4: new Set<number>(), 6: new Set<number>() };
+  for (const [category, cidrs] of Object.entries(lists)) {
+    for (const c of cidrs) {
+      const [base, len] = c.split("/");
+      const a = base ? parseIp(base) : null;
+      if (!a) continue;
+      const max = a.v === 4 ? 32 : 128;
+      // Strict: Number("") is 0, and a /0 would refuse every request.
+      let bits = len === undefined ? max : /^\d{1,3}$/.test(len) ? Number(len) : NaN;
+      if (!Number.isInteger(bits) || bits < 0 || bits > max) continue;
+      if (a.v === 6) bits = Math.min(bits, 64);
+      const k = netKey(a, bits);
+      if (!nets.has(k)) nets.set(k, category);
+      lens[a.v].add(bits);
+    }
+  }
+  return { nets, lens: { 4: [...lens[4]], 6: [...lens[6]] } };
 }
 
 /** Re-inserts key at the end (most recent) and evicts the oldest keys beyond max. */
@@ -404,8 +448,10 @@ export function inCidr(addr: Addr, cidr: string): boolean {
   const net = base ? parseIp(base) : null;
   if (!net || net.v !== addr.v) return false;
   const bits = net.v === 4 ? 32 : 128;
+  // A strict prefix: Number("") is 0, so "1.2.3.4/" would otherwise match every address.
+  if (len !== undefined && !/^\d{1,3}$/.test(len)) return false;
   const l = len === undefined ? bits : Number(len);
-  if (!Number.isInteger(l) || l < 0 || l > bits) return false;
+  if (l > bits) return false;
   const shift = BigInt(bits - l);
   return net.n >> shift === addr.n >> shift;
 }
