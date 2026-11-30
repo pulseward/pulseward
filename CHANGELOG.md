@@ -4,7 +4,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
-## [0.11.0] - 2026-11-30
+## [0.12.0] - 2026-11-30
 
 ### Added
 
