@@ -1,0 +1,31 @@
+{
+  "client": "Pulseward",
+  "client_url": "https://pw.example/acme/errors/issues/WEB-42",
+  "dedup_key": "errors:r1:i1",
+  "event_action": "trigger",
+  "links": [
+    {
+      "href": "https://pw.example/acme/errors/issues/WEB-42",
+      "text": "Open in Pulseward"
+    }
+  ],
+  "payload": {
+    "class": "issue.new_issue",
+    "component": "errors",
+    "custom_details": {
+      "Environment": "production",
+      "Events": "3",
+      "Level": "error",
+      "body": "app.js in run",
+      "event": "issue.new_issue",
+      "org": "Acme",
+      "project": "web"
+    },
+    "group": "web",
+    "severity": "error",
+    "source": "Pulseward",
+    "summary": "🔴 [Web] New issue WEB-42: TypeError: a \u003c b \u0026 c",
+    "timestamp": "2026-11-22T11:00:00Z"
+  },
+  "routing_key": "0123456789abcdef0123456789abcdef"
+}

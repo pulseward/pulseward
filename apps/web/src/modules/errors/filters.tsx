@@ -9,12 +9,13 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { Field } from "@a31labs/rax/field";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
+import { Switch } from "@a31labs/rax/switch";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { ListSkeleton, useAction } from "@/kernel/data";
 import { fmt, LoadError, useApi, useProjectErrors } from "./lib";
-import type { FilterName, FilterStats, InboundFilters } from "./types";
+import type { CronSettings, FilterName, FilterStats, InboundFilters } from "./types";
 
 const SWITCHES: { key: keyof InboundFilters; name: FilterName; label: string; hint: string }[] = [
   { key: "browserExtensions", name: "browser_extensions", label: "Browser extensions", hint: "Errors raised in extension code (chrome-extension://, moz-extension://, ...) and well-known extension error messages." },
@@ -97,6 +98,33 @@ export function FiltersPage() {
           )}
         </Panel>
       </form>
+      <CronsPanel projectApi={e.projectApi} />
     </div>
+  );
+}
+
+/** Whether Sentry Crons check-ins may create Uptime heartbeat monitors; saved on toggle. */
+function CronsPanel({ projectApi }: { projectApi: string }) {
+  const res = useApi<CronSettings>(`${projectApi}/crons`);
+  const act = useAction();
+  const toast = useToast();
+  const set = (on: boolean) =>
+    void act.run(async () => {
+      await api(`${projectApi}/crons`, { method: "PUT", body: { createMonitors: on } });
+      res.reload();
+      toast.show({ title: on ? "Check-ins now create monitors" : "Check-ins only ping existing monitors", tone: "ok", duration: 4000 });
+    });
+  return (
+    <Panel
+      title="Sentry Crons check-ins"
+      description="Check-ins ping the Uptime heartbeat monitor with the same name. The DSN is public, so anyone holding it could create monitors that then alert: off, check-ins only ping monitors that already exist with the same name."
+    >
+      {res.error && <LoadError title="Could not load the check-in setting" error={res.error} retry={res.reload} />}
+      {act.message && <Alert tone="danger">{act.message}</Alert>}
+      {!res.data && !res.error && <ListSkeleton rows={1} />}
+      {res.data && (
+        <Switch label="Create Uptime monitors from Sentry Crons check-ins" checked={res.data.createMonitors} disabled={act.busy} onCheckedChange={set} />
+      )}
+    </Panel>
   );
 }

@@ -6,7 +6,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { EventSections } from "./event";
-import { type FrameRow, groupFrames, orderedFrames, packageOf, rawExceptions, truncateRows } from "./stacktrace";
+import { type FrameRow, frameUrl, groupFrames, orderedFrames, packageOf, rawExceptions, truncateRows } from "./stacktrace";
 import type { ErrorEvent, Frame } from "./types";
 
 afterEach(() => {
@@ -23,6 +23,14 @@ describe("frame logic", () => {
     expect(packageOf(lib("a", "@scope/pkg"))).toBe("@scope/pkg");
     expect(packageOf(frame("a", false, { filename: "/usr/lib/python3/site-packages/django/core.py" }))).toBe("django");
     expect(packageOf(frame("a", false, { filename: undefined, module: "org.springframework.web.Servlet" }))).toBe("org.springframework");
+  });
+
+  it("links in-app frames into the repository", () => {
+    const links = { ref: "abc1234", commit: true, lineAnchor: "#L", files: { "app:///src/a.ts": "https://github.com/acme/web/blob/abc1234/src/a.ts" } };
+    expect(frameUrl(links, frame("a", true, { filename: "app:///src/a.ts", lineno: 7 }))).toBe("https://github.com/acme/web/blob/abc1234/src/a.ts#L7");
+    expect(frameUrl(links, frame("a", true, { filename: "x.js", absPath: "app:///src/a.ts", lineno: undefined }))).toBe("https://github.com/acme/web/blob/abc1234/src/a.ts");
+    expect(frameUrl(links, frame("a", false, { filename: "app:///src/a.ts" }))).toBeUndefined();
+    expect(frameUrl(null, frame("a", true, { filename: "app:///src/a.ts" }))).toBeUndefined();
   });
 
   it("folds runs of library frames in App mode, newest first", () => {

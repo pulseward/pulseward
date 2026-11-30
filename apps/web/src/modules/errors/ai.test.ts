@@ -93,6 +93,21 @@ describe("errors Markdown", () => {
     expect(t).toContain("- 3 in-app frames may be minified");
   });
 
+  it("adds suspect commits and external links", () => {
+    const detail: IssueDetail = {
+      issue: { ...issue, links: [{ id: "l1", url: "https://linear.app/acme/issue/ENG-42", title: "ENG-42", createdAt: issue.lastSeen }] },
+      environments: [], tags: [], hourly: [], daily: [], activity: [],
+    };
+    const t = issueMarkdown("Web", "WEB-42", detail, undefined, {
+      suspects: { release: "web@1.1", suspect: true, total: 3, commits: [{ id: "abcdef1234567890", repository: "", message: "Break cart", author: "Ann", timestamp: null, files: ["src/cart.ts"] }] },
+      commits: [{ project: "web", id: "0000000000000000", repository: "", message: "Not shown", author: "", timestamp: null }],
+    });
+    expect(t).toContain("- **External links**: ENG-42 (https://linear.app/acme/issue/ENG-42)");
+    expect(t).toContain("Suspect commits of release web@1.1");
+    expect(t).toContain("| abcdef123456 |  | Ann | Break cart | src/cart.ts |");
+    expect(t).not.toContain("Not shown");
+  });
+
   it("adds deploys and commits to a release", () => {
     const d: ReleaseDetail = {
       releases: [], environments: [], daily: [],

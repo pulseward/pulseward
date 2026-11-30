@@ -1,0 +1,12 @@
+{
+  "click": "https://pw.example/acme/errors/issues/WEB-42",
+  "message": "app.js in run\nLevel: error\nEnvironment: production\nEvents: 3\nhttps://pw.example/acme/errors/issues/WEB-42\nPulseward · Acme · web · 2026-11-22 11:00 UTC",
+  "priority": 4,
+  "tags": [
+    "red_circle",
+    "pulseward",
+    "errors"
+  ],
+  "title": "[Web] New issue WEB-42: TypeError: a \u003c b \u0026 c",
+  "topic": "pw-alerts"
+}

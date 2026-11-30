@@ -207,6 +207,26 @@ describe("issue detail", () => {
     expect((await screen.findByRole("link", { name: trace })).getAttribute("href")).toBe(`/acme/observe/traces/${trace}?project=web&env=prod`);
   });
 
+  it("shows external links, adds one, and names the suspect commits", async () => {
+    const calls = mockApi({
+      ...replies,
+      [`${API}/issues/WEB-42`]: { ...detail, issue: { ...issue, links: [{ id: "l1", url: "https://linear.app/acme/issue/ENG-1", title: "ENG-1", createdAt: issue.lastSeen }] } },
+      [`POST ${API}/issues/WEB-42/links`]: { link: { id: "l2", url: "https://x.example/2", title: "", createdAt: issue.lastSeen } },
+      [`${API}/issues/WEB-42/events/latest`]: {
+        ...latest,
+        suspectCommits: { release: "1.2.0", suspect: true, total: 4, commits: [{ id: "abcdef1234567890", repository: "acme/web", message: "Break checkout", author: "Ann", timestamp: null, files: ["app/checkout.ts"] }] },
+      },
+    });
+    open("/acme/errors/issues/WEB-42", ["errors.issues.manage"]);
+    expect((await screen.findByRole("link", { name: /ENG-1/ })).getAttribute("href")).toBe("https://linear.app/acme/issue/ENG-1");
+    expect(await screen.findByText("Suspect commits")).toBeTruthy();
+    expect(screen.getByText("Break checkout")).toBeTruthy();
+    expect(screen.getByText("app/checkout.ts")).toBeTruthy();
+    await userEvent.type(screen.getByRole("textbox", { name: "Link" }), "https://x.example/2");
+    await userEvent.click(screen.getByRole("button", { name: "Add link" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ url: "https://x.example/2", title: "" }));
+  });
+
   it("links its counts to the issue's events and offers an inbound filter like it", async () => {
     mockApi(replies);
     open("/acme/errors/issues/WEB-42", ["errors.settings.manage"]);
@@ -395,5 +415,21 @@ describe("release page", () => {
     open("/acme/errors/releases");
     const link = await screen.findByRole("link", { name: "shop@1.2.0" });
     expect(link.getAttribute("href")).toBe("/acme/errors/releases/shop%401.2.0?project=web&env=prod");
+  });
+});
+
+describe("inbound filters page", () => {
+  it("switches check-in monitor creation on, off by default", async () => {
+    const base = "/api/v1/orgs/acme/projects/web/errors";
+    const calls = mockApi({
+      [`${base}/filters`]: { filters: { localhost: false, browserExtensions: true, legacyBrowsers: false, webCrawlers: true, errorMessages: [], releases: [] }, stats: [] },
+      [`GET ${base}/crons`]: { createMonitors: false },
+      [`PUT ${base}/crons`]: { createMonitors: true },
+    });
+    open("/acme/errors/filters", ["errors.settings.manage"]);
+    const sw = await screen.findByRole("switch", { name: "Create Uptime monitors from Sentry Crons check-ins" });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(sw);
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT" && c.url === `${base}/crons`)?.body).toEqual({ createMonitors: true }));
   });
 });

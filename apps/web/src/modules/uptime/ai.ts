@@ -108,6 +108,7 @@ export function incidentMarkdown(i: Incident, timeline: TimelineEntry[]) {
       ["Started", i.startedAt],
       ["Resolved", i.resolvedAt ?? "ongoing"],
       ["Duration", fmtDuration(i.durationSeconds)],
+      ["Acknowledged", i.acknowledgedAt ? `${i.acknowledgedAt}${i.acknowledgedBy?.name ? ` by ${i.acknowledgedBy.name}` : ""} (reminders stopped)` : "no"],
     ]),
     md.heading(2, "Timeline"),
     md.table(

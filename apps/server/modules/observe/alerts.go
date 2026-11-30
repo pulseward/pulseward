@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -41,12 +42,25 @@ import (
 // (logs: q, severity, service, traceId, attr, env; spans: spanFilter, each span on its own:
 // service, status, minDuration, q (span name contains), spanName, spanKind, attr, root, env; metrics:
 // service, attr, env).
+//
+// groupBy (optional): service.name or an attribute key (metrics: one of the metric's attributes)
+// evaluates every group, a value of that key, on its own (evaluateGroups): each group fires,
+// escalates, resolves and cools down by itself (observe.alert_groups holds the groups not ok),
+// notifications and history entries name their group, at most maxAlertGroups groups are evaluated
+// (the groups not ok first, then those with the most matching rows or points; groupsOver counts
+// the rest). A group missing from an evaluation counts 0 for counts (logs count, spans count and
+// errors) and as no data otherwise; a group without data for a day resolves (notified, in the
+// history) and is forgotten. The rule's state, level and lastValue summarize its groups (firing
+// when one fires; the value of the group furthest beyond the thresholds).
 
 const (
 	alertEvery   = time.Minute
 	alertTick    = 15 * time.Second
 	alertBatchSz = 50
 	maxChannels  = 20
+	// maxAlertGroups caps the groups a rule with groupBy evaluates (and notifies) per evaluation.
+	maxAlertGroups = 50
+	groupForget    = 24 * time.Hour // a group without data this long resolves and is deleted
 )
 
 var (
@@ -82,15 +96,31 @@ type AlertRule struct {
 	Critical        *float64   `json:"critical"` // the critical level, beyond threshold in op's direction (null: warning only)
 	Level           string     `json:"level"`    // firing: warning | critical, else ""
 	FiredLevel      string     `json:"-"`        // the highest level notified since the rule started firing
+	GroupBy         string     `json:"groupBy"`  // "" (one value) | service.name | an attribute key
+	GroupsOver      int        `json:"groupsOver"`
+	// Groups are the groups not ok (groupBy rules), the most severe first.
+	Groups []AlertGroup `json:"groups" db:"-"`
+}
+
+// AlertGroup is a group of a groupBy rule that is firing or without data.
+type AlertGroup struct {
+	Group       string     `json:"group"` // the group's value, "" when the attribute is missing
+	State       string     `json:"state"` // firing | no_data
+	Level       string     `json:"level"`
+	Value       *float64   `json:"value"`
+	LastFiredAt *time.Time `json:"lastFiredAt"`
 }
 
 const alertCols = `id::text, project_id::text, project_slug, org_slug, name, enabled, signal, filters, metric, agg, op, threshold, window_minutes, cooldown_minutes,
-	no_data, channel_ids, org_id::text, state, last_value, last_error, last_eval_at, last_fired_at, created_at, updated_at, critical, level, fired_level`
+	no_data, channel_ids, org_id::text, state, last_value, last_error, last_eval_at, last_fired_at, created_at, updated_at, critical, level, fired_level, group_by, groups_over`
 
 // public is the rule as the API returns it.
 func (r AlertRule) public() AlertRule {
 	if r.Channels == nil {
 		r.Channels = []string{}
+	}
+	if r.Groups == nil {
+		r.Groups = []AlertGroup{}
 	}
 	return r
 }
@@ -113,14 +143,44 @@ func (m *Module) listAlerts(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("list alerts: %w", err)
 	}
+	groups, err := m.alertGroups(ctx, rules)
+	if err != nil {
+		return err
+	}
 	slugs := kernel.ProjectSlugs(ctx)
 	out := make([]AlertRule, len(rules))
 	for i, x := range rules {
 		x.Project = slugs[x.ProjectID] // the current slug
+		x.Groups = groups[x.ID]
 		out[i] = x.public()
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"rules": out})
 	return nil
+}
+
+// alertGroups loads the groups not ok of rules, by rule ID, the most severe first.
+func (m *Module) alertGroups(ctx context.Context, rules []AlertRule) (map[string][]AlertGroup, error) {
+	var ids []string
+	for _, r := range rules {
+		if r.GroupBy != "" {
+			ids = append(ids, r.ID)
+		}
+	}
+	out := map[string][]AlertGroup{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, _ := m.db(ctx).Query(ctx, `SELECT rule_id::text, grp, state, level, last_value, last_fired_at FROM observe.alert_groups WHERE rule_id = ANY($1::uuid[])
+		ORDER BY rule_id, state, level = 'critical' DESC, grp LIMIT 100000`, ids)
+	var id string
+	var g AlertGroup
+	if _, err := pgx.ForEachRow(rows, []any{&id, &g.Group, &g.State, &g.Level, &g.Value, &g.LastFiredAt}, func() error {
+		out[id] = append(out[id], g)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("alert groups: %w", err)
+	}
+	return out, nil
 }
 
 type alertInput struct {
@@ -137,6 +197,7 @@ type alertInput struct {
 	CooldownMinutes int      `json:"cooldownMinutes"`
 	NoData          string   `json:"noData"`
 	Channels        []string `json:"channels"`
+	GroupBy         string   `json:"groupBy"`
 }
 
 func (m *Module) loadAlert(ctx context.Context, projectID, id string) (AlertRule, error) {
@@ -162,6 +223,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	in.Name, in.Filters, in.Metric = strings.TrimSpace(in.Name), strings.TrimPrefix(strings.TrimSpace(in.Filters), "?"), strings.TrimSpace(in.Metric)
+	in.GroupBy = strings.TrimSpace(in.GroupBy)
 	if in.CooldownMinutes == 0 {
 		in.CooldownMinutes = 30
 	}
@@ -225,6 +287,9 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	if in.CooldownMinutes < 1 || in.CooldownMinutes > 10080 {
 		bad["cooldownMinutes"] = "must be between 1 and 10080"
 	}
+	if in.GroupBy != "" && in.GroupBy != "service.name" && (len(in.GroupBy) > maxFieldLen || !searchKeyRe.MatchString(in.GroupBy)) {
+		bad["groupBy"] = fmt.Sprintf("must be service.name or an attribute key of at most %d characters (letters, digits, _ . - / @)", maxFieldLen)
+	}
 	if len(in.Filters) > 2000 {
 		bad["filters"] = "is too long"
 	} else if _, err := url.ParseQuery(in.Filters); err != nil {
@@ -239,7 +304,18 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	} else if len(unknown) > 0 {
 		bad["channels"] = "unknown channel " + strings.Join(unknown, ", ")
 	}
-	rule := AlertRule{ProjectID: proj.ID, Signal: in.Signal, Filters: in.Filters, Metric: in.Metric, Agg: in.Agg, WindowMinutes: in.WindowMinutes}
+	rule := AlertRule{ProjectID: proj.ID, Signal: in.Signal, Filters: in.Filters, Metric: in.Metric, Agg: in.Agg, WindowMinutes: in.WindowMinutes, GroupBy: in.GroupBy}
+	if len(bad) == 0 && in.Signal == "metrics" && in.GroupBy != "" && in.GroupBy != "service.name" {
+		// A metric that has not arrived yet takes any key; the catalog keeps at most 50 keys.
+		list, err := m.catalog(ctx, []string{proj.ID}, map[string]string{}, in.Metric)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 && len(list[0].AttributeKeys) < 50 && !slices.Contains(list[0].AttributeKeys, in.GroupBy) {
+			keys := append([]string{"service.name"}, list[0].AttributeKeys...)
+			bad["groupBy"] = "must be one of " + strings.Join(keys, ", ") + " for " + in.Metric
+		}
+	}
 	if len(bad) == 0 {
 		// The filters must build a valid query (same validation as the list pages).
 		if _, err := m.evaluate(ctx, rule, time.Now(), true); err != nil {
@@ -261,15 +337,15 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	var rows pgx.Rows
 	if id == "" {
 		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO observe.alert_rules (project_id, name, enabled, signal, filters, metric, agg, op, threshold,
-			window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data, critical) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING `+alertCols,
-			proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData, in.Critical)
+			window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data, critical, group_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING `+alertCols,
+			proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData, in.Critical, in.GroupBy)
 	} else {
-		// A changed condition starts over (state ok, evaluated on the next tick).
-		rows, _ = m.deps.Pool.Query(ctx, `UPDATE observe.alert_rules SET name = $3, enabled = $4, signal = $5, filters = $6, metric = $7, agg = $8,
+		// A changed condition starts over (state ok, no groups, evaluated on the next tick).
+		rows, _ = m.deps.Pool.Query(ctx, `WITH g AS (DELETE FROM observe.alert_groups WHERE rule_id::text = $2) UPDATE observe.alert_rules SET name = $3, enabled = $4, signal = $5, filters = $6, metric = $7, agg = $8,
 			op = $9, threshold = $10, window_minutes = $11, cooldown_minutes = $12, channel_ids = $13, state = 'ok', last_error = '', last_eval_at = NULL,
-			project_slug = $14, org_slug = $15, no_data = $16, critical = $17, level = '', fired_level = '', updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
+			project_slug = $14, org_slug = $15, no_data = $16, critical = $17, level = '', fired_level = '', group_by = $18, groups_over = 0, updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
 			proj.ID, id, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels,
-			proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData, in.Critical)
+			proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData, in.Critical, in.GroupBy)
 	}
 	saved, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AlertRule])
 	if err != nil {
@@ -280,7 +356,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		action, code = "observe.alert_rule.updated", http.StatusOK
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: proj.OrgID, ProjectID: proj.ID, TargetType: "alert_rule", TargetID: saved.ID,
-		Meta: map[string]any{"name": saved.Name, "signal": saved.Signal, "op": saved.Op, "threshold": saved.Threshold, "critical": saved.Critical, "noData": saved.NoData, "channels": saved.Channels}})
+		Meta: map[string]any{"name": saved.Name, "signal": saved.Signal, "op": saved.Op, "threshold": saved.Threshold, "critical": saved.Critical, "noData": saved.NoData, "channels": saved.Channels, "groupBy": saved.GroupBy}})
 	kernel.WriteJSON(w, code, map[string]any{"rule": saved.public()})
 	return nil
 }
@@ -310,14 +386,15 @@ func (m *Module) testAlert(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	now := time.Now()
-	v, err := m.evaluate(ctx, rule, now, false)
+	vals, _, err := m.evaluateGroups(ctx, rule, now, false)
 	if err != nil {
 		var ae *kernel.APIError
 		if !errors.As(err, &ae) {
 			return err
 		}
 	}
-	if err := m.notify(ctx, rule, "test", "", v, now); err != nil {
+	group, v := worst(rule, vals)
+	if err := m.notify(ctx, rule, "test", "", group, v, now); err != nil {
 		return err
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "observe.alert_rule.tested", OrgID: proj.OrgID, ProjectID: proj.ID, TargetType: "alert_rule", TargetID: rule.ID})
@@ -326,56 +403,133 @@ func (m *Module) testAlert(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// evaluate computes the rule's value over [now-window, now). A count without matches is 0; an
-// aggregation without data is nil. dryRun only validates (no database access for logs/spans).
+// evaluate computes the value of a rule without groupBy over [now-window, now). A count without
+// matches is 0; an aggregation without data is nil. dryRun only validates (no database access for
+// logs/spans).
 func (m *Module) evaluate(ctx context.Context, rule AlertRule, now time.Time, dryRun bool) (*float64, error) {
+	rule.GroupBy = ""
+	vals, _, err := m.evaluateGroups(ctx, rule, now, dryRun)
+	return vals[""], err
+}
+
+// evaluateGroups computes the rule's value per group of rule.GroupBy (without: the one group ""):
+// the stored groups not ok first (so a cut never resolves them), then those with the most rows or
+// points, at most max(maxAlertGroups, stored groups); and the number of groups there were. Groups
+// without matches are missing (a count of 0 or no data, see evaluateGrouped).
+func (m *Module) evaluateGroups(ctx context.Context, rule AlertRule, now time.Time, dryRun bool) (map[string]*float64, int, error) {
+	var keep []string
+	if rule.GroupBy != "" && !dryRun {
+		rows, _ := m.db(ctx).Query(ctx, `SELECT grp FROM observe.alert_groups WHERE rule_id = $1`, rule.ID)
+		var err error
+		if keep, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return nil, 0, fmt.Errorf("alert groups: %w", err)
+		}
+	}
+	limit := max(maxAlertGroups, len(keep))
 	qs, _ := url.ParseQuery(rule.Filters)
 	window := time.Duration(rule.WindowMinutes) * time.Minute
 	q := &query{qs: qs, projects: []string{rule.ProjectID}, slugs: map[string]string{rule.ProjectID: rule.Project}, env: qs.Get("env"),
 		from: now.Add(-window), to: now, step: window, bad: map[string]string{}}
 	q.origin = q.from
 	var a args
-	var sql string
+	var from, expr string
 	switch rule.Signal {
 	case "logs":
-		sql = "SELECT count(*)::float8 FROM observe.logs t WHERE " + q.logFilter(&a)
+		from, expr = "FROM observe.logs t WHERE "+q.logFilter(&a), "count(*)::float8"
 	case "spans":
-		cond := q.spanFilter(&a)
-		expr := map[string]string{
+		from = "FROM observe.spans t WHERE " + q.spanFilter(&a)
+		expr = map[string]string{
 			"count": "count(*)::float8", "errors": "(count(*) FILTER (WHERE t.status_code = 2))::float8",
 			"error_rate": "(count(*) FILTER (WHERE t.status_code = 2))::float8 / NULLIF(count(*), 0)",
 			"p95":        "percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) / 1e6",
 		}[rule.Agg]
-		sql = "SELECT " + expr + " FROM observe.spans t WHERE " + cond
 	case "metrics":
 		if dryRun {
 			list, err := m.catalog(ctx, q.projects, q.slugs, rule.Metric)
 			if err != nil || len(list) == 0 {
-				return nil, err // a metric that has not arrived yet is allowed
+				return nil, 0, err // a metric that has not arrived yet is allowed
 			}
 			if !slices.Contains(aggsFor(list[0]), rule.Agg) {
-				return nil, kernel.Errorf(http.StatusUnprocessableEntity, "invalid", "Aggregation %s is not available for %s: use one of %s.", rule.Agg, rule.Metric, strings.Join(aggsFor(list[0]), ", "))
+				return nil, 0, kernel.Errorf(http.StatusUnprocessableEntity, "invalid", "Aggregation %s is not available for %s: use one of %s.", rule.Agg, rule.Metric, strings.Join(aggsFor(list[0]), ", "))
 			}
-			return nil, nil
+			return nil, 0, nil
 		}
 		list, err := m.catalog(ctx, q.projects, q.slugs, rule.Metric)
 		if err != nil || len(list) == 0 {
-			return nil, err
+			return nil, 0, err
 		}
-		s, err := m.metricSeries(ctx, q, list[0], rule.Agg, "", qs.Get("service"), qs["attr"])
-		if err != nil || len(s.Series) == 0 || len(s.Series[0].Points) == 0 {
-			return nil, err
+		q.groups = math.MaxInt // every group, by weight; cut below
+		s, err := m.metricSeries(ctx, q, list[0], rule.Agg, rule.GroupBy, qs.Get("service"), qs["attr"])
+		if err != nil {
+			return nil, 0, err
 		}
-		return s.Series[0].Points[0].Value, nil
+		vals := map[string]*float64{}
+		for _, kept := range []bool{true, false} {
+			for _, x := range s.Series {
+				if g := deref(x.Group); len(vals) < limit && len(x.Points) > 0 && slices.Contains(keep, g) == kept {
+					vals[g] = x.Points[0].Value
+				}
+			}
+		}
+		return vals, len(s.Series), nil
+	}
+	if rule.GroupBy == "" {
+		if err := q.err(); err != nil || dryRun {
+			return nil, 0, err
+		}
+		var v *float64
+		if err := m.db(ctx).QueryRow(ctx, "SELECT "+expr+" "+from, a...).Scan(&v); err != nil {
+			return nil, 0, fmt.Errorf("evaluate alert: %w", err)
+		}
+		return map[string]*float64{"": v}, 1, nil
+	}
+	group := "t.service"
+	if rule.GroupBy != "service.name" {
+		k := a.add(rule.GroupBy)
+		group = "COALESCE(t.attributes->>" + k + ", t.resource->>" + k + ")"
 	}
 	if err := q.err(); err != nil || dryRun {
-		return nil, err
+		return nil, 0, err
 	}
+	rows, _ := m.db(ctx).Query(ctx, "SELECT g, v, total FROM (SELECT COALESCE(left("+group+", 200), '') AS g, "+expr+" AS v, count(*) AS n, (count(*) OVER ())::int AS total "+from+
+		" GROUP BY 1) s ORDER BY g = ANY("+a.add(keep)+"::text[]) DESC, n DESC, g LIMIT "+strconv.Itoa(limit), a...)
+	vals := map[string]*float64{}
+	total := 0
+	var g string
 	var v *float64
-	if err := m.db(ctx).QueryRow(ctx, sql, a...).Scan(&v); err != nil {
-		return nil, fmt.Errorf("evaluate alert: %w", err)
+	if _, err := pgx.ForEachRow(rows, []any{&g, &v, &total}, func() error {
+		vals[g] = v
+		return nil
+	}); err != nil {
+		return nil, 0, fmt.Errorf("evaluate alert groups: %w", err)
 	}
-	return v, nil
+	return vals, total, nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// worst is the group whose value lies furthest beyond the thresholds in op's direction (the
+// highest level first), and its value; "" and nil without values.
+func worst(rule AlertRule, vals map[string]*float64) (string, *float64) {
+	var group string
+	var best *float64
+	rank := map[string]int{"": 0, "warning": 1, "critical": 2}
+	for _, g := range slices.Sorted(maps.Keys(vals)) {
+		v := vals[g]
+		if v == nil {
+			continue
+		}
+		if best == nil || rank[levelOf(rule, *v)] > rank[levelOf(rule, *best)] ||
+			(rank[levelOf(rule, *v)] == rank[levelOf(rule, *best)] && holds(rule.Op, *v, *best) && *v != *best) {
+			group, best = g, v
+		}
+	}
+	return group, best
 }
 
 // defaultNoData: counts are never without data (0); aggregations that can be (metrics, a span
@@ -474,7 +628,7 @@ func (m *Module) evaluateDue(ctx context.Context, now time.Time) error {
 
 func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time) {
 	ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	v, err := m.evaluate(ectx, rule, now, false)
+	vals, total, err := m.evaluateGroups(ectx, rule, now, false)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -483,18 +637,13 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 		}
 		return
 	}
+	if rule.GroupBy != "" {
+		m.evaluateGrouped(ctx, rule, vals, total, now)
+		return
+	}
+	v := vals[""]
 	state, level, event := transition(rule, v, now)
-	fired := rule.LastFiredAt
-	if event == "alert.firing" || event == "alert.escalated" || event == "alert.no_data" {
-		fired = &now
-	}
-	firedLevel := rule.FiredLevel
-	switch {
-	case state != "firing" || rule.State != "firing":
-		firedLevel = level // a new firing notified its level; out of firing ""
-	case event != "" && level == "critical":
-		firedLevel = level
-	}
+	fired, firedLevel := firedAfter(rule, state, level, event, now)
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6 WHERE id = $1`,
 			rule.ID, state, v, fired, level, firedLevel); err != nil {
@@ -519,7 +668,143 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 		return
 	}
 	if event != "" {
-		if err := m.notify(ctx, rule, event, level, v, now); err != nil && ctx.Err() == nil {
+		if err := m.notify(ctx, rule, event, level, "", v, now); err != nil && ctx.Err() == nil {
+			m.deps.Log.Error("observe alert notify", "rule", rule.ID, "err", err)
+		}
+	}
+}
+
+// firedAfter is the rule's last_fired_at and fired_level after the transition to state and level
+// that notifies event.
+func firedAfter(rule AlertRule, state, level, event string, now time.Time) (*time.Time, string) {
+	fired := rule.LastFiredAt
+	if event == "alert.firing" || event == "alert.escalated" || event == "alert.no_data" {
+		fired = &now
+	}
+	firedLevel := rule.FiredLevel
+	switch {
+	case state != "firing" || rule.State != "firing":
+		firedLevel = level // a new firing notified its level; out of firing ""
+	case event != "" && level == "critical":
+		firedLevel = level
+	}
+	return fired, firedLevel
+}
+
+// evaluateGrouped moves each group of a groupBy rule (the evaluated ones in vals and the stored
+// ones not ok) through transition on its own state, stores the groups not ok, records their
+// transitions, summarizes them in the rule's state and notifies after the commit. total is the
+// number of groups the evaluation found (beyond maxAlertGroups only counted).
+func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[string]*float64, total int, now time.Time) {
+	// Counts are never without data: a group without matches counts 0.
+	counts := rule.Signal == "logs" || (rule.Signal == "spans" && (rule.Agg == "count" || rule.Agg == "errors"))
+	type note struct {
+		event, level, group string
+		v                   *float64
+	}
+	var notes []note
+	over := max(total-len(vals), 0)
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		rows, _ := tx.Query(ctx, `SELECT grp, state, level, fired_level, last_value, last_fired_at, seen_at FROM observe.alert_groups WHERE rule_id = $1 FOR UPDATE`, rule.ID)
+		stored := map[string]AlertRule{}
+		seenAt := map[string]time.Time{}
+		var g, state, level, firedLevel string
+		var last *float64
+		var firedAt *time.Time
+		var at time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&g, &state, &level, &firedLevel, &last, &firedAt, &at}, func() error {
+			gr := rule
+			gr.State, gr.Level, gr.FiredLevel, gr.LastValue, gr.LastFiredAt = state, level, firedLevel, last, firedAt
+			stored[g], seenAt[g] = gr, at
+			return nil
+		}); err != nil {
+			return err
+		}
+		all := map[string]*float64{} // every group's value now, for the rule's summary
+		sum := rule
+		sum.State, sum.Level, sum.FiredLevel = "ok", "", ""
+		rank := map[string]int{"": 0, "warning": 1, "critical": 2}
+		names := slices.Collect(maps.Keys(vals))
+		for k := range stored {
+			if _, ok := vals[k]; !ok {
+				names = append(names, k)
+			}
+		}
+		slices.Sort(names)
+		for _, g := range names {
+			gr, ok := stored[g]
+			if !ok {
+				gr = rule
+				gr.State, gr.Level, gr.FiredLevel, gr.LastFiredAt = "ok", "", "", nil
+			}
+			v, seen := vals[g]
+			if !seen && counts {
+				zero := 0.0
+				v, seen = &zero, true
+			}
+			all[g] = v
+			state, level, event := transition(gr, v, now)
+			if !seen && ok && seenAt[g].Before(now.Add(-groupForget)) {
+				state, level, event = "ok", "", "alert.resolved" // forgotten: resolved without data
+			}
+			fired, firedLevel := firedAfter(gr, state, level, event, now)
+			if kind := historyKind(gr, state, level); kind != "" {
+				var threshold *float64
+				if level != "" {
+					threshold = thresholdOf(rule, level)
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO observe.alert_history (rule_id, project_id, at, kind, level, value, threshold, grp) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+					rule.ID, rule.ProjectID, now, kind, level, v, threshold, g); err != nil {
+					return err
+				}
+			}
+			var err error
+			if state == "ok" {
+				_, err = tx.Exec(ctx, `DELETE FROM observe.alert_groups WHERE rule_id = $1 AND grp = $2`, rule.ID, g)
+			} else {
+				_, err = tx.Exec(ctx, `INSERT INTO observe.alert_groups AS a (rule_id, grp, state, level, fired_level, last_value, last_fired_at, seen_at)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (rule_id, grp) DO UPDATE SET state = $3, level = $4, fired_level = $5, last_value = $6,
+						last_fired_at = $7, seen_at = CASE WHEN $9 THEN $8 ELSE a.seen_at END`,
+					rule.ID, g, state, level, firedLevel, v, fired, now, seen)
+			}
+			if err != nil {
+				return err
+			}
+			if event != "" {
+				notes = append(notes, note{event, level, g, v})
+			}
+			switch {
+			case state == "firing":
+				sum.State = "firing"
+			case state == "no_data" && sum.State == "ok":
+				sum.State = "no_data"
+			}
+			if rank[level] > rank[sum.Level] {
+				sum.Level = level
+			}
+			if rank[firedLevel] > rank[sum.FiredLevel] {
+				sum.FiredLevel = firedLevel
+			}
+			if fired != nil && (sum.LastFiredAt == nil || fired.After(*sum.LastFiredAt)) {
+				sum.LastFiredAt = fired
+			}
+		}
+		_, v := worst(rule, all)
+		_, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6, groups_over = $7 WHERE id = $1`,
+			rule.ID, sum.State, v, sum.LastFiredAt, sum.Level, sum.FiredLevel, over)
+		return err
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			m.deps.Log.Error("observe alert state", "rule", rule.ID, "err", err)
+		}
+		return
+	}
+	if over > 0 && rule.GroupsOver == 0 {
+		m.deps.Log.Warn("observe alert has more groups than it evaluates", "rule", rule.ID, "groups", total, "max", maxAlertGroups)
+	}
+	for _, n := range notes {
+		if err := m.notify(ctx, rule, n.event, n.level, n.group, n.v, now); err != nil && ctx.Err() == nil {
 			m.deps.Log.Error("observe alert notify", "rule", rule.ID, "err", err)
 		}
 	}
@@ -588,6 +873,7 @@ type AlertHistory struct {
 	Level     string    `json:"level"` // warning | critical, "" for no_data and resolved
 	Value     *float64  `json:"value"`
 	Threshold *float64  `json:"threshold"` // of the level
+	Group     string    `json:"group"`     // groupBy rules: the group's value
 }
 
 // alertHistory pages a visible rule's transitions, newest first.
@@ -613,7 +899,7 @@ func (m *Module) alertHistory(w http.ResponseWriter, r *http.Request) error {
 	if after != nil { // lowercase uuid text sorts like the uuid, so the index order holds
 		cond += " AND (at, id::text) < (" + a.add(*after) + ", " + a.add(afterID) + ")"
 	}
-	rows, _ := m.db(ctx).Query(ctx, `SELECT id::text, at, kind, level, value, threshold FROM observe.alert_history WHERE `+cond+
+	rows, _ := m.db(ctx).Query(ctx, `SELECT id::text, at, kind, level, value, threshold, grp FROM observe.alert_history WHERE `+cond+
 		` ORDER BY at DESC, id DESC LIMIT `+a.add(limit+1), a...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AlertHistory])
 	if err != nil {
@@ -666,18 +952,30 @@ type AlertPayload struct {
 	WindowMinutes int      `json:"windowMinutes"`
 	At            string   `json:"at"`
 	URL           string   `json:"url"` // the matching list in the dashboard; "" without PULSEWARD_BASE_URL
+	GroupBy       string   `json:"groupBy,omitempty"`
+	Group         *string  `json:"group,omitempty"` // groupBy rules: the group's value ("" = the attribute is missing)
 }
 
 // payload uses the slugs stored with the rule at its last save.
 // ponytail: a renamed org or project keeps old slugs in links until the rule is saved again.
-func (m *Module) payload(rule AlertRule, event, level string, v *float64, now time.Time) AlertPayload {
+func (m *Module) payload(rule AlertRule, event, level, group string, v *float64, now time.Time) AlertPayload {
 	org := rule.Org
 	p := AlertPayload{Event: event, Rule: rule.Name, RuleID: rule.ID, Org: org, Project: rule.Project, Signal: rule.Signal, Metric: rule.Metric,
 		Agg: rule.Agg, Filters: rule.Filters, Op: rule.Op, Threshold: rule.Threshold, Critical: rule.Critical, Level: level, Value: v,
-		WindowMinutes: rule.WindowMinutes, At: now.UTC().Format(time.RFC3339)}
+		WindowMinutes: rule.WindowMinutes, At: now.UTC().Format(time.RFC3339), GroupBy: rule.GroupBy}
+	if rule.GroupBy != "" {
+		p.Group = &group
+	}
 	if m.baseURL != "" {
 		page := map[string]string{"logs": "logs", "spans": "traces", "metrics": "metrics"}[rule.Signal]
 		qs, _ := url.ParseQuery(rule.Filters)
+		switch { // the link narrows to the group (a missing attribute cannot be filtered)
+		case rule.GroupBy == "" || group == "":
+		case rule.GroupBy == "service.name":
+			qs.Set("service", group)
+		default:
+			qs.Add("attr", rule.GroupBy+"="+group)
+		}
 		if rule.Signal == "metrics" {
 			qs.Set("name", rule.Metric)
 			qs.Set("agg", rule.Agg)
@@ -709,9 +1007,18 @@ func conditionText(rule AlertRule) string {
 	return strings.Join(parts, ", ")
 }
 
-// notify sends event of rule to its notification channels; level is the level reached (firing, escalated).
-func (m *Module) notify(ctx context.Context, rule AlertRule, event, level string, v *float64, now time.Time) error {
-	p := m.payload(rule, event, level, v, now)
+// groupLabel names a group of a groupBy rule, e.g. "service.name=api".
+func groupLabel(rule AlertRule, group string) string {
+	if group == "" {
+		return rule.GroupBy + " missing"
+	}
+	return rule.GroupBy + "=" + group
+}
+
+// notify sends event of rule to its notification channels; level is the level reached (firing,
+// escalated), group the group of a groupBy rule.
+func (m *Module) notify(ctx context.Context, rule AlertRule, event, level, group string, v *float64, now time.Time) error {
+	p := m.payload(rule, event, level, group, v, now)
 	what := rule.Signal + " " + rule.Agg
 	if rule.Metric != "" {
 		what = rule.Metric + " " + rule.Agg
@@ -740,6 +1047,14 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event, level string
 	if rule.Filters != "" {
 		fields = append(fields, [2]string{"Filters", rule.Filters})
 	}
+	title, dedup := label+": "+rule.Name, "observe.alert:"+rule.ID
+	if rule.GroupBy != "" {
+		gl := groupLabel(rule, group)
+		fields = append([][2]string{{"Group", gl}}, fields...)
+		title += " (" + gl + ")"
+		dedup += ":" + group
+		what += " for " + gl
+	}
 	body := fmt.Sprintf("%s over %d min = %s (%s)", what, rule.WindowMinutes, fmtValue(v), cond)
 	if event == "alert.no_data" {
 		body = fmt.Sprintf("%s reported no data over the last %d min", what, rule.WindowMinutes)
@@ -751,12 +1066,12 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event, level string
 		Source:   "observe",
 		Event:    event,
 		Severity: sev,
-		Title:    label + ": " + rule.Name,
+		Title:    title,
 		Body:     body,
 		URL:      p.URL,
 		Fields:   fields,
 		Project:  &kernel.Project{ID: rule.ProjectID, OrgID: rule.OrgID, Slug: rule.Project},
 		Data:     data,
-		DedupKey: "observe.alert:" + rule.ID,
+		DedupKey: dedup,
 	})
 }

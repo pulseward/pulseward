@@ -44,11 +44,11 @@ To check it, trigger `Sentry.captureException(new Error("Pulseward test"))` once
 
 ## What is stored
 
-Pulseward stores error events, user feedback (`feedbackIntegration`, `captureFeedback`, the crash report dialog) and CSP reports. Everything else is accepted and silently dropped, so leave it off:
+Pulseward stores error events, user feedback (`feedbackIntegration`, `captureFeedback`, the crash report dialog) and CSP reports, and turns Sentry Crons check-ins into Uptime heartbeat pings. Everything else is accepted and silently dropped, so leave it off:
 
 - Tracing (`tracesSampleRate`), Session Replay and profiling: send traces to [Observe](observe.md) with OpenTelemetry.
 - Sentry Logs and metrics: send them to Observe.
-- Sentry Crons: use [Uptime heartbeats](uptime.md#heartbeats).
+- Sentry Crons: check-ins (`Sentry.withMonitor`, `captureCheckIn`) ping the [Uptime heartbeat](uptime.md#heartbeats) monitor of the same project whose name matches the monitor slug ("Nightly backup" matches `nightly-backup`): `in_progress` starts a run, `ok` succeeds, `error` fails. Creating monitors from check-ins is off by default, because the DSN is public and anyone holding it could otherwise create monitors that then alert: create the heartbeat monitors in Uptime yourself, named like the monitor slugs. To let check-ins create them, switch on **Create Uptime monitors from Sentry Crons check-ins** under Errors > Inbound filters (per project); then a check-in with `monitor_config` creates the monitor when none matches, with its crontab or interval, time zone and `checkin_margin` as grace (default 1 minute), within the project's and organization's monitor limits and at most 10 new monitors per project and hour. A check-in without a matching monitor that creates none is dropped. `sentry-cli monitors run` is not supported.
 
 If the app also runs OpenTelemetry, let Sentry run for errors only on top of it (Sentry's guide "Use Sentry for Error Monitoring Only"). Error events then carry the trace ID, and Pulseward links each error to its trace in Observe.
 
@@ -76,6 +76,13 @@ sentry-cli releases deploys "$SENTRY_RELEASE" new -e production
 ```
 
 Use `--local` for commits: Pulseward has no repository integrations. If your build serves its files publicly, delete the maps after the upload.
+
+The issue page names **suspect commits**: the commits of the event's release that changed files of its in-app stack frames (from the changed files `set-commits` sends), else the release's commits. Under **Errors > Repository** (per project) set the repository's https address (GitHub, GitLab, Bitbucket or Gitea/Forgejo layout) and, if the stack paths differ from the repository paths, a code mapping (stack trace root, e.g. `/srv/app/`, and source code root, e.g. `backend/`). In-app frames then link to their file and line at the release's newest commit, else at the default branch.
+
+## Triage
+
+- **External links**: attach tickets (Jira, Linear, GitHub, ...) to an issue on its page; the list marks linked issues, and Copy for AI includes them.
+- **Saved searches**: "Saved searches" in the issue list's filter bar stores the current search, status, level, environment, sort and project filter for the whole organization. A search is listed only to members who can see all projects it covered.
 
 ## Noise and CSP reports
 

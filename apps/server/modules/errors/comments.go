@@ -140,6 +140,7 @@ func (m *Module) addComment(w http.ResponseWriter, r *http.Request) error {
 		VALUES ($1, $2, $3, $4) RETURNING id::text`, issueID, project(ctx).ID, pr.UserID, body).Scan(&id); err != nil {
 		return fmt.Errorf("insert comment: %w", err)
 	}
+	m.notifyComment(ctx, issueID, body)
 	return m.oneComment(w, r, http.StatusCreated, id)
 }
 

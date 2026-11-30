@@ -209,6 +209,22 @@ export type AlertRule = {
   lastFiredAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** "" = one value for the rule; else service.name or an attribute key: each group (value of it) alerts on its own. */
+  groupBy: string;
+  /** Groups beyond the 50 evaluated at the last evaluation. */
+  groupsOver: number;
+  /** The groups firing or without data, the most severe first (groupBy rules). */
+  groups: AlertGroup[];
+};
+
+/** A group of a groupBy rule that is firing or without data. */
+export type AlertGroup = {
+  /** The group's value; "" when the attribute is missing. */
+  group: string;
+  state: "firing" | "no_data";
+  level: "" | "warning" | "critical";
+  value: number | null;
+  lastFiredAt: string | null;
 };
 
 /** A state transition of an alert rule (newest first). */
@@ -220,6 +236,8 @@ export type AlertHistoryEntry = {
   value: number | null;
   /** The threshold of the level. */
   threshold: number | null;
+  /** groupBy rules: the group's value. */
+  group: string;
 };
 
 /** Display unit of a built-in dashboard value (percent: a 0..1 value). */

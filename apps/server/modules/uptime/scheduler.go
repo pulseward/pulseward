@@ -277,10 +277,12 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 				}
 			}
 		} else if k := newStreak - mon.Retries - 1; status == "down" && r.Status == resDown && mon.ResendEvery > 0 && k > 0 && k%mon.ResendEvery == 0 && !maint {
-			// Still down: repeat the alert every ResendEvery down checks (if the incident was alerted).
+			// Still down: repeat the alert every ResendEvery down checks (if the incident was alerted and
+			// nobody acknowledged it).
 			inc := incidentInfo{Kind: "down"}
 			var notified bool
-			err := tx.QueryRow(ctx, `SELECT id::text, cause, started_at, notified_at IS NOT NULL FROM uptime.incidents WHERE monitor_id = $1 AND resolved_at IS NULL`,
+			err := tx.QueryRow(ctx, `SELECT id::text, cause, started_at, notified_at IS NOT NULL AND acknowledged_at IS NULL FROM uptime.incidents
+				WHERE monitor_id = $1 AND resolved_at IS NULL`,
 				mon.ID).Scan(&inc.ID, &inc.Cause, &inc.StartedAt, &notified)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("open incident: %w", err)

@@ -49,16 +49,20 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 	if ch.Type == "email" {
 		return m.sendEmail(ctx, deliveryID, sec.Recipients, msg)
 	}
-	body, err := format(ch.Type, msg, deliveryID)
+	rq, err := build(ch.Type, sec, msg, deliveryID)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errPermanent, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sec.URL, bytes.NewReader(body))
+	body := rq.body
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rq.url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%w: invalid channel URL", errPermanent)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Pulseward-Notify/1")
+	for k, v := range rq.header {
+		req.Header.Set(k, v)
+	}
 	if ch.Type == "webhook" || ch.Type == "alphorn" {
 		req.Header.Set("X-Pulseward-Event", msg.Event)
 		req.Header.Set("X-Pulseward-Delivery", deliveryID)
@@ -83,13 +87,26 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 		case ue != nil && ue.Timeout():
 			return errors.New("timed out")
 		}
+		if sec.Secret != "" && strings.Contains(err.Error(), sec.Secret) {
+			// Defense in depth: the URL (where a Telegram token sits) was unwrapped above.
+			return errors.New(strings.ReplaceAll(err.Error(), sec.Secret, "[token]"))
+		}
 		return err
+	}
+	if ch.Type == "telegram" && res.StatusCode/100 != 2 {
+		// Telegram's JSON error (description, retry_after) picks a fixed hint; it is never kept.
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		_ = res.Body.Close()
+		return telegramError(res.StatusCode, b)
 	}
 	_, _ = io.Copy(io.Discard, res.Body)
 	_ = res.Body.Close()
+	hint, permanent := statusHint(ch.Type, res.StatusCode)
 	switch {
 	case res.StatusCode/100 == 2:
 		return nil
+	case permanent:
+		return fmt.Errorf("%w: HTTP %d%s", errPermanent, res.StatusCode, hint)
 	case res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound ||
 		res.StatusCode == http.StatusGone:
 		// Revoked webhooks and wrong keys do not heal by retrying.
@@ -106,6 +123,15 @@ type partialError struct {
 }
 
 func (e *partialError) Error() string { return e.msg }
+
+// retryLater: a temporary failure whose receiver named the wait before the next attempt (Telegram's
+// retry_after); the backoff applies when it is shorter, an hour at most.
+type retryLater struct {
+	msg   string
+	after time.Duration
+}
+
+func (e *retryLater) Error() string { return e.msg }
 
 // sendEmail delivers msg over SMTP right away (core/mail SendEach), one message per recipient, so
 // recipients never see each other and one bad address does not fail the rest. Recipients that
@@ -256,8 +282,13 @@ func (m *Module) finish(ctx context.Context, id string, attempts int, err error)
 	case attempts >= maxAttempts || errors.Is(err, errPermanent):
 		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'failed', last_error = $2 WHERE id = $1`, id, errText(err))
 	default:
+		wait := backoff(attempts)
+		var later *retryLater
+		if errors.As(err, &later) {
+			wait = max(wait, min(later.after, time.Hour))
+		}
 		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET next_attempt_at = now() + $2::interval, last_error = $3 WHERE id = $1`,
-			id, backoff(attempts), errText(err))
+			id, wait, errText(err))
 	}
 	if dbErr != nil {
 		m.deps.Log.Error("record delivery", "delivery", id, "err", dbErr)

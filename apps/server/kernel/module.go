@@ -54,6 +54,9 @@ type Deps struct {
 	// Notify delivers alerts to the org's notification channels (core/notify). Never nil: main
 	// sets kernel.NopNotifier until a real one is wired.
 	Notify Notifier
+	// UserNotify puts personal notifications into users' in-app inboxes (core/notifications). May be
+	// nil in tests: check before use, or set kernel.NopUserNotifier{}.
+	UserNotify UserNotifier
 	// Mail sends email through the instance's SMTP server (core/mail). Never nil: main sets
 	// kernel.NopMailer until a real one is wired; check Enabled before offering email features.
 	Mail Mailer

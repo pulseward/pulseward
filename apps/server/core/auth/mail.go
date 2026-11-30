@@ -242,9 +242,16 @@ func (m *Module) adminMailTest(w http.ResponseWriter, r *http.Request) error {
 }
 
 // securityMail tells the account owner about a security change of their account (password changed,
-// two-factor authentication turned off, a new API token), when SMTP is configured, so a change made
+// two-factor authentication turned off, a new API token) in their in-app inbox and, when SMTP is configured, by email, so a change made
 // with a stolen session does not go unnoticed. A failure is logged, never returned: the change is done.
 func (m *Module) securityMail(ctx context.Context, userID, subject, what string) {
+	if m.deps.UserNotify != nil { // the in-app inbox too, also without SMTP
+		if err := m.deps.UserNotify.NotifyUsers(ctx, nil, []string{userID}, kernel.CategoryAccount, kernel.Notification{Source: "auth",
+			Event: "account.security", Severity: kernel.SeverityWarning, Title: subject, URL: "/account/security",
+			Body: what + ". If this was not you, reset your password and check your sessions and API tokens."}); err != nil {
+			m.deps.Log.Error("security notification", "user_id", userID, "err", err)
+		}
+	}
 	if m.deps.Mail == nil || !m.deps.Mail.Enabled() {
 		return
 	}

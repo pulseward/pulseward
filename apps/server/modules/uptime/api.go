@@ -1032,7 +1032,7 @@ func (m *Module) prepare(ctx context.Context, in monitorInput, src *monitor, dry
 	if n+extra.all >= maxMonitors {
 		return monitor{}, nil, kernel.Project{}, kernel.Invalid(map[string]string{"name": fmt.Sprintf("a project can have at most %d monitors", maxMonitors)})
 	}
-	if err := m.checkMonitorQuota(ctx, mon.Type, int64(extra.checks)); err != nil {
+	if err := m.checkMonitorQuota(ctx, kernel.OrgFrom(ctx).ID, mon.Type, int64(extra.checks)); err != nil {
 		return monitor{}, nil, kernel.Project{}, err
 	}
 	if dry != nil {

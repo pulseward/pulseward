@@ -19,10 +19,10 @@ import (
 
 // Incidents and maintenance windows, org-wide.
 //
-//	GET    /incidents?status=open|resolved&monitor=&kind=&assignee=me|none|<id>&before= -> {incidents, open, nextCursor}
+//	GET    /incidents?status=open|resolved&monitor=&kind=&assignee=me|none|<id>&ack=true|false&before= -> {incidents, open, nextCursor}
 //	       (200 per page, newest first; before = a nextCursor)    uptime.monitors.view
 //	GET    /incidents/{id}                    -> {incident, timeline}            uptime.monitors.view
-//	PATCH  /incidents/{id}     {assignee}     -> {incident}                      uptime.incidents.manage (triage, not audited)
+//	PATCH  /incidents/{id}     {assignee?, acknowledged?} -> {incident}          uptime.incidents.manage (triage, not audited)
 //	GET    /maintenance                       -> {windows}                       uptime.monitors.view
 //	POST   /maintenance        WindowInput    -> 201 {window}                    uptime.maintenance.manage, audit uptime.maintenance.created
 //	PUT    /maintenance/{id}   WindowInput    -> {window}                        audit uptime.maintenance.updated
@@ -31,7 +31,7 @@ func (m *Module) registerMoreAPI(r *kernel.Router) {
 	const view, manage = "uptime.monitors.view", "uptime.maintenance.manage"
 	r.OrgWide("GET", "/incidents", view, m.listIncidents)
 	r.OrgWide("GET", "/incidents/{id}", view, m.getIncident)
-	r.OrgWide("PATCH", "/incidents/{id}", "uptime.incidents.manage", m.assignIncident)
+	r.OrgWide("PATCH", "/incidents/{id}", "uptime.incidents.manage", m.updateIncident)
 	r.OrgWide("GET", "/maintenance", view, m.listWindows)
 	r.OrgWide("POST", "/maintenance", manage, m.saveWindow)
 	r.OrgWide("PUT", "/maintenance/{id}", manage, m.saveWindow)
@@ -51,11 +51,15 @@ type incidentJSON struct {
 	DurationS   int            `json:"durationSeconds"` // until now while open
 	AssigneeID  *string        `json:"-"`
 	Assignee    *kernel.Person `json:"assignee" db:"-"`
-	projectID   string
+	// Acknowledged: someone took note; reminders stop until it is resolved or unacknowledged.
+	AcknowledgedAt   *time.Time     `json:"acknowledgedAt"`
+	AcknowledgedByID *string        `json:"-"`
+	AcknowledgedBy   *kernel.Person `json:"acknowledgedBy" db:"-"` // null when that user was deleted
+	projectID        string
 }
 
 const incidentCols = `i.id::text, i.project_id::text, i.monitor_id::text, m.name, m.type, i.kind, i.cause, i.started_at, i.resolved_at,
-	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int, i.assignee_id::text`
+	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int, i.assignee_id::text, i.acknowledged_at, i.acknowledged_by::text`
 
 const incidentPage = 200
 
@@ -84,12 +88,15 @@ func (m *Module) canSee(ctx context.Context, user, projectID string) (bool, erro
 	return ok, nil
 }
 
-// decorateAssignees resolves assignees to people; one who lost access shows as a former member.
+// decorateAssignees resolves assignees and acknowledgers to people; one who lost access shows as a
+// former member.
 func (m *Module) decorateAssignees(ctx context.Context, list []incidentJSON) error {
 	var ids []string
 	for _, inc := range list {
-		if inc.AssigneeID != nil && !slices.Contains(ids, *inc.AssigneeID) {
-			ids = append(ids, *inc.AssigneeID)
+		for _, id := range []*string{inc.AssigneeID, inc.AcknowledgedByID} {
+			if id != nil && !slices.Contains(ids, *id) {
+				ids = append(ids, *id)
+			}
 		}
 	}
 	if len(ids) == 0 || m.dir == nil || m.tenancy == nil {
@@ -99,17 +106,13 @@ func (m *Module) decorateAssignees(ctx context.Context, list []incidentJSON) err
 	if err != nil {
 		return fmt.Errorf("assignees: %w", err)
 	}
-	for i := range list {
-		inc := &list[i]
-		if inc.AssigneeID == nil {
-			continue
-		}
-		u, ok := users[*inc.AssigneeID]
-		p := &kernel.Person{ID: *inc.AssigneeID, Former: !ok}
+	person := func(id, projectID string) (*kernel.Person, error) {
+		u, ok := users[id]
+		p := &kernel.Person{ID: id, Former: !ok}
 		if ok {
-			can, err := m.canSee(ctx, u.ID, inc.projectID)
+			can, err := m.canSee(ctx, u.ID, projectID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if can {
 				p.Name, p.AvatarURL = u.Name, u.AvatarURL
@@ -117,27 +120,43 @@ func (m *Module) decorateAssignees(ctx context.Context, list []incidentJSON) err
 				p.Former = true
 			}
 		}
-		inc.Assignee = p
+		return p, nil
+	}
+	for i := range list {
+		inc := &list[i]
+		if inc.AssigneeID != nil {
+			if inc.Assignee, err = person(*inc.AssigneeID, inc.projectID); err != nil {
+				return err
+			}
+		}
+		if inc.AcknowledgedByID != nil {
+			if inc.AcknowledgedBy, err = person(*inc.AcknowledgedByID, inc.projectID); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-// assignIncident sets or clears the incident's assignee ("me", a user ID, "" unassigns). Display
-// only: alerts and reminders go on as before.
-func (m *Module) assignIncident(w http.ResponseWriter, r *http.Request) error {
+// updateIncident sets or clears the incident's assignee ("me", a user ID, "" unassigns; display
+// only: alerts and reminders go on as before) and acknowledges an open incident (true: reminders
+// stop until it is resolved; the first acknowledger is kept) or takes that back (false: reminders
+// resume, the next one when the remind interval since the last alert has passed).
+func (m *Module) updateIncident(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := r.PathValue("id")
 	if !uuidRe.MatchString(id) {
 		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
 	}
 	var in struct {
-		Assignee *string `json:"assignee"`
+		Assignee     *string `json:"assignee"`
+		Acknowledged *bool   `json:"acknowledged"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if in.Assignee == nil {
-		return kernel.Invalid(map[string]string{"assignee": "is required (a user ID, \"me\" or \"\" to unassign)"})
+	if in.Assignee == nil && in.Acknowledged == nil {
+		return kernel.Invalid(map[string]string{"assignee": "send assignee (a user ID, \"me\" or \"\" to unassign) or acknowledged (true or false)"})
 	}
 	list, err := m.queryIncidents(ctx, " AND i.id = $2", id)
 	if err != nil {
@@ -146,24 +165,43 @@ func (m *Module) assignIncident(w http.ResponseWriter, r *http.Request) error {
 	if len(list) == 0 {
 		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
 	}
-	a := *in.Assignee
-	if a == "me" {
-		pr, _ := kernel.PrincipalFrom(ctx)
-		a = pr.UserID
-	}
-	if a != "" {
-		ok := uuidRe.MatchString(a) && m.tenancy != nil
-		if ok {
-			if ok, err = m.canSee(ctx, a, list[0].projectID); err != nil {
-				return err
+	pr, _ := kernel.PrincipalFrom(ctx)
+	var a string
+	if in.Assignee != nil {
+		if a = *in.Assignee; a == "me" {
+			a = pr.UserID
+		}
+		if a != "" {
+			ok := uuidRe.MatchString(a) && m.tenancy != nil
+			if ok {
+				if ok, err = m.canSee(ctx, a, list[0].projectID); err != nil {
+					return err
+				}
+			}
+			if !ok {
+				return kernel.Invalid(map[string]string{"assignee": "must be a member who can see this project"})
 			}
 		}
-		if !ok {
-			return kernel.Invalid(map[string]string{"assignee": "must be a member who can see this project"})
+	}
+	if in.Acknowledged != nil {
+		// Open incidents only (checked in the UPDATE, so one resolved meanwhile is not touched), before
+		// the assignee so a 422 changes nothing. The first acknowledger stays when someone acknowledges again.
+		tag, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET
+			acknowledged_by = CASE WHEN NOT $2 THEN NULL WHEN acknowledged_at IS NULL THEN NULLIF($3, '')::uuid ELSE acknowledged_by END,
+			acknowledged_at = CASE WHEN $2 THEN coalesce(acknowledged_at, now()) END
+			WHERE id = $1 AND resolved_at IS NULL`, id, *in.Acknowledged, pr.UserID)
+		if err != nil {
+			return fmt.Errorf("acknowledge incident: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return kernel.Invalid(map[string]string{"acknowledged": "the incident is resolved: only open incidents can be acknowledged or unacknowledged"})
 		}
 	}
-	if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET assignee_id = NULLIF($2, '')::uuid WHERE id = $1`, id, a); err != nil {
-		return fmt.Errorf("assign incident: %w", err)
+	if in.Assignee != nil {
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET assignee_id = NULLIF($2, '')::uuid WHERE id = $1`, id, a); err != nil {
+			return fmt.Errorf("assign incident: %w", err)
+		}
+		m.notifyAssigned(ctx, list[0], a)
 	}
 	if list, err = m.queryIncidents(ctx, " AND i.id = $2", id); err != nil {
 		return err
@@ -195,6 +233,15 @@ func (m *Module) listIncidents(w http.ResponseWriter, r *http.Request) error {
 	if k := q.Get("kind"); k != "" {
 		args = append(args, k)
 		where += fmt.Sprintf(" AND i.kind = $%d", len(args)+1)
+	}
+	switch q.Get("ack") {
+	case "":
+	case "true":
+		where += " AND i.acknowledged_at IS NOT NULL"
+	case "false":
+		where += " AND i.acknowledged_at IS NULL"
+	default:
+		return kernel.Invalid(map[string]string{"ack": "must be true or false"})
 	}
 	switch a := q.Get("assignee"); {
 	case a == "":
@@ -240,7 +287,7 @@ func (m *Module) listIncidents(w http.ResponseWriter, r *http.Request) error {
 
 type timelineEntry struct {
 	Time    time.Time `json:"time"`
-	Type    string    `json:"type"`   // started | check | alert | resolved
+	Type    string    `json:"type"`   // started | check | alert | acknowledged | resolved
 	Status  string    `json:"status"` // check: down | degraded | up; alert: sent | failed | pending
 	Title   string    `json:"title"`
 	Message string    `json:"message"`
@@ -294,6 +341,13 @@ func (m *Module) getIncident(w http.ResponseWriter, r *http.Request) error {
 	}
 	if reminders > 0 && lastNotified != nil {
 		tl = append(tl, timelineEntry{Time: *lastNotified, Type: "alert", Status: "sent", Title: fmt.Sprintf("%d reminders sent", reminders), Message: "The latest at this time"})
+	}
+	if inc.AcknowledgedAt != nil {
+		e := timelineEntry{Time: *inc.AcknowledgedAt, Type: "acknowledged", Title: "Acknowledged", Message: "Reminders stopped"}
+		if p := inc.AcknowledgedBy; p != nil && p.Name != "" {
+			e.Title = "Acknowledged by " + p.Name
+		}
+		tl = append(tl, e)
 	}
 	if recovery && inc.ResolvedAt != nil {
 		tl = append(tl, timelineEntry{Time: *inc.ResolvedAt, Type: "alert", Status: "sent", Title: "Recovery alert sent"})

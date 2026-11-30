@@ -31,12 +31,12 @@ Paths are below `/api/v1` (read with `api_get`, change with `api_request`; pass 
 
 ## Project settings
 
-- `GET|PUT /orgs/{org}/projects/{project}/errors/filters` - Errors inbound filters; `GET|PUT /orgs/{org}/projects/{project}/observe/redaction` - Observe privacy rules. PUT takes the whole object as GET returns it.
+- `GET|PUT /orgs/{org}/projects/{project}/errors/filters` - Errors inbound filters; `GET|PUT /orgs/{org}/projects/{project}/errors/crons` - `{createMonitors}`: whether Sentry Crons check-ins may create missing Uptime heartbeat monitors (default false; turn it on only when the user asks, since the DSN is public, otherwise create the heartbeat monitors yourself); `GET|PUT /orgs/{org}/projects/{project}/observe/redaction` - Observe privacy rules. PUT takes the whole object as GET returns it.
 
 ## Notification channels
 
 - `GET /orgs/{org}/notify/channels` - `{channels: [{id, name, type, enabled}]}`; use the IDs in alert rules.
-- `POST /orgs/{org}/notify/channels` `{name, type: slack|discord|teams|googlechat|webhook|alphorn, url, secret?, enabled?}` or `{name, type: email, recipients: [1-20 addresses]}` (email only when the instance has SMTP) (admin). Only with a webhook URL or addresses the user gave you; never invent one.
+- `POST /orgs/{org}/notify/channels` `{name, type: slack|discord|teams|googlechat|webhook|alphorn, url, secret?, enabled?}` or `{name, type: email, recipients: [1-20 addresses]}` (email only when the instance has SMTP), `{name, type: pagerduty, secret: <integration key>, region?: us|eu}`, `{name, type: ntfy, url: <topic URL>, secret?: <access token>}`, `{name, type: telegram, secret: <bot token>, chatId, topicId?}` (admin). Only with a webhook URL, key, token or addresses the user gave you; never invent one.
 - `POST /orgs/{org}/notify/channels/{id}/test` sends a test message.
 
 ## Errors alert rules (org-wide)
@@ -49,7 +49,7 @@ Paths are below `/api/v1` (read with `api_get`, change with `api_request`; pass 
 ## Observe alert rules (per project)
 
 - `GET /orgs/{org}/observe/alerts`; `POST /orgs/{org}/projects/{project}/observe/alerts`; `PUT|DELETE .../alerts/{id}`.
-- Body: `{name, enabled, signal: logs|spans|metrics, filters (query string of the list page, e.g. "service=api&severity=error"; spans match each span on its own: service, status=error|ok, minDuration, q (span name contains), spanName, spanKind (e.g. server,consumer: requests as on the Services page), attr, root=true (root spans only: one per trace, as the trace list counts traces) or root=false), metric (metrics only: a name from `GET /orgs/{org}/observe/metrics`), agg (logs: count; spans: count|errors|error_rate|p95; metrics: one of the metric's `aggs` in that catalog), op: >|>=|<|<=, threshold (warning level), critical (optional critical level beyond threshold in op's direction; at least one of the two), windowMinutes (1-1440), cooldownMinutes (1-10080), noData (optional: ok|alert|keep, what an aggregation without data does; default keep for metrics, error_rate and p95, ok for counts), channels: [channel ID]}`.
+- Body: `{name, enabled, signal: logs|spans|metrics, filters (query string of the list page, e.g. "service=api&severity=error"; spans match each span on its own: service, status=error|ok, minDuration, q (span name contains), spanName, spanKind (e.g. server,consumer: requests as on the Services page), attr, root=true (root spans only: one per trace, as the trace list counts traces) or root=false), metric (metrics only: a name from `GET /orgs/{org}/observe/metrics`), agg (logs: count; spans: count|errors|error_rate|p95; metrics: one of the metric's `aggs` in that catalog), op: >|>=|<|<=, threshold (warning level), critical (optional critical level beyond threshold in op's direction; at least one of the two), windowMinutes (1-1440), cooldownMinutes (1-10080), noData (optional: ok|alert|keep, what an aggregation without data does; default keep for metrics, error_rate and p95, ok for counts), channels: [channel ID], groupBy (optional: service.name or an attribute key, for metrics one of the metric's attributes; each value then fires, notifies and resolves on its own, at most 50 per rule)}`.
 
 ## Security
 

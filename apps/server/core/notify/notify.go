@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Package notify is the core notifications module: org-wide notification channels (Slack, Discord,
-// Microsoft Teams, Google Chat, Generic webhook, Alphorn, Email), their encrypted secrets, the delivery
-// outbox and its worker. It implements kernel.Notifier: product modules keep their own alert rules,
-// store channel IDs and call Notify; formatting per channel type happens only here (format.go).
+// Microsoft Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram),
+// their encrypted secrets, the delivery outbox and its worker. It implements kernel.Notifier: product
+// modules keep their own alert rules, store channel IDs and call Notify; formatting per channel type
+// happens only here (format.go, vendors.go).
 //
-// Channel URLs often embed a token (Slack, Discord, Teams) and Generic webhook signing secrets and
-// Alphorn API keys are credentials, and email recipients are personal data: they are sealed with AES-GCM under a key derived from
+// Channel URLs often embed a token (Slack, Discord, Teams, ntfy topics), signing secrets, API keys,
+// routing keys and bot tokens are credentials, and email recipients are personal data: they are sealed with AES-GCM under a key derived from
 // PULSEWARD_SECRET_KEY, never returned by the API, never logged and never put in audit meta.
 package notify
 
@@ -136,8 +137,10 @@ var errNoSecretKey = errors.New("PULSEWARD_SECRET_KEY is not set")
 // secrets is what channels.secret seals.
 type secrets struct {
 	URL        string   `json:"url"`
-	Secret     string   `json:"secret,omitempty"`     // Generic webhook signing secret or Alphorn API key
+	Secret     string   `json:"secret,omitempty"`     // Generic webhook signing secret, Alphorn API key, PagerDuty routing key, Telegram bot token, ntfy access token
 	Recipients []string `json:"recipients,omitempty"` // Email
+	ChatID     string   `json:"chatId,omitempty"`     // Telegram
+	TopicID    int64    `json:"topicId,omitempty"`    // Telegram forum topic (message_thread_id)
 }
 
 func (m *Module) gcm() (cipher.AEAD, error) {
@@ -250,8 +253,8 @@ func (m *Module) ImportWebhook(ctx context.Context, org kernel.Org, name, typ, u
 	if typ == "generic" {
 		typ = "webhook"
 	}
-	if !validType(typ) || typ == "email" {
-		return "", fmt.Errorf("unknown channel type %q", typ)
+	if !slices.Contains([]string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn"}, typ) {
+		return "", fmt.Errorf("unknown webhook channel type %q", typ)
 	}
 	if err := safehttp.CheckURL(url); err != nil {
 		return "", fmt.Errorf("webhook URL %w", err)

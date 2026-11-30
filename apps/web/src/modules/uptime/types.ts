@@ -225,10 +225,14 @@ export type Incident = {
   resolvedAt: string | null;
   durationSeconds: number;
   assignee: Person | null;
+  /** Acknowledged: reminders stop until it is resolved or unacknowledged. */
+  acknowledgedAt: string | null;
+  /** Null when that user was deleted. */
+  acknowledgedBy: Person | null;
 };
 export type TimelineEntry = {
   time: string;
-  type: "started" | "check" | "alert" | "resolved";
+  type: "started" | "check" | "alert" | "acknowledged" | "resolved";
   status: string;
   title: string;
   message: string;

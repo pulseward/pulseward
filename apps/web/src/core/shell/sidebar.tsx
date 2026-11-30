@@ -16,6 +16,7 @@ import { modules } from "@/modules";
 import { accountNav } from "./account-nav";
 import { CommandPalette } from "./command-palette";
 import { LogoMark } from "./logo";
+import { NotificationBell } from "./notifications";
 import { activeModule, visibleModules, visibleNav, withFilters } from "./routing";
 import { projectsWith, ScopeCtx, type Scope } from "./scope";
 
@@ -274,6 +275,7 @@ export function TopBarActions() {
         </span>
       )}
       <CommandPalette />
+      <NotificationBell />
       <ThemeToggle />
       <UserMenu />
     </>

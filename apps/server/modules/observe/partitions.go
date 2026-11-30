@@ -13,7 +13,7 @@ import (
 // retention cutoff to two days ahead; dropPartitions drops days before the cutoff. Ingestion
 // rejects timestamps before the cutoff, so every accepted row has a partition.
 
-var partitions = partition.Set{Schema: "observe", Tables: []string{"logs", "spans", "metric_points"}, Lock: 7_311_043}
+var partitions = partition.Set{Schema: "observe", Tables: []string{"logs", "spans", "metric_points", "span_rollups"}, Lock: 7_311_043}
 
 const (
 	partitionsAhead = 2

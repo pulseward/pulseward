@@ -29,7 +29,7 @@ Each product's Connect page also has its own [integration prompt](../ai/integrat
 
 ## 3. Alerts
 
-Add a [notification channel](../connect/alerts.md) (Slack, Discord, Teams, Google Chat, email, Alphorn or a signed webhook) under **Organization settings > Notifications**, then the alert rules. The Connect page's **Finish setup** shows what is still open and offers the recommended alert rules with one click.
+Add a [notification channel](../connect/alerts.md) (Slack, Discord, Teams, Google Chat, email, PagerDuty, ntfy, Telegram, Alphorn or a signed webhook) under **Organization settings > Notifications**, then the alert rules. The Connect page's **Finish setup** shows what is still open and offers the recommended alert rules with one click.
 
 ## 4. Invite your team
 

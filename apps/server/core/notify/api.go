@@ -36,6 +36,10 @@ import (
 // removed when "", and must be sent again (or cleared) when the URL changes. Email channels take
 // recipients (1-20 addresses, kept when absent on update) instead of url, and only while SMTP is
 // configured; recipients are personal data: only in the manage routes, counted in audit meta.
+// PagerDuty takes region (us|eu) and no url, its routing key as required secret; Telegram takes the
+// bot token as required secret, chatId and an optional topicId (forum topic, 0 = none); ntfy's url
+// is the topic URL (https://ntfy.sh/<topic>) with an optional access token as secret. Changing the
+// type needs the secret again.
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, manage = "notify.channels.view", "notify.channels.manage"
 	r.Org("GET", "/notify/channels", view, m.listChannelNames)
@@ -86,6 +90,9 @@ type channelJSON struct {
 	HasSecret bool   `json:"hasSecret"`
 	// Recipients of an Email channel (personal data: manage routes only).
 	Recipients []string  `json:"recipients,omitempty"`
+	ChatID     string    `json:"chatId,omitempty"`  // Telegram (manage routes only)
+	TopicID    int64     `json:"topicId,omitempty"` // Telegram forum topic (manage routes only)
+	Region     string    `json:"region,omitempty"`  // PagerDuty: "us" or "eu"
 	CreatedBy  *string   `json:"createdBy"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
@@ -119,17 +126,19 @@ func (m *Module) loadChannel(ctx context.Context, id string) (channelJSON, error
 	if err != nil {
 		return c, fmt.Errorf("load channel: %w", err)
 	}
-	m.addRecipients(&c)
+	m.addDetails(&c)
 	return c, nil
 }
 
-// addRecipients fills an Email channel's recipients from its sealed settings.
-func (m *Module) addRecipients(c *channelJSON) {
-	if c.Type != "email" {
+// addDetails fills an Email channel's recipients and a Telegram channel's chat and topic from the
+// sealed settings, and the region of PagerDuty channels.
+func (m *Module) addDetails(c *channelJSON) {
+	c.Region = regionOf(c.Type, c.Host)
+	if c.Type != "email" && c.Type != "telegram" {
 		return
 	}
 	if sec, err := m.open(c.sealed); err == nil {
-		c.Recipients = sec.Recipients
+		c.Recipients, c.ChatID, c.TopicID = sec.Recipients, sec.ChatID, sec.TopicID
 	}
 }
 
@@ -141,7 +150,7 @@ func (m *Module) listChannels(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("list channels: %w", err)
 	}
 	for i := range list {
-		m.addRecipients(&list[i])
+		m.addDetails(&list[i])
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"channels": list, "mailEnabled": m.mailEnabled()})
 	return nil
@@ -154,6 +163,9 @@ type channelInput struct {
 	URL        string    `json:"url"`
 	Secret     *string   `json:"secret"`
 	Recipients *[]string `json:"recipients"`
+	Region     string    `json:"region"`  // PagerDuty: "us" (default) or "eu"; kept when absent on update
+	ChatID     *string   `json:"chatId"`  // Telegram
+	TopicID    *int64    `json:"topicId"` // Telegram: 0 = none; kept when absent on update
 }
 
 const maxRecipients = 20
@@ -215,15 +227,25 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	}
 	email := in.Type == "email"
 	if !validType(in.Type) {
-		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn or email"
+		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn, email, pagerduty, ntfy or telegram"
 	} else if email && !m.mailEnabled() && cur.Type != "email" {
 		bad["type"] = "email needs an SMTP server: set PULSEWARD_SMTP_HOST (see .env.example)"
 	}
 	in.URL = strings.TrimSpace(in.URL)
+	vendor := vendorType(in.Type)
 	var recipients []string
 	switch {
-	case email && in.URL != "":
-		bad["url"] = "is not used by Email channels"
+	case (email || vendor) && in.URL != "":
+		bad["url"] = "is not used by " + typeLabels[in.Type] + " channels"
+	case vendor:
+		// The vendor's API at a fixed host; PagerDuty's region picks it (kept when absent on update).
+		if in.Region == "" && cur.Type == in.Type {
+			in.Region = cur.Region
+		}
+		if in.Region != "" && (in.Type != "pagerduty" || in.Region != "us" && in.Region != "eu") {
+			bad["region"] = "must be us or eu (PagerDuty only)"
+		}
+		in.URL = vendorURL(in.Type, in.Region)
 	case email && in.Recipients == nil && cur.Type != "email":
 		bad["recipients"] = "add at least one address"
 	case email && in.Recipients != nil:
@@ -232,25 +254,50 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 			bad["recipients"] = msg
 		}
 	case email:
-	case in.URL == "" && (cur.ID == "" || cur.Type == "email"):
+	case in.URL == "" && (cur.ID == "" || cur.Type == "email" || vendorType(cur.Type) || (cur.Type == "ntfy") != (in.Type == "ntfy")):
+		// A webhook URL is no ntfy topic and the other way round; vendor and email channels had none.
 		bad["url"] = "is required"
 	case len(in.URL) > 2048:
 		bad["url"] = "is too long"
 	case in.URL != "":
 		if err := safehttp.CheckURL(in.URL); err != nil {
 			bad["url"] = err.Error()
+		} else if in.Type == "ntfy" {
+			if _, _, msg := ntfyTopic(in.URL); msg != "" {
+				bad["url"] = msg
+			}
 		}
 	}
+	if in.Type == "telegram" {
+		switch {
+		case in.ChatID != nil && !telegramChatRe.MatchString(strings.TrimSpace(*in.ChatID)):
+			bad["chatId"] = "must be a numeric chat ID (like -1001234567890) or a public channel's @username"
+		case in.ChatID == nil && cur.Type != "telegram":
+			bad["chatId"] = "is required"
+		}
+		if in.TopicID != nil && (*in.TopicID < 0 || *in.TopicID > maxTopicID) {
+			bad["topicId"] = "must be the ID of a forum topic (a positive number), or 0 for none"
+		}
+	}
+	// A secret belongs to its type: switching types needs it again.
+	keepSecret := in.Secret == nil && cur.Type == in.Type && cur.HasSecret
 	if in.Secret != nil {
 		*in.Secret = strings.TrimSpace(*in.Secret)
 		switch {
-		case *in.Secret != "" && in.Type != "webhook" && in.Type != "alphorn":
-			bad["secret"] = "is only used by Generic webhook and Alphorn channels"
+		case *in.Secret != "" && !usesSecret(in.Type):
+			bad["secret"] = "is not used by " + typeLabels[in.Type] + " channels"
 		case len(*in.Secret) > 500:
 			bad["secret"] = "must be at most 500 characters"
 		case in.Type == "webhook" && *in.Secret != "" && len(*in.Secret) < 16:
 			bad["secret"] = "must be at least 16 characters"
+		case *in.Secret != "":
+			if msg := checkSecret(in.Type, *in.Secret); msg != "" {
+				bad["secret"] = msg
+			}
 		}
+	}
+	if vendorType(in.Type) && !keepSecret && (in.Secret == nil || *in.Secret == "") && bad["secret"] == "" {
+		bad["secret"] = "is required"
 	}
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
@@ -261,14 +308,15 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 		var err error
 		if sec, err = m.open(cur.sealed); err != nil && email && recipients == nil {
 			return kernel.Invalid(map[string]string{"recipients": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): enter the addresses again"})
-		} else if err != nil && !email && (in.URL == "" || in.Secret == nil && cur.HasSecret) {
+		} else if err != nil && !email && (in.URL == "" || in.Secret == nil && cur.HasSecret || in.Type == "telegram" && in.ChatID == nil) {
 			return kernel.Invalid(map[string]string{"url": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): enter the URL and secret again"})
 		}
 	}
 	// A secret proves deliveries to the destination it was set for: moving the channel to another
 	// URL must not carry it along (it would sign or authenticate requests to whoever runs the new one).
+	// Vendor types keep their key on a region change: it stays with the same vendor.
 	urlChanged := cur.ID != "" && !email && in.URL != "" && in.URL != sec.URL
-	if urlChanged && cur.HasSecret && in.Secret == nil && (in.Type == "webhook" || in.Type == "alphorn") {
+	if urlChanged && keepSecret && !vendor {
 		return kernel.Invalid(map[string]string{"secret": "enter the secret again (or clear it): the URL changed"})
 	}
 	if in.URL != "" {
@@ -276,9 +324,18 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	}
 	if in.Secret != nil {
 		sec.Secret = *in.Secret
-	}
-	if in.Type != "webhook" && in.Type != "alphorn" {
+	} else if !keepSecret {
 		sec.Secret = ""
+	}
+	if in.Type == "telegram" {
+		if in.ChatID != nil {
+			sec.ChatID = strings.TrimSpace(*in.ChatID)
+		}
+		if in.TopicID != nil {
+			sec.TopicID = *in.TopicID
+		}
+	} else {
+		sec.ChatID, sec.TopicID = "", 0
 	}
 	if email {
 		sec.URL = ""

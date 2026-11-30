@@ -196,6 +196,13 @@ func (m *Module) Can(ctx context.Context, p kernel.Principal, perm string, org k
 	return m.can(ctx, p, perm, org, project, true)
 }
 
+// UserCan is Can for a user who is not making the request (background notifications, wired into
+// core/notifications from cmd/pulseward; not part of kernel.Tenancy): roles and grants only, without
+// the org's session policies, which apply when the user opens what they were sent.
+func (m *Module) UserCan(ctx context.Context, userID, perm string, org kernel.Org, project *kernel.Project) (bool, error) {
+	return m.can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: userID}, perm, org, project, false)
+}
+
 // checkPolicy enforces the org's session requirements (2FA, allowed sign-in methods).
 func checkPolicy(p kernel.Principal, requireTwoFactor bool, allowedSignIn []string) error {
 	if requireTwoFactor && !p.TwoFactor {

@@ -479,8 +479,8 @@ func TestQueries(t *testing.T) {
 			t.Fatalf("services %+v", s)
 		}
 		web := s[0]
-		// Durations 1..100 ms: p95 interpolates to 95.05; every 20th failed.
-		if web.Requests != 100 || web.Errors != 5 || web.ErrorRate != 0.05 || math.Abs(web.P95Ms-95.05) > 1e-6 || math.Abs(web.Rate-100.0/3600) > 1e-9 {
+		// Durations 1..100 ms: p95 interpolates to 95.05 (estimated within a histogram bucket, rollups.go); every 20th failed.
+		if web.Requests != 100 || web.Errors != 5 || web.ErrorRate != 0.05 || !withinBucket(web.P95Ms, 95.05) || math.Abs(web.Rate-100.0/3600) > 1e-9 {
 			t.Errorf("web RED %+v", web)
 		}
 		for _, x := range s[1:] {
@@ -504,7 +504,7 @@ func TestQueries(t *testing.T) {
 			req += b.Requests
 			errs += b.Errors
 		}
-		if req != 100 || errs != 5 || len(d.Operations) != 1 || d.Operations[0].Name != "GET /items" || math.Abs(d.Operations[0].P95Ms-95.05) > 1e-6 {
+		if req != 100 || errs != 5 || len(d.Operations) != 1 || d.Operations[0].Name != "GET /items" || !withinBucket(d.Operations[0].P95Ms, 95.05) {
 			t.Errorf("service detail %d %d %+v", req, errs, d.Operations)
 		}
 	})

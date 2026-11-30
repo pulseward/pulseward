@@ -150,6 +150,17 @@ func TestRetryIntervalResendUpsideDownAndCertChange(t *testing.T) {
 	if len(got) != 2 || got[0].Title != "Down: resend" || got[1].Title != "Still down: resend" || chans[0][0] != "c2" {
 		t.Fatalf("resend: %+v %v", got, chans)
 	}
+	// Acknowledged: no more repeats.
+	if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.incidents SET acknowledged_at = now() WHERE monitor_id = $1 AND resolved_at IS NULL`, id); err != nil {
+		t.Fatal(err)
+	}
+	before = len(e.notes.sent)
+	for range 4 {
+		e.tick(id)
+	}
+	if n := len(e.notes.sent) - before; n != 0 {
+		t.Fatalf("repeated %d times while acknowledged", n)
+	}
 
 	// Upside down: an unreachable target is up.
 	id = e.create(p, map[string]any{"name": "ud", "type": "http", "upsideDown": true, "config": map[string]any{"url": dead.URL}})["id"].(string)

@@ -34,13 +34,16 @@ import (
 //	GET  .../organizations/{org}/repos/                -> [] (no repository integrations: set-commits --auto finds none)
 //
 // commits (set-commits --local) replace the release's commits: id, repository, message,
-// author_name and timestamp are kept, author emails and patch sets dropped; refs (--commit
-// repo@sha) store the commit ID and repository only. A release created here has first_seen = its
+// author_name, timestamp and the changed files (patch_set paths, for suspect commits: repos.go)
+// are kept, author emails dropped; refs (--commit repo@sha) store the commit ID and repository only. A release created here has first_seen = its
 // creation, so "resolve in next release" counts it like one first seen in an event.
 
 const (
 	maxCommits       = 1000
 	maxCommitMessage = 4000 // runes
+	maxCommitFiles   = 200  // per commit
+	maxReleaseFiles  = 20000
+	maxFilePath      = 1000
 )
 
 type commitIn struct {
@@ -49,6 +52,10 @@ type commitIn struct {
 	Message    string `json:"message"`
 	AuthorName string `json:"author_name"`
 	Timestamp  string `json:"timestamp"`
+	PatchSet   []struct {
+		Path string `json:"path"`
+		Type string `json:"type"`
+	} `json:"patch_set"`
 }
 
 type releaseIn struct {
@@ -230,6 +237,8 @@ func setCommits(ctx context.Context, tx pgx.Tx, projectID string, in releaseIn) 
 	}
 	var ids, repos, msgs, authors []string
 	var times []*time.Time
+	var filePos []int32
+	var filePaths, fileTypes []string
 	for _, c := range list {
 		if c.ID == "" || len(c.ID) > 200 || len(ids) == maxCommits {
 			continue
@@ -241,6 +250,19 @@ func setCommits(ctx context.Context, tx pgx.Tx, projectID string, in releaseIn) 
 		ids, repos, msgs, authors = append(ids, c.ID), append(repos, cut(c.Repository, 200)), append(msgs, cut(c.Message, maxCommitMessage)),
 			append(authors, cut(c.AuthorName, 200))
 		times = append(times, ts)
+		var seen []string
+		for _, f := range c.PatchSet {
+			path := strings.TrimPrefix(f.Path, "/")
+			if path == "" || len(path) > maxFilePath || slices.Contains(seen, path) || len(seen) == maxCommitFiles || len(filePaths) == maxReleaseFiles {
+				continue
+			}
+			typ := f.Type
+			if typ != "A" && typ != "D" {
+				typ = "M"
+			}
+			seen = append(seen, path)
+			filePos, filePaths, fileTypes = append(filePos, int32(len(ids))), append(filePaths, path), append(fileTypes, typ)
+		}
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM errors.release_commits WHERE project_id = $1 AND version = $2`, projectID, in.Version); err != nil {
 		return fmt.Errorf("clear commits: %w", err)
@@ -250,6 +272,11 @@ func setCommits(ctx context.Context, tx pgx.Tx, projectID string, in releaseIn) 
 		FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[]) WITH ORDINALITY AS c(id, repo, msg, author, ts, ord)`,
 		projectID, in.Version, ids, repos, msgs, authors, times); err != nil {
 		return fmt.Errorf("store commits: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO errors.release_commit_files (project_id, version, position, path, type)
+		SELECT $1, $2, f.pos, f.path, f.typ FROM unnest($3::int[], $4::text[], $5::text[]) AS f(pos, path, typ)`,
+		projectID, in.Version, filePos, filePaths, fileTypes); err != nil {
+		return fmt.Errorf("store commit files: %w", err)
 	}
 	return nil
 }

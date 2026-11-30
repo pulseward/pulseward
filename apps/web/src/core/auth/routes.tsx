@@ -23,7 +23,7 @@ export const authRoutes: RouteObject[] = [
   },
 ];
 
-/** Signed-in, tenant-independent pages under /account: profile, password, 2FA, linked accounts, sessions, API tokens, the API reference, and for
+/** Signed-in, tenant-independent pages under /account: profile, password, 2FA, linked accounts, sessions, notifications, API tokens, the API reference, and for
  * instance admins the instance's users (admin). */
 export const accountRoutes: RouteObject[] = [
   {
@@ -35,6 +35,7 @@ export const accountRoutes: RouteObject[] = [
       { path: "security", lazy: async () => ({ Component: (await import("./account/security")).SecurityPage }) },
       { path: "linked", lazy: async () => ({ Component: (await import("./account/linked")).LinkedAccountsPage }) },
       { path: "sessions", lazy: async () => ({ Component: (await import("./account/sessions")).SessionsPage }) },
+      { path: "notifications", lazy: async () => ({ Component: (await import("./account/notifications")).NotificationsPage }) },
       { path: "tokens", lazy: async () => ({ Component: (await import("./account/tokens")).TokensPage }) },
       { path: "api", lazy: async () => ({ Component: (await import("./account/api")).ApiReferencePage }) },
       // Scalar is large: loaded only here.

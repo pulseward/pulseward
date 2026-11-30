@@ -35,7 +35,10 @@ export const uptime: ModuleDef = {
   },
   inbox: async (org, signal, { mine, project }) => {
     const assignee = mine ? "me" : null;
-    const r = await api<{ incidents: Incident[]; nextCursor?: string | null }>(withQuery(`${orgPath(org)}/uptime/incidents`, { status: "open", assignee, project }), { signal });
+    // Acknowledged incidents are taken care of: not open work.
+    const r = await api<{ incidents: Incident[]; nextCursor?: string | null }>(withQuery(`${orgPath(org)}/uptime/incidents`, { status: "open", ack: "false", assignee, project }), {
+      signal,
+    });
     return {
       ...(r.nextCursor ? { more: true } : { total: r.incidents.length }),
       items: r.incidents.slice(0, 10).map((i) => ({
@@ -49,7 +52,12 @@ export const uptime: ModuleDef = {
         path: `incidents/${i.id}`,
         assignee: i.assignee,
       })),
-      links: [{ label: mine ? "All open incidents assigned to me" : "All open incidents", path: withQuery("incidents", { status: "open", assignee }) }],
+      links: [
+        {
+          label: mine ? "All unacknowledged open incidents assigned to me" : "All unacknowledged open incidents",
+          path: withQuery("incidents", { status: "open", ack: "false", assignee }),
+        },
+      ],
     };
   },
   SummaryView: lazy(async () => ({ default: (await import("./summary-view")).MonitorsSummary })),

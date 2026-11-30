@@ -650,12 +650,16 @@ const traceCols = "t.project_id::text, encode(t.trace_id, 'hex'), t.name, t.serv
 // server and consumer spans of each project, at most 20 per trace asked for (max 20000), read in
 // index order (spans_red_idx) before cond and the orphan probe run on them; when that cap cuts
 // the search, the list holds only traces down to edge, the last candidate read, and the next
-// page continues below edge. ponytail: the cap applies per project, so an unfiltered view of P
-// projects reads up to P times it; merge the projects in one index scan if that gets slow.
+// page continues below edge. Root spans are read the same way: per project in index order
+// (spans_root_idx), at most n each, then merged, so "All projects" never sorts every root of
+// the range. ponytail: the cap applies per project, so an unfiltered view of P projects reads up
+// to P times it; merge the projects in one index scan if that gets slow.
 func (m *Module) queryTraces(ctx context.Context, q *query, cond string, a args, n int, after *time.Time, afterID []byte) (traces []TraceSummary, edge *TraceSummary, err error) {
 	const order = " ORDER BY t.start_time DESC, t.trace_id DESC"
-	rows, _ := m.db(ctx).Query(ctx, "SELECT "+traceCols+", 0::bigint, 0::bigint, '{}'::text[] FROM observe.spans t WHERE "+cond+
-		" AND t.parent_span_id IS NULL"+order+" LIMIT "+strconv.Itoa(n), a...)
+	ra := slices.Clone(a)
+	rows, _ := m.db(ctx).Query(ctx, "SELECT "+traceCols+", 0::bigint, 0::bigint, '{}'::text[] FROM unnest("+ra.add(q.projects)+"::uuid[]) p(id),"+
+		" LATERAL (SELECT * FROM observe.spans t WHERE t.project_id = p.id AND "+cond+" AND t.parent_span_id IS NULL"+order+" LIMIT "+strconv.Itoa(n)+") t"+
+		order+" LIMIT "+strconv.Itoa(n), ra...)
 	traces, err = pgx.CollectRows(rows, pgx.RowToStructByPos[TraceSummary])
 	if err != nil {
 		return nil, nil, fmt.Errorf("query traces: %w", err)
@@ -1425,29 +1429,22 @@ func (m *Module) listServices(w http.ResponseWriter, r *http.Request) error {
 		}
 		return byName[k]
 	}
-	// ponytail: aggregates raw spans per request (fine for millions of rows per range); add
-	// per-minute rollups if ranges of many millions of spans get slow.
-	var a args
-	sql := `SELECT t.project_id::text, t.service, count(*) FILTER (WHERE t.kind IN (2, 5)), count(*) FILTER (WHERE t.kind IN (2, 5) AND t.status_code = 2),
-			COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) FILTER (WHERE t.kind IN (2, 5)), 0) / 1e6, count(*)
-		FROM observe.spans t WHERE ` + q.base(&a, "start_time") + " GROUP BY 1, 2 LIMIT 1000"
-	rows, _ := m.db(ctx).Query(ctx, sql, a...)
-	var pid, name string
-	var req, errs, n int64
-	var p95 float64
-	if _, err := pgx.ForEachRow(rows, []any{&pid, &name, &req, &errs, &p95, &n}, func() error {
-		s := get(pid, name)
-		s.Requests, s.Errors, s.P95Ms, s.Spans = req, errs, p95, n
-		if req > 0 {
-			s.ErrorRate = float64(errs) / float64(req)
-		}
-		s.Rate = float64(req) / q.to.Sub(q.from).Seconds()
-		return nil
-	}); err != nil {
-		return fmt.Errorf("query services: %w", err)
+	stats, err := m.red(ctx, q, redOpts{groups: []string{"t.project_id::text", "t.service"}, hist: true})
+	if err != nil {
+		return err
 	}
-	a = nil
-	rows, _ = m.db(ctx).Query(ctx, "SELECT t.project_id::text, t.service, count(*) FROM observe.logs t WHERE "+q.base(&a, "timestamp")+" GROUP BY 1, 2 LIMIT 1000", a...)
+	for k, st := range stats {
+		s := get(k.g1, k.g2)
+		s.Requests, s.Errors, s.P95Ms, s.Spans = st.requests, st.errors, st.p95(), st.spans
+		if st.requests > 0 {
+			s.ErrorRate = float64(st.errors) / float64(st.requests)
+		}
+		s.Rate = float64(st.requests) / q.to.Sub(q.from).Seconds()
+	}
+	var a args
+	var pid, name string
+	var n int64
+	rows, _ := m.db(ctx).Query(ctx, "SELECT t.project_id::text, t.service, count(*) FROM observe.logs t WHERE "+q.base(&a, "timestamp")+" GROUP BY 1, 2 LIMIT 1000", a...)
 	if _, err := pgx.ForEachRow(rows, []any{&pid, &name, &n}, func() error {
 		get(pid, name).Logs = n
 		return nil
@@ -1478,35 +1475,45 @@ func (m *Module) service(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	name := r.PathValue("name")
-	var a args
-	cond := q.base(&a, "start_time") + redSpans + " AND t.service = " + a.add(name)
-	condArgs := slices.Clone(a)
-	sql := "SELECT " + q.bin(&a, "t.start_time") + `, count(*), count(*) FILTER (WHERE t.status_code = 2),
-		percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) / 1e6 FROM observe.spans t WHERE ` + cond + " GROUP BY 1"
-	rows, _ := m.db(ctx).Query(ctx, sql, a...)
-	got := map[int64]REDBucket{}
-	var b REDBucket
-	if _, err := pgx.ForEachRow(rows, []any{&b.T, &b.Requests, &b.Errors, &b.P95Ms}, func() error {
-		got[b.T.Unix()] = b
-		b.P95Ms = nil
-		return nil
-	}); err != nil {
-		return fmt.Errorf("query service buckets: %w", err)
-	}
-	d := ServiceDetail{Name: name, Interval: int64(q.step.Seconds())}
-	for _, t := range q.buckets() {
-		x := got[t.Unix()]
-		x.T = t
-		d.Buckets = append(d.Buckets, x)
-	}
-	rows, _ = m.db(ctx).Query(ctx, `SELECT t.name, count(*), count(*) FILTER (WHERE t.status_code = 2),
-		percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) / 1e6 FROM observe.spans t WHERE `+cond+
-		" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 20", condArgs...)
-	ops, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Operation])
+	cond := func(a *args) string { return redSpans + " AND t.service = " + a.add(name) }
+	stats, err := m.red(ctx, q, redOpts{bin: true, hist: true, extra: cond})
 	if err != nil {
-		return fmt.Errorf("query operations: %w", err)
+		return err
 	}
-	d.Operations = ops
+	d := ServiceDetail{Name: name, Interval: int64(q.step.Seconds()), Operations: []Operation{}}
+	for _, t := range q.buckets() {
+		b := REDBucket{T: t}
+		if st := stats[redKey{t: t.Unix()}]; st != nil && st.requests > 0 {
+			b.Requests, b.Errors = st.requests, st.errors
+			p := st.p95()
+			b.P95Ms = &p
+		}
+		d.Buckets = append(d.Buckets, b)
+	}
+	// The top 20 operations by requests, then their histograms.
+	byName, err := m.red(ctx, q, redOpts{groups: []string{"t.name"}, top: 20, extra: cond})
+	if err != nil {
+		return err
+	}
+	for k, st := range byName {
+		d.Operations = append(d.Operations, Operation{Name: k.g1, Requests: st.requests, Errors: st.errors})
+	}
+	slices.SortFunc(d.Operations, func(x, y Operation) int {
+		return cmp.Or(cmp.Compare(y.Requests, x.Requests), strings.Compare(x.Name, y.Name))
+	})
+	top := make([]string, len(d.Operations))
+	for i, o := range d.Operations {
+		top[i] = o.Name
+	}
+	hists, err := m.red(ctx, q, redOpts{groups: []string{"t.name"}, hist: true, extra: func(a *args) string { return cond(a) + " AND t.name = ANY(" + a.add(top) + "::text[])" }})
+	if err != nil {
+		return err
+	}
+	for i := range d.Operations {
+		if st := hists[redKey{g1: d.Operations[i].Name}]; st != nil {
+			d.Operations[i].P95Ms = st.p95()
+		}
+	}
 	kernel.WriteJSON(w, http.StatusOK, d)
 	return nil
 }

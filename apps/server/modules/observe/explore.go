@@ -148,17 +148,18 @@ func (m *Module) serviceMap(w http.ResponseWriter, r *http.Request) error {
 	if edges == nil {
 		edges = []MapEdge{}
 	}
-	a = nil
-	rows, _ = m.db(ctx).Query(ctx, `SELECT t.service, count(*) FILTER (WHERE t.kind IN (2, 5)), count(*) FILTER (WHERE t.kind IN (2, 5) AND t.status_code = 2),
-			COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) FILTER (WHERE t.kind IN (2, 5)), 0) / 1e6
-		FROM observe.spans t WHERE `+q.base(&a, "start_time")+" GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1000", a...)
-	nodes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[MapNode])
+	stats, err := m.red(ctx, q, redOpts{groups: []string{"t.service"}, hist: true})
 	if err != nil {
-		return fmt.Errorf("service map nodes: %w", err)
+		return err
 	}
-	if nodes == nil {
-		nodes = []MapNode{}
+	nodes := make([]MapNode, 0, len(stats))
+	for k, st := range stats {
+		nodes = append(nodes, MapNode{Name: k.g1, Requests: st.requests, Errors: st.errors, P95Ms: st.p95()})
 	}
+	slices.SortFunc(nodes, func(x, y MapNode) int {
+		return cmp.Or(cmp.Compare(y.Requests, x.Requests), cmp.Compare(x.Name, y.Name))
+	})
+	nodes = nodes[:min(len(nodes), 1000)]
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"nodes": nodes, "edges": edges})
 	return nil
 }

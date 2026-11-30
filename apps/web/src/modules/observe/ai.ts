@@ -193,6 +193,9 @@ export function overviewMarkdown(o: Overview, c: Context) {
   );
 }
 
+/** A group of a groupBy alert rule, e.g. "api" or "(no http.route)". */
+export const groupName = (groupBy: string, group: string) => group || `(no ${groupBy})`;
+
 /** An alert rule's transitions, for tuning: is it flapping, are threshold, window and no-data setting right? */
 export function alertHistoryMarkdown(rule: AlertRule, condition: string, entries: AlertHistoryEntry[]) {
   return md.join(
@@ -207,12 +210,13 @@ export function alertHistoryMarkdown(rule: AlertRule, condition: string, entries
       ["Window", `${rule.windowMinutes} min`],
       ["Cooldown", `${rule.cooldownMinutes} min`],
       ["Without data", rule.noData],
+      ["Alert per", rule.groupBy || "whole rule"],
       ["Current state", rule.level ? `${rule.state} (${rule.level})` : rule.state],
     ]),
     entries.length
       ? md.table(
-          ["Time (UTC)", "Event", "Level", "Value", "Threshold"],
-          entries.map((h) => [h.at, h.kind, h.level, h.value, h.threshold]),
+          ["Time (UTC)", ...(rule.groupBy ? ["Group"] : []), "Event", "Level", "Value", "Threshold"],
+          entries.map((h) => [h.at, ...(rule.groupBy ? [groupName(rule.groupBy, h.group)] : []), h.kind, h.level, h.value, h.threshold]),
         )
       : "No transitions recorded yet.",
   );
