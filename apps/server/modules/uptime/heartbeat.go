@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,12 @@ func keyFromRequest(r *http.Request) string {
 }
 
 func newToken() string { return strings.ToLower(rand.Text()) } // 26 base32 characters, 130 bits
+
+// ownTokenRe matches newToken's format. Only an Uptime Kuma import keeps a foreign token, so any
+// other token came from Kuma and gets the Kuma push URL shown.
+// ponytail: format check instead of a column; a Kuma token of exactly this shape shows no Kuma URL
+// (it still works). Change both together.
+var ownTokenRe = regexp.MustCompile(`^[a-z2-7]{26}$`)
 
 var errNoMonitor = kernel.Errorf(http.StatusNotFound, "not_found", "No push monitor with this URL.")
 

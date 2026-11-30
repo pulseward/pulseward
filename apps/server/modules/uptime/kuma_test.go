@@ -3,6 +3,7 @@
 package uptime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Monitor types, options, Uptime Kuma backup import and push URL compatibility through the real platform (see uptime_test.go for the environment).
@@ -248,6 +251,9 @@ func TestPushKumaAndHealthchecks(t *testing.T) {
 	p := e.project()
 	mon := e.create(p, map[string]any{"name": "job", "type": "heartbeat", "interval": 3600})
 	id, token := mon["id"].(string), mon["pushToken"].(string)
+	if mon["kumaPushPath"] != nil {
+		t.Fatalf("own token got a Kuma push path: %v", mon["kumaPushPath"])
+	}
 	hb := "/api/v1/uptime/heartbeat/" + token
 
 	// Uptime Kuma: /api/push/{token}?status=&msg=&ping=
@@ -421,6 +427,9 @@ func TestTagsBulkImportExport(t *testing.T) {
 	}
 	if !ssh["paused"].(bool) || ssh["type"] != "tcp" {
 		t.Fatalf("kuma port monitor: %v", ssh)
+	}
+	if byName["Backup"]["kumaPushPath"] != "/api/push/kumaTokenABC123" {
+		t.Fatalf("kuma push path: %v", byName["Backup"]["kumaPushPath"])
 	}
 	if rec := e.raw("GET", "/api/push/kumaTokenABC123?status=up&msg=OK", ""); rec.Code != 200 {
 		t.Fatalf("kept push token: %d", rec.Code)
@@ -615,6 +624,89 @@ func TestBulkChannels(t *testing.T) {
 	}
 	if code, _ := e.do("POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": []string{def}, "action": "add_channels"}); code != 422 {
 		t.Fatalf("no channels: %d", code)
+	}
+}
+
+func TestBulkEdit(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	tcp := e.create(p, map[string]any{"name": "tcp", "type": "tcp", "interval": 60, "timeout": 10, "config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	hb := e.create(p, map[string]any{"name": "hb", "type": "heartbeat", "interval": 3600})["id"].(string)
+	grp := e.create(p, map[string]any{"name": "grp", "type": "group"})["id"].(string)
+	foreign := e.create(e.project(), map[string]any{"name": "f", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	bulk := func(want int, ids []string, settings map[string]any) map[string]any {
+		return e.must(want, "POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": ids, "action": "edit", "settings": settings})
+	}
+	get := func(id string) map[string]any {
+		return e.must(200, "GET", p.api("/monitors/"+id), p.owner, nil)["monitor"].(map[string]any)
+	}
+	if r := bulk(200, []string{tcp, hb, grp, foreign}, map[string]any{"retries": 1, "resendEvery": 5}); r["affected"] != 2.0 || r["skipped"] != 1.0 {
+		t.Fatalf("retries: %v", r)
+	}
+	if m := get(tcp); m["retries"] != 1.0 || m["resendEvery"] != 5.0 || m["interval"] != 60.0 || m["timeout"] != 10.0 {
+		t.Fatalf("tcp after edit: %v", m)
+	}
+	if a := e.audit.last; a.Action != "uptime.monitor.updated" || a.Meta["bulk"] != true ||
+		fmt.Sprint(a.Meta["changes"]) != "map[resendEvery:5 retries:1]" {
+		t.Fatalf("audit: %+v", a)
+	}
+	if m := get(hb); m["retries"] != 1.0 || m["interval"] != 3600.0 {
+		t.Fatalf("heartbeat after edit: %v", m)
+	}
+	// A timeout over the new interval skips the monitor; heartbeats have no timeout.
+	if r := bulk(200, []string{tcp, hb}, map[string]any{"interval": 20, "timeout": 30}); r["affected"] != 0.0 || r["skipped"] != 2.0 {
+		t.Fatalf("timeout over interval: %v", r)
+	}
+	if r := bulk(200, []string{tcp, hb}, map[string]any{"interval": 120}); r["affected"] != 2.0 || get(hb)["interval"] != 120.0 {
+		t.Fatalf("interval: %v", r)
+	}
+	// Tags apply to every type, groups too; removing ignores case, a monitor without change is skipped.
+	tagsOf := func(id string) string {
+		var names []string
+		for _, t := range get(id)["tags"].([]any) {
+			names = append(names, t.(map[string]any)["name"].(string))
+		}
+		return strings.Join(names, ",")
+	}
+	if r := bulk(200, []string{tcp, hb, grp}, map[string]any{"addTags": []string{"prod", " team:api "}}); r["affected"] != 3.0 {
+		t.Fatalf("add tags: %v", r)
+	}
+	if tagsOf(grp) != "prod,team:api" {
+		t.Fatalf("group tags: %q", tagsOf(grp))
+	}
+	if r := bulk(200, []string{tcp, hb}, map[string]any{"removeTags": []string{"PROD"}, "addTags": []string{"db"}}); r["affected"] != 2.0 || tagsOf(tcp) != "team:api,db" {
+		t.Fatalf("remove tags: %v %q", r, tagsOf(tcp))
+	}
+	if r := bulk(200, []string{tcp}, map[string]any{"removeTags": []string{"missing"}}); r["affected"] != 0.0 || r["skipped"] != 1.0 {
+		t.Fatalf("remove missing tag: %v", r)
+	}
+	if code, body := e.do("POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": []string{tcp}, "action": "edit", "settings": map[string]any{"addTags": []string{"a,b"}}}); code != 422 || !strings.Contains(string(body), "settings.addTags") {
+		t.Fatalf("bad tag: %d %s", code, body)
+	}
+	// The WHERE re-checks the stored row: a timeout saved after the read blocks a shorter interval,
+	// and fields not sent keep the newer value.
+	ctx := context.Background()
+	rows, _ := e.pool.Query(ctx, `SELECT `+monitorCols+` FROM uptime.monitors m WHERE m.id = $1`, tcp)
+	stale, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[monitor])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE uptime.monitors SET timeout_s = 30, retries = 7 WHERE id = $1`, tcp); err != nil {
+		t.Fatal(err)
+	}
+	twenty, three := 20, 3
+	if ok, err := e.mod.bulkEdit(ctx, stale, bulkSettings{Interval: &twenty}); err != nil || ok {
+		t.Fatalf("stale timeout: %v %v", ok, err)
+	}
+	if ok, err := e.mod.bulkEdit(ctx, stale, bulkSettings{ResendEvery: &three}); err != nil || !ok {
+		t.Fatalf("resend: %v %v", ok, err)
+	}
+	if m := get(tcp); m["retries"] != 7.0 || m["timeout"] != 30.0 || m["resendEvery"] != 3.0 {
+		t.Fatalf("after stale edits: %v", m)
+	}
+	bulk(422, []string{tcp}, map[string]any{})
+	if code, body := e.do("POST", p.api("/monitors/bulk"), p.owner, map[string]any{"ids": []string{tcp}, "action": "edit", "settings": map[string]any{"retries": 11}}); code != 422 || !strings.Contains(string(body), "settings.retries") {
+		t.Fatalf("retries 11: %d %s", code, body)
 	}
 }
 

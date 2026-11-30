@@ -62,7 +62,7 @@ When you create a monitor through the API, `followRedirects` is on unless you se
 
 The same Import dialog takes an Uptime Kuma 1.x backup JSON (in Kuma: Settings > Backup > Export). Monitors are imported where they map; webhook, Slack, Discord, Teams and Google Chat notifications become notification channels. Monitors that need a secret are created paused, like in a monitor file; types Pulseward does not have (Docker, MQTT, Kafka, game servers) are skipped and listed.
 
-Uptime Kuma push URLs work too: `/api/push/<token>?status=up&msg=OK&ping=`.
+Imported push monitors keep their Kuma token, so existing jobs only need the new host: `/api/push/<token>?status=up&msg=OK&ping=` keeps working, and the monitor's page shows this URL for such monitors. New monitors get only the Pulseward push URL, which takes the same `?status=up|down&msg=&ping=` parameters.
 
 ## Metrics
 

@@ -138,6 +138,8 @@ export type Monitor = {
   tlsInfo: TLSInfo | null;
   pushPath?: string;
   pushToken?: string;
+  /** Uptime Kuma push path, only for heartbeats imported from Kuma with their token. */
+  kumaPushPath?: string;
   badgeToken?: string;
   lastPingAt: string | null;
   nextCheckAt: string;

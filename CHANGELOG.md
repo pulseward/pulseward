@@ -4,6 +4,16 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
+### Added
+
+- Uptime: edit several monitors at once. Select monitors in the list, choose Edit settings and set interval, timeout, retries, retry interval or alert resend, or add and remove tags, for all of them; empty fields stay as they are.
+
+### Changed
+
+- Uptime: a push monitor's page shows the Uptime Kuma push URL only for monitors imported from Kuma with their token; the Pulseward push URL takes Kuma's `?status=&msg=&ping=` parameters too.
+
 ## [0.10.1] - 2026-11-30
 
 ### Added

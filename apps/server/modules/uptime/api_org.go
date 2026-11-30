@@ -28,6 +28,8 @@ import (
 //	GET  /tags                                  -> {tags: [{name, color, count}]}          uptime.monitors.view
 //	POST /monitors/bulk {ids, action}           -> {affected}  pause|resume|delete|check   uptime.monitors.manage
 //	     add_channels|remove_channels with channelIds -> {affected, skipped} (see channelChange)
+//	     edit with settings {interval?, timeout?, retries?, retryInterval?, resendEvery?, addTags?, removeTags?}
+//	     -> {affected, skipped} (see settingsChange, tagChange; only the fields sent change)
 //	GET  /monitors/export                       -> pulseward-uptime JSON (no secrets)      uptime.monitors.view
 //	POST /monitors/import[?dryRun=true] {project, data}
 //	     -> {created, monitors, skipped, notes, channels, dryRun}                         uptime.monitors.manage
@@ -112,15 +114,21 @@ func (m *Module) listTags(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) bulk(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var in struct {
-		IDs        []string `json:"ids"`
-		Action     string   `json:"action"`
-		ChannelIDs []string `json:"channelIds"`
+		IDs        []string     `json:"ids"`
+		Action     string       `json:"action"`
+		ChannelIDs []string     `json:"channelIds"`
+		Settings   bulkSettings `json:"settings"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"pause", "resume", "delete", "check", "add_channels", "remove_channels"}, in.Action) {
-		return kernel.Invalid(map[string]string{"action": "must be pause, resume, delete, check, add_channels or remove_channels"})
+	if !slices.Contains([]string{"pause", "resume", "delete", "check", "add_channels", "remove_channels", "edit"}, in.Action) {
+		return kernel.Invalid(map[string]string{"action": "must be pause, resume, delete, check, add_channels, remove_channels or edit"})
+	}
+	if in.Action == "edit" {
+		if bad := in.Settings.check(); len(bad) > 0 {
+			return kernel.Invalid(bad)
+		}
 	}
 	if len(in.IDs) == 0 || len(in.IDs) > 500 {
 		return kernel.Invalid(map[string]string{"ids": "choose 1 to 500 monitors"})
@@ -166,6 +174,12 @@ func (m *Module) bulk(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 			_, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET notify_mode = $2, channel_ids = $3, updated_at = now() WHERE id = $1`, cur.ID, mode, ids)
+		case "edit":
+			var ok bool
+			if ok, err = m.bulkEdit(ctx, cur, in.Settings); err == nil && !ok {
+				skipped++
+				continue
+			}
 		}
 		if err != nil {
 			return err
@@ -173,7 +187,7 @@ func (m *Module) bulk(w http.ResponseWriter, r *http.Request) error {
 		affected++
 	}
 	res := map[string]any{"affected": affected}
-	if channels {
+	if channels || in.Action == "edit" {
 		res["skipped"] = skipped
 	}
 	kernel.WriteJSON(w, http.StatusOK, res)
@@ -211,6 +225,171 @@ func channelChange(mode string, cur []string, add bool, ids []string) (string, [
 		mode = map[string]string{"add": "default", "only": "none"}[mode]
 	}
 	return mode, next, true
+}
+
+// bulkSettings are the fields a bulk edit sets; nil = unchanged. Tags are added and removed
+// by name, ignoring case.
+type bulkSettings struct {
+	Interval      *int     `json:"interval"`
+	Timeout       *int     `json:"timeout"`
+	Retries       *int     `json:"retries"`
+	RetryInterval *int     `json:"retryInterval"`
+	ResendEvery   *int     `json:"resendEvery"`
+	AddTags       []string `json:"addTags"`
+	RemoveTags    []string `json:"removeTags"`
+}
+
+// check validates the ranges every monitor type shares (validate's messages) and normalises the
+// tag names; type-specific limits are settingsChange's.
+func (s *bulkSettings) check() map[string]string {
+	bad := map[string]string{}
+	if s.Interval == nil && s.Timeout == nil && s.Retries == nil && s.RetryInterval == nil && s.ResendEvery == nil &&
+		len(s.AddTags) == 0 && len(s.RemoveTags) == 0 {
+		bad["settings"] = "choose at least one setting"
+	}
+	for field, list := range map[string]*[]string{"addTags": &s.AddTags, "removeTags": &s.RemoveTags} {
+		in, tbad := make([]tagJSON, len(*list)), map[string]string{}
+		for i, n := range *list {
+			in[i].Name = n
+		}
+		*list = tagNames(validTags(in, tbad))
+		if msg := tbad["tags"]; msg != "" {
+			bad["settings."+field] = msg
+		}
+	}
+	if s.Interval != nil {
+		checkRange(bad, "settings.interval", *s.Interval, 20, 30*86400, "must be between 20 seconds and 30 days")
+	}
+	if s.Timeout != nil {
+		checkRange(bad, "settings.timeout", *s.Timeout, 1, int(maxTimeout.Seconds()), fmt.Sprintf("must be between 1 and %d seconds", int(maxTimeout.Seconds())))
+	}
+	if s.Retries != nil {
+		checkRange(bad, "settings.retries", *s.Retries, 0, 10, "must be between 0 and 10")
+	}
+	if s.RetryInterval != nil && *s.RetryInterval != 0 {
+		checkRange(bad, "settings.retryInterval", *s.RetryInterval, 20, 86400, "must be 0 (automatic) or between 20 and 86400 seconds")
+	}
+	if s.ResendEvery != nil {
+		checkRange(bad, "settings.resendEvery", *s.ResendEvery, 0, 1000, "must be between 0 (off) and 1000 checks")
+	}
+	return bad
+}
+
+// settingsChange returns the schedule fields of s that apply to a monitor, or false when the
+// result is one validate would refuse (a check interval over a day or under the timeout, a
+// heartbeat interval under a minute). Groups take none (no checks); heartbeats take retries,
+// reminders and, without a cron schedule, the interval.
+func settingsChange(cur monitor, s bulkSettings) (applied bulkSettings, ok bool) {
+	switch cur.Type {
+	case "group":
+		return applied, true
+	case "heartbeat":
+		if cur.Config.Cron == "" {
+			applied.Interval = s.Interval
+		}
+		if applied.Interval != nil && *applied.Interval < 60 {
+			return bulkSettings{}, false
+		}
+	default:
+		applied.Interval, applied.Timeout, applied.RetryInterval = s.Interval, s.Timeout, s.RetryInterval
+		iv, to := cur.Interval, cur.Timeout
+		if applied.Interval != nil {
+			iv = *applied.Interval
+		}
+		if applied.Timeout != nil {
+			to = *applied.Timeout
+		}
+		if iv > 86400 || to > iv {
+			return bulkSettings{}, false
+		}
+	}
+	applied.Retries, applied.ResendEvery = s.Retries, s.ResendEvery
+	return applied, true
+}
+
+// bulkEdit applies a bulk edit to one monitor and reports whether it changed. Only the applying
+// fields are written, so a save of other fields in the meantime is kept; the WHERE re-checks what
+// settingsChange checked on the read copy (timeout within the interval, no cron schedule), and
+// the row lock keeps a concurrent tag change from being lost.
+func (m *Module) bulkEdit(ctx context.Context, cur monitor, s bulkSettings) (bool, error) {
+	applied, ok := settingsChange(cur, s)
+	if !ok {
+		return false, nil
+	}
+	changes := map[string]any{}
+	for k, v := range map[string]*int{"interval": applied.Interval, "timeout": applied.Timeout, "retries": applied.Retries,
+		"retryInterval": applied.RetryInterval, "resendEvery": applied.ResendEvery} {
+		if v != nil {
+			changes[k] = *v
+		}
+	}
+	next := cur
+	if applied.Interval != nil {
+		next.Interval = *applied.Interval
+	}
+	// A heartbeat's deadline follows its interval from the last ping.
+	due, err := m.heartbeatDue(ctx, next)
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		var tags []string // nil = unchanged
+		if len(s.AddTags) > 0 || len(s.RemoveTags) > 0 {
+			var curTags []string
+			if err := tx.QueryRow(ctx, `SELECT tags FROM uptime.monitors WHERE id = $1 FOR UPDATE`, cur.ID).Scan(&curTags); err != nil {
+				return fmt.Errorf("monitor tags: %w", err)
+			}
+			nextTags, tagsChanged, fits := tagChange(curTags, s.AddTags, s.RemoveTags)
+			if !fits {
+				return nil
+			}
+			if tagsChanged {
+				tags, changes["tags"] = nextTags, nextTags
+			}
+		}
+		if len(changes) == 0 {
+			return nil
+		}
+		// A check's shorter interval applies at once, a longer one from the next check.
+		tag, err := tx.Exec(ctx, `UPDATE uptime.monitors SET interval_s = coalesce($2::int, interval_s), timeout_s = coalesce($3::int, timeout_s),
+				retries = coalesce($4::int, retries), retry_interval_s = coalesce($5::int, retry_interval_s),
+				resend_every = coalesce($6::int, resend_every), tags = coalesce($8::text[], tags), updated_at = now(),
+				next_check_at = CASE WHEN $2::int IS NULL OR $2::int = interval_s THEN next_check_at
+					WHEN type = 'heartbeat' THEN $7
+					WHEN $2::int > interval_s THEN next_check_at
+					ELSE LEAST(next_check_at, now() + make_interval(secs => $2::int)) END
+			WHERE id = $1
+				AND (type IN ('heartbeat', 'group') OR coalesce($3::int, timeout_s) <= coalesce($2::int, interval_s))
+				AND (type <> 'heartbeat' OR $2::int IS NULL OR coalesce(config->>'cron', '') = '')`,
+			cur.ID, applied.Interval, applied.Timeout, applied.Retries, applied.RetryInterval, applied.ResendEvery, due, tags)
+		if err != nil {
+			return fmt.Errorf("bulk edit monitor: %w", err)
+		}
+		changed = tag.RowsAffected() > 0
+		return nil
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.monitor.updated", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: cur.ProjectID,
+		TargetType: "uptime_monitor", TargetID: cur.ID, Meta: map[string]any{"name": cur.Name, "type": cur.Type, "target": target(cur),
+			"bulk": true, "changes": changes}})
+	return true, nil
+}
+
+// tagChange removes and adds tag names (ignoring case, kept in order, new ones at the end):
+// changed = the list differs, ok = false when it would exceed 20 tags.
+func tagChange(cur, add, remove []string) (next []string, changed, ok bool) {
+	next = slices.DeleteFunc(slices.Clone(cur), func(t string) bool {
+		return slices.ContainsFunc(remove, func(r string) bool { return strings.EqualFold(r, t) })
+	})
+	for _, a := range add {
+		if !slices.ContainsFunc(next, func(t string) bool { return strings.EqualFold(a, t) }) {
+			next = append(next, a)
+		}
+	}
+	return next, !slices.Equal(next, cur), len(next) <= 20
 }
 
 // exportMonitor is one monitor in a Pulseward export: settings without secrets or header values.

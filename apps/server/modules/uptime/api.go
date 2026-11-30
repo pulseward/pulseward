@@ -175,7 +175,8 @@ type monitorJSON struct {
 	TLS            *tlsInfo        `json:"tlsInfo"`
 	PushPath       string          `json:"pushPath,omitempty"` // heartbeat: path of the push URL
 	PushToken      string          `json:"pushToken,omitempty"`
-	BadgeToken     string          `json:"badgeToken,omitempty"` // public badges at /api/v1/uptime/badge/{token}/...
+	KumaPushPath   string          `json:"kumaPushPath,omitempty"` // heartbeat imported from Uptime Kuma with its token: /api/push/{token}
+	BadgeToken     string          `json:"badgeToken,omitempty"`   // public badges at /api/v1/uptime/badge/{token}/...
 	LastPingAt     *time.Time      `json:"lastPingAt"`
 	NextCheckAt    time.Time       `json:"nextCheckAt"`
 	CreatedAt      time.Time       `json:"createdAt"`
@@ -219,6 +220,9 @@ func scanMonitor(row pgx.CollectableRow) (monitorJSON, error) {
 	}
 	if token != nil {
 		j.PushPath, j.PushToken = "/api/v1/uptime/heartbeat/"+*token, *token
+		if !ownTokenRe.MatchString(*token) {
+			j.KumaPushPath = "/api/push/" + *token
+		}
 	}
 	return j, err
 }
