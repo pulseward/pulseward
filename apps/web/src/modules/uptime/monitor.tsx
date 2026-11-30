@@ -879,7 +879,6 @@ function PushPanel({ m }: { m: Monitor }) {
   const u = useUptime();
   const origin = window.location.origin;
   const url = `${origin}${m.pushPath}`;
-  const kuma = `${origin}/api/push/${m.pushToken}`;
   const pings = useApi<{ pings: Ping[] }>(u.api(`/monitors/${m.id}/pings`));
   const columns: Column<Ping>[] = [
     {
@@ -951,15 +950,17 @@ function PushPanel({ m }: { m: Monitor }) {
     <>
       <Panel
         title="Push URL"
-        description="Call it when the job succeeds. Uptime Kuma and Healthchecks.io style URLs both work; a POST body is kept (first 10 KB)."
+        description="Call it when the job succeeds. Healthchecks.io style actions and Uptime Kuma's ?status=up|down&msg=&ping= both work; a POST body is kept (first 10 KB)."
       >
         <div className="flex min-w-0 flex-col gap-4">
           <CopyField showLabel label="Push URL" value={url} />
-          <CopyField
-            showLabel
-            label="Uptime Kuma push URL (?status=up|down&msg=&ping=)"
-            value={`${kuma}?status=up&msg=OK&ping=`}
-          />
+          {m.kumaPushPath && (
+            <CopyField
+              showLabel
+              label="Uptime Kuma push URL (imported, your existing jobs keep working)"
+              value={`${origin}${m.kumaPushPath}?status=up&msg=OK&ping=`}
+            />
+          )}
           <CodeBlock
             title="Shell"
             language="sh"

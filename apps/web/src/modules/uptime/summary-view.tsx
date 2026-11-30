@@ -56,10 +56,12 @@ export function MonitorsSummary({ org, project }: { org: string; project: string
         {s.title}
       </Link>
     );
+  // Sections side by side from sm; a single section keeps the full width.
+  const cols = secs.length > 1 ? "grid gap-x-6 gap-y-2 sm:grid-cols-2" : "flex flex-col gap-2";
 
   if (monitors.length <= MAX_ROWS)
     return (
-      <div className="flex flex-col gap-2">
+      <div className={cols}>
         {secs.map((s) => (
           <section key={s.key} className="flex flex-col gap-1">
             {heading(s)}
@@ -110,21 +112,23 @@ export function MonitorsSummary({ org, project }: { org: string; project: string
           )}
         </p>
       )}
-      {shownSecs.map((s) => (
-        <section key={s.key} className="flex flex-col gap-1">
-          {heading(s)}
-          <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label={s.title ? `${s.title}: monitors by status` : "Monitors by status"}>
-            {s.rows.map((m) => (
-              <li key={m.id}>
-                {/* Touch screens get a 24px hit area around the 14px square. */}
-                <Link to={href(m)} title={label(m)} aria-label={label(m)} className="flex items-center justify-center pointer-coarse:size-6">
-                  <span className={`block size-3.5 rounded-[3px] ${m.paused ? "bg-surface-3" : (SQUARE[m.status] ?? "bg-surface-3")}`} />
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      <div className={cols}>
+        {shownSecs.map((s) => (
+          <section key={s.key} className="flex flex-col gap-1">
+            {heading(s)}
+            <ul className="m-0 flex list-none flex-wrap gap-1 p-0" aria-label={s.title ? `${s.title}: monitors by status` : "Monitors by status"}>
+              {s.rows.map((m) => (
+                <li key={m.id}>
+                  {/* Touch screens get a 24px hit area around the 14px square. */}
+                  <Link to={href(m)} title={label(m)} aria-label={label(m)} className="flex items-center justify-center pointer-coarse:size-6">
+                    <span className={`block size-3.5 rounded-[3px] ${m.paused ? "bg-surface-3" : (SQUARE[m.status] ?? "bg-surface-3")}`} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
       {monitors.length > shownCount && (
         <Link to={`/${org}/uptime${project ? `?project=${encodeURIComponent(project)}` : ""}`} className="text-sm text-ink-2 hover:underline">
           +{monitors.length - shownCount} more monitors

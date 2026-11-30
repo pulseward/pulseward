@@ -43,12 +43,14 @@ func (testAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
 type recAudit struct {
 	mu      sync.Mutex
 	actions []string
+	last    kernel.AuditEvent
 }
 
 func (a *recAudit) Record(_ context.Context, e kernel.AuditEvent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.actions = append(a.actions, e.Action)
+	a.last = e
 }
 
 // fakeNotify records notifications; channel "bad" is unknown.
