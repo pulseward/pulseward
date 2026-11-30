@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,14 +51,14 @@ var platformRules = []*platformRule{
 		Name: "brute_force_ip", Title: "Brute force from an IP", Severity: "high", Subject: "ip", Unit: "failed sign-ins",
 		Description: "Failed sign-ins and code checks from one IP across all apps.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL, Measure: "count(*)",
-		Default: ruleConfig{true, 20, 600, 3600}, // shared with the SDK: same defaults
+		Default: rc(true, 20, 600, 3600), // shared with the SDK: same defaults
 
 	},
 	{
 		Name: "brute_force_account", Title: "Brute force on an account", Severity: "high", Subject: "account", Victim: true, Unit: "failed sign-ins",
 		Description: "Failed sign-ins for one account across all apps.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL, Measure: "count(*)",
-		Default: ruleConfig{true, 10, 600, 900}, // shared with the SDK: same defaults
+		Default: rc(true, 10, 600, 900), // shared with the SDK: same defaults
 
 	},
 	{
@@ -65,27 +66,27 @@ var platformRules = []*platformRule{
 		Description: "Failed sign-ins for many different accounts from one IP.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL,
 		Measure: "count(DISTINCT NULLIF(COALESCE(NULLIF(email_hash, ''), actor_id), ''))",
-		Default: ruleConfig{true, 5, 600, 3600}, // shared with the SDK: same defaults
+		Default: rc(true, 5, 600, 3600), // shared with the SDK: same defaults
 	},
 	{
 		Name: "distributed_attack", Title: "Distributed attack on an account", Severity: "high", Subject: "account", Victim: true, Unit: "IPs",
 		Description: "Failed sign-ins for one account from many different IPs.",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL, Measure: "count(DISTINCT NULLIF(ip_hash, ''))",
-		Default: ruleConfig{true, 5, 1800, 0},
+		Default: rc(true, 5, 1800, 0),
 	},
 	{
 		Name: "multi_app", Title: "Attack across several apps", Severity: "high", Subject: "ip", Unit: "apps",
 		Description: "Failed sign-ins from one IP in several projects (at least 5 failures).",
 		Match:       func(e *event) bool { return e.failedAuth() }, Where: failedAuthSQL,
 		Measure: "CASE WHEN count(*) >= 5 THEN count(DISTINCT project_id) ELSE 0 END",
-		Default: ruleConfig{true, 2, 1800, 0},
+		Default: rc(true, 2, 1800, 0),
 	},
 	{
 		Name: "impossible_travel", Title: "Impossible travel", Severity: "medium", Subject: "account", Unit: "countries",
 		Description: "Successful sign-ins of one account from different countries within the window (needs IP geolocation, on by default).",
 		Match:       func(e *event) bool { return e.Type == "auth.login.succeeded" && e.Country != "" },
 		Where:       "type = 'auth.login.succeeded' AND country <> ''", Measure: "count(DISTINCT country)",
-		Default: ruleConfig{true, 2, 7200, 0},
+		Default: rc(true, 2, 7200, 0),
 	},
 	{
 		Name: "new_country", Title: "Sign-in from a new country", Severity: "low", Subject: "account", Unit: "new country",
@@ -93,21 +94,21 @@ var platformRules = []*platformRule{
 		Match:       func(e *event) bool { return e.Type == "auth.login.succeeded" && e.Country != "" },
 		Where:       "type = 'auth.login.succeeded' AND country <> ''",
 		Measure:     "(count(*) FILTER (WHERE country <> $4::text) > 0 AND count(*) FILTER (WHERE country = $4::text AND id <> $5::uuid) = 0)::int",
-		Default:     ruleConfig{true, 1, 30 * 86400, 0},
+		Default:     rc(true, 1, 30*86400, 0),
 	},
 	{
 		Name: "api_hammering", Title: "API hammering", Severity: "medium", Subject: "ip", Unit: "rate limited requests",
 		Description: "Rate limited or abusive API requests from one IP.",
 		Match:       func(e *event) bool { return e.Type == "rate.limited" || e.Type == "api.abuse" },
 		Where:       "type IN ('rate.limited', 'api.abuse')", Measure: "count(*)",
-		Default: ruleConfig{true, 20, 300, 0},
+		Default: rc(true, 20, 300, 0),
 	},
 	{
 		Name: "probing", Title: "Unusual denials (probing)", Severity: "medium", Subject: "ip", Unit: "denied requests",
 		Description: "Access denials, unauthenticated calls, rejected input and unknown routes from one IP: endpoint enumeration or permission probing.",
 		Match:       probingEvent,
 		Where:       "(outcome = 'denied' OR type IN ('access.unauthenticated', 'input.rejected', 'access.not_found'))",
-		Measure:     "count(*)", Default: ruleConfig{true, 30, 600, 900}, // shared with the SDK: same defaults
+		Measure:     "count(*)", Default: rc(true, 30, 600, 900), // shared with the SDK: same defaults
 	},
 	{
 		Name: "scanner", Title: "Vulnerability scanner", Severity: "high", Subject: "ip", Unit: "scanner requests",
@@ -119,27 +120,27 @@ var platformRules = []*platformRule{
 		},
 		Where:   "(type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "') AND attributes->'embedded' IS DISTINCT FROM 'true'::jsonb",
 		Measure: "count(*)",
-		Default: ruleConfig{true, 3, 600, 3600}, // shared with the SDK: same defaults
+		Default: rc(true, 3, 600, 3600), // shared with the SDK: same defaults
 	},
 	{
 		Name: "enumeration", Title: "Account enumeration", Severity: "high", Subject: "ip", Unit: "unknown accounts",
 		Description: "Sign-ins, resets or links requested for accounts that do not exist (attributes.reason unknown_user) from one IP.",
 		Match:       func(e *event) bool { return strings.HasPrefix(e.Type, "auth.") && e.reason() == "unknown_user" },
 		Where:       "type LIKE 'auth.%' AND attributes->>'reason' = 'unknown_user'", Measure: "count(*)",
-		Default: ruleConfig{true, 10, 600, 3600}, // shared with the SDK: same defaults
+		Default: rc(true, 10, 600, 3600), // shared with the SDK: same defaults
 	},
 	{
 		Name: "signup_flood", Title: "Sign-up flood", Severity: "medium", Subject: "ip", Unit: "sign-ups",
 		Description: "Many sign-ups from one IP: fake accounts.",
 		Match:       func(e *event) bool { return e.Type == "auth.signup" }, Where: "type = 'auth.signup'", Measure: "count(*)",
-		Default: ruleConfig{true, 10, 3600, 3600}, // shared with the SDK: same defaults
+		Default: rc(true, 10, 3600, 3600), // shared with the SDK: same defaults
 	},
 	{
 		Name: "reset_flood", Title: "Reset and link flood", Severity: "medium", Subject: "account", Unit: "requests",
 		Description: "Many password reset or magic link requests for one account: mail bombing or a takeover attempt.",
 		Match:       func(e *event) bool { return resetTypes[e.Type] },
 		Where:       "type IN ('auth.password_reset.requested', 'auth.magic_link.requested')", Measure: "count(*)",
-		Default: ruleConfig{true, 5, 3600, 3600}, // shared with the SDK: same defaults
+		Default: rc(true, 5, 3600, 3600), // shared with the SDK: same defaults
 	},
 	{
 		Name: "account_takeover", Title: "Account takeover", Severity: "high", Subject: "account", Unit: "takeover signals",
@@ -153,7 +154,7 @@ var platformRules = []*platformRule{
 			AND NOT EXISTS (SELECT 1 FROM security.events o WHERE o.org_id = $1 AND o.{col} = $2 AND o.type = 'auth.login.succeeded'
 				AND o.timestamp < events.timestamp AND o.timestamp > now() - interval '30 days'
 				AND (o.ip_hash = events.ip_hash OR (events.country <> '' AND o.country = events.country)))) > 0)::int`,
-		Default: ruleConfig{true, 1, 3600, 0},
+		Default: rc(true, 1, 3600, 0),
 	},
 	{
 		// Subject is the attacker's IP, not the account: the auto block then stops the IP. An
@@ -166,31 +167,31 @@ var platformRules = []*platformRule{
 		// Only sign-ins at or after the attack's first event count, so an earlier sign-in of the owner from a shared IP does not.
 		Measure: `count(*) FILTER (WHERE EXISTS (SELECT 1 FROM security.findings f WHERE f.org_id = $1 AND f.subject_kind = 'ip' AND f.subject = $2
 			AND f.rule IN ('brute_force_ip', 'credential_stuffing', 'multi_app') AND f.status IN ('open', 'acknowledged') AND f.first_seen <= events.timestamp))`,
-		Default: ruleConfig{true, 1, 3600, 0},
+		Default: rc(true, 1, 3600, 0),
 	},
 	{
 		Name: "token_reuse", Title: "Session token reused", Severity: "high", Subject: "account", Unit: "reused tokens",
 		Description: "A rotated refresh or session token was presented again (auth.token.reused): it was copied.",
 		Match:       func(e *event) bool { return e.Type == "auth.token.reused" }, Where: "type = 'auth.token.reused'", Measure: "count(*)",
-		Default: ruleConfig{true, 1, 600, 0},
+		Default: rc(true, 1, 600, 0),
 	},
 	{
 		Name: "bulk_export", Title: "Bulk data export", Severity: "medium", Subject: "account", Unit: "exports",
 		Description: "Many data exports by one account (data.export): exfiltration with legitimate access.",
 		Match:       func(e *event) bool { return e.Type == "data.export" }, Where: "type = 'data.export'", Measure: "count(*)",
-		Default: ruleConfig{true, 10, 86400, 0},
+		Default: rc(true, 10, 86400, 0),
 	},
 	{
 		Name: "webhook_forgery", Title: "Forged webhooks", Severity: "medium", Subject: "ip", Unit: "invalid signatures",
 		Description: "Webhook calls with an invalid or stale signature from one IP.",
 		Match:       func(e *event) bool { return e.Type == "webhook.signature_invalid" }, Where: "type = 'webhook.signature_invalid'", Measure: "count(*)",
-		Default: ruleConfig{true, 5, 3600, 0},
+		Default: rc(true, 5, 3600, 0),
 	},
 	{
 		Name: "admin_burst", Title: "Burst of admin actions", Severity: "medium", Subject: "account", Unit: "admin actions",
 		Description: "Many administrative actions by one account in a short time.",
 		Match:       func(e *event) bool { return e.Type == "admin.action" }, Where: "type = 'admin.action'", Measure: "count(*)",
-		Default: ruleConfig{true, 20, 600, 0},
+		Default: rc(true, 20, 600, 0),
 	},
 	{
 		Name: "sensitive_admin_action", Title: "Sensitive admin action", Severity: "high", Subject: "account", Unit: "sensitive admin actions",
@@ -199,14 +200,25 @@ var platformRules = []*platformRule{
 			return e.Type == "admin.action" && severityRank(e.Severity) >= severityRank("high")
 		},
 		Where: "type = 'admin.action' AND severity IN ('high', 'critical')", Measure: "count(*)",
-		Default: ruleConfig{true, 1, 600, 0},
+		Default: rc(true, 1, 600, 0),
+	},
+	{
+		// Stack-neutral: the user agent of any event. Scanners stay their own rule; SDK reports
+		// (detection.*; access.would_block for every rule) are not requests of their own.
+		Name: "bot_traffic", Title: "Bot traffic", Severity: "medium", Subject: "ip", Unit: "bot requests",
+		Description: "Requests from bots and automation clients (curl, python-requests, Go-http-client, headless browsers) from one IP. Known search crawlers (Googlebot, Bingbot by user agent, which can be faked) count only on sign-in and API key endpoints. Your own services, monitors and test runs using such clients count too: raise the limit or turn the rule off for them.",
+		Match:       botEvent,
+		Where: "client->>'deviceType' = 'bot' AND type <> 'access.scanner' AND route !~ '" + scannerRoutePattern + "' AND type NOT LIKE 'detection.%'" +
+			" AND (type LIKE 'auth.%' OR type LIKE 'api.key.%' OR COALESCE(client->>'client', '') !~* '" + goodCrawlerPattern + "')",
+		Measure: "count(*)",
+		Default: rc(true, 20, 600, 0),
 	},
 	{
 		Name: "sdk_detection", Title: "Detected by the SDK", Subject: "ip", Unit: "SDK detections",
 		Description: "A rule of the SDK tripped in the app (detection.* events); the SDK blocked locally in enforce mode.",
 		Match:       func(e *event) bool { return strings.HasPrefix(e.Type, "detection.") },
 		Where:       "type LIKE 'detection.%'", Measure: "count(*)",
-		Default: ruleConfig{true, 1, 600, 0},
+		Default: rc(true, 1, 600, 0),
 	},
 }
 
@@ -219,6 +231,28 @@ var (
 	resetTypes      = map[string]bool{"auth.password_reset.requested": true, "auth.magic_link.requested": true}
 	takeoverChanges = map[string]bool{"auth.password.changed": true, "auth.email.changed": true, "auth.2fa.disabled": true, "auth.passkey.added": true}
 )
+
+// goodCrawlerPattern: search crawlers welcome on public pages, matched case-insensitively on the
+// user agent (Go and Postgres alike). A user agent can be faked, so they still count on auth endpoints,
+// and the exemption is bot_traffic's only: every other rule counts a "Googlebot" like anyone.
+const goodCrawlerPattern = `googlebot|bingbot`
+
+var (
+	goodCrawler = regexp.MustCompile(`(?i)` + goodCrawlerPattern)
+	// automationUA: HTTP libraries and headless browsers that clientinfo does not flag as bots.
+	automationUA = regexp.MustCompile(`(?i)^(curl|wget|python-requests|python-urllib|python-httpx|httpx|aiohttp|go-http-client|okhttp|java/|apache-httpclient|libwww-perl|node-fetch|axios|undici|scrapy|httpie)|headlesschrome|phantomjs|puppeteer|playwright|selenium`)
+)
+
+// botEvent: what counts toward bot_traffic (SQL twin in the rule's Where). enrich marks automation
+// clients as bots (client.deviceType).
+func botEvent(e *event) bool {
+	if e.Client["deviceType"] != "bot" || e.Type == "access.scanner" || scannerRoute.MatchString(e.Route) ||
+		strings.HasPrefix(e.Type, "detection.") {
+		return false
+	}
+	ua, _ := e.Client["client"].(string)
+	return strings.HasPrefix(e.Type, "auth.") || strings.HasPrefix(e.Type, "api.key.") || !goodCrawler.MatchString(ua)
+}
 
 // probingEvent: what counts toward probing (SQL twin in the rule's Where; SDK twin in client.ts).
 func probingEvent(e *event) bool {
@@ -324,9 +358,14 @@ func (d *detector) take(key string) *detectJob {
 	return j
 }
 
-// detect queues the checks of newly stored events (called after their commit).
+// detect queues the checks of newly stored events (called after their commit). The SDK's monitor
+// mode reports (access.would_block) are no requests of their own: no rule counts them (also
+// excluded in check.filter), so monitor mode raises no findings from its own reports.
 func (m *Module) detect(org kernel.Org, proj kernel.Project, events []*event) {
 	for _, e := range events {
+		if e.Type == wouldBlockType {
+			continue
+		}
 		for _, r := range platformRules {
 			if r.Match(e) {
 				m.det.add(org, proj, r, e)
@@ -379,7 +418,7 @@ func (m *Module) runCheck(ctx context.Context, j *detectJob) {
 
 // filter is the WHERE clause selecting a check's events in its window ($1 org, $2 subject, $3 since).
 func (c *check) filter() string {
-	return `org_id = $1 AND ` + c.column + ` = $2 AND timestamp > $3 AND (` + strings.ReplaceAll(c.rule.Where, "{col}", c.column) + `)`
+	return `org_id = $1 AND ` + c.column + ` = $2 AND timestamp > $3 AND type <> '` + wouldBlockType + `' AND (` + strings.ReplaceAll(c.rule.Where, "{col}", c.column) + `)`
 }
 
 func (c *check) args(orgID string, cfg ruleConfig) []any {
@@ -402,13 +441,20 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	if measured < cfg.Limit {
 		return nil
 	}
-	sev := c.rule.Severity
+	sev := cfg.Severity // the project's override
 	if sev == "" {
+		sev = c.rule.Severity
+	}
+	fromSDK := sev == "" // sdk_detection without override: the SDK's severity
+	if fromSDK {
 		sev = c.ev.Severity
 		if severityRank(sev) < severityRank("medium") {
 			sev = "medium"
 		}
 	}
+	// The rule's automatic block (default: high and critical); with the SDK's severity only high and
+	// critical detections block (opt-in SDK rules report medium, so a mail flood never auto-blocks).
+	blocks := cfg.AutoBlock != nil && *cfg.AutoBlock && (!fromSDK || severityRank(sev) >= severityRank("high"))
 	title := c.rule.Title
 	if c.rule.Name == "sdk_detection" {
 		title = "SDK: " + strings.ReplaceAll(strings.TrimPrefix(c.ev.Type, "detection."), "_", " ")
@@ -447,7 +493,8 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 				projects = ARRAY(SELECT DISTINCT unnest(f.projects || EXCLUDED.projects)),
 				ip = CASE WHEN EXCLUDED.ip <> '' THEN EXCLUDED.ip ELSE f.ip END,
 				country = CASE WHEN EXCLUDED.country <> '' THEN EXCLUDED.country ELSE f.country END,
-				details = EXCLUDED.details, event_count = f.event_count + $16
+				details = EXCLUDED.details || jsonb_strip_nulls(jsonb_build_object('wouldBlock', f.details->'wouldBlock')), -- kept from the insert
+				event_count = f.event_count + $16
 			RETURNING id::text, xmax = 0`,
 			org.ID, proj.ID, c.rule.Name, sev, title, c.kind, c.subject, ip, c.ev.Country, projects, details, count,
 			first, last, severities, c.n).Scan(&findingID, &inserted); err != nil {
@@ -463,8 +510,11 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		if !inserted {
 			return nil
 		}
+		if !blocks {
+			return nil
+		}
 		var err error
-		auto, err = m.autoBlock(ctx, tx, s, org, proj, findingID, sev, title, c, ip, len(projects) > 1)
+		auto, err = m.autoBlock(ctx, tx, s, org, proj, findingID, blockMinutes(s, cfg, c.rule), title, c, ip, len(projects) > 1)
 		return err
 	})
 	if err != nil {
@@ -483,7 +533,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		}
 		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "security.action.created", OrgID: org.ID, ProjectID: pid,
 			TargetType: "action", TargetID: auto.id, Meta: map[string]any{"type": "block", "kind": auto.kind, "automatic": true,
-				"finding": findingID, "minutes": s.AutoBlockMinutes, "orgWide": auto.orgWide}})
+				"finding": findingID, "minutes": auto.minutes, "orgWide": auto.orgWide}})
 	}
 	return nil
 }
@@ -491,19 +541,28 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 type autoBlock struct {
 	id, kind string
 	orgWide  bool
+	minutes  int
 }
 
-// autoBlock blocks the subject of a new high or critical finding for autoBlockMinutes when the
-// project that raised it opted in (enforce mode and auto block on). Temporary and revocable by
+// blockMinutes: a platform-only rule's own block duration (blockSeconds, rounded up to minutes),
+// else the project's automatic block duration. A shared rule's blockSeconds is the SDK's local block.
+func blockMinutes(s policySettings, cfg ruleConfig, r *platformRule) int {
+	if cfg.BlockSeconds > 0 && !slices.ContainsFunc(sdkRules, func(x ruleInfo) bool { return x.Name == r.Name }) {
+		return (cfg.BlockSeconds + 59) / 60
+	}
+	return s.AutoBlockMinutes
+}
+
+// autoBlock blocks the subject of a new finding of a rule with automatic blocks (default: high and
+// critical) for minutes when the project that raised it opted in (enforce mode and auto block on).
+// Otherwise (monitor mode or auto block off) it records in the finding's details what it would have
+// blocked (wouldBlock: kind, value, seconds) and creates no action. Temporary and revocable by
 // design: a detection alone never justifies an irreversible action. A finding whose events span
 // several projects of the org (multi_app always, any rule once the subject hit two apps) blocks
 // org-wide when the org opted in too (auto_block_org_wide), else in the raising project only;
 // each project's own mode still decides whether its SDK enforces the block.
-func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org kernel.Org, proj kernel.Project, findingID, sev, title string,
+func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org kernel.Org, proj kernel.Project, findingID string, minutes int, title string,
 	c *check, ip string, orgWide bool) (*autoBlock, error) {
-	if s.Mode != "enforce" || !s.AutoBlock || severityRank(sev) < severityRank("high") {
-		return nil, nil
-	}
 	kind, value := "account", c.subject
 	if c.kind == "ip" {
 		if ip == "" {
@@ -515,6 +574,13 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org
 		if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().Is6() {
 			kind, value = "cidr", netip.PrefixFrom(a.Unmap(), 64).Masked().String()
 		}
+	}
+	if s.Mode != "enforce" || !s.AutoBlock {
+		if _, err := tx.Exec(ctx, `UPDATE security.findings SET details = details || jsonb_build_object('wouldBlock', $2::jsonb) WHERE id = $1`,
+			findingID, map[string]any{"kind": kind, "value": value, "seconds": minutes * 60}); err != nil {
+			return nil, fmt.Errorf("would block: %w", err)
+		}
+		return nil, nil
 	}
 	// A user ID names a person only within one app ("42" in app A is someone else in app B), so
 	// only IPs and email hashes are blocked org-wide, and only when the org opted in (a project's
@@ -539,7 +605,7 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org
 		SELECT $1::uuid, $9::uuid, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6), $7
 		WHERE NOT EXISTS (SELECT 1 FROM security.actions WHERE (`+scope+` OR org_id = $8) AND type = 'block' AND kind = $3 AND value = $4
 			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-		RETURNING id::text`, projectID, findingID, kind, value, "Automatic: "+title, s.AutoBlockMinutes, c.victim(), org.ID, orgID).Scan(&id)
+		RETURNING id::text`, projectID, findingID, kind, value, "Automatic: "+title, minutes, c.victim(), org.ID, orgID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -552,7 +618,7 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org
 	if err := bumpScope(ctx, tx, org.ID, proj.ID); err != nil {
 		return nil, err
 	}
-	return &autoBlock{id, kind, orgWide}, nil
+	return &autoBlock{id, kind, orgWide, minutes}, nil
 }
 
 // bumpScope increments the policy version of a project, or of the org's org-wide part when projectID is "".
@@ -580,4 +646,4 @@ func bumpPolicy(ctx context.Context, tx pgx.Tx, projectID string) error {
 const snapshotSQL = `jsonb_build_object('id', id, 'projectId', project_id, 'timestamp', timestamp, 'type', type, 'outcome', outcome,
 	'severity', severity, 'actorId', actor_id, 'emailHash', email_hash, 'ip', COALESCE(host(ip), ''), 'ipHash', ip_hash,
 	'country', country, 'client', client, 'method', method, 'route', route, 'status', status, 'service', service,
-	'environment', environment, 'attributes', attributes)`
+	'environment', environment, 'attributes', attributes, 'reputation', reputation)`

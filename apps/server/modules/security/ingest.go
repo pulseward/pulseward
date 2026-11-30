@@ -68,6 +68,7 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	org, proj := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
+	m.noteSDK(ctx, r, proj.ID)
 	if ok, wait := m.limits.Allow(proj.ID, max(1, len(body.Events)), time.Now()); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(wait.Seconds()+0.999))))
 		return errRateLimit
@@ -115,6 +116,9 @@ func (m *Module) enrich(e *event) {
 	case e.Country != info.CountryCode: // the sender's country wins; the GeoIP place then is not trusted
 		info.Country, info.CountryCode, info.Region, info.City = "", e.Country, "", ""
 	}
+	if info.DeviceType != "bot" && automationUA.MatchString(e.UserAgent) {
+		info.DeviceType = "bot" // the event list's bot badge and bot_traffic read it
+	}
 	b, _ := json.Marshal(info)
 	_ = json.Unmarshal(b, &e.Client)
 	if e.IP.IsValid() {
@@ -130,12 +134,12 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 	var stored []*event
 	fn := func(tx pgx.Tx) error {
 		stored = stored[:0]
-		storeIP := m.storeIP
-		if storeIP {
-			if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT store_ip FROM security.policies WHERE project_id = $1), true)`, projectID).Scan(&storeIP); err != nil {
-				return fmt.Errorf("load ip setting: %w", err)
-			}
+		var storeIP, reputation bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT store_ip FROM security.policies WHERE project_id = $1), true),
+			COALESCE((SELECT reputation FROM security.policies WHERE project_id = $1), false)`, projectID).Scan(&storeIP, &reputation); err != nil {
+			return fmt.Errorf("load ip settings: %w", err)
 		}
+		storeIP = storeIP && m.storeIP
 		var b pgx.Batch
 		for _, e := range events {
 			var ip *string // NULL unless raw IPs are stored
@@ -143,11 +147,16 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 				s := e.IP.String()
 				ip = &s
 			}
+			tags := []string{}
+			if reputation {
+				asn, _ := e.Client["asn"].(float64) // enrich round-trips clientinfo through JSON
+				tags = m.rep.tags(e.IP, uint32(asn))
+			}
 			b.Queue(`INSERT INTO security.events (org_id, project_id, id, timestamp, type, outcome, severity, actor_id, email_hash,
-				ip, ip_hash, country, client, method, route, status, service, environment, attributes)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+				ip, ip_hash, country, client, method, route, status, service, environment, attributes, reputation)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 				ON CONFLICT DO NOTHING`, orgID, projectID, e.ID, e.Timestamp, e.Type, e.Outcome, e.Severity, e.ActorID, e.EmailHash,
-				ip, e.IPHash, e.Country, e.Client, e.Method, e.Route, e.Status, e.Service, e.Environment, e.Attributes)
+				ip, e.IPHash, e.Country, e.Client, e.Method, e.Route, e.Status, e.Service, e.Environment, e.Attributes, tags)
 		}
 		res := tx.SendBatch(ctx, &b)
 		for _, e := range events {
@@ -192,6 +201,12 @@ type policyDoc struct {
 	StepUp         []policyEntry         `json:"stepUp"`
 	Clear          []clearEntry          `json:"clear"`
 	BlockCountries []string              `json:"blockCountries"` // refused on guarded routes, in every mode
+	// AllowCountries: when set, guarded requests with a known country outside it are refused, in
+	// every mode (requests without a country pass). Never set together with BlockCountries.
+	AllowCountries []string `json:"allowCountries"`
+	// BlockReputation: IP ranges per reputation category the project blocks (reputation.go), refused
+	// on guarded routes in every mode; at most repPolicyCap ranges in all.
+	BlockReputation map[string][]string `json:"blockReputation"`
 }
 
 // clearEntry asks the SDKs to lift their local rule blocks and counters of a subject, once per
@@ -222,7 +237,10 @@ type policySettings struct {
 	AutoBlockMinutes int                   `json:"autoBlockMinutes"`
 	UserLink         string                `json:"userLink"` // "" or a URL with {userId}
 	BlockCountries   []string              `json:"blockCountries"`
-	StoreIP          bool                  `json:"storeIp"` // raw IPs in events (else only their hash)
+	AllowCountries   []string              `json:"allowCountries"`
+	StoreIP          bool                  `json:"storeIp"`         // raw IPs in events (else only their hash)
+	Reputation       bool                  `json:"reputation"`      // tag events from listed IPs (reputation.go)
+	ReputationBlock  []string              `json:"reputationBlock"` // categories (repBlockable) served as blocks while Reputation is on
 	Version          int64                 `json:"version"`
 	UpdatedAt        *time.Time            `json:"updatedAt"`
 }
@@ -231,9 +249,11 @@ type policySettings struct {
 func (m *Module) settings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, projectID string) (policySettings, error) {
-	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60, BlockCountries: []string{}, StoreIP: true}
-	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, store_ip, version, updated_at FROM security.policies
-		WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.BlockCountries, &s.StoreIP, &s.Version, &s.UpdatedAt)
+	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60, BlockCountries: []string{},
+		AllowCountries: []string{}, StoreIP: true, ReputationBlock: []string{}}
+	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, allow_countries, store_ip, reputation, reputation_block,
+		version, updated_at FROM security.policies WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink,
+		&s.BlockCountries, &s.AllowCountries, &s.StoreIP, &s.Reputation, &s.ReputationBlock, &s.Version, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
@@ -315,7 +335,11 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 		return policyDoc{}, fmt.Errorf("load org policy: %w", err)
 	}
 	doc := policyDoc{Version: s.Version + orgVersion, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
-		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries}
+		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries,
+		AllowCountries: s.AllowCountries, BlockReputation: map[string][]string{}}
+	if s.Reputation {
+		doc.BlockReputation = m.rep.blocked(s.ReputationBlock)
+	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips, created_at FROM security.actions
 		WHERE (project_id = $1 OR org_id = $2) AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at, id`, projectID, orgID)
@@ -354,6 +378,7 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 // setting or list change (including an entry expiring) and a 304 costs one query.
 func (m *Module) servePolicy(w http.ResponseWriter, r *http.Request) error {
 	p := kernel.ProjectFrom(r.Context())
+	m.noteSDK(r.Context(), r, p.ID)
 	doc, err := m.policy(r.Context(), p.OrgID, p.ID)
 	if err != nil {
 		return err

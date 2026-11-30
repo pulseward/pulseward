@@ -48,7 +48,7 @@ The server applies its migrations on start, so updating an installation is pulli
 
 ## Releasing the security SDK
 
-1. Bump `version` in `packages/security-sdk/package.json` (semver; the SDK is versioned independently of the server) and commit it to `main`.
+1. Bump `version` in `packages/security-sdk/package.json` (semver; the SDK is versioned independently of the server), `VERSION` in `packages/security-sdk/src/version.ts` and `sdkLatest` in `apps/server/modules/security/sdk.go` (tests keep all three equal; add an `sdkFeatures` entry per feature that needs the new SDK) and commit it to `main`.
 2. Tag and push:
    ```sh
    git tag sdk-vX.Y.Z

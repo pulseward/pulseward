@@ -11,7 +11,8 @@ export { fmt, capitalize, personName } from "@/kernel/format";
 export { useParam } from "@/kernel/url-state";
 import { TimeRangePicker, useTimeRange } from "@/kernel/time-range";
 import { Copyable } from "@/kernel/copy";
-import type { FindingStatus, Severity } from "./types";
+import { Alert } from "@a31labs/rax/alert";
+import type { FindingStatus, SdkStatus, Severity } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";
 
 // Time range presets of Security (kernel/time-range keeps the range in the URL).
@@ -160,7 +161,7 @@ export function ModeNote({ s, enforce, of, project, autoBlock }: { s: Sec; enfor
     enforce === 0
       ? ["warn", "Monitor", "Detected, not blocked; manual blocks still apply."]
       : enforce >= of
-        ? ["ok", "Enforce", autoBlock === undefined ? "SDK rules block in real time." : autoBlock ? "SDK rules block in real time; high and critical findings are blocked automatically." : "SDK rules block in real time; findings are not blocked automatically."]
+        ? ["ok", "Enforce", autoBlock === undefined ? "SDK rules block in real time." : autoBlock ? "SDK rules block in real time; findings of rules with automatic blocks are blocked automatically." : "SDK rules block in real time; findings are not blocked automatically."]
         : ["info", "Mixed", `${enforce} of ${of} projects enforce; the others detect without blocking. Manual blocks apply everywhere.`];
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -184,3 +185,23 @@ export const FAILED_AUTH_TYPES = "auth.*,api.key.invalid";
 
 /** A country code for display: Cloudflare's T1 is Tor, not a country. */
 export const countryName = (c: string) => (c === "T1" ? "Tor (T1)" : c);
+
+export const SDK_RELEASES = "https://www.npmjs.com/package/@pulseward/security?activeTab=versions";
+
+/** "SDK 0.3.1 in use, 0.4.0 available: update to get ..." for an outdated project. */
+export function sdkUpdateText(sdk: SdkStatus) {
+  const missing = sdk.missing.length ? `: update to get ${sdk.missing.join(", ")}` : "";
+  return `SDK ${sdk.running} in use, ${sdk.latest} available${missing}.`;
+}
+
+export function SdkNotice({ sdk, project }: { sdk: SdkStatus | null | undefined; project?: string }) {
+  if (!sdk?.outdated) return null;
+  return (
+    <Alert tone="warn" title={project ? `Security SDK update for ${project}` : "Security SDK update"}>
+      {sdkUpdateText(sdk)}{" "}
+      <a href={SDK_RELEASES} target="_blank" rel="noreferrer" className={textLink}>
+        @pulseward/security releases
+      </a>
+    </Alert>
+  );
+}

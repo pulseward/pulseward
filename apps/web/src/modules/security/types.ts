@@ -28,6 +28,8 @@ export type SecurityEvent = {
   service: string;
   environment: string;
   attributes: Record<string, unknown>;
+  /** Reputation tags at ingest (tor, botnet, spamhaus, datacenter); absent in older evidence snapshots. */
+  reputation?: string[] | null;
 };
 
 import type { Person } from "@/kernel/format";
@@ -43,7 +45,14 @@ export type Finding = {
   subject: string;
   ip: string;
   country: string;
-  details: { measured?: number; limit?: number; windowSeconds?: number; unit?: string };
+  details: {
+    measured?: number;
+    limit?: number;
+    windowSeconds?: number;
+    unit?: string;
+    /** Monitor mode (or automatic blocks off): the automatic block enforce mode would have created. */
+    wouldBlock?: { kind: "ip" | "cidr" | "account"; value: string; seconds: number };
+  };
   status: FindingStatus;
   assignee: Person | null;
   eventCount: number;
@@ -90,6 +99,10 @@ export type Overview = {
   /** Slugs of the projects in scope in enforce mode; the others of `projects` monitor. */
   enforce: string[];
   projects: number;
+  /** What enforce mode would have blocked in the range: SDK requests, findings without their automatic block, distinct IPs and accounts. */
+  wouldBlock: { requests: number; findings: number; subjects: number };
+  /** Projects in scope running an older security SDK than this server's. */
+  sdk?: (SdkStatus & { project: string })[];
 };
 
 type CountRow = { key: string; count: number };
@@ -108,22 +121,49 @@ export type ProfileStats = {
   client: ClientInfo | null;
 };
 
-export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[] };
+/** `reputation`: tags of the IP's events plus what the lists say now. */
+export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[]; reputation: string[] };
 type UserLink = { project: string; userId: string; url: string };
 export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[] };
 
-export type RuleConfig = { enabled: boolean; limit: number; windowSeconds: number; blockSeconds: number };
-export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; default: RuleConfig };
+export type RuleConfig = {
+  enabled: boolean;
+  limit: number;
+  windowSeconds: number;
+  /** SDK rules: the local block. Platform-only rules: their automatic block (0 = the project's duration). */
+  blockSeconds: number;
+  /** Override of the rule's severity; absent = the rule's default. */
+  severity?: Exclude<Severity, "info">;
+  /** Rules with a platform side: findings block automatically (enforce mode with automatic blocks on). */
+  autoBlock?: boolean;
+};
+/** `severity`: the platform rule's default ("" for SDK-only rules and SDK detections). */
+export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; severity: Severity | ""; default: RuleConfig };
 
 export type PolicyResponse = {
-  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string; blockCountries: string[]; storeIp: boolean; version: number; updatedAt: string | null };
+  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string;
+    blockCountries: string[];
+    /** The only countries guarded requests may come from (never together with blockCountries). Optional: hand-built fixtures. */
+    allowCountries?: string[];
+    storeIp: boolean;
+    /** IP reputation: tag events; reputationBlock = categories served to the SDKs as blocks. */
+    reputation?: boolean;
+    reputationBlock?: string[];
+    version: number;
+    updatedAt: string | null;
+  };
   rules: Record<string, RuleConfig>;
   catalog: RuleInfo[];
   document: unknown;
   /** The org's opt-in: automatic blocks of findings spanning several projects apply org-wide. */
   orgAutoBlock: boolean;
   instanceStoreIp: boolean;
+  /** State of the downloaded reputation lists (empty until a project turned reputation on). */
+  reputationSources?: ReputationSource[];
 };
+
+/** `copyright` and `listedAt`: the list's own metadata (Spamhaus DROP), shown with its credit. */
+export type ReputationSource = { source: string; category: string; fetchedAt: string | null; checkedAt: string; entries: number; error: string; copyright?: string; listedAt?: string | null };
 
 /** GET /findings/{id}: the finding with its rule's description and the raising project's mode. */
 export type FindingDetail = {
@@ -148,4 +188,6 @@ export type AlertEvent = "finding.opened" | "finding.escalated" | "finding.resol
 
 /** GET /coverage: which SDK event classes each project sent in the last 7 days. */
 export type CoverageCheck = { key: string; label: string; hint: string; optional: boolean; type: string; lastSeen: string | null; count: number };
-export type Coverage = { since: string; projects: { project: string; checks: CoverageCheck[] }[] };
+export type Coverage = { since: string; projects: { project: string; checks: CoverageCheck[]; sdk: SdkStatus | null }[] };
+/** SDK versions a project reported in the last 30 days (newest sighting first); `running` = the oldest still in use, outdated when older than `latest` (it lacks `missing`). */
+export type SdkStatus = { versions: { version: string; lastSeen: string }[]; running: string; latest: string; outdated: boolean; missing: string[] };

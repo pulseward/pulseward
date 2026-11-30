@@ -8,6 +8,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { Ban, ListChecks, ShieldAlert, TriangleAlert } from "lucide-react";
 import { Button } from "@a31labs/rax/button";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { FilterChips } from "@a31labs/rax/chip-group";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -66,7 +67,10 @@ export function FindingsPage() {
   const severity = params.get("severity") ?? "";
   const rule = params.get("rule") ?? "";
   const assignee = params.get("assignee") ?? "";
-  const listPath = s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account") });
+  const wouldBlock = params.get("wouldBlock") === "true";
+  // from/to: created in that range (the overview's would-block link).
+  const created = params.get("from") || params.get("to") ? { from: params.get("from"), to: params.get("to") } : null;
+  const listPath = s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account"), wouldBlock: wouldBlock ? "true" : null, ...created });
   const list = useCursorList<Finding>(listPath, "findings");
   const catalog = useApi<{ rules: RuleInfo[] }>(s.entityApi("/detection-rules"));
   const ruleItems = [{ value: "", label: "All rules" }, ...(catalog.data?.rules ?? []).map((r) => ({ value: r.name, label: r.title }))];
@@ -116,6 +120,10 @@ export function FindingsPage() {
             { value: "", label: "Anyone" },
             { value: "me", label: "Assigned to me" },
           ]}
+        />
+        <FilterChips
+          items={[...(wouldBlock ? [{ value: "wouldBlock", label: "Would have been blocked" }] : []), ...(created ? [{ value: "created", label: "Created in the selected range" }] : [])]}
+          onRemove={(k) => set(k === "created" ? { from: null, to: null } : { wouldBlock: null })}
         />
       </FilterBar>
       <DataTable
@@ -276,6 +284,9 @@ export function FindingPage() {
               ...(d.policy ? [{ key: "Mode", value: <ModeNote s={s} enforce={d.policy.mode === "enforce" ? 1 : 0} of={1} project={f.project} autoBlock={d.policy.autoBlock} /> }] : []),
               ...(f.details.measured !== undefined
                 ? [{ key: "Measured", value: `${fmt(f.details.measured)} ${f.details.unit ?? ""} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
+                : []),
+              ...(f.details.wouldBlock
+                ? [{ key: "Would have blocked", value: `${f.details.wouldBlock.kind === "account" ? "The account" : f.details.wouldBlock.kind === "cidr" ? `The network ${f.details.wouldBlock.value}` : `The IP ${f.details.wouldBlock.value}`} for ${fmtSeconds(f.details.wouldBlock.seconds)} in enforce mode with automatic blocks on` }]
                 : []),
               { key: "Events", value: <FilterLink to={s.href(f.subjectKind === "ip" ? `/ips/${encodeURIComponent(f.ip || f.subject)}` : `/accounts/${encodeURIComponent(f.subject)}`)}>{fmt(f.eventCount)}</FilterLink> },
               {

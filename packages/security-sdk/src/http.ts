@@ -95,10 +95,10 @@ export async function guardFields(security: Security, info: RequestFields, opts:
   return security.check({ ...info, ...opts, ip: opts.ip !== undefined ? opts.ip : info.ip, request: true });
 }
 
-/** The answer to a denied decision: 403 for the blocklist and blocked countries, else 429 with Retry-After. */
+/** The answer to a denied decision: 403 for the blocklist, countries and IP reputation, else 429 with Retry-After. */
 export function denial(d: Decision): { status: number; headers: Record<string, string>; body: string } {
   const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
-  if (d.reason === "blocklist" || d.reason === "country") return { status: 403, headers, body: JSON.stringify({ error: "Forbidden" }) };
+  if (d.reason === "blocklist" || d.reason === "country" || d.reason === "reputation") return { status: 403, headers, body: JSON.stringify({ error: "Forbidden" }) };
   if (d.retryAfterSeconds) headers["Retry-After"] = String(d.retryAfterSeconds);
   return { status: 429, headers, body: JSON.stringify({ error: "Too many requests. Try again later." }) };
 }

@@ -85,6 +85,13 @@ Migrations run on every start and are forward-only: there is no downgrade.
 
 Pulseward has no telemetry. The one outbound request to the Pulseward project is the update check: once a day (first a few minutes after start) the server sends `GET https://api.github.com/repos/pulseward/pulseward/releases/latest` with the header `User-Agent: pulseward/<version>` and nothing else (no instance ID, no query, no cookies, no usage data). When a newer release exists, instance admins see "Update" next to the version in the sidebar and a notice under Account > Instance users. Development builds (no release version) never ask. Turn it off with `PULSEWARD_UPDATE_CHECK=false`; the startup log says whether it is on.
 
+### Other outbound requests
+
+Besides the update check, the server only downloads public data it needs, never sending anything about your instance beyond `User-Agent: pulseward/<version>`:
+
+- GeoIP: DB-IP's free City and ASN Lite databases, monthly (unless `PULSEWARD_GEOIP_DB` names your own files or is `off`).
+- Security IP reputation, only while at least one project turned it on (Security > Policy, off by default): once a day `https://check.torproject.org/torbulkexitlist`, `https://www.spamhaus.org/drop/drop_v4.json`, `https://www.spamhaus.org/drop/drop_v6.json` and `https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt` (a failed download is retried after an hour, never sooner). Each download is claimed in the database first, so with several instances a list is still fetched at most once an hour; the lists are stored in the database and every instance reads them from there. A download that does not parse as the expected list keeps the previous entries. Spamhaus DROP comes under its own terms, which apply to you as the operator: see [Countries and IP reputation](connect/security.md#countries-and-ip-reputation).
+
 Rollback: stop the app, restore the pre-upgrade dump (existing-installation restore), and start the previous image tag.
 
 PostgreSQL major versions (for example 19 to 20) cannot open an older data volume: dump, start the new major on a new volume, restore. For pipelines that migrate before starting, `docker compose run --rm pulseward migrate` applies the migrations and exits.

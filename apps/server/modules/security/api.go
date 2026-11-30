@@ -29,9 +29,10 @@ import (
 // projects the user may see (kernel.ProjectIDs, narrowed by ?project=). types.ts mirrors it.
 //
 //	GET   /overview?from&to                      -> Overview
-//	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&country&cursor -> {events, nextCursor, from, to}
+//	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&country&reputation&cursor -> {events, nextCursor, from, to}
 //	      (from/to default to the last 24 hours; the response names the applied range)
-//	GET   /findings?status&severity&rule&ip&account&cursor                         -> {findings, nextCursor}
+//	GET   /findings?status&severity&rule&ip&account&wouldBlock&from&to&cursor      -> {findings, nextCursor}
+//	      (from/to: created in the range, only when given)
 //	GET   /findings/{id}                         -> {finding, evidence, actions, rule, policy}
 //	PATCH /findings/{id} {status?, assignee?}    -> {finding}   (security.findings.manage)
 //	PATCH /findings {ids, status?, assignee?}    -> {updated, skipped} (security.findings.manage)
@@ -140,6 +141,7 @@ type eventJSON struct {
 	Service     string          `json:"service"`
 	Environment string          `json:"environment"`
 	Attributes  json.RawMessage `json:"attributes"`
+	Reputation  []string        `json:"reputation"` // tags at ingest (reputation.go); absent in evidence snapshots taken before
 }
 
 // scanEvents reads rows of one snapshotSQL column.
@@ -238,6 +240,12 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 		p := a.add(accountKey(v))
 		where += ` AND (actor_id = ` + p + ` OR email_hash = ` + p + `)`
 	}
+	if v := q.Get("reputation"); v != "" { // a reputation tag (reputation.go)
+		if !slices.Contains(repCategories, v) {
+			return kernel.Invalid(map[string]string{"reputation": "must be one of " + strings.Join(repCategories, ", ")})
+		}
+		where += ` AND ` + a.add(v) + ` = ANY(reputation)`
+	}
 	if c := q.Get("cursor"); c != "" {
 		t, id, err := decodeCursor(c)
 		if err != nil {
@@ -286,6 +294,10 @@ type accountRow struct {
 	Failed  int    `json:"failed"`
 	Total   int    `json:"total"`
 }
+
+// wouldBlockCount is the number of requests an access.would_block event stands for (attributes.count,
+// 1 to 1000000; the SDK reports repeats of a subject once a minute).
+const wouldBlockCount = `CASE WHEN jsonb_typeof(attributes->'count') = 'number' THEN LEAST(GREATEST(round((attributes->>'count')::numeric), 1), 1000000)::bigint ELSE 1 END`
 
 // knownIP is the SQL for an ip hash's raw address: stored in the events, else from a finding.
 const knownIP = `COALESCE(max(host(ip)), (SELECT f.ip FROM security.findings f WHERE f.org_id = $4 AND f.project_id = ANY($1) AND f.subject_kind = 'ip'
@@ -336,6 +348,16 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		// rules detect but never block; manual blocks apply in both modes).
 		Enforce  []string `json:"enforce"`
 		Projects int      `json:"projects"`
+		// WouldBlock: what enforce mode would have blocked in the range (monitor mode, or auto block
+		// off): requests the SDKs' local rules would have refused (access.would_block events, each
+		// carrying a count), findings whose automatic block was not created, and their distinct subjects.
+		WouldBlock struct {
+			Requests int `json:"requests"`
+			Findings int `json:"findings"`
+			Subjects int `json:"subjects"`
+		} `json:"wouldBlock"`
+		// SDK: the projects in scope running an older security SDK than this build's (sdk.go).
+		SDK []outdatedSDK `json:"sdk"`
 	}
 	out.Interval = int64(interval.Seconds())
 	t := &out.Totals
@@ -373,6 +395,15 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		out.Countries, err = pgx.CollectRows(rows, pgx.RowToStructByPos[country])
 		return err
 	})
+	wb := &out.WouldBlock
+	b.Queue(`WITH ev AS (SELECT `+wouldBlockCount+` AS n, CASE WHEN attributes->>'subjectKind' = 'account'
+			THEN 'account:' || COALESCE(NULLIF(email_hash, ''), NULLIF(actor_id, '')) ELSE 'ip:' || NULLIF(ip_hash, '') END AS subject
+			`+base+` AND type = '`+wouldBlockType+`'),
+		fi AS (SELECT subject_kind || ':' || subject AS subject FROM security.findings WHERE project_id = ANY($1) AND details ? 'wouldBlock'
+			AND created_at >= $2 AND created_at < $3)
+		SELECT COALESCE((SELECT sum(n) FROM ev), 0), (SELECT count(*) FROM fi),
+			(SELECT count(DISTINCT subject) FROM (SELECT subject FROM ev UNION ALL SELECT subject FROM fi) x)`,
+		ids, from, to).QueryRow(func(row pgx.Row) error { return row.Scan(&wb.Requests, &wb.Findings, &wb.Subjects) })
 	out.BySeverity = map[string]int{}
 	out.Enforce, out.Projects = []string{}, len(ids)
 	b.Queue(`SELECT project_id::text FROM security.policies WHERE project_id = ANY($1) AND mode = 'enforce'`, ids).Query(func(rows pgx.Rows) error {
@@ -398,6 +429,9 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		if out.SetUp, err = ka.IngestKeyUsed(ctx, ids, "security"); err != nil {
 			return err
 		}
+	}
+	if out.SDK, err = m.outdatedSDKs(ctx, ids); err != nil {
+		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
@@ -561,6 +595,20 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	}
 	if s := q.Get("account"); s != "" {
 		where += ` AND subject_kind = 'account' AND subject = ` + a.add(accountKey(s))
+	}
+	switch q.Get("wouldBlock") {
+	case "true": // findings whose automatic block monitor mode (or auto block off) did not create
+		where += ` AND details ? 'wouldBlock'`
+	case "":
+	default:
+		return kernel.Invalid(map[string]string{"wouldBlock": "must be true or absent"})
+	}
+	if q.Get("from") != "" || q.Get("to") != "" { // created in the range (the overview's wouldBlock counts)
+		from, to, err := timeRange(r)
+		if err != nil {
+			return err
+		}
+		where += ` AND created_at >= ` + a.add(from) + ` AND created_at < ` + a.add(to)
 	}
 	if s := q.Get("assignee"); s != "" {
 		if s == "me" {
@@ -903,8 +951,13 @@ func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 		Accounts []accountRow  `json:"accounts"`
 		Findings []findingJSON `json:"findings"`
 		Actions  []actionJSON  `json:"actions"`
+		// Reputation: tags the IP's events got at ingest plus, when a project in view has reputation
+		// on, what the lists say now (datacenter by the latest event's ASN).
+		Reputation []string `json:"reputation"`
 	}
 	out.IPHash = hash
+	var stored []string
+	var repOn bool
 	b := &pgx.Batch{}
 	m.stats(ctx, `ip_hash = $3`, hash, b, &out.Stats)
 	b.Queue(`SELECT COALESCE(NULLIF(email_hash, ''), actor_id) AS acc, max(actor_id), count(*) FILTER (WHERE `+failedAuthSQL+`), count(*)
@@ -914,6 +967,12 @@ func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 		out.Accounts, err = pgx.CollectRows(rows, pgx.RowToStructByPos[accountRow])
 		return err
 	})
+	b.Queue(`SELECT COALESCE(array_agg(DISTINCT t), '{}') FROM security.events, unnest(reputation) t WHERE org_id = $2 AND project_id = ANY($1) AND ip_hash = $3`,
+		kernel.ProjectIDs(ctx), kernel.OrgFrom(ctx).ID, hash).QueryRow(func(row pgx.Row) error { return row.Scan(&stored) })
+	// The lists' current answer only where a project in view uses reputation: the lists are downloaded
+	// for any org that turned it on, and an org that did not should not see them.
+	b.Queue(`SELECT EXISTS (SELECT 1 FROM security.policies WHERE project_id = ANY($1) AND reputation)`, kernel.ProjectIDs(ctx)).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&repOn) })
 	if ip == "" {
 		b.Queue(`SELECT COALESCE((SELECT host(ip) FROM security.events WHERE org_id = $1 AND project_id = ANY($3) AND ip_hash = $2 AND ip IS NOT NULL LIMIT 1),
 			(SELECT f.ip FROM security.findings f WHERE f.org_id = $1 AND project_id = ANY($3) AND f.subject_kind = 'ip' AND f.subject = $2 AND f.ip <> '' LIMIT 1), '')`,
@@ -923,6 +982,18 @@ func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("ip profile: %w", err)
 	}
 	out.IP = ip
+	var now []string
+	if repOn {
+		addr, _ := netip.ParseAddr(ip)
+		asn, _ := out.Stats.Client["asn"].(float64)
+		now = m.rep.tags(addr, uint32(asn))
+	}
+	out.Reputation = []string{}
+	for _, c := range repCategories { // fixed order
+		if slices.Contains(stored, c) || slices.Contains(now, c) {
+			out.Reputation = append(out.Reputation, c)
+		}
+	}
 	var err error
 	if out.Findings, _, err = m.findings(ctx, `subject_kind = 'ip' AND subject = $2`, []any{hash}, 50); err != nil {
 		return err

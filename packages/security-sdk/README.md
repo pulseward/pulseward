@@ -276,6 +276,7 @@ Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-conn
 - `route` is cut at `?`: query strings never leave the process.
 - Never put passwords, tokens, codes, cookies, request bodies or raw emails into `attributes`. Attributes above 8 KB are replaced by `{ truncated: true }`.
 - The IP comes only from the source you configure (see Client IP); headers are never trusted by default.
+- Every request to Pulseward carries `X-Pulseward-SDK: @pulseward/security/<version>` (also exported as `VERSION`), so the dashboard can tell when an update brings features your app misses. It names only the SDK and its version, nothing about your app.
 
 ## Detection and policy
 
@@ -294,13 +295,13 @@ Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-conn
 | `signup_flood` | `auth.signup` per IP; blocks only where `rules` names it | 10 per h, block 1 h |
 | `reset_flood` | reset and magic link requests per account and per IP; blocks only where `rules` names it | 5 per h, block 1 h |
 
-"Failed auth" is any `auth.*` event or `api.key.invalid` with outcome `failed` (types ending in `.failed` or `.invalid`, or an explicit outcome). Each tripped rule is reported as a `detection.<rule>` event; the platform turns those into findings. The platform adds rules over all apps of the organization: distributed attacks, impossible travel, new countries, account takeover (a password, email, 2FA or passkey change after a sign-in from a new IP and country), reused session tokens (`tokenReused`), bulk exports, forged webhooks, attacks across apps.
+"Failed auth" is any `auth.*` event or `api.key.invalid` with outcome `failed` (types ending in `.failed` or `.invalid`, or an explicit outcome). Each tripped rule is reported as a `detection.<rule>` event (severity `high` when it blocks, else `medium`; a rule's `severity` set in the dashboard's policy replaces it for blocking detections, while alert-only and opt-in detections stay at most `medium`, so the platform never auto-blocks on them); the platform turns those into findings. The platform adds rules over all apps of the organization: distributed attacks, impossible travel, new countries, account takeover (a password, email, 2FA or passkey change after a sign-in from a new IP and country), reused session tokens (`tokenReused`), bulk exports, forged webhooks, attacks across apps, bot traffic (by the `userAgent` of events: pass it).
 
 **Lockout protection**: `loginSucceeded` with an `ip` makes that IP known to the account (user id and email hash, 30 days, 5 IPs per account, in process memory). Blocks of `brute_force_account`, and automatic account blocks from the platform marked `exceptKnownIps`, do not apply to known IPs: a stranger who fails sign-ins on purpose cannot lock the owner out. On serverless the memory is per instance, so a cold instance does not know the IP yet.
 
-- **monitor** (default): rules never block; `check` answers `{ allowed: true, wouldBlock: true }`.
+- **monitor** (default): rules never block; `check` answers `{ allowed: true, wouldBlock: true }` and reports the request as an `access.would_block` event (attributes `rule`, `reason`, `subjectKind`, `count`; per rule and subject the first at once, the repeats of the following minute as one event with their `count`, the rest at `shutdown()`), so the dashboard can show what enforce would have blocked.
 - **enforce**: tripped rules block for `blockSeconds`.
-- Block list entries from the platform (manual blocks by an admin) and blocked countries (with a `country` source) block in both modes; the allow list wins over everything.
+- Block list entries from the platform (manual blocks by an admin), blocked or allowed countries (with a `country` source) and blocked IP reputation categories block in both modes; the allow list wins over everything. With `allowCountries`, a request without a known country passes (a missing header would otherwise refuse everyone). An IP in a blocked reputation range (`blockReputation`: Tor exit nodes, botnet C2s, Spamhaus DROP; IPv6 by its /64) gets `{ allowed: false, reason: "reputation", category }` and the SDK reports it as `access.blocked` with `attributes.reason` `reputation:<category>` (aggregated the same way per IP and category).
 - The policy (`GET {endpoint}/v1/policy`, ETag) is polled every `refreshSeconds` (default 60). Fallback: last known policy, then the built-in defaults.
 
 ## API
@@ -380,14 +381,14 @@ guard(security, c, { ...GuardOptions, remoteIp? }): Promise<Decision & { respons
 requestFields(security, c, { remoteIp? }); denied(decision): Response
 ```
 
-Event types the platform understands: `auth.login.succeeded|failed`, `auth.logout`, `auth.signup`, `auth.magic_link.requested`, `auth.otp.failed`, `auth.captcha.failed`, `auth.token.invalid`, `auth.password_reset.requested|succeeded|failed`, `auth.password.changed`, `auth.2fa.succeeded|failed|enabled|disabled|locked`, `auth.passkey.added|removed`, `auth.session.created|revoked|refresh_failed`, `auth.token.reused`, `auth.email.changed`, `access.denied`, `access.unauthenticated`, `access.not_found`, `access.scanner`, `rate.limited`, `input.rejected`, `admin.action`, `api.abuse`, `api.key.invalid|revoked`, `api.scope.denied`, `webhook.signature_invalid`, `redirect.rejected`, `data.export`, and `custom.<name>` for your own.
+Event types the platform understands: `auth.login.succeeded|failed`, `auth.logout`, `auth.signup`, `auth.magic_link.requested`, `auth.otp.failed`, `auth.captcha.failed`, `auth.token.invalid`, `auth.password_reset.requested|succeeded|failed`, `auth.password.changed`, `auth.2fa.succeeded|failed|enabled|disabled|locked`, `auth.passkey.added|removed`, `auth.session.created|revoked|refresh_failed`, `auth.token.reused`, `auth.email.changed`, `access.denied`, `access.unauthenticated`, `access.not_found`, `access.scanner`, `access.blocked`, `rate.limited`, `input.rejected`, `admin.action`, `api.abuse`, `api.key.invalid|revoked`, `api.scope.denied`, `webhook.signature_invalid`, `redirect.rejected`, `data.export`, and `custom.<name>` for your own.
 
 ## Without the SDK (PHP, Python, Go, ...)
 
 The SDK is a convenience, not a requirement: the wire format is two endpoints with a Security ingest key (`Authorization: Bearer <key>`).
 
 - `POST {endpoint}/v1/events` with `{"events": [...]}` (at most 500 events, 1 MB): each event `{id (UUID), type, timestamp (RFC 3339), outcome?, severity?, actor?: {id?, emailHash?}, ip?, userAgent?, country?, route?, method?, status?, service?, environment?, attributes?}`. `emailHash` is the hex SHA-256 of the trimmed, lowercased email. Answer `{accepted, duplicates, rejected: [{index, error}]}`; resending an id is harmless; retry on network errors, 429 and 5xx. Send after the response, never in the request path.
-- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockCountries` and `stepUp` ("Require new sign-in": end the account's sessions created before the entry's `since`) in a middleware; an `account` block also ends the account's sessions. Detection runs in Pulseward on the events; in enforce mode with automatic blocking its blocks arrive through the blocklist.
+- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockReputation` (IP ranges per category: refuse, report as `access.blocked` with reason `reputation:<category>`), `blockCountries`, `allowCountries` (when not empty, only these countries; a request without a country passes) and `stepUp` ("Require new sign-in": end the account's sessions created before the entry's `since`) in a middleware; an `account` block also ends the account's sessions. Detection runs in Pulseward on the events; in enforce mode with automatic blocking its blocks arrive through the blocklist.
 - Report unknown routes from the not-found handler as `access.not_found` with their `route`: Pulseward recognises scanner paths and probing from them.
 
 Step 8 of `INTEGRATION_PROMPT.md` has the details, and the Security → Connect page has PHP and curl snippets.

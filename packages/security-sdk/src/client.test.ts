@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSecurity, deriveOutcome, hashEmail, isFailedAuth, isScannerPath, normalizePolicy, type SecurityOptions } from "./client.js";
 import type { WireEvent } from "./types.js";
+import { VERSION } from "./version.js";
 
 const EP = "https://pw.test/ingest/security";
 const quiet = { warn: () => {} };
@@ -55,7 +56,7 @@ describe("events", () => {
     expect(a!.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(b).toMatchObject({ type: "access.denied", outcome: "denied", status: 403, actor: { id: "u1" }, attributes: { permission: "members.edit" } });
     expect(b).not.toHaveProperty("country");
-    expect(f.calls[0]!.init.headers).toMatchObject({ Authorization: "Bearer k" });
+    expect(f.calls[0]!.init.headers).toMatchObject({ Authorization: "Bearer k", "X-Pulseward-SDK": `@pulseward/security/${VERSION}` });
   });
 
   it("flushes at once when a batch is full", async () => {
@@ -246,6 +247,43 @@ describe("local detection through the client", () => {
     expect(f.events().flat().find((e) => e.type === "detection.authz_probe")).toMatchObject({ outcome: "detected" });
   });
 
+  it("monitor mode reports would-be blocks once a minute per subject with their count, none lost", async () => {
+    const f = mockFetch(ok);
+    const s = make({ fetch: f.fn, rules: { probing: { limit: 1, blockSeconds: 3600 } } });
+    await s.notFound({ ip: "7.7.7.7", route: "/nope" });
+    for (let i = 0; i < 3; i++) expect(await s.check({ ip: "7.7.7.7", route: "/api/x", method: "get" })).toMatchObject({ wouldBlock: true, rule: "probing" });
+    await vi.advanceTimersByTimeAsync(61_000); // the minute is over: the two repeats are reported
+    await s.check({ ip: "7.7.7.7", route: "/api/x" }); // a new first report
+    await s.check({ ip: "7.7.7.7", route: "/api/x" }); // a repeat, reported at shutdown
+    await s.shutdown();
+    const wb = f.events().flat().filter((e) => e.type === "access.would_block");
+    expect(wb.map((e) => e.attributes!.count)).toEqual([1, 2, 1, 1]);
+    expect(wb[0]).toMatchObject({ outcome: "detected", ip: "7.7.7.7", route: "/api/x", method: "GET", attributes: { rule: "probing", reason: "rule", count: 1, subjectKind: "ip" } });
+    // Enforce mode refuses instead and reports nothing of the kind.
+    const g = mockFetch(ok);
+    const e = make({ fetch: g.fn, mode: "enforce", rules: { probing: { limit: 1 } } });
+    await e.notFound({ ip: "7.7.7.7", route: "/nope" });
+    expect((await e.check({ ip: "7.7.7.7" })).allowed).toBe(false);
+    await e.shutdown();
+    expect(g.events().flat().some((x) => x.type === "access.would_block")).toBe(false);
+  });
+
+  it("reports a rule's detections with its severity override", async () => {
+    const f = mockFetch(ok);
+    const s = make({ fetch: f.fn, mode: "enforce", rules: { brute_force_ip: { limit: 1, severity: "critical" } } });
+    await s.loginFailed({ ip: "5.5.5.5" });
+    await s.shutdown();
+    expect(f.events().flat().find((e) => e.type === "detection.brute_force_ip")).toMatchObject({ severity: "critical" });
+    // Alert-only detections never go above medium: a high one could be auto-blocked by the platform.
+    const g = mockFetch(ok);
+    const t = make({ fetch: g.fn, mode: "enforce", rules: { harvest: { limit: 2, severity: "critical" }, signup_flood: { limit: 1, severity: "high" } } });
+    await t.recordAccess("staff", ["a", "b", "c"], { alertOnly: true });
+    await t.signup({ ip: "6.6.6.6" });
+    await t.shutdown();
+    expect(g.events().flat().filter((e) => e.type.startsWith("detection.")).map((e) => [e.type, e.severity])).toEqual([["detection.harvest", "medium"], ["detection.signup_flood", "medium"]]);
+    expect(normalizePolicy({ version: 1, rules: { probing: { severity: "high" }, scanner: { severity: "extreme" } } })!.rules).toEqual({ probing: { severity: "high" }, scanner: {} });
+  });
+
   it("hammering counts guarded requests, harvest counts records", async () => {
     const s = make({ fetch: mockFetch(ok).fn, mode: "enforce", rules: { hammering: { limit: 2 }, harvest: { limit: 2 } } });
     await s.check({ ip: "3.3.3.3", request: true });
@@ -267,6 +305,7 @@ describe("policy sync", () => {
       if (n === 1) return new Response(JSON.stringify(policyBody), { status: 200, headers: { ETag: '"v2"' } });
       if (n === 2) {
         expect((c.init.headers as Record<string, string>)["If-None-Match"]).toBe('"v2"');
+        expect((c.init.headers as Record<string, string>)["X-Pulseward-SDK"]).toBe(`@pulseward/security/${VERSION}`);
         return new Response(null, { status: 304 });
       }
       throw new TypeError("platform down");
@@ -302,11 +341,39 @@ describe("policy sync", () => {
     const c = normalizePolicy({ version: 1, clear: [{ id: "a", kind: "ip", value: "1.1.1.1" }, { kind: "ip", value: "2.2.2.2" }, { id: "b", kind: "cidr", value: "1.0.0.0/8" }] })!;
     expect(c.clear).toEqual([{ id: "a", kind: "ip", value: "1.1.1.1" }]);
   });
+
+  it("normalizePolicy keeps country lists and bounded reputation ranges", () => {
+    const many = Array.from({ length: 25_000 }, (_, i) => `10.${i >> 8 & 255}.${i & 255}.0/24`);
+    const p = normalizePolicy({ version: 1, allowCountries: ["at", 3], blockReputation: { tor: ["1.2.3.4/32", 5], "Bad Key": ["1.1.1.1"], spamhaus: many, botnet: "x" } })!;
+    expect(p.allowCountries).toEqual(["AT"]);
+    expect(p.blockReputation.tor).toEqual(["1.2.3.4/32"]);
+    expect(p.blockReputation).not.toHaveProperty("Bad Key");
+    expect(p.blockReputation).not.toHaveProperty("botnet");
+    expect(p.blockReputation.spamhaus).toHaveLength(19_999);
+    expect(normalizePolicy({ version: 1 })).toMatchObject({ allowCountries: [], blockReputation: {} });
+  });
+
+  it("refuses IPs of blocked reputation categories in monitor mode and reports them once a minute", async () => {
+    const f = mockFetch((c) =>
+      c.url.endsWith("/v1/policy") ? new Response(JSON.stringify({ version: 3, mode: "monitor", blockReputation: { tor: ["203.0.113.66/32"] } }), { status: 200 }) : ok(),
+    );
+    const s = createSecurity({ endpoint: EP, key: "k", fetch: f.fn, logger: quiet });
+    await s.refreshPolicy();
+    for (let i = 0; i < 3; i++) expect(await s.check({ ip: "203.0.113.66", route: "/api/x", method: "post" })).toMatchObject({ allowed: false, reason: "reputation", category: "tor" });
+    expect((await s.check({ ip: "203.0.113.67" })).allowed).toBe(true);
+    await vi.advanceTimersByTimeAsync(61_000);
+    await s.check({ ip: "203.0.113.66" });
+    await s.shutdown();
+    const blocked = f.events().flat().filter((e) => e.type === "access.blocked");
+    expect(blocked.map((e) => e.attributes!.count)).toEqual([1, 2, 1]);
+    expect(blocked[0]).toMatchObject({ outcome: "blocked", ip: "203.0.113.66", status: 403, route: "/api/x", attributes: { reason: "reputation:tor", count: 1 } });
+  });
 });
 
 it("derives outcomes and failed auth", () => {
   expect(deriveOutcome("auth.login.failed")).toBe("failed");
   expect(deriveOutcome("detection.hammering")).toBe("detected");
+  expect(deriveOutcome("access.would_block")).toBe("detected");
   expect(deriveOutcome("rate.limited")).toBe("blocked");
   expect(deriveOutcome("admin.action")).toBeUndefined();
   expect(isFailedAuth("auth.otp.failed")).toBe(true);
