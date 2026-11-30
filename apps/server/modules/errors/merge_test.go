@@ -26,6 +26,12 @@ func TestAPIMerge(t *testing.T) {
 	e.event(two, now.Add(time.Minute), "production", "1.1", nil)
 	e.exec(`INSERT INTO errors.issue_users (issue_id, user_key) VALUES ($1, 'u1'), ($2, 'u1'), ($2, 'u2')`, one, two)
 	e.exec(`INSERT INTO errors.issue_comments (issue_id, project_id, body) VALUES ($1, $2, 'note')`, one, p)
+	// Links: issue 2 (the target) has 15, issue 1 has 10 of which one repeats a URL of issue 2.
+	e.exec(`INSERT INTO errors.issue_links (issue_id, url, created_at) SELECT $1, 'https://x.example/t' || g, now() - g * interval '1 hour'
+		FROM generate_series(1, 15) g`, two)
+	e.exec(`INSERT INTO errors.issue_links (issue_id, url, created_at) SELECT $1, 'https://x.example/o' || g, now() - g * interval '1 minute'
+		FROM generate_series(1, 9) g`, one)
+	e.exec(`INSERT INTO errors.issue_links (issue_id, url) VALUES ($1, 'https://x.example/t1')`, one)
 	otherID := e.issue(o.projects["api"], 3, apiIssue{"C", "c", "error", "unresolved"})
 	b := o.base("web") + "/issues/merge"
 
@@ -51,6 +57,16 @@ func TestAPIMerge(t *testing.T) {
 	}
 	if e.count(`SELECT count(*) FROM errors.issue_comments WHERE issue_id = $1`, two) != 1 {
 		t.Fatal("comment not moved")
+	}
+	// The target keeps its 15 links and the newest 5 of the other's, without the repeated URL.
+	if n := e.count(`SELECT count(*) FROM errors.issue_links WHERE issue_id = $1`, two); n != maxIssueLinks {
+		t.Fatalf("%d links after merge", n)
+	}
+	if e.count(`SELECT count(*) FROM errors.issue_links WHERE issue_id = $1 AND url = ANY($2)`, two,
+		[]string{"https://x.example/t1", "https://x.example/o1", "https://x.example/o5"}) != 3 ||
+		e.count(`SELECT count(*) FROM errors.issue_links WHERE issue_id = ANY($1::uuid[]) AND url IN ('https://x.example/t1', 'https://x.example/o6')`,
+			[]string{one, two}) != 1 {
+		t.Fatal("merge kept the wrong links")
 	}
 	if e.count(`SELECT count(*) FROM errors.issues WHERE id = $1`, otherID) != 1 {
 		t.Fatal("other project touched")

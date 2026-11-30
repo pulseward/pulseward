@@ -68,6 +68,24 @@ func TestInboxNotifications(t *testing.T) {
 		t.Fatalf("assigned: %+v", c)
 	}
 
+	// A bulk call notifies each newly assigned user once with the count (already assigned issues do
+	// not count); assigning to oneself sends nothing.
+	e.event(e.issue(o.projects["web"], 2, apiIssue{"Bang", "c", "error", "unresolved"}), time.Now(), "", "", nil)
+	e.event(e.issue(o.projects["web"], 3, apiIssue{"Bonk", "c", "error", "unresolved"}), time.Now(), "", "", nil)
+	e.want("PATCH", b+"/issues", member, map[string]any{"issues": []string{"WEB-1", "WEB-2", "WEB-3"}, "assignee": other}, 200)
+	c = rec.take()
+	if len(c) != 1 || len(c[0].users) != 1 || c[0].users[0] != other || c[0].category != kernel.CategoryAssigned ||
+		c[0].n.Title != "2 issues were assigned to you" || c[0].n.Project == nil || c[0].n.Project.ID != o.projects["web"] ||
+		!strings.HasSuffix(c[0].n.URL, "/errors/issues?project=web&q=assigned%3Ame&status=all") || !strings.HasPrefix(c[0].n.DedupKey, "bulk:") {
+		t.Fatalf("bulk assigned: %+v", c)
+	}
+	e.want("PATCH", b+"/issues?all=true", member, map[string]any{"assignee": "me"}, 200)
+	if c = rec.take(); len(c) != 1 || c[0].users[0] != member || c[0].n.Title != "2 issues were assigned to you" { // WEB-1 is resolved
+		t.Fatalf("bulk to self reaches core (which skips the actor): %+v", c)
+	}
+	e.want("PATCH", b+"/issues/1", member, map[string]any{"assignee": other}, 200)
+	rec.take()
+
 	// A comment notifies the assignee; one mentioning them sends the mention only.
 	e.want("POST", b+"/issues/1/comments", member, map[string]any{"body": "looking"}, 201)
 	c = rec.take()

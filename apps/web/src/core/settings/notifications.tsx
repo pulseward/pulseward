@@ -586,7 +586,8 @@ function ChannelDrawer({
             </div>
           </Field>
         )}
-        {usesSecret && secretSaved && !vendor && (
+        {/* Also after a type switch: the server asks for the stored secret again or for clearing it. */}
+        {usesSecret && channel?.hasSecret && secret === undefined && !vendor && (
           <div>
             <Button size="sm" variant="ghost" onClick={() => setSecret("")}>
               Remove the saved {type === "webhook" ? "secret" : type === "ntfy" ? "token" : "key"}

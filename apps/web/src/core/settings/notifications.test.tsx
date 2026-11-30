@@ -193,6 +193,25 @@ describe("notification channels", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull()); // saving closes the drawer
   });
 
+  it("after a type switch shows the secret error and clears the stored secret on request", async () => {
+    const msg = "enter the secret again (or clear it): the type changed";
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [channel] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`PUT ${BASE}/channels/c1`]: [422, { error: { code: "invalid", message: "Some fields are invalid.", fields: { secret: msg } } }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=c1", [VIEW, MANAGE]);
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByLabelText("Type"));
+    await userEvent.click(await screen.findByRole("option", { name: "Alphorn" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    expect(await within(dialog).findByText(msg)).toBeTruthy();
+    expect(calls.find((c) => c.method === "PUT")!.body).toEqual({ name: "Ops hook", type: "alphorn", enabled: true });
+    await userEvent.click(within(dialog).getByRole("button", { name: /Remove the saved/ }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT")[1]?.body).toEqual({ name: "Ops hook", type: "alphorn", enabled: true, secret: "" }));
+  });
+
   it("offers Email only with SMTP and saves its recipients", async () => {
     const mail: Channel = { ...channel, id: "c2", name: "On-call mail", type: "email", host: "", hasSecret: false, recipients: ["ops@example.com", "oncall@example.com"] };
     mockApi({ [`GET ${BASE}/channels/details`]: [200, { channels: [], mailEnabled: false }], [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }] });

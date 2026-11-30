@@ -77,7 +77,7 @@ export function TracesPage() {
   const top = useApi<TopField>(groupBy ? o.api("/spans/top", { ...filters, field: groupBy }) : null);
   const { pathname } = useLocation();
   const trace = traceAlertFilters(params);
-  const alertLink = { filters: trace.filters, dropped: trace.dropped.join(",") || undefined };
+  const alertLink = { filters: trace.filters, dropped: trace.dropped.join(",") || undefined, origin: "traces" };
   // Spans have filters for the service, span name, error status and attributes; other statuses none.
   const valueHref = (v: string | null) => {
     if (v === null || (groupBy === "status" && v !== "error")) return undefined;

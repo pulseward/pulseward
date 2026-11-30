@@ -15,9 +15,9 @@ Checks run from the Pulseward server, so from one location, and reach only publi
 
 Create monitors under **Uptime > Monitors**. Incidents, maintenance windows, badges and public status pages (on your own domain, with the [Caddy profile](../getting-started/public-install.md#option-1-the-bundled-caddy) for automatic certificates) build on them.
 
-An open incident can be assigned (display only) and acknowledged: **Acknowledge** on the incident page stops its reminders (the rule's "remind every" and a monitor's "resend every N down checks") until the incident is resolved; **Unacknowledge** resumes them. The recovery notice is still sent, and a new incident starts unacknowledged. The Inbox lists only unacknowledged open incidents; the Incidents list filters by both.
+An open incident can be assigned (display only; a resolved incident can no longer be assigned or unassigned) and acknowledged: **Acknowledge** on the incident page stops its reminders (the rule's "remind every" and a monitor's "resend every N down checks") until the incident is resolved; **Unacknowledge** resumes them. The recovery notice is still sent, and a new incident starts unacknowledged. The Inbox lists only unacknowledged open incidents; the Incidents list filters by both.
 
-Status page posts and their updates can be corrected afterwards (the correction mails nobody). Subscribers of a published page get a mail when a scheduled or recurring maintenance window is created for one of its monitors (title and times only).
+Status page posts and their updates can be corrected afterwards (the correction mails nobody). Subscribers of a published page get a mail when a scheduled or recurring maintenance window is created for one of its monitors (title and times only). Posts, post updates and maintenance announcements mail a page's subscribers at most 10 times per hour (per server instance); beyond that the post is saved and shown on the page, but not mailed.
 
 ## Heartbeats
 
@@ -54,7 +54,7 @@ A heartbeat monitor goes down when no success arrives by the next expected run (
 }
 ```
 
-Imports are not deduplicated: importing the same file twice creates every monitor twice. **Dry run** (`?dryRun=true` on `POST /orgs/{org}/uptime/monitors/import`) validates the file and gives the same answer without creating anything. Secrets (basic auth passwords, bearer tokens, header values, client keys, connection strings) are never part of a file: a monitor that needs one is created paused with a note; enter the secret on the monitor's page, then resume it. A `group` that the file does not create is looked up by name in the project. Unknown fields are reported as notes. The dialog lists the created monitors and a copyable `.env` block with the push URLs of new heartbeats.
+Imports are not deduplicated: importing the same file twice creates every monitor twice. **Dry run** (`?dryRun=true` on `POST /orgs/{org}/uptime/monitors/import`) validates the file and gives the same answer without creating anything. Secrets (basic auth passwords, bearer tokens, header values, client keys, connection strings) are never part of a file: a monitor that needs one is created paused with a note; enter the secret on the monitor's page, then resume it. A `group` that the file does not create is looked up by name in the project. Unknown fields are ignored and reported as notes, all of a monitor's (top level and `config`) in one note. The dialog lists the created monitors and a copyable `.env` block with the push URLs of new heartbeats.
 
 When you create a monitor through the API, `followRedirects` is on unless you send `false` (as in the form); an update without the field keeps the current setting.
 

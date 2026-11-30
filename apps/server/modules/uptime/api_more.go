@@ -138,8 +138,8 @@ func (m *Module) decorateAssignees(ctx context.Context, list []incidentJSON) err
 	return nil
 }
 
-// updateIncident sets or clears the incident's assignee ("me", a user ID, "" unassigns; display
-// only: alerts and reminders go on as before) and acknowledges an open incident (true: reminders
+// updateIncident sets or clears an open incident's assignee ("me", a user ID, "" unassigns; display
+// only: alerts and reminders go on as before; a resolved incident answers 422) and acknowledges an open incident (true: reminders
 // stop until it is resolved; the first acknowledger is kept) or takes that back (false: reminders
 // resume, the next one when the remind interval since the last alert has passed).
 func (m *Module) updateIncident(w http.ResponseWriter, r *http.Request) error {
@@ -183,24 +183,36 @@ func (m *Module) updateIncident(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
-	if in.Acknowledged != nil {
-		// Open incidents only (checked in the UPDATE, so one resolved meanwhile is not touched), before
-		// the assignee so a 422 changes nothing. The first acknowledger stays when someone acknowledges again.
-		tag, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET
-			acknowledged_by = CASE WHEN NOT $2 THEN NULL WHEN acknowledged_at IS NULL THEN NULLIF($3, '')::uuid ELSE acknowledged_by END,
-			acknowledged_at = CASE WHEN $2 THEN coalesce(acknowledged_at, now()) END
-			WHERE id = $1 AND resolved_at IS NULL`, id, *in.Acknowledged, pr.UserID)
-		if err != nil {
-			return fmt.Errorf("acknowledge incident: %w", err)
+	// Open incidents only (checked in the UPDATEs, so one resolved meanwhile is not touched), in one
+	// transaction so a 422 changes nothing. The first acknowledger stays when someone acknowledges again.
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if in.Acknowledged != nil {
+			tag, err := tx.Exec(ctx, `UPDATE uptime.incidents SET
+				acknowledged_by = CASE WHEN NOT $2 THEN NULL WHEN acknowledged_at IS NULL THEN NULLIF($3, '')::uuid ELSE acknowledged_by END,
+				acknowledged_at = CASE WHEN $2 THEN coalesce(acknowledged_at, now()) END
+				WHERE id = $1 AND resolved_at IS NULL`, id, *in.Acknowledged, pr.UserID)
+			if err != nil {
+				return fmt.Errorf("acknowledge incident: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return kernel.Invalid(map[string]string{"acknowledged": "the incident is resolved: only open incidents can be acknowledged or unacknowledged"})
+			}
 		}
-		if tag.RowsAffected() == 0 {
-			return kernel.Invalid(map[string]string{"acknowledged": "the incident is resolved: only open incidents can be acknowledged or unacknowledged"})
+		if in.Assignee != nil {
+			tag, err := tx.Exec(ctx, `UPDATE uptime.incidents SET assignee_id = NULLIF($2, '')::uuid WHERE id = $1 AND resolved_at IS NULL`, id, a)
+			if err != nil {
+				return fmt.Errorf("assign incident: %w", err)
+			}
+			if tag.RowsAffected() == 0 {
+				return kernel.Invalid(map[string]string{"assignee": "the incident is resolved: only open incidents can be assigned or unassigned"})
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if in.Assignee != nil {
-		if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET assignee_id = NULLIF($2, '')::uuid WHERE id = $1`, id, a); err != nil {
-			return fmt.Errorf("assign incident: %w", err)
-		}
 		m.notifyAssigned(ctx, list[0], a)
 	}
 	if list, err = m.queryIncidents(ctx, " AND i.id = $2", id); err != nil {

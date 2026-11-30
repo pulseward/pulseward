@@ -27,7 +27,9 @@ import (
 // (confirm, unsubscribe); every mail has an unsubscribe link and a one-click List-Unsubscribe URL
 // (RFC 8058). An unconfirmed address gets at most confirmMailsPerDay confirmation mails a day
 // across all pages, whatever the source IP. Mails go out after the commit:
-// for each post and post update written for the page, and for page status changes (status round
+// for each post and post update written for the page and each maintenance announcement (together
+// at most pageMailsPerHour per page and hour, per instance; beyond it the post is saved unmailed),
+// and for page status changes (status round
 // in housekeeping: at most one per page per statusMailGap, "operational again" always).
 // Emails are never logged and never in audit meta.
 //
@@ -45,6 +47,7 @@ const (
 	subscribesPerPage  = 100  // per page and hour
 	confirmMailsPerDay = 3    // confirmation mails per unconfirmed address and 24 hours, all pages
 	statusMailGap      = 15 * time.Minute
+	pageMailsPerHour   = 10 // post, post update and maintenance mails per page and hour
 	unconfirmedTTL     = "7 days"
 )
 
@@ -66,7 +69,10 @@ func newWindowLimit(max int, window time.Duration) *windowLimit {
 	return &windowLimit{max: max, window: window, m: map[string]*windowCount{}}
 }
 
-func (l *windowLimit) allow(key string, now time.Time) bool {
+func (l *windowLimit) allow(key string, now time.Time) bool { return l.take(key, now) <= l.max }
+
+// take counts a hit and returns the key's hits in the current window.
+func (l *windowLimit) take(key string, now time.Time) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	c := l.m[key]
@@ -78,7 +84,7 @@ func (l *windowLimit) allow(key string, now time.Time) bool {
 		l.m[key] = c
 	}
 	c.n++
-	return c.n <= l.max
+	return c.n
 }
 
 func (m *Module) mailOn() bool { return m.deps.Mail.Enabled() && m.sealer.key != nil }
@@ -336,6 +342,9 @@ func (m *Module) mailPost(ctx context.Context, p pageJSON, title, status, body s
 		return
 	}
 	mp := mailPage{id: p.ID, title: p.Title, slug: p.Slug, domain: p.Domain}
+	if !m.pageMailAllowed(p.ID) {
+		return
+	}
 	subject := fmt.Sprintf("[%s] %s: %s", p.Title, cut(title, 120), updateLabels[status])
 	text := fmt.Sprintf("%s\nStatus: %s\n\n%s\n", title, updateLabels[status], strings.TrimSpace(body))
 	m.mailSubscribers(ctx, mp, subject, text)
@@ -368,8 +377,21 @@ func (m *Module) mailMaintenance(ctx context.Context, projectID, title string, m
 	}
 	text := "Scheduled maintenance: " + title + "\nStarts: " + start.UTC().Format(layout) + "\nEnds: " + ends + "\n"
 	for _, p := range pages {
+		if !m.pageMailAllowed(p.id) {
+			continue
+		}
 		m.mailSubscribers(ctx, p, fmt.Sprintf("[%s] Scheduled maintenance: %s", p.title, cut(title, 120)), text)
 	}
+}
+
+// pageMailAllowed counts one post, post update or maintenance mail round of a page; beyond
+// pageMailsPerHour it refuses and logs once per window.
+func (m *Module) pageMailAllowed(pageID string) bool {
+	n := m.pageMails.take(pageID, time.Now())
+	if n == pageMailsPerHour+1 {
+		m.deps.Log.Warn("uptime subscriber mails rate limited", "page", pageID, "perHour", pageMailsPerHour)
+	}
+	return n <= pageMailsPerHour
 }
 
 // mailSubscribers sends one mail per confirmed subscriber in the background (enqueue only), each

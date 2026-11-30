@@ -4,6 +4,9 @@ package errors
 
 import (
 	"context"
+	"crypto/rand"
+	"fmt"
+	"net/url"
 	"slices"
 
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -27,6 +30,35 @@ func (m *Module) notifyAssigned(ctx context.Context, p kernel.Project, iss Issue
 	}
 	m.notifyUsers(ctx, []string{*iss.AssigneeID}, kernel.CategoryAssigned, kernel.Notification{Source: "errors", Event: "issue.assigned",
 		Severity: kernel.SeverityInfo, Title: iss.ShortID + " was assigned to you", Body: iss.Title, URL: iss.URL, Project: &p, DedupKey: iss.ID})
+}
+
+// notifyBulkAssigned tells user once about a bulk call (PATCH /issues) that assigned issues to
+// them, counted per project: "12 issues were assigned to you", linking to their assigned issues
+// (any status, the project filter when only one project changed). The notice's project is the one
+// with the most of them (the assignee was checked to see every project of the call).
+func (m *Module) notifyBulkAssigned(ctx context.Context, user string, assigned map[kernel.Project]int64) {
+	var total int64
+	var top kernel.Project
+	for p, n := range assigned {
+		total += n
+		if top.ID == "" || n > assigned[top] || n == assigned[top] && p.Slug < top.Slug {
+			top = p
+		}
+	}
+	if total == 0 {
+		return
+	}
+	q := url.Values{"status": {"all"}, "q": {"assigned:me"}}
+	if len(assigned) == 1 {
+		q.Set("project", top.Slug)
+	}
+	title := fmt.Sprintf("%d issues were assigned to you", total)
+	if total == 1 {
+		title = "1 issue was assigned to you"
+	}
+	m.notifyUsers(ctx, []string{user}, kernel.CategoryAssigned, kernel.Notification{Source: "errors", Event: "issue.assigned",
+		Severity: kernel.SeverityInfo, Title: title, Project: &top, DedupKey: "bulk:" + rand.Text(), // one notice per call
+		URL: m.baseURL + "/" + kernel.OrgFrom(ctx).Slug + "/errors/issues?" + q.Encode()})
 }
 
 // notifyComment tells the members mentioned in a new comment, and the issue's assignee.

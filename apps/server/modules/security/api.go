@@ -709,7 +709,6 @@ func (m *Module) applyUpdate(ctx context.Context, f findingJSON, in findingUpdat
 	if err != nil {
 		return false, fmt.Errorf("update finding: %w", err)
 	}
-	m.notifyAssigned(ctx, f, in.Assignee)
 	if in.Status != nil && *in.Status == "resolved" && f.Status != "resolved" {
 		proj := kernel.Project{ID: f.ProjectID, OrgID: kernel.OrgFrom(ctx).ID, Slug: f.Project}
 		for _, p := range kernel.ProjectsFrom(ctx) {
@@ -742,6 +741,7 @@ func (m *Module) updateFinding(w http.ResponseWriter, r *http.Request) error {
 	if conflict {
 		return kernel.Errorf(http.StatusConflict, "conflict", "Another open finding exists for this rule and subject.")
 	}
+	m.notifyAssigned(ctx, f, in.Assignee)
 	if f, err = m.finding(ctx, f.ID); err != nil {
 		return err
 	}
@@ -788,6 +788,7 @@ func (m *Module) bulkUpdateFindings(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 	updated := 0
+	var assigned []findingJSON // newly assigned to in.Assignee: one summary notice for all of them
 	for _, f := range list {
 		conflict, err := m.applyUpdate(ctx, f, in.findingUpdate)
 		if err != nil {
@@ -795,8 +796,12 @@ func (m *Module) bulkUpdateFindings(w http.ResponseWriter, r *http.Request) erro
 		}
 		if !conflict {
 			updated++
+			if in.Assignee != nil && *in.Assignee != "" && (f.AssigneeID == nil || *f.AssigneeID != *in.Assignee) {
+				assigned = append(assigned, f)
+			}
 		}
 	}
+	m.notifyBulkAssigned(ctx, assigned, in.findingUpdate)
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"updated": updated, "skipped": len(in.IDs) - updated})
 	return nil
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Plus, Radio, Send, Trash2 } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
@@ -797,7 +797,13 @@ function CronSchedule({ cron, timezone, onCron, onTimezone, errors }: {
     setRule(r);
     if (r.repeat !== "cron") onCron(toCron(r.repeat, r.time, r.days, r.dom, cron));
   };
-  const preview = useApi<{ next: string[] }>(cron.trim() ? u.api("/cron/next", { cron, timezone }) : null);
+  // Debounced while typing; useApi aborts the previous request, so the latest wins.
+  const [query, setQuery] = useState({ cron, timezone });
+  useEffect(() => {
+    const t = setTimeout(() => setQuery({ cron, timezone }), 300);
+    return () => clearTimeout(t);
+  }, [cron, timezone]);
+  const preview = useApi<{ next: string[] }>(query.cron.trim() ? u.api("/cron/next", query) : null);
   const fields = preview.error instanceof ApiError ? preview.error.fields : {};
   const previewError = fields.cron ? `Cron ${fields.cron}` : fields.timezone ? `Time zone ${fields.timezone}` : undefined;
   return (

@@ -528,6 +528,7 @@ describe("alerts page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByDisplayValue("q=pay&minDuration=100&root=true")).toBeTruthy();
     expect(within(dialog).getByText(/Not carried over from the Traces page: status\./)).toBeTruthy();
+    expect(within(dialog).queryByText(/This rule counts matching spans/)).toBeNull(); // root spans: one per trace
   });
 
   it("keeps the one-span filters of the Traces page and drops the root span's", async () => {
@@ -537,6 +538,7 @@ describe("alerts page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByDisplayValue("service=api&spanKind=server&status=error")).toBeTruthy();
     expect(within(dialog).getByText(/Not carried over from the Traces page: q\./)).toBeTruthy();
+    expect(within(dialog).getByText(/This rule counts matching spans, not traces/)).toBeTruthy();
   });
 
   it("narrows the list to the rule the Inbox links to", async () => {

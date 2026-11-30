@@ -39,7 +39,8 @@ import (
 // PagerDuty takes region (us|eu) and no url, its routing key as required secret; Telegram takes the
 // bot token as required secret, chatId and an optional topicId (forum topic, 0 = none); ntfy's url
 // is the topic URL (https://ntfy.sh/<topic>) with an optional access token as secret. Changing the
-// type needs the secret again.
+// type needs the secret again: to a type with an optional secret, an update without secret while one
+// is stored answers 422 on secret (send it again or "" to clear it).
 func (m *Module) registerAPI(r *kernel.Router) {
 	const view, manage = "notify.channels.view", "notify.channels.manage"
 	r.Org("GET", "/notify/channels", view, m.listChannelNames)
@@ -295,6 +296,10 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 				bad["secret"] = msg
 			}
 		}
+	}
+	// Switching to another type that takes an optional secret: never drop the stored one silently.
+	if cur.ID != "" && cur.Type != in.Type && cur.HasSecret && in.Secret == nil && usesSecret(in.Type) && !vendorType(in.Type) {
+		bad["secret"] = "enter the secret again (or clear it): the type changed"
 	}
 	if vendorType(in.Type) && !keepSecret && (in.Secret == nil || *in.Secret == "") && bad["secret"] == "" {
 		bad["secret"] = "is required"

@@ -259,6 +259,18 @@ func TestSubscribers(t *testing.T) {
 	if m := took(); len(m) != 1 || !strings.Contains(m[0].Subject, "Resolved") {
 		t.Fatalf("update mail: %+v", m)
 	}
+	// Posts and updates mail at most pageMailsPerHour times per page and hour; beyond it the
+	// update is still saved.
+	for i := 3; i <= pageMailsPerHour; i++ {
+		e.must(201, "POST", p.api("/status-pages/"+id+"/posts/"+post["id"].(string)+"/updates"), p.owner, map[string]any{"status": "update", "body": "More."})
+	}
+	if m := took(); len(m) != pageMailsPerHour-2 {
+		t.Fatalf("mails up to the limit: %d", len(m))
+	}
+	saved := e.must(201, "POST", p.api("/status-pages/"+id+"/posts/"+post["id"].(string)+"/updates"), p.owner, map[string]any{"status": "update", "body": "Over the limit."})
+	if m := took(); len(m) != 0 || !strings.Contains(fmt.Sprint(saved), "Over the limit.") {
+		t.Fatalf("over the limit: mails %+v, post %v", m, saved)
+	}
 
 	// Feed.
 	code, b := e.do("GET", "/api/v1/uptime/public/status-pages/"+slug+"/feed.atom", "", nil)

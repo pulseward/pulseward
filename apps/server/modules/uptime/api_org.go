@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -233,6 +234,49 @@ type exportMonitor struct {
 }
 
 const exportFormat = "pulseward-uptime"
+
+var (
+	exportKeys = jsonKeys(reflect.TypeFor[exportMonitor]())
+	configKeys = jsonKeys(reflect.TypeFor[config]())
+)
+
+// jsonKeys lists the lower-cased JSON names of a struct's fields (encoding/json matches them
+// ignoring case).
+func jsonKeys(t reflect.Type) map[string]bool {
+	keys := map[string]bool{}
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			keys[strings.ToLower(name)] = true
+		}
+	}
+	return keys
+}
+
+// unknownFields names every key of an export entry, top level and config, that no field
+// takes, sorted (the strict decoder stops at the first one). Deeper ones are not listed.
+func unknownFields(raw json.RawMessage) []string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return nil
+	}
+	var out []string
+	for k := range top {
+		if !exportKeys[strings.ToLower(k)] {
+			out = append(out, strconv.Quote(k))
+		}
+	}
+	var cfg map[string]json.RawMessage
+	if c, ok := top["config"]; ok && json.Unmarshal(c, &cfg) == nil {
+		for k := range cfg {
+			if !configKeys[strings.ToLower(k)] {
+				out = append(out, strconv.Quote("config."+k))
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 func (m *Module) export(w http.ResponseWriter, r *http.Request) error {
 	list, err := m.loadMonitors(r.Context(), "")
@@ -460,7 +504,11 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 				if err := json.Unmarshal(raw, &e); err != nil {
 					return kernel.Invalid(map[string]string{"data": fmt.Sprintf("monitors[%d]: %v", i, err)})
 				}
-				fieldNotes = append(fieldNotes, importNote{e.Name, strings.TrimPrefix(err.Error(), "json: ") + " ignored"})
+				reason := strings.TrimPrefix(err.Error(), "json: ") + " ignored"
+				if fields := unknownFields(raw); len(fields) > 0 {
+					reason = "unknown fields " + strings.Join(fields, ", ") + " ignored"
+				}
+				fieldNotes = append(fieldNotes, importNote{e.Name, reason})
 			}
 			tags := make([]tagJSON, len(e.Tags))
 			for i, t := range e.Tags {

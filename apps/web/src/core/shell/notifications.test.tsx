@@ -15,7 +15,7 @@ afterEach(() => {
 const item: NotificationItem = {
   id: "n1", source: "errors", event: "issue.assigned", severity: "info", title: "WEB-1 was assigned to you", body: "TypeError: boom",
   path: "/acme/errors/issues/WEB-1", count: 1, updatedAt: "2026-11-28T10:00:00Z", read: false,
-  org: { slug: "acme", name: "Acme" }, project: { slug: "web", name: "Web" },
+  org: { slug: "acme", name: "Acme" }, project: { slug: "web", name: "Web" }, actor: { id: "u1", name: "Anna" },
 };
 
 function Where() {
@@ -41,6 +41,7 @@ describe("notification bell", () => {
     );
     const bell = await screen.findByRole("button", { name: "Notifications, 2 unread" });
     await userEvent.click(bell);
+    expect(await screen.findByText(/by Anna · Web · Acme/)).toBeTruthy();
     await userEvent.click(await screen.findByRole("button", { name: /WEB-1 was assigned to you/ }));
     await waitFor(() => expect(screen.getByTestId("at").textContent).toBe("/acme/errors/issues/WEB-1"));
     expect(calls.find((c) => c.url === "/api/v1/notifications/read")?.body).toBe(JSON.stringify({ ids: ["n1"] }));

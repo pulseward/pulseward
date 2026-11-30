@@ -54,6 +54,8 @@ type Module struct {
 	hosts   hostCache // page domains (domains.go)
 	subIP   *windowLimit
 	subPage *windowLimit
+	// pageMails caps post, post update and maintenance mail rounds per page (subscribers.go).
+	pageMails *windowLimit
 	// checkInCreates caps the heartbeat monitors Sentry check-ins create per project (checkin.go).
 	checkInCreates *windowLimit
 }
@@ -77,6 +79,7 @@ func New(deps kernel.Deps) *Module {
 		subIP:          newWindowLimit(subscribesPerIP, time.Hour),
 		checkInCreates: newWindowLimit(checkInCreatesPerHour, time.Hour),
 		subPage:        newWindowLimit(subscribesPerPage, time.Hour),
+		pageMails:      newWindowLimit(pageMailsPerHour, time.Hour),
 		deps:           deps,
 		retention:      envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
 		baseURL:        base,

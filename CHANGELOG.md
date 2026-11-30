@@ -4,6 +4,33 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-30
+
+### Added
+
+- Personal notifications name who caused them ("by Anna" in the bell and under Account > Notifications); someone who left the organization shows as a former member.
+
+### Changed
+
+- Notification channels: switching a channel to another type while a secret is stored asks for the secret again or to remove it, instead of dropping it silently.
+- PagerDuty: alert fields go into `custom_details.fields`, so a field can no longer overwrite the fixed keys (`org`, `event`, `body`, `project`).
+
+- Uptime: posts, post updates and maintenance announcements mail a status page's subscribers at most 10 times per page and hour; beyond that the post is saved but not mailed.
+- Uptime: importing a Pulseward monitor file names every unknown field of a monitor (top level and `config`) in one note, not only the first.
+- Uptime: the heartbeat cron preview waits until you stop typing before it asks the server.
+- Errors: assigning issues in bulk sends each newly assigned member one in-app notification with the number of issues and a link to their assigned issues.
+- Security: assigning findings in bulk sends the assignee one in-app notification with the number of findings and a link to their assigned findings, instead of one per finding.
+- Observe: editing an alert rule's name, channels or cooldown keeps its state; changing its condition or disabling it starts over as before.
+- Observe: a span alert rule created from the Traces page with a span name or kind says that it counts spans, not traces.
+
+### Fixed
+
+- Uptime: a resolved incident can no longer be assigned or unassigned (422 on `assignee`, the incident page hides the buttons); Copy for AI says "reminders stopped" only for open acknowledged incidents.
+- Errors: merging issues keeps at most 20 external links on the merged issue (one per URL, its own first, then the newest of the others).
+- Observe: changing an alert rule's condition, disabling or deleting it resolves what was firing or without data first (notification and history entry), so incidents in PagerDuty and other tools close.
+- Observe: per-group alert dedup keys longer than 200 characters use a hash of the group value, so two long values with a common prefix no longer share one key.
+- Errors: bulk actions by filter with `filename:`, `function:` or `module:` terms stop after 15 seconds with a `query_timeout` error, like the issue list.
+
 ## [0.10.0] - 2026-11-30
 
 ### Added
