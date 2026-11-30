@@ -2,7 +2,7 @@
 
 // Stack traces of an event: exceptions and threads, grouped library frames, raw text.
 import { useState, type ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { Copy, ExternalLink } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
@@ -12,11 +12,20 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
 import { Copyable, useCopy } from "@/kernel/copy";
-import type { ErrorEvent, Frame, Stacktrace } from "./types";
+import { textLink } from "@/kernel/entity-link";
+import type { ErrorEvent, Frame, SourceLinks, Stacktrace } from "./types";
 
 export type FrameMode = "app" | "full" | "raw";
 export type FrameOrder = "newest" | "oldest";
-export type StackView = { mode: FrameMode; order: FrameOrder; showRaw: boolean };
+/** `links`: the frames' files in the project's repository (event API sourceLinks). */
+export type StackView = { mode: FrameMode; order: FrameOrder; showRaw: boolean; links?: SourceLinks | null };
+
+/** A frame's file and line in the repository, when the project has one and the frame is in app. */
+export function frameUrl(links: SourceLinks | null | undefined, f: Frame): string | undefined {
+  if (!links || !f.inApp) return undefined;
+  const url = (f.filename && links.files[f.filename]) || (f.absPath && links.files[f.absPath]);
+  return url ? (f.lineno ? `${url}${links.lineAnchor}${f.lineno}` : url) : undefined;
+}
 
 type Indexed = { frame: Frame; index: number };
 /** One row of a stack: a frame, or a run of library frames folded into one row (App mode). */
@@ -113,7 +122,7 @@ function loadOrder(): FrameOrder {
 }
 
 /** The stack trace settings of the event page and their controls for the panel actions. */
-export function useStackView(event: ErrorEvent): { view: StackView; actions: ReactNode; description: string } {
+export function useStackView(event: ErrorEvent, links?: SourceLinks | null): { view: StackView; actions: ReactNode; description: string } {
   const traces = [...(event.exceptions ?? []).map((e) => e.stacktrace), ...(event.threads ?? []).map((t) => t.stacktrace)];
   // App and Full differ only when a stack mixes app and library frames.
   const mixed = traces.some((t) => t?.frames.some((f) => f.inApp) && t.frames.some((f) => !f.inApp));
@@ -162,7 +171,7 @@ export function useStackView(event: ErrorEvent): { view: StackView; actions: Rea
       </Button>
     </div>
   );
-  return { view: { mode, order, showRaw }, actions, description: `The raised exception first, frames ${order} call first.` };
+  return { view: { mode, order, showRaw, links }, actions, description: `The raised exception first, frames ${order} call first.` };
 }
 
 function FrameTitle({ f, showRaw }: { f: Frame; showRaw: boolean }) {
@@ -179,18 +188,24 @@ function FrameTitle({ f, showRaw }: { f: Frame; showRaw: boolean }) {
   );
 }
 
-function FrameBody({ f }: { f: Frame }) {
+function FrameBody({ f, links }: { f: Frame; links?: SourceLinks | null }) {
   const pre = f.preContext ?? [];
   const hasContext = f.contextLine !== undefined;
   const first = (f.lineno ?? pre.length + 1) - pre.length;
   const lines = hasContext ? [...pre, f.contextLine!, ...(f.postContext ?? [])] : [];
   const vars = f.vars && Object.keys(f.vars).length > 0 ? f.vars : null;
   const loc = frameLocation(f);
+  const repo = frameUrl(links, f);
   return (
     <div className="flex flex-col gap-4">
-      {loc && (
-        <div className="text-sm">
-          <Copyable value={loc} what="file location" mono />
+      {(loc || repo) && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+          {loc && <Copyable value={loc} what="file location" mono />}
+          {repo && (
+            <a href={repo} target="_blank" rel="noopener noreferrer" className={`inline-flex items-center gap-1 ${textLink}`} title={`Open in the repository at ${links!.commit ? `commit ${links!.ref.slice(0, 12)}` : `branch ${links!.ref}`}`}>
+              View in repository <ExternalLink aria-hidden className="size-3.5" />
+            </a>
+          )}
         </div>
       )}
       {!hasContext && !vars && <p className="m-0 text-ink-2">No source context or variables for this frame.</p>}
@@ -219,10 +234,10 @@ function FrameBody({ f }: { f: Frame }) {
 
 const MAX_PACKAGES = 3;
 const rowValue = (r: FrameRow) => (r.kind === "frame" ? `frame-${r.index}` : `lib-${r.frames[0]!.index}`);
-const frameItem = (f: Indexed, showRaw: boolean) => ({ value: `frame-${f.index}`, title: <FrameTitle f={f.frame} showRaw={showRaw} />, content: <FrameBody f={f.frame} /> });
+const frameItem = (f: Indexed, view: StackView) => ({ value: `frame-${f.index}`, title: <FrameTitle f={f.frame} showRaw={view.showRaw} />, content: <FrameBody f={f.frame} links={view.links} /> });
 
-function rowItem(r: FrameRow, showRaw: boolean) {
-  if (r.kind === "frame") return frameItem(r, showRaw);
+function rowItem(r: FrameRow, view: StackView) {
+  if (r.kind === "frame") return frameItem(r, view);
   const extra = r.packages.length - MAX_PACKAGES;
   return {
     value: rowValue(r),
@@ -237,7 +252,7 @@ function rowItem(r: FrameRow, showRaw: boolean) {
         )}
       </span>
     ),
-    content: <Accordion multiple items={r.frames.map((f) => frameItem(f, showRaw))} />,
+    content: <Accordion multiple items={r.frames.map((f) => frameItem(f, view))} />,
   };
 }
 
@@ -258,7 +273,7 @@ export function StackFrames({ trace, view }: { trace: Stacktrace | undefined; vi
   return (
     <div className="flex flex-col gap-2">
       {above && more}
-      <Accordion key={view.mode} multiple defaultValue={crash ? [rowValue(crash)] : []} items={shown.map((r) => rowItem(r, view.showRaw))} />
+      <Accordion key={view.mode} multiple defaultValue={crash ? [rowValue(crash)] : []} items={shown.map((r) => rowItem(r, view))} />
       {!above && more}
     </div>
   );

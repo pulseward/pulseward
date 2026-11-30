@@ -30,8 +30,8 @@ import { useTenant } from "@/kernel/context";
 import { LoadMore, REQUEST_KINDS, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import { clip, fmtDateTime } from "@/kernel/format";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { alertHistoryMarkdown } from "./ai";
-import type { AlertHistoryEntry, AlertRule, MetricInfo } from "./types";
+import { alertHistoryMarkdown, groupName } from "./ai";
+import type { AlertGroup, AlertHistoryEntry, AlertRule, MetricInfo } from "./types";
 
 export const MANAGE = "observe.alerts.manage";
 const SIGNALS = [
@@ -74,6 +74,8 @@ type Draft = {
   /** "" = the server's default for the aggregation. */
   noData: string;
   channels: string[];
+  /** "" = one alert for the rule, else the key whose values alert separately. */
+  groupBy: string;
   /** Filters of the list page a "Create alert" link could not carry over (Traces: traceAlertFilters). */
   dropped?: string[];
 };
@@ -115,11 +117,25 @@ export const TEMPLATES: { value: string; label: string; description: string; dra
   { value: "custom", label: "Custom", description: "Start from an empty rule.", draft: {} },
 ];
 
-/** One-line condition, e.g. "count of logs (severity=error) >= 10 warning, >= 50 critical in 5 min". */
-export function condition(r: Pick<AlertRule, "signal" | "agg" | "metric" | "filters" | "op" | "threshold" | "critical" | "windowMinutes">) {
+/** One-line condition, e.g. "count of logs (severity=error) >= 10 warning, >= 50 critical in 5 min per service.name". */
+export function condition(r: Pick<AlertRule, "signal" | "agg" | "metric" | "filters" | "op" | "threshold" | "critical" | "windowMinutes"> & { groupBy?: string }) {
   const what = r.signal === "metrics" ? `${r.agg} of ${r.metric}` : `${r.agg.replace("_", " ")} of ${r.signal}`;
   const levels = [r.threshold !== null && `${r.op} ${r.threshold} warning`, r.critical !== null && `${r.op} ${r.critical} critical`].filter(Boolean).join(", ");
-  return `${what}${r.filters ? ` (${r.filters})` : ""} ${levels} in ${r.windowMinutes} min`;
+  return `${what}${r.filters ? ` (${r.filters})` : ""} ${levels} in ${r.windowMinutes} min${r.groupBy ? ` per ${r.groupBy}` : ""}`;
+}
+
+/** The groups a groupBy rule is alerting for: the first three (most severe first), then a count. */
+function FiringGroups({ rule }: { rule: AlertRule }) {
+  const shown = rule.groups.slice(0, 3);
+  const more = rule.groups.length - shown.length;
+  const title = rule.groups.map((g: AlertGroup) => `${groupName(rule.groupBy, g.group)}: ${g.state === "no_data" ? "no data" : g.level}`).join("\n");
+  return (
+    <span className="line-clamp-2 max-w-64 text-sm text-ink-2" title={title}>
+      {shown.map((g) => groupName(rule.groupBy, g.group)).join(", ")}
+      {more > 0 && ` and ${more} more`}
+      {rule.groupsOver > 0 && ` (${rule.groupsOver} groups over the limit of 50 not evaluated)`}
+    </span>
+  );
 }
 
 /** The list page of the rule's signal with its filters, optionally over [from, to]. */
@@ -176,6 +192,7 @@ export function AlertsPage() {
     cooldownMinutes: "30",
     noData: "",
     channels: [],
+    groupBy: "",
     dropped: fromLink === "spans" ? (params.get("dropped") ?? "").split(",").filter(Boolean) : [],
   });
   // A new rule starts with a template, unless a list page's link already says what to watch.
@@ -203,6 +220,7 @@ export function AlertsPage() {
         cooldownMinutes: String(r.cooldownMinutes),
         noData: r.noData,
         channels: r.channels,
+        groupBy: r.groupBy,
       },
     });
   const base = (project: string) => `${projectPath(o.org.slug, project)}/observe/alerts`;
@@ -244,10 +262,11 @@ export function AlertsPage() {
       cell: (r) =>
         !r.enabled ? (
           <Badge tone="idle">Disabled</Badge>
-        ) : r.state === "firing" ? (
-          r.level === "critical" ? <Badge tone="danger">Critical</Badge> : <Badge tone="warn">Warning</Badge>
-        ) : r.state === "no_data" ? (
-          <Badge tone="warn">No data</Badge>
+        ) : r.state === "firing" || r.state === "no_data" ? (
+          <span className="flex flex-col items-start gap-1">
+            {r.state === "no_data" ? <Badge tone="warn">No data</Badge> : r.level === "critical" ? <Badge tone="danger">Critical</Badge> : <Badge tone="warn">Warning</Badge>}
+            {r.groupBy && r.groups.length > 0 && <FiringGroups rule={r} />}
+          </span>
         ) : r.state === "error" ? (
           <span className="flex flex-col items-start gap-1">
             <Badge tone="warn">Query error</Badge>
@@ -382,6 +401,12 @@ function RuleDrawer({
   const o = useObserve();
   const catalog = useApi<{ metrics: MetricInfo[] }>(draft.signal === "metrics" ? o.api("/metrics", { from: null, to: null, project: draft.project || null }) : null);
   const names = (catalog.data?.metrics ?? []).map((m) => m.name);
+  // "Alert per": service.name, the metric's attributes, or any attribute key typed in.
+  const keys = ["service.name", ...(catalog.data?.metrics.find((m) => m.name === draft.metric)?.attributeKeys ?? [])];
+  const groupItems = [
+    { value: "", label: "One alert for the whole rule" },
+    ...(draft.groupBy && !keys.includes(draft.groupBy) ? [draft.groupBy, ...keys] : keys).map((k) => ({ value: k, label: k })),
+  ];
   const metricItems = (draft.metric && !names.includes(draft.metric) ? [draft.metric, ...names] : names).map((n) => ({ value: n, label: n }));
   const lacks = canLackData(draft.signal, draft.agg);
   const noData = draft.noData || "keep";
@@ -407,6 +432,7 @@ function RuleDrawer({
         cooldownMinutes: Number(draft.cooldownMinutes),
         noData: canLackData(draft.signal, draft.agg) ? draft.noData : "",
         channels: draft.channels,
+        groupBy: draft.groupBy,
       };
       try {
         await api(draft.id ? `${base(draft.project)}/${draft.id}` : base(draft.project), { method: draft.id ? "PUT" : "POST", body });
@@ -522,6 +548,24 @@ function RuleDrawer({
             </Field>
           </div>
           <p className="m-0 text-sm text-ink-2">Set one level or both. Rising from warning to critical notifies again at once; falling back does not.</p>
+          <Field
+            label="Alert per"
+            error={errors.groupBy}
+            hint={
+              draft.signal === "metrics"
+                ? "Each value of this key (a service or an attribute of the metric) fires, notifies and resolves on its own; at most 50 values are evaluated."
+                : "Each value of this key (service.name or an attribute key, e.g. http.route) fires, notifies and resolves on its own; at most 50 values are evaluated."
+            }
+          >
+            <Combobox
+              value={draft.groupBy}
+              onValueChange={(v) => set({ groupBy: v })}
+              onCreate={(v) => set({ groupBy: v.trim() })}
+              items={groupItems}
+              placeholder="One alert for the whole rule"
+              emptyText="Type an attribute key"
+            />
+          </Field>
           <FieldGroup label="Notify" error={errors.channels}>
             <ChannelPicker channels={channels} value={draft.channels} onChange={(ids) => set({ channels: ids })} />
           </FieldGroup>
@@ -580,6 +624,9 @@ function HistoryDrawer({ rule, onClose }: { rule: AlertRule; onClose: () => void
   });
   const columns: Column<AlertHistoryEntry>[] = [
     { id: "at", header: "Time", sortValue: (h) => h.at, firstSort: "desc", cell: (h) => <Link to={listHref(o, rule, windowOf(h))} className="text-accent-text hover:underline">{fmtDateTime(h.at)}</Link> },
+    ...(rule.groupBy
+      ? [{ id: "group", header: "Group", hideable: true, sortValue: (h: AlertHistoryEntry) => h.group, cell: (h: AlertHistoryEntry) => <span className="block max-w-48 truncate font-mono text-sm" title={groupName(rule.groupBy, h.group)}>{groupName(rule.groupBy, h.group)}</span> }]
+      : []),
     {
       id: "kind",
       header: "Event",

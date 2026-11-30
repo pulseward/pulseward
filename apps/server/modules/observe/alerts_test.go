@@ -225,7 +225,7 @@ func TestAlertTransition(t *testing.T) {
 	m := &Module{}
 	n := &notes{}
 	m.deps.Notify = n
-	if err := m.notify(context.Background(), AlertRule{Name: "CPU", Signal: "metrics", Metric: "cpu", Agg: "avg", WindowMinutes: 5, NoData: "alert"}, "alert.no_data", "", nil, now); err != nil {
+	if err := m.notify(context.Background(), AlertRule{Name: "CPU", Signal: "metrics", Metric: "cpu", Agg: "avg", WindowMinutes: 5, NoData: "alert"}, "alert.no_data", "", "", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	if got := n.take(); len(got) != 1 || got[0].Title != "No data: CPU" || got[0].Severity != kernel.SeverityWarning || got[0].Body != "cpu avg reported no data over the last 5 min" {

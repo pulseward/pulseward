@@ -11,6 +11,7 @@ const tabs = [
   { value: "security", label: "Security" },
   { value: "linked", label: "Linked accounts" },
   { value: "sessions", label: "Sessions" },
+  { value: "notifications", label: "Notifications" },
   { value: "tokens", label: "API tokens" },
   { value: "api", label: "API reference" },
 ];

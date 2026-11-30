@@ -8,7 +8,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { uptime } from "./index";
-import { changesMarkdown, monitorMarkdown, statusPostMarkdown } from "./ai";
+import { changesMarkdown, incidentMarkdown, monitorMarkdown, statusPostMarkdown } from "./ai";
 import { HeartbeatBar, UptimeBars } from "./lib";
 import { filterMonitors, sections } from "./monitors";
 import { pushEnv } from "./import";
@@ -283,6 +283,38 @@ describe("uptime", () => {
     expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
   });
 
+  it("acknowledges an open incident, and the inbox leaves acknowledged incidents out", async () => {
+    const id = "0195f000-0000-7000-8000-0000000000a1";
+    const incident = {
+      id,
+      project: "web",
+      monitorId: monitor.id,
+      monitorName: "API health",
+      monitorType: "http" as const,
+      kind: "down" as const,
+      cause: "HTTP 503",
+      startedAt: "2026-11-27T10:00:00Z",
+      resolvedAt: null,
+      durationSeconds: 60,
+      assignee: null,
+      acknowledgedAt: null as string | null,
+      acknowledgedBy: null as { id: string; name: string } | null,
+    };
+    const acked = { ...incident, acknowledgedAt: "2026-11-27T10:02:00Z", acknowledgedBy: { id: "u1", name: "Ada" } };
+    const calls = mockApi({
+      [`GET ${API}/incidents/${id}`]: { body: { incident, timeline: [] } },
+      [`PATCH ${API}/incidents/${id}`]: { body: { incident: acked } },
+      [`GET ${API}/incidents`]: { body: { incidents: [], open: 0, nextCursor: null } },
+    });
+    open(`/acme/uptime/incidents/${id}`, ["uptime.monitors.view", "uptime.incidents.manage"], null, () => true);
+    await userEvent.click(await screen.findByRole("button", { name: "Acknowledge" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ acknowledged: true }));
+    expect(incidentMarkdown(acked, [])).toContain("by Ada (reminders stopped)");
+
+    await uptime.inbox!("acme", new AbortController().signal, { mine: false });
+    expect(calls.some((c) => c.url.includes("/incidents?") && c.url.includes("ack=false") && c.url.includes("status=open"))).toBe(true);
+  });
+
   it("tells a failed load from a missing monitor", async () => {
     mockApi({ [`GET ${API}/monitors/${monitor.id}`]: { status: 500, body: { error: { code: "internal", message: "Internal error" } } } });
     open(`/acme/uptime/monitors/${monitor.id}`);
@@ -415,7 +447,7 @@ describe("uptime", () => {
 
   it("drafts a status post from the page's open incidents only, by display name", () => {
     const page = { title: "Acme status", monitors: [{ monitorId: "m1", displayName: "Website", group: "" }] };
-    const incident = { id: "i1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null };
+    const incident = { id: "i1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null, acknowledgedAt: null, acknowledgedBy: null };
     const text = statusPostMarkdown(page, [incident, { ...incident, id: "i2", monitorId: "other" }, { ...incident, id: "i3", resolvedAt: "2026-11-27T10:05:00Z" }], []);
     expect(text).toContain("| Website | down | 2026-11-27T10:00:00Z |");
     expect(text).not.toContain("web-prod-01");

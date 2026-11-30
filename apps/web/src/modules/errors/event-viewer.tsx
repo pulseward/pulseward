@@ -119,7 +119,7 @@ export function EventViewer({ issueId: number, shortId, title, event: res }: { i
           )}
         </div>
       </Panel>
-      {ev && <EventSections key={ev.eventId} event={ev} />}
+      {ev && <EventSections key={ev.eventId} event={ev} links={d?.sourceLinks} />}
     </>
   );
 }

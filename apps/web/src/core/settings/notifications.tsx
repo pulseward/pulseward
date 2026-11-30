@@ -16,6 +16,7 @@ import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { Field } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
+import { NumberInput } from "@a31labs/rax/number-input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
@@ -29,7 +30,7 @@ import { ErrorAlert, useAction, useApi } from "./lib";
 import { SilenceNotice, Silences, type Silence } from "./silences";
 
 // Mirrors apps/server/core/notify/api.go.
-export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email";
+export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email" | "pagerduty" | "ntfy" | "telegram";
 export type Channel = ChannelItem & {
   type: ChannelType;
   // Only in /channels/details (notify.channels.manage). URLs and secrets are write-only: the API
@@ -38,6 +39,12 @@ export type Channel = ChannelItem & {
   hasSecret?: boolean;
   /** Email channels: the recipient addresses (personal data, managers only). */
   recipients?: string[];
+  /** Telegram channels: the chat ID (managers only). */
+  chatId?: string;
+  /** Telegram channels: the forum topic messages go to (managers only). */
+  topicId?: number;
+  /** PagerDuty channels: the account's service region. */
+  region?: "us" | "eu";
   createdBy?: string | null;
   createdAt?: string;
   updatedAt?: string;
@@ -76,8 +83,35 @@ export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: st
   { value: "email", label: "Email", placeholder: "" },
   { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
   { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
+  { value: "ntfy", label: "ntfy", placeholder: "https://ntfy.sh/pulseward-alerts-x7f3" },
+  { value: "pagerduty", label: "PagerDuty", placeholder: "" },
   { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
+  { value: "telegram", label: "Telegram", placeholder: "" },
 ];
+
+/** Types posting to the vendor's own API: no URL, a required key (apps/server/core/notify/vendors.go). */
+const VENDOR: ChannelType[] = ["pagerduty", "telegram"];
+const REGIONS = [
+  { value: "us", label: "US (default)" },
+  { value: "eu", label: "EU" },
+];
+
+/** The secret field per type: label, hint and placeholder (Email and the chat webhooks have none). */
+const SECRET: Partial<Record<ChannelType, { label: string; hint: string; placeholder: string }>> = {
+  webhook: {
+    label: "Signing secret",
+    hint: 'Optional. Requests then carry X-Pulseward-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">. Verify it and reject old timestamps.',
+    placeholder: "whsec_…",
+  },
+  alphorn: { label: "API key", hint: "Optional. Sent as Authorization: Bearer <key>, for Alphorn webhooks that require authentication.", placeholder: "Alphorn API key" },
+  pagerduty: {
+    label: "Integration key",
+    hint: "The 32-character integration key of an Events API v2 integration on the PagerDuty service. Resolved notifications resolve the incident.",
+    placeholder: "Integration key",
+  },
+  telegram: { label: "Bot token", hint: "From @BotFather. Add the bot to the chat (or channel, as an admin) first.", placeholder: "123456789:AAH…" },
+  ntfy: { label: "Access token", hint: "Optional. For protected topics: an access token with write access (sent as Authorization: Bearer).", placeholder: "tk_…" },
+};
 export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
 
 const MAX_RECIPIENTS = 20;
@@ -261,7 +295,7 @@ export function NotificationsPage() {
       <SilenceNotice silences={silences.data?.silences ?? []} />
       <DataTable
         title="Notification channels"
-        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn or Email. Alert rules pick channels by name."
+        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn, Email, PagerDuty, ntfy or Telegram. Alert rules pick channels by name."
         actions={
           canManage && (
             <Button variant="primary" onClick={() => setParam("edit", "new")}>
@@ -388,6 +422,9 @@ function ChannelDrawer({
   const [enabled, setEnabled] = useState(channel?.enabled ?? true);
   const [url, setUrl] = useState("");
   const [recipients, setRecipients] = useState<string[]>(channel?.recipients ?? []);
+  const [chatId, setChatId] = useState(channel?.chatId ?? "");
+  const [topicId, setTopicId] = useState<number | null>(channel?.topicId ?? null);
+  const [region, setRegion] = useState<string>(channel?.region ?? "us");
   // undefined = keep the stored secret, "" = remove it.
   const [secret, setSecret] = useState<string | undefined>(undefined);
   const [test, setTest] = useState<{ ok: boolean; error?: string } | null>(null);
@@ -400,8 +437,10 @@ function ChannelDrawer({
   const [applyTo, setApplyTo] = useState<string[]>([]);
   const toast = useToast();
   const meta = CHANNEL_TYPES.find((t) => t.value === type)!;
-  const usesSecret = type === "webhook" || type === "alphorn";
+  const secretMeta = SECRET[type];
+  const usesSecret = !!secretMeta;
   const email = type === "email";
+  const vendor = VENDOR.includes(type);
   // Email needs SMTP on the instance; an existing Email channel keeps its type either way.
   const types = CHANNEL_TYPES.filter((t) => t.value !== "email" || mailEnabled || channel?.type === "email");
 
@@ -411,7 +450,15 @@ function ChannelDrawer({
     void save.run(async () => {
       const body = email
         ? { name, type, enabled, recipients }
-        : { name, type, enabled, ...(url.trim() && { url: url.trim() }), ...(usesSecret && secret !== undefined && { secret }) };
+        : {
+            name,
+            type,
+            enabled,
+            ...(!vendor && url.trim() && { url: url.trim() }),
+            ...(usesSecret && secret !== undefined && { secret }),
+            ...(type === "pagerduty" && { region }),
+            ...(type === "telegram" && { chatId: chatId.trim(), topicId: topicId ?? 0 }),
+          };
       const res = await api<{ channel: Channel }>(`${base}/channels${channel ? `/${channel.id}` : ""}`, { method: channel ? "PUT" : "POST", body });
       // The channel exists now, so a failed product step is reported and the drawer moves on to it.
       for (const m of uses.filter((m) => applyTo.includes(m.id))) {
@@ -432,10 +479,8 @@ function ChannelDrawer({
       onTested();
     });
 
-  const secretHint =
-    type === "webhook"
-      ? "Optional. Requests then carry X-Pulseward-Signature: t=<unix time>,v1=<hex HMAC-SHA256 of \"<t>.<raw body>\">. Verify it and reject old timestamps."
-      : "Optional. Sent as Authorization: Bearer <key>, for Alphorn webhooks that require authentication.";
+  // The server keeps the URL on update, except across ntfy and the webhook types, or from a vendor type.
+  const urlSaved = !!channel?.host && !VENDOR.includes(channel.type) && (channel.type === "ntfy") === (type === "ntfy");
   const secretSaved = channel?.hasSecret && channel.type === type && secret === undefined;
 
   return (
@@ -484,30 +529,55 @@ function ChannelDrawer({
         {email && !mailEnabled && channel?.type === "email" && (
           <Alert tone="warn">Email is not configured on this instance any more: notifications to this channel fail until PULSEWARD_SMTP_HOST is set.</Alert>
         )}
-        {!email && (
+        {type === "pagerduty" && (
+          <Field label="Region" hint="Where the account is hosted: EU accounts use the EU API." error={save.field("region")}>
+            <Select value={region} onValueChange={(v) => setRegion(v)} items={REGIONS} />
+          </Field>
+        )}
+        {type === "telegram" && (
           <Field
-            label={type === "alphorn" ? "Alphorn webhook URL" : "Webhook URL"}
+            label="Chat ID"
+            hint="A numeric chat ID (groups are negative, supergroups and channels start with -100) or a public channel's @username."
+            error={save.field("chatId")}
+          >
+            <Input mono value={chatId} onChange={(ev) => setChatId(ev.target.value)} placeholder="-1001234567890" autoComplete="off" />
+          </Field>
+        )}
+        {type === "telegram" && (
+          <Field
+            label="Topic ID"
+            hint="Optional. For a group with topics: the topic's number from its link (t.me/c/<chat>/<topic>). Empty posts to the chat itself."
+            error={save.field("topicId")}
+          >
+            <NumberInput min={1} step={1} controls={false} value={topicId} onValueChange={setTopicId} placeholder="None" />
+          </Field>
+        )}
+        {!email && !vendor && (
+          <Field
+            label={type === "alphorn" ? "Alphorn webhook URL" : type === "ntfy" ? "Topic URL" : "Webhook URL"}
             hint={
-              channel?.host
-                ? `Saved for ${channel.host}. Leave empty to keep it.`
+              urlSaved
+                ? `Saved for ${channel!.host}. Leave empty to keep it.`
                 : type === "alphorn"
                   ? "The URL of an Alphorn webhook (…/n/<public ID>). Stored encrypted, never shown again."
-                  : "Stored encrypted and never shown again."
+                  : type === "ntfy"
+                    ? "The server and the topic, on ntfy.sh or your own server. Pick a topic name nobody guesses: on public servers it works like a password. Stored encrypted, never shown again."
+                    : "Stored encrypted and never shown again."
             }
             error={save.field("url")}
           >
-            <Input type="url" mono value={url} onChange={(ev) => setUrl(ev.target.value)} placeholder={channel?.host ? "Saved URL" : meta.placeholder} autoComplete="off" />
+            <Input type="url" mono value={url} onChange={(ev) => setUrl(ev.target.value)} placeholder={urlSaved ? "Saved URL" : meta.placeholder} autoComplete="off" />
           </Field>
         )}
-        {usesSecret && (
-          <Field label={type === "webhook" ? "Signing secret" : "API key"} hint={secretHint} error={save.field("secret")}>
+        {secretMeta && (
+          <Field label={secretMeta.label} hint={secretMeta.hint} error={save.field("secret")}>
             <div className="flex gap-2">
               <Input
                 mono
                 className="min-w-0 flex-1"
                 value={secret ?? ""}
                 onChange={(ev) => setSecret(ev.target.value)}
-                placeholder={secretSaved ? "Saved, leave empty to keep it" : type === "webhook" ? "whsec_…" : "Alphorn API key"}
+                placeholder={secretSaved ? "Saved, leave empty to keep it" : secretMeta.placeholder}
                 autoComplete="off"
               />
               {type === "webhook" && (
@@ -516,10 +586,10 @@ function ChannelDrawer({
             </div>
           </Field>
         )}
-        {usesSecret && secretSaved && (
+        {usesSecret && secretSaved && !vendor && (
           <div>
             <Button size="sm" variant="ghost" onClick={() => setSecret("")}>
-              Remove the saved {type === "webhook" ? "secret" : "key"}
+              Remove the saved {type === "webhook" ? "secret" : type === "ntfy" ? "token" : "key"}
             </Button>
           </div>
         )}

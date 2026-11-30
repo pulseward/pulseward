@@ -709,6 +709,7 @@ func (m *Module) applyUpdate(ctx context.Context, f findingJSON, in findingUpdat
 	if err != nil {
 		return false, fmt.Errorf("update finding: %w", err)
 	}
+	m.notifyAssigned(ctx, f, in.Assignee)
 	if in.Status != nil && *in.Status == "resolved" && f.Status != "resolved" {
 		proj := kernel.Project{ID: f.ProjectID, OrgID: kernel.OrgFrom(ctx).ID, Slug: f.Project}
 		for _, p := range kernel.ProjectsFrom(ctx) {

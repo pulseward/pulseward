@@ -127,4 +127,8 @@ Keep secrets out of attributes and log fields. As a safety net, **Observe > Priv
 
 ## Alerts
 
-Alert rules watch logs (for example a count of `severity=error`), spans (error rate, p95 latency) or metrics, per project. See [Alerts and channels](alerts.md).
+Alert rules watch logs (for example a count of `severity=error`), spans (error rate, p95 latency) or metrics, per project. With **Alert per** (for example `service.name`, `http.route` or a metric attribute such as `host.name`) each value fires, notifies and resolves on its own, with its own cooldown; a rule evaluates at most 50 values (those already alerting first, then the busiest), and a value without data for a day resolves. See [Alerts and channels](alerts.md).
+
+## Services and percentiles
+
+The Services list, a service's page and the service map's nodes read per-minute rollups of server and consumer spans, written at ingest. Request and error counts are exact; the span count of the Services list may include spans of up to a minute beyond each end of the range. The p95 durations there are estimated from a histogram with about 9 % wide buckets, so they lie within about 9 % of the exact value. Ranges that start before the upgrade to rollups, and charts with buckets shorter than a minute, read the raw spans. Trace lists, span alert rules and the service map's edges always read the raw spans.

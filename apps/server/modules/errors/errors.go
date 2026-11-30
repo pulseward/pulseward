@@ -26,6 +26,8 @@ type Module struct {
 	dir      kernel.Directory // user names for assignees and comment authors
 	tenancy  kernel.Tenancy   // who may be assigned
 	projects projectLookup    // background alerts: tenants by ID
+	// heartbeats takes Sentry Crons check-ins (Uptime, checkin.go); nil drops them.
+	heartbeats kernel.Heartbeats
 }
 
 // projectLookup is implemented by core/tenancy (wired in cmd/pulseward): background work that only
@@ -59,6 +61,7 @@ func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "errors.overview.view", Label: "View issues and events", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
 		{Key: "errors.issues.manage", Label: "Resolve, ignore, reopen, assign and merge issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"errors.overview.view"}},
+		{Key: "errors.views.manage", Label: "Save, rename and delete shared issue searches", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: []string{"errors.overview.view"}},
 		{Key: "errors.settings.manage", Label: "Manage Errors settings and delete issues", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Sensitive: "Deleting an issue deletes its events", Requires: []string{"errors.overview.view"}},
 	}
 }
@@ -75,6 +78,10 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerUpload(r)
 	m.registerSourcemapAPI(r)
 	m.registerFilters(r)
+	m.registerRepos(r)
+	m.registerCrons(r)
+	m.registerLinks(r)
+	m.registerSearches(r)
 	return nil
 }
 

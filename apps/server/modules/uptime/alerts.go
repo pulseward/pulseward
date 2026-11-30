@@ -36,7 +36,7 @@ import (
 // content.changed (a change monitor saw new content; no incident), monitor.up
 // (recovery, only for incidents that were alerted) and test. Reminders repeat monitor.down every
 // remind_minutes while an incident stays open, and every resend_every down checks of a monitor
-// (Data.reminder = true). Monitors in a maintenance window send nothing.
+// (Data.reminder = true), both until the incident is acknowledged. Monitors in a maintenance window send nothing.
 func (m *Module) registerAlertAPI(r *kernel.Router) {
 	const perm = "uptime.settings.manage"
 	r.Project("GET", "/alerts", perm, m.getRule)
@@ -303,12 +303,13 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 	}
 }
 
-// remind sends reminders for open down incidents whose last alert is older than the project's
-// remind_minutes. The UPDATE claims them, so concurrent instances never remind twice.
+// remind sends reminders for open, unacknowledged down incidents whose last alert is older than the
+// project's remind_minutes. The UPDATE claims them, so concurrent instances never remind twice.
 func (m *Module) remind(ctx context.Context) error {
 	rows, _ := m.deps.Pool.Query(ctx, `UPDATE uptime.incidents i SET last_notified_at = now(), reminders = i.reminders + 1
 		FROM uptime.monitors m
 		WHERE m.id = i.monitor_id AND i.resolved_at IS NULL AND i.kind = 'down' AND NOT m.paused AND i.notified_at IS NOT NULL AND m.notify_mode <> 'none'
+			AND i.acknowledged_at IS NULL
 			AND i.last_notified_at < now() - make_interval(mins => greatest(1, coalesce(
 				(SELECT r.remind_minutes FROM uptime.alert_rules r WHERE r.project_id = i.project_id),
 				(SELECT o.remind_minutes FROM uptime.org_alert_rules o WHERE o.org_id = m.org_id), 0)))

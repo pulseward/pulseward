@@ -20,6 +20,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/mail"
 	"github.com/pulseward/pulseward/apps/server/core/mcp"
+	"github.com/pulseward/pulseward/apps/server/core/notifications"
 	"github.com/pulseward/pulseward/apps/server/core/notify"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
 	"github.com/pulseward/pulseward/apps/server/core/usage"
@@ -103,6 +104,8 @@ func run(log *slog.Logger) error {
 	ntf := notify.New(deps)
 	ntf.SetMail(ml)
 	deps.Notify = ntf
+	inb := notifications.New(deps)
+	deps.UserNotify = inb
 	use := usage.New(deps)
 	deps.Usage = use
 	p := kernel.NewPlatform(deps, mux)
@@ -114,6 +117,7 @@ func run(log *slog.Logger) error {
 	ten.SetDirectory(au)
 	aud.SetDirectory(au)
 	aud.SetMembers(ten.MembersSince)
+	inb.SetCore(au, ten)
 	p.SetCore(au, ten, ten)
 	use.SetTenancy(ten)
 	errs := errorsmodule.New(deps)
@@ -123,13 +127,14 @@ func run(log *slog.Logger) error {
 	errs.SetProjects(ten)
 	upt := uptime.New(deps)
 	upt.SetCore(au, ten)
+	errs.SetHeartbeats(upt) // Sentry Crons check-ins ping Uptime heartbeat monitors
 	// MCP calls the API routes on this mux with the caller's API token.
 	mc := mcp.New(deps, mcp.Config{BaseURL: authCfg.BaseURL, Handler: mux, Auth: au, Routes: p.Routes, Modules: p.Modules, Prompts: webui.FS})
 
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
-		au, ten, aud, ml, ntf, use, mc,
+		au, ten, aud, ml, ntf, inb, use, mc,
 		errs,
 		observe.New(deps),
 		sec,

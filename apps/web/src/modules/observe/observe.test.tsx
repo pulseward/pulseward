@@ -172,7 +172,7 @@ describe("copy for AI", () => {
 
   it("lists an alert rule's transitions with its settings", () => {
     const rule = { id: "r1", project: "web", name: "Errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">", threshold: 10, critical: null, windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: [], state: "firing", level: "warning", lastValue: 12, lastError: "" } as unknown as Parameters<typeof alertHistoryMarkdown>[0];
-    const md = alertHistoryMarkdown(rule, "count > 10 over 5 min", [{ id: "h1", at: "2026-11-27T10:00:00Z", kind: "firing", level: "warning", value: 12, threshold: 10 }]);
+    const md = alertHistoryMarkdown(rule, "count > 10 over 5 min", [{ id: "h1", at: "2026-11-27T10:00:00Z", kind: "firing", level: "warning", value: 12, threshold: 10, group: "" }]);
     expect(md).toContain("# Alert rule history: Errors");
     expect(md).toContain("- **Condition**: count > 10 over 5 min");
     expect(md).toContain("| 2026-11-27T10:00:00Z | firing | warning | 12 | 10 |");
@@ -566,6 +566,37 @@ describe("alerts page", () => {
     expect(href).toContain("/observe/logs?");
     expect(href).toContain("from=2026-11-22T10%3A05%3A00.000Z");
     expect(href).toContain("severity=error");
+  });
+
+  it("shows the firing groups of a rule per group and creates one alerting per attribute", async () => {
+    const rule = {
+      id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "severity=error", metric: "", agg: "count", op: ">=", threshold: 5, critical: null, level: "warning",
+      windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: [], state: "firing", lastValue: 7, lastError: "", lastEvalAt: null, lastFiredAt: null,
+      createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z", groupBy: "service.name", groupsOver: 0,
+      groups: [{ group: "api", state: "firing", level: "warning", value: 7, lastFiredAt: null }, { group: "", state: "firing", level: "warning", value: 6, lastFiredAt: null }],
+    };
+    const calls = mockApi({
+      [`${API}/alerts`]: { rules: [rule] },
+      [`${API}/alerts/r1/history`]: { entries: [{ id: "h1", at: "2026-11-22T10:10:00Z", kind: "firing", level: "warning", value: 7, threshold: 5, group: "api" }], nextCursor: null },
+      "/api/v1/orgs/acme/notify/channels": { channels: [{ id: "c1", name: "Ops Slack", type: "slack" }] },
+    });
+    open("/acme/web/observe/alerts");
+    expect(await screen.findByText("api, (no service.name)")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /in 5 min per service\.name/, hidden: true })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    const history = await screen.findByRole("dialog");
+    expect(await within(history).findByRole("columnheader", { name: /Group/ })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await userEvent.click(screen.getByRole("button", { name: /New alert rule/ }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("radio", { name: /Error logs/ }));
+    await userEvent.type(within(dialog).getByLabelText("Alert per"), "http.route");
+    await userEvent.click(await screen.findByRole("option", { name: /http\.route/ }));
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Ops Slack (slack)" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Create rule" }));
+    await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"groupBy":"http.route"'))).toBe(true));
   });
 
   it("creates a rule from a template in a picked project without a project filter", async () => {

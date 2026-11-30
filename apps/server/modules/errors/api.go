@@ -47,7 +47,8 @@ import (
 //	PATCH  /issues/{issue}, PATCH/DELETE /issues: issue_actions.go
 //	DELETE /issues/{issue}                -> 204, audit errors.issue.deleted  errors.settings.manage
 //	GET    /issues/{issue}/events         -> {events: EventSummary[], nextCursor}
-//	GET    /issues/{issue}/events/{id}    -> {event: Event, prevEventId, nextEventId, position (1 = latest), eventCount (stored events; env applies)}
+//	GET    /issues/{issue}/events/{id}    -> {event: Event, prevEventId, nextEventId, position (1 = latest), eventCount (stored events; env applies),
+//	       sourceLinks: SourceLinks | null (in-app frames in the project's repository), suspectCommits: SuspectCommits | null (repos.go)}
 //	       id: 32 hex event ID, "latest" or "oldest"; prev = older, next = newer
 //	       compact=true: a smaller event for assistants (compactEvent)
 //	GET    /events?q=                     -> {events: (EventSummary + project, issueNumber, issueTitle)[], nextCursor}
@@ -292,6 +293,20 @@ func (m *Module) issues(ctx context.Context, sql string, a args) ([]Issue, error
 		out[i].StatusDetails = out[i].details()
 		if a := out[i].AssigneeID; a != nil {
 			ids[out[i].ProjectID] = append(ids[out[i].ProjectID], *a)
+		}
+	}
+	issueIDs := make([]string, len(out))
+	for i := range out {
+		issueIDs[i] = out[i].ID
+	}
+	links, err := m.issueLinks(ctx, issueIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Links = links[out[i].ID]
+		if out[i].Links == nil {
+			out[i].Links = []IssueLink{}
 		}
 	}
 	for pid, list := range ids {
@@ -884,13 +899,21 @@ func (m *Module) event(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("query event: %w", err)
 	}
+	var ev Event
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return fmt.Errorf("decode event: %w", err)
+	}
+	links, suspects, err := m.eventCommits(ctx, project(ctx).ID, &ev)
+	if err != nil {
+		return err
+	}
 	if r.URL.Query().Get("compact") == "true" {
 		if data, err = compactEvent(data); err != nil {
 			return err
 		}
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"event": json.RawMessage(data), "prevEventId": prev, "nextEventId": next,
-		"position": position, "eventCount": count})
+		"position": position, "eventCount": count, "sourceLinks": links, "suspectCommits": suspects})
 	return nil
 }
 

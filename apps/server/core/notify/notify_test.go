@@ -21,10 +21,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -42,11 +45,42 @@ var sample = message{
 	Notification: kernel.Notification{
 		Source: "errors", Event: "issue.new_issue", Severity: kernel.SeverityError,
 		Title: "New issue WEB-42: TypeError: a < b & c", Body: "app.js in run",
-		URL:     "https://pw.example/acme/errors/issues/WEB-42",
-		Fields:  [][2]string{{"Level", "error"}, {"Environment", "production"}, {"Release", ""}, {"Events", "3"}},
-		Project: &kernel.Project{ID: "p1", OrgID: "o1", Slug: "web", Name: "Web"},
-		Data:    map[string]any{"issue": map[string]any{"shortId": "WEB-42", "number": 42}},
+		URL:      "https://pw.example/acme/errors/issues/WEB-42",
+		Fields:   [][2]string{{"Level", "error"}, {"Environment", "production"}, {"Release", ""}, {"Events", "3"}},
+		Project:  &kernel.Project{ID: "p1", OrgID: "o1", Slug: "web", Name: "Web"},
+		Data:     map[string]any{"issue": map[string]any{"shortId": "WEB-42", "number": 42}},
+		DedupKey: "errors:r1:i1",
 	},
+}
+
+// testToken has the shape of a bot token (not a real one).
+const testToken = "123456789:AAHtest_token-0123456789abcdefghij"
+
+// testSecrets are the opened settings build needs per type (test values, no real keys).
+var testSecrets = map[string]secrets{
+	"pagerduty": {URL: vendorURL("pagerduty", "us"), Secret: "0123456789abcdef0123456789abcdef"},
+	"ntfy":      {URL: "https://ntfy.example/base/pw-alerts", Secret: "tk_test0123"},
+	"telegram":  {URL: vendorURL("telegram", ""), Secret: testToken, ChatID: "-1001234567890"},
+}
+
+func golden(t *testing.T, path string, b []byte) {
+	t.Helper()
+	var out bytes.Buffer
+	_ = json.Indent(&out, b, "", "  ")
+	out.WriteByte('\n')
+	if *update {
+		if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Errorf("%s:\n%s\nwant:\n%s", path, out.Bytes(), want)
+	}
 }
 
 // TestFormatGolden pins every channel type's body (go test ./core/notify -run Golden -update rewrites them).
@@ -55,28 +89,20 @@ func TestFormatGolden(t *testing.T) {
 		if typ == "email" {
 			continue // TestFormatEmailGolden
 		}
-		b, err := format(typ, &sample, "0195f000-0000-7000-8000-00000000d001")
+		rq, err := build(typ, testSecrets[typ], &sample, "0195f000-0000-7000-8000-00000000d001")
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out bytes.Buffer
-		_ = json.Indent(&out, b, "", "  ")
-		out.WriteByte('\n')
-		path := "testdata/" + typ + ".json"
-		if *update {
-			if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		want, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(out.Bytes(), want) {
-			t.Errorf("%s:\n%s\nwant:\n%s", typ, out.Bytes(), want)
-		}
+		golden(t, "testdata/"+typ+".json", rq.body)
 	}
+	// PagerDuty resolves what the same DedupKey opened.
+	res := sample
+	res.Severity, res.Title = kernel.SeverityResolved, "Resolved WEB-42"
+	rq, err := build("pagerduty", testSecrets["pagerduty"], &res, "0195f000-0000-7000-8000-00000000d001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "testdata/pagerduty-resolve.json", rq.body)
 	if _, err := format("sms", &sample, ""); err == nil {
 		t.Error("unknown type accepted")
 	}
@@ -148,6 +174,129 @@ func TestFormatEscaping(t *testing.T) {
 		if a.Priority != want {
 			t.Errorf("alphorn priority for %s = %d, want %d", s, a.Priority, want)
 		}
+	}
+}
+
+// TestVendorRequests: where PagerDuty, ntfy and Telegram requests go, their auth, PagerDuty's
+// resolution rules and Telegram's HTML and length rules.
+func TestVendorRequests(t *testing.T) {
+	id := "0195f000-0000-7000-8000-00000000d001"
+	rq, _ := build("pagerduty", testSecrets["pagerduty"], &sample, id)
+	if rq.url != "https://events.pagerduty.com/v2/enqueue" || !strings.Contains(string(rq.body), `"dedup_key":"errors:r1:i1"`) {
+		t.Errorf("pagerduty: %s %s", rq.url, rq.body)
+	}
+	if regionOf("pagerduty", hostOf(vendorURL("pagerduty", "eu"))) != "eu" || regionOf("pagerduty", hostOf(vendorURL("pagerduty", ""))) != "us" ||
+		regionOf("telegram", "api.telegram.org") != "" {
+		t.Error("regionOf")
+	}
+	// A resolution without a key has nothing to resolve: an informational trigger keyed by the delivery.
+	res := sample
+	res.Severity, res.DedupKey = kernel.SeverityResolved, ""
+	if rq, _ = build("pagerduty", testSecrets["pagerduty"], &res, id); !strings.Contains(string(rq.body), `"event_action":"trigger"`) ||
+		!strings.Contains(string(rq.body), `"severity":"info"`) || !strings.Contains(string(rq.body), `"dedup_key":"`+id+`"`) {
+		t.Errorf("pagerduty keyless resolution: %s", rq.body)
+	}
+	rq, _ = build("ntfy", testSecrets["ntfy"], &sample, id)
+	if rq.url != "https://ntfy.example/base/" || rq.header["Authorization"] != "Bearer tk_test0123" || !strings.Contains(string(rq.body), `"topic":"pw-alerts"`) {
+		t.Errorf("ntfy: %s %v %s", rq.url, rq.header, rq.body)
+	}
+	for _, u := range []string{"https://ntfy.sh", "https://ntfy.sh/", "https://ntfy.sh/a b", "https://ntfy.sh/topic?x=1"} {
+		if _, _, msg := ntfyTopic(u); msg == "" {
+			t.Errorf("ntfy topic URL %q accepted", u)
+		}
+	}
+	// ntfy's message limit is in bytes: multi-byte text is cut on a character boundary.
+	long := sample
+	long.Body = strings.Repeat("ä", 5000)
+	rq, _ = build("ntfy", testSecrets["ntfy"], &long, id)
+	var nt struct{ Message string }
+	if _ = json.Unmarshal(rq.body, &nt); len(nt.Message) > ntfyMaxMessage || !utf8.ValidString(nt.Message) || !strings.HasSuffix(nt.Message, "ä…") {
+		t.Errorf("ntfy message %d bytes", len(nt.Message))
+	}
+
+	rq, _ = build("telegram", testSecrets["telegram"], &sample, id)
+	if rq.url != "https://api.telegram.org/bot"+testToken+"/sendMessage" || strings.Contains(string(rq.body), "message_thread_id") {
+		t.Errorf("telegram: %s %s", rq.url, rq.body)
+	}
+	tgText := func(m *message) string {
+		t.Helper()
+		var tg struct{ Text string }
+		rq, err := build("telegram", testSecrets["telegram"], m, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = json.Unmarshal(rq.body, &tg)
+		return tg.Text
+	}
+	// Notification text cannot add tags or links: only <, > and & are escaped in text, " too in the href.
+	evil := sample
+	evil.Title, evil.Body, evil.URL = `<a href="https://evil.example">x</a>`, `<b>&"'`, "javascript:alert(1)"
+	if got, want := tgText(&evil), "<b>🔴 [Web] &lt;a href=\"https://evil.example\"&gt;x&lt;/a&gt;</b>\n&lt;b&gt;&amp;\"'\n"; !strings.HasPrefix(got, want) ||
+		strings.Contains(got, "javascript:") || strings.Contains(got, "<a ") {
+		t.Errorf("telegram escaping:\n%s\nwant prefix:\n%s", got, want)
+	}
+	quoted := sample
+	quoted.URL = `https://pw.example/a?q="x"&b=<1>`
+	if got := tgText(&quoted); !strings.Contains(got, `<a href="https://pw.example/a?q=&quot;x&quot;&amp;b=&lt;1&gt;">Open in Pulseward</a>`) {
+		t.Errorf("telegram href: %s", got)
+	}
+	bad := testSecrets["telegram"]
+	bad.Secret = "1:x/../../other"
+	if _, err := build("telegram", bad, &sample, id); err == nil {
+		t.Error("telegram token with a path accepted")
+	}
+	// Telegram counts the visible text in UTF-16 code units: emoji (2 units) and entities
+	// (&amp; = 1) included; a cut never splits an entity or a tag.
+	visible := func(s string) string {
+		s = regexp.MustCompile(`<[^>]+>`).ReplaceAllString(s, "")
+		return strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&", "&quot;", `"`).Replace(s)
+	}
+	for _, body := range []string{strings.Repeat("😀", 3000), strings.Repeat("&", 5000), strings.Repeat("x", 4060) + "<&>"} {
+		long := sample
+		long.Body = body
+		for range 40 {
+			long.Fields = append(long.Fields, [2]string{strings.Repeat("n", 60), strings.Repeat("😀&", 150)})
+		}
+		got := tgText(&long)
+		if n := utf16Len(visible(got)); n > telegramLimit || n < telegramLimit-600 {
+			t.Errorf("telegram text %d UTF-16 units", n)
+		}
+		if !strings.HasSuffix(got, "</i>") || !strings.Contains(got, "…") || regexp.MustCompile(`&[a-z]*…|&[a-z]*\n`).MatchString(got) {
+			t.Errorf("telegram cut badly: ...%s", got[len(got)-200:])
+		}
+	}
+	// Numeric chats go as integers, usernames as strings; a topic adds message_thread_id.
+	topic := testSecrets["telegram"]
+	topic.ChatID, topic.TopicID = "@ops_alerts", 42
+	if rq, _ = build("telegram", topic, &sample, id); !strings.Contains(string(rq.body), `"chat_id":"@ops_alerts"`) || !strings.Contains(string(rq.body), `"message_thread_id":42`) {
+		t.Errorf("telegram topic: %s", rq.body)
+	}
+	for _, c := range []string{"-1001234567890", "-4012345678", "123456789", "@ops_alerts", "@abcd"} {
+		if !telegramChatRe.MatchString(c) {
+			t.Errorf("chat ID %q refused", c)
+		}
+	}
+	for _, c := range []string{"", "0", "-0", "-", "007", "12345678901234567", "@abc", "@1abc", "@ops-alerts", "ops", "-100 123"} {
+		if telegramChatRe.MatchString(c) {
+			t.Errorf("chat ID %q accepted", c)
+		}
+	}
+	for _, c := range []struct {
+		typ  string
+		code int
+		perm bool
+	}{{"pagerduty", 400, true}, {"pagerduty", 429, false}, {"ntfy", 401, true}, {"ntfy", 400, true}, {"slack", 400, false}} {
+		if _, p := statusHint(c.typ, c.code); p != c.perm {
+			t.Errorf("statusHint(%s, %d) permanent = %v", c.typ, c.code, p)
+		}
+	}
+	for typ, key := range map[string]string{"pagerduty": "short", "telegram": "123:abc", "ntfy": "tk a"} {
+		if checkSecret(typ, key) == "" {
+			t.Errorf("%s secret %q accepted", typ, key)
+		}
+	}
+	if checkSecret("telegram", testToken) != "" || checkSecret("telegram", "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11") != "" {
+		t.Error("telegram token refused")
 	}
 }
 
@@ -235,6 +384,7 @@ func (permErr) Permanent() bool { return true }
 type receiver struct {
 	mu      sync.Mutex
 	codes   []int
+	replies []string // response bodies, consumed with codes
 	bodies  [][]byte
 	headers []http.Header
 	paths   []string
@@ -269,6 +419,10 @@ func setup(t *testing.T) *env {
 			code, rc.codes = rc.codes[0], rc.codes[1:]
 		}
 		w.WriteHeader(code)
+		if len(rc.replies) > 0 {
+			_, _ = io.WriteString(w, rc.replies[0])
+			rc.replies = rc.replies[1:]
+		}
 	}))
 	t.Cleanup(rc.srv.Close)
 	// Every request goes to rc, whatever the host (httptest listens on loopback, which safehttp refuses).
@@ -799,5 +953,198 @@ func TestEmailChannel(t *testing.T) {
 	}
 	if _, err := e.m.ImportWebhook(ctx, o.Org, "x", "email", "https://x.example"); err == nil {
 		t.Error("email import accepted")
+	}
+}
+
+// TestVendorChannels: PagerDuty, ntfy and Telegram channels through the API and worker.
+func TestVendorChannels(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	ctx := context.Background()
+	b := base(o)
+	fieldErr := func(body map[string]any, field string) {
+		t.Helper()
+		var apiErr struct {
+			Error struct{ Fields map[string]string }
+		}
+		_ = json.Unmarshal(e.want("POST", b+"/channels", o.owner, body, 422), &apiErr)
+		if apiErr.Error.Fields[field] == "" {
+			t.Errorf("%v: no %s error in %v", body, field, apiErr.Error.Fields)
+		}
+	}
+	pdKey := "0123456789abcdef0123456789abcdef"
+	fieldErr(map[string]any{"name": "x", "type": "pagerduty"}, "secret")
+	fieldErr(map[string]any{"name": "x", "type": "pagerduty", "secret": "short"}, "secret")
+	fieldErr(map[string]any{"name": "x", "type": "pagerduty", "secret": pdKey, "url": "https://evil.example"}, "url")
+	fieldErr(map[string]any{"name": "x", "type": "pagerduty", "secret": pdKey, "region": "mars"}, "region")
+	fieldErr(map[string]any{"name": "x", "type": "telegram", "secret": testToken}, "chatId")
+	fieldErr(map[string]any{"name": "x", "type": "telegram", "secret": testToken, "chatId": "me; drop"}, "chatId")
+	fieldErr(map[string]any{"name": "x", "type": "telegram", "secret": testToken, "chatId": "-100123", "topicId": -1}, "topicId")
+	fieldErr(map[string]any{"name": "x", "type": "telegram", "secret": testToken, "chatId": "-100123", "region": "eu"}, "region")
+	fieldErr(map[string]any{"name": "x", "type": "telegram", "secret": "nope", "chatId": "-100123"}, "secret")
+	fieldErr(map[string]any{"name": "x", "type": "ntfy", "url": "https://ntfy.sh/"}, "url")
+	fieldErr(map[string]any{"name": "x", "type": "ntfy", "url": "https://127.0.0.1/pw-alerts"}, "url")
+	fieldErr(map[string]any{"name": "x", "type": "ntfy"}, "url")
+
+	pd := e.create(o, map[string]any{"name": "PD", "type": "pagerduty", "secret": pdKey})
+	nt := e.create(o, map[string]any{"name": "ntfy", "type": "ntfy", "url": "https://ntfy.example/pw-alerts", "secret": "tk_test0123"})
+	tg := e.create(o, map[string]any{"name": "TG", "type": "telegram", "secret": testToken, "chatId": "-1001234567890", "topicId": 7})
+	if pd.Host != "events.pagerduty.com" || pd.Region != "us" || !pd.HasSecret || nt.Host != "ntfy.example" ||
+		tg.ChatID != "-1001234567890" || tg.TopicID != 7 || tg.Host != "api.telegram.org" || tg.Region != "" {
+		t.Fatalf("created: %+v %+v %+v", pd, nt, tg)
+	}
+	// Credentials never appear in audit meta or any API response.
+	secretsIn := func(s string) bool {
+		return strings.Contains(s, pdKey) || strings.Contains(s, "AAHtest") || strings.Contains(s, "pw-alerts") || strings.Contains(s, "tk_test")
+	}
+	if a := e.aud.json(); secretsIn(a) {
+		t.Fatalf("credential audited: %s", a)
+	}
+	details := string(e.want("GET", b+"/channels/details", o.owner, nil, 200))
+	if secretsIn(details) || !strings.Contains(details, `"chatId":"-1001234567890"`) {
+		t.Fatalf("details: %s", details)
+	}
+	// The list of names never carries chat IDs or regions.
+	if l := string(e.want("GET", b+"/channels", o.owner, nil, 200)); strings.Contains(l, "-1001234567890") || strings.Contains(l, "region") {
+		t.Fatalf("names list: %s", l)
+	}
+	// Update keeps key, chat and topic; topicId 0 removes the topic; a region change keeps the key.
+	var u struct{ Channel channelJSON }
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+tg.ID, o.owner, map[string]any{"name": "TG ops", "type": "telegram"}, 200), &u)
+	if u.Channel.ChatID != "-1001234567890" || u.Channel.TopicID != 7 || !u.Channel.HasSecret {
+		t.Fatalf("telegram kept: %+v", u.Channel)
+	}
+	u.Channel = channelJSON{}
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+tg.ID, o.owner, map[string]any{"name": "TG", "type": "telegram", "topicId": 0}, 200), &u)
+	if u.Channel.TopicID != 0 || u.Channel.ChatID == "" {
+		t.Fatalf("telegram topic removed: %+v", u.Channel)
+	}
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+pd.ID, o.owner, map[string]any{"name": "PD", "type": "pagerduty", "region": "eu"}, 200), &u)
+	if u.Channel.Region != "eu" || u.Channel.Host != "events.eu.pagerduty.com" || !u.Channel.HasSecret {
+		t.Fatalf("pagerduty region: %+v", u.Channel)
+	}
+	_ = json.Unmarshal(e.want("PUT", b+"/channels/"+pd.ID, o.owner, map[string]any{"name": "PD eu", "type": "pagerduty"}, 200), &u)
+	if u.Channel.Region != "eu" {
+		t.Fatalf("region not kept: %+v", u.Channel)
+	}
+	// Another type needs its own secret; a new ntfy server needs the token again.
+	e.want("PUT", b+"/channels/"+pd.ID, o.owner, map[string]any{"name": "PD", "type": "telegram", "chatId": "-100123"}, 422)
+	e.want("PUT", b+"/channels/"+nt.ID, o.owner, map[string]any{"name": "ntfy", "type": "ntfy", "url": "https://other.example/pw-alerts"}, 422)
+
+	// Delivery: trigger and resolve with the same key, each to its API path.
+	n := sample.Notification
+	_ = e.m.Notify(ctx, o.Org, []string{pd.ID, nt.ID}, n)
+	_ = e.m.deliverDue(ctx)
+	r := n
+	r.Severity = kernel.SeverityResolved
+	_ = e.m.Notify(ctx, o.Org, []string{pd.ID}, r)
+	_ = e.m.deliverDue(ctx)
+	e.rc.mu.Lock()
+	paths := e.rc.paths
+	auth := map[string]bool{}
+	for _, h := range e.rc.headers {
+		auth[h.Get("Authorization")] = true
+	}
+	bodies := string(bytes.Join(e.rc.bodies, []byte("\n")))
+	e.rc.mu.Unlock()
+	if !slices.Contains(paths, "/v2/enqueue") || !slices.Contains(paths, "/") { // ntfy publishes to the server root
+		t.Errorf("paths: %s", paths)
+	}
+	if !auth["Bearer tk_test0123"] || !strings.Contains(bodies, `"event_action":"resolve"`) || !strings.Contains(bodies, `"topic":"pw-alerts"`) {
+		t.Errorf("auth %v bodies %s", auth, bodies)
+	}
+}
+
+// TestTelegramDelivery: Telegram channels against a fake Bot API through the worker: the exact
+// request, and every refusal mapped onto a fixed hint that never names the token or echoes
+// Telegram's description.
+func TestTelegramDelivery(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	ctx := context.Background()
+	tg := e.create(o, map[string]any{"name": "TG", "type": "telegram", "secret": testToken, "chatId": "-1001234567890", "topicId": 7})
+	send := func(code int, reply string) (status, lastError string, attempts int, wait time.Duration) {
+		t.Helper()
+		e.rc.mu.Lock()
+		e.rc.codes, e.rc.replies, e.rc.paths, e.rc.bodies = []int{code}, []string{reply}, nil, nil
+		e.rc.mu.Unlock()
+		if err := e.m.Notify(ctx, o.Org, []string{tg.ID}, sample.Notification); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.m.deliverDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+		status, lastError, attempts, wait = e.state(tg.ID)
+		if strings.Contains(lastError, "AAHtest") || strings.Contains(lastError, "-1001234567890") || strings.Contains(lastError, "Bad Request") {
+			t.Errorf("last_error leaks: %s", lastError)
+		}
+		return
+	}
+	if s, _, _, _ := send(200, `{"ok":true,"result":{}}`); s != "sent" {
+		t.Fatalf("status %s", s)
+	}
+	e.rc.mu.Lock()
+	path, body := e.rc.paths[0], e.rc.bodies[0]
+	header := e.rc.headers[len(e.rc.headers)-1]
+	e.rc.mu.Unlock()
+	if path != "/bot"+testToken+"/sendMessage" || header.Get("Content-Type") != "application/json" {
+		t.Fatalf("request %s %v", path, header)
+	}
+	var got map[string]any
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if err := d.Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"chat_id": json.Number("-1001234567890"), "message_thread_id": json.Number("7"), "parse_mode": "HTML",
+		"link_preview_options": map[string]any{"is_disabled": true},
+		"text": "<b>🔴 [Web] New issue WEB-42: TypeError: a &lt; b &amp; c</b>\napp.js in run\n<b>Level:</b> error\n<b>Environment:</b> production\n" +
+			"<b>Events:</b> 3\n<a href=\"https://pw.example/acme/errors/issues/WEB-42\">Open in Pulseward</a>\n<i>Pulseward · " + o.Org.Name + " · web · " + time.Now().UTC().Format("2006-01-02")}
+	text, _ := got["text"].(string)
+	wantText := want["text"].(string)
+	delete(got, "text")
+	delete(want, "text")
+	if fmt.Sprint(got) != fmt.Sprint(want) || !strings.HasPrefix(text, wantText) || !strings.HasSuffix(text, " UTC</i>") {
+		t.Fatalf("body %v\n%s", got, text)
+	}
+	for _, c := range []struct {
+		code   int
+		reply  string
+		status string
+		hint   string
+	}{
+		{400, `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`, "failed", "check the chat ID"},
+		{400, `{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}`, "failed", "check the topic ID"},
+		{400, `{"ok":false,"error_code":400,"description":"Bad Request: group chat was upgraded to a supergroup chat","parameters":{"migrate_to_chat_id":-1009876543210}}`, "failed", "new chat ID"},
+		{400, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: -1001234567890"}`, "failed", "Telegram refused the message"},
+		{401, `{"ok":false,"error_code":401,"description":"Unauthorized"}`, "failed", "check the bot token"},
+		{404, `{"ok":false,"error_code":404,"description":"Not Found"}`, "failed", "check the bot token"},
+		{403, `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the supergroup chat"}`, "failed", "removed from the chat"},
+		{502, `<html>Bad Gateway</html>`, "pending", "HTTP 502"},
+	} {
+		s, le, at, _ := send(c.code, c.reply)
+		if s != c.status || at != 1 || !strings.Contains(le, c.hint) {
+			t.Errorf("HTTP %d %s: %s %q %d", c.code, c.reply, s, le, at)
+		}
+	}
+	// 429 waits for Telegram's retry_after when it is longer than the backoff, never fails at once.
+	if s, le, _, wait := send(429, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 600","parameters":{"retry_after":600}}`); s != "pending" ||
+		!strings.Contains(le, "rate limit") || wait < 590*time.Second || wait > 610*time.Second {
+		t.Errorf("429: %s %q %v", s, le, wait)
+	}
+	if s, _, _, wait := send(429, `{"ok":false,"error_code":429,"parameters":{"retry_after":3}}`); s != "pending" || wait < 25*time.Second || wait > 35*time.Second {
+		t.Errorf("429 short: %s %v", s, wait)
+	}
+	// The channel test shows the same hint.
+	e.rc.mu.Lock()
+	e.rc.codes, e.rc.replies = []int{403}, []string{`{"ok":false,"description":"Forbidden: bot was blocked by the user"}`}
+	e.rc.mu.Unlock()
+	var tr struct {
+		OK    bool
+		Error string
+	}
+	_ = json.Unmarshal(e.want("POST", base(o)+"/channels/"+tg.ID+"/test", o.owner, nil, 200), &tr)
+	if tr.OK || !strings.Contains(tr.Error, "blocked") || strings.Contains(tr.Error, "AAHtest") {
+		t.Errorf("test: %+v", tr)
 	}
 }

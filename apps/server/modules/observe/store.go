@@ -61,9 +61,14 @@ func (m *Module) storeLogs(r *http.Request, projectID string, b *batch) error {
 	})
 }
 
+// storeSpans stores the spans and their RED rollups (rollups.go) in one transaction.
 func (m *Module) storeSpans(r *http.Request, projectID string, b *batch) error {
+	roll := rollupRows(b.rows)
 	return m.write(r.Context(), func(tx pgx.Tx) error {
-		return m.copyRows(r.Context(), tx, "spans", spanColumns, projectID, b.rows)
+		if err := m.copyRows(r.Context(), tx, "spans", spanColumns, projectID, b.rows); err != nil {
+			return err
+		}
+		return m.copyRows(r.Context(), tx, "span_rollups", rollupColumns, projectID, roll)
 	})
 }
 

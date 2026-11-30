@@ -22,7 +22,9 @@ import { issueMarkdown } from "./ai";
 import { CommentsPanel } from "./comments";
 import { EventViewer, useEventDetail, validEvent } from "./event-viewer";
 import { IssueFeedbackPanel } from "./feedback";
+import { LinksPanel, linkLabel } from "./links";
 import { MergedPanel } from "./merged";
+import { SuspectCommitsPanel } from "./suspects";
 import { AssigneeSelect, detailsText, StatusMenus, type StatusChange } from "./triage";
 import { EventsChart, fmt, LevelBadge, personName, ReleaseLink, searchTerm, StatusBadge, textLink, useApi, useErrors } from "./lib";
 import type { Activity as ActivityEntry, Comment, EventDetail, Feedback, IssueDetail, ReleaseDetail } from "./types";
@@ -65,17 +67,19 @@ export function IssuePage() {
   const copyIssue = async () => {
     const which = validEvent(params.get("event"));
     const opt = <T,>(p: Promise<T>) => p.then((v) => v, () => undefined);
-    const [ev, comments, feedback] = await Promise.all([
-      which ? opt(api<EventDetail>(e.issueApi(number, `/events/${which}`)).then((d) => d.event)) : undefined,
+    const [evd, comments, feedback] = await Promise.all([
+      which ? opt(api<EventDetail>(e.issueApi(number, `/events/${which}`))) : undefined,
       opt(api<{ comments: Comment[] }>(e.issueApi(number, "/comments")).then((d) => d.comments)),
       opt(api<{ feedback: Feedback[] }>(e.issueApi(number, "/feedback")).then((d) => d.feedback)),
     ]);
+    const ev = evd?.event;
+    const suspects = evd?.suspectCommits;
     const release = ev?.release || issue.lastRelease;
-    const commits = release
+    const commits = release && !suspects
       ? await opt(api<ReleaseDetail>(e.api(`/releases/${encodeURIComponent(release)}`, { project: issue.project })).then((d) => d.commits.filter((c) => c.project === issue.project)))
       : undefined;
     const url = new URL(issue.url || e.href(`/issues/${shortId}`), window.location.origin).href;
-    return issueMarkdown(issue.project, shortId, detail, ev, { url, comments, feedback, commits, commitsRelease: release });
+    return issueMarkdown(issue.project, shortId, detail, ev, { url, comments, feedback, commits, commitsRelease: release, suspects });
   };
   const releaseLink = (v: string) => <ReleaseLink e={e} version={v} project={issue.project} />;
   const setStatus = (change: StatusChange) =>
@@ -168,10 +172,12 @@ export function IssuePage() {
           <Panel icon={<UserRound />} title="Assignee">
             <AssigneeSelect issue={issue} issueId={number} onChanged={res.reload} />
           </Panel>
+          <LinksPanel issue={issue} issueId={number} onChanged={res.reload} />
           <Panel icon={<ListChecks />} title="Activity">
             {detail.activity.length ? <Timeline items={detail.activity.map(activityItem)} /> : <p className="m-0 text-ink-2">No status changes yet.</p>}
           </Panel>
           <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none">
+          {event.data?.suspectCommits && <SuspectCommitsPanel suspects={event.data.suspectCommits} project={issue.project} />}
           <CommentsPanel issueId={number} project={issue.project} />
           <IssueFeedbackPanel issueId={number} />
           <MergedPanel key={number} issue={issue} />
@@ -264,6 +270,10 @@ function activityItem(a: ActivityEntry, i: number) {
       return item(`Ignored ${detailsText(a.data) || "forever"}`, by, "neutral");
     case "unresolved":
       return item("Reopened", by, "neutral");
+    case "link_added":
+      return item(`Linked ${linkLabel({ url: a.data.url ?? "", title: a.data.title ?? "" })}`, by, "neutral");
+    case "link_removed":
+      return item(`Unlinked ${linkLabel({ url: a.data.url ?? "", title: a.data.title ?? "" })}`, by, "neutral");
     case "regression":
       return item("Regression", a.data.release ? `A new event in release ${a.data.release} reopened it.` : "A new event reopened it.", "danger");
     default:

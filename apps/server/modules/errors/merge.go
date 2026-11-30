@@ -113,6 +113,7 @@ func merge(ctx context.Context, tx pgx.Tx, projectID string, numbers []int64) (p
 			WHERE issue_id = ANY($2::uuid[]) ON CONFLICT DO NOTHING`,
 		`UPDATE errors.issue_comments SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`UPDATE errors.issue_activity SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
+		`UPDATE errors.issue_links SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`UPDATE errors.issue_aliases SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`INSERT INTO errors.issue_aliases (project_id, fingerprint, issue_id) SELECT project_id, fingerprint, $1 FROM errors.issues
 			WHERE id = ANY($2::uuid[]) ON CONFLICT (project_id, fingerprint) DO UPDATE SET issue_id = $1`,

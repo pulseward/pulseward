@@ -36,6 +36,44 @@ export type Issue = {
   sampledEvents?: number;
   /** Issue list with `?trend=24h|14d`: events per UTC hour (24) or day (14), oldest first. */
   trend?: number[];
+  /** External links (tickets), oldest first; always sent by the server. */
+  links?: IssueLink[];
+};
+
+/** An external link of an issue (POST/DELETE /issues/{issue}/links). */
+export type IssueLink = { id: string; url: string; title: string; createdAt: string };
+
+/** GET/PUT /repository (Project route): the project's repository and code mapping. */
+export type Repository = {
+  url: string;
+  provider: "github" | "gitlab" | "bitbucket" | "gitea";
+  defaultBranch: string;
+  /** Stack path prefix replaced by sourceRoot, e.g. /srv/app/. */
+  stackRoot: string;
+  sourceRoot: string;
+};
+
+/** Org-shared saved issue search (GET /searches): `query` is the issue list's URL query string. */
+export type SavedSearch = { id: string; name: string; query: string; mine: boolean; createdAt: string };
+
+/** Links of the event's in-app frames into the project's repository. */
+export type SourceLinks = {
+  /** The release's commit (commit true), else the default branch. */
+  ref: string;
+  commit: boolean;
+  /** Appended with the line number: "#L" or "#lines-". */
+  lineAnchor: string;
+  /** Frame filename or absPath -> file URL. */
+  files: Record<string, string>;
+};
+
+/** Commits of the event's release that touched files of its in-app frames (suspect), else the release's first commits. */
+export type SuspectCommits = {
+  release: string;
+  suspect: boolean;
+  /** Commits of the release. */
+  total: number;
+  commits: { id: string; repository: string; message: string; author: string; timestamp: string | null; files: string[] }[];
 };
 
 /** GET/PUT /filters (Project route): a project's inbound filters; matching events are dropped before storage. */
@@ -51,6 +89,9 @@ export type InboundFilters = {
 };
 
 export type FilterName = "localhost" | "browser_extensions" | "legacy_browsers" | "web_crawlers" | "error_messages" | "releases";
+
+/** GET/PUT /crons (Project route): whether Sentry Crons check-ins with monitor_config may create missing Uptime heartbeat monitors (default off). */
+export type CronSettings = { createMonitors: boolean };
 
 /** Dropped events per filter and UTC day, last 30 days. */
 export type FilterStats = { filters: InboundFilters; stats: { day: string; filter: FilterName; count: number }[] };
@@ -72,11 +113,11 @@ export type StatusDetails = {
 
 /** A status change: by a user (resolved, ignored, unresolved) or automatic (regression, unignored). */
 export type Activity = {
-  kind: "resolved" | "ignored" | "unresolved" | "regression" | "unignored";
+  kind: "resolved" | "ignored" | "unresolved" | "regression" | "unignored" | "link_added" | "link_removed";
   /** null for automatic entries and deleted users. */
   user: Person | null;
-  /** resolved/ignored: their StatusDetails; regression: {release}; unignored: {reason}. */
-  data: StatusDetails & { release?: string; reason?: "until" | "events" | "users" | "escalating" };
+  /** resolved/ignored: their StatusDetails; regression: {release}; unignored: {reason}; link_added/link_removed: {url, title}. */
+  data: StatusDetails & { release?: string; reason?: "until" | "events" | "users" | "escalating"; url?: string; title?: string };
   createdAt: string;
 };
 
@@ -208,7 +249,17 @@ type Client = {
 };
 
 /** GET /issues/{issue}/events/{id}: position 1 = the latest; eventCount = the stored events (sampled ones are not); env applies to both. */
-export type EventDetail = { event: ErrorEvent; prevEventId: string | null; nextEventId: string | null; position: number; eventCount: number };
+export type EventDetail = {
+  event: ErrorEvent;
+  prevEventId: string | null;
+  nextEventId: string | null;
+  position: number;
+  eventCount: number;
+  /** null without a repository setting of the project. */
+  sourceLinks?: SourceLinks | null;
+  /** null when the event has no release or the release no commits (sentry-cli set-commits). */
+  suspectCommits?: SuspectCommits | null;
+};
 
 /** An uploaded artifact bundle (GET /sourcemaps). */
 export type ArtifactBundle = {

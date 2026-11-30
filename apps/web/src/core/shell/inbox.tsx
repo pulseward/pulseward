@@ -103,7 +103,7 @@ export function InboxPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Inbox />} title="Inbox" description="Open work from every product: regressed and new issues, high and critical findings, open incidents and firing alerts." />
+      <PageHeader icon={<Inbox />} title="Inbox" description="Open work from every product: regressed and new issues, high and critical findings, unacknowledged open incidents and firing alerts." />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search">
         <SegmentedControl
           label="View"
@@ -138,7 +138,7 @@ export function InboxPage() {
         onRowNavigate={(h) => navigate(h)}
         empty={{
           title: mine ? "Nothing assigned to you" : "Nothing needs attention",
-          description: mine ? "Issues, findings and incidents assigned to you show up here while they are open." : "Regressed and new issues, high and critical findings, open incidents and firing alerts show up here.",
+          description: mine ? "Issues, findings and incidents assigned to you show up here while they are open." : "Regressed and new issues, high and critical findings, unacknowledged open incidents and firing alerts show up here.",
         }}
       />
       {capped.length > 0 && (

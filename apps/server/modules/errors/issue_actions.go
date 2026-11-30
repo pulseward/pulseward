@@ -335,6 +335,7 @@ func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
+	prev := m.assigneeOf(r.Context(), p, n)
 	if _, err := m.apply(r.Context(), p, []int64{n}, u, set); err != nil {
 		return err
 	}
@@ -342,6 +343,7 @@ func (m *Module) updateIssue(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	m.notifyAssigned(r.Context(), p, iss, prev)
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"issue": iss})
 	return nil
 }

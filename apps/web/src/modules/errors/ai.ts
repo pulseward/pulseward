@@ -3,7 +3,7 @@
 // "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
 import { md, truncate } from "@/kernel/copy-for-ai";
 import { fmt, personName } from "@/kernel/format";
-import type { Comment, Commit, ErrorEvent, Feedback, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails } from "./types";
+import type { Comment, Commit, ErrorEvent, Feedback, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails, SuspectCommits } from "./types";
 
 const MAX_FRAMES = 40; // per stack, newest first
 const MAX_CRUMBS = 30;
@@ -158,10 +158,12 @@ const activityText = (a: IssueDetail["activity"][number]) =>
     unresolved: "reopened",
     regression: `regression${a.data.release ? ` in release ${a.data.release}` : ""}`,
     unignored: `back from ignored (${a.data.reason ?? "condition met"})`,
+    link_added: `linked ${a.data.url ?? ""}`,
+    link_removed: `unlinked ${a.data.url ?? ""}`,
   })[a.kind];
 
 /** What the issue page loads besides the detail, for its Copy for AI. */
-export type IssueExtras = { url?: string; comments?: Comment[]; feedback?: Feedback[]; commits?: Commit[]; commitsRelease?: string };
+export type IssueExtras = { url?: string; comments?: Comment[]; feedback?: Feedback[]; commits?: Commit[]; commitsRelease?: string; suspects?: SuspectCommits | null };
 
 /** One issue and, if given, the event shown with it. */
 export function issueMarkdown(project: string, shortId: string, d: IssueDetail, ev?: ErrorEvent, x: IssueExtras = {}): string {
@@ -189,6 +191,7 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
       ["Last release", i.lastRelease],
       ["Environments", d.environments.map((e) => `${e.name} (${e.eventCount} events)`).join(", ")],
       ["Assignee", i.assignee ? personName(i.assignee) : "unassigned"],
+      ["External links", (i.links ?? []).map((l) => (l.title ? `${l.title} (${l.url})` : l.url)).join(", ") || undefined],
     ]),
     d.activity.length > 0 &&
       md.join(md.heading(2, "Activity (newest first)"), md.table(["Time", "Change", "By"], d.activity.slice(0, 10).map((a) => [a.createdAt, activityText(a), a.user ? personName(a.user) : "automatic"]))),
@@ -202,7 +205,9 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
         md.heading(2, `User feedback (newest ${feedback.length})`),
         md.table(["Time", "URL", "Comments"], feedback.map((f) => [f.createdAt, f.url, truncate(f.comments, 500)])),
       ),
-    commits.length > 0 &&
+    x.suspects && suspectsMarkdown(x.suspects),
+    !x.suspects &&
+      commits.length > 0 &&
       md.join(
         md.heading(2, `Commits of release ${x.commitsRelease}${x.commits!.length > commits.length ? ` (first ${commits.length})` : ""}`),
         md.table(["Commit", "Repository", "Author", "Message"], commits.map((c) => [c.id.slice(0, 12), c.repository, c.author, truncate(c.message.split("\n")[0] ?? "", 200)])),
@@ -219,6 +224,16 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
     ev && rawJson(ev),
   );
 }
+
+/** The event's suspect commits (or, when none touched the stack's files, the release's first commits). */
+const suspectsMarkdown = (s: SuspectCommits) =>
+  md.join(
+    md.heading(2, s.suspect ? `Suspect commits of release ${s.release} (they changed files of the stack's in-app frames)` : `Commits of release ${s.release} (none changed files of the stack; first ${s.commits.length} of ${s.total})`),
+    md.table(
+      ["Commit", "Repository", "Author", "Message", ...(s.suspect ? ["Files"] : [])],
+      s.commits.map((c) => [c.id.slice(0, 12), c.repository, c.author, truncate(c.message.split("\n")[0] ?? "", 200), ...(s.suspect ? [c.files.join(", ")] : [])]),
+    ),
+  );
 
 // The full stored event last, so the AI has every field; if the text hits the size cap, the
 // truncation cuts this part and keeps the readable summary above.

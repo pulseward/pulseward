@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Link2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
@@ -15,6 +15,7 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
 import { capitalize, errorText, fmt, LevelBadge, LEVELS, personName, shortId, StatusBadge, useCursorList, useErrors, useUrlSearch } from "./lib";
 import { SearchHelp } from "./search-help";
+import { SavedSearches } from "./searches";
 import { BulkActions, MAX_BULK } from "./triage";
 import type { Issue } from "./types";
 
@@ -25,9 +26,15 @@ export function IssueTitle({ issue }: { issue: Issue }) {
       <span className="truncate" title={issue.title}>
         {issue.title}
       </span>
-      <span className="truncate text-sm font-normal text-ink-2">
-        <span className="font-mono">{shortId(issue.project, issue.number)}</span>
-        {issue.culprit && ` · ${issue.culprit}`}
+      <span className="flex min-w-0 items-center gap-1 text-sm font-normal text-ink-2">
+        <span className="shrink-0 font-mono">{shortId(issue.project, issue.number)}</span>
+        {!!issue.links?.length && (
+          <span className="inline-flex shrink-0 items-center" title={issue.links.map((l) => l.title || l.url).join(", ")}>
+            <Link2 aria-hidden className="size-3.5" />
+            <span className="sr-only">{issue.links.length === 1 ? "1 external link" : `${issue.links.length} external links`}</span>
+          </span>
+        )}
+        {issue.culprit && <span className="truncate">· {issue.culprit}</span>}
       </span>
     </span>
   );
@@ -143,6 +150,7 @@ export function IssuesPage() {
       />
       <FilterBar query={query} onQueryChange={setQuery} inputRef={inputRef} placeholder="Search text, is:resolved, release:1.2, browser.name:Chrome">
         <SearchHelp query={query} onQueryChange={setQuery} inputRef={inputRef} />
+        <SavedSearches />
         <SegmentedControl
           label="Status"
           value={status}

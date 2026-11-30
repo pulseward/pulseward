@@ -162,6 +162,8 @@ type Issue struct {
 	SampledEvents int64 `json:"sampledEvents"`
 	// Trend is the issue list's ?trend=24h|14d: events per UTC hour or day, oldest first.
 	Trend []int64 `json:"trend,omitempty" db:"-"`
+	// Links are the issue's external links (tickets), oldest first (links.go).
+	Links []IssueLink `json:"links" db:"-"`
 }
 
 // Limits on what is stored per event. Ingestion truncates rather than rejects.

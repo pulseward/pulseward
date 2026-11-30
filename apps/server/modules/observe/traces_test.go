@@ -5,6 +5,8 @@ package observe
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +218,40 @@ func TestMetricCatalogAggs(t *testing.T) {
 	code, _, body := e.do("GET", p.api("/metrics/query?name=queue.depth&agg=p95"), map[string]string{"X-Test-User": p.owner}, nil)
 	if code != 422 || !strings.Contains(string(body), "avg, sum, min, max") {
 		t.Errorf("bad agg: %d %s", code, body)
+	}
+}
+
+// "All projects" pages roots read per project in index order: interleaved roots of three projects
+// come back newest first across them, every trace once, with nothing skipped between pages.
+func TestTraceRootsAcrossProjects(t *testing.T) {
+	e := newEnv(t)
+	a := e.project()
+	ps := []proj{a, e.sibling(a, "api"), e.sibling(a, "db")}
+	t0 := time.Now().UTC().Add(-30 * time.Minute)
+	var want []string
+	for i := range 12 {
+		p := ps[i%3]
+		name := fmt.Sprintf("op-%02d", i)
+		e.export("/v1/traces", e.key(p, "observe"), spansOfRes("svc", "prod", span(randID(16), nil, name, tracepb.Span_SPAN_KIND_SERVER, t0.Add(time.Duration(i)*time.Second), time.Millisecond, false)))
+		want = append([]string{name}, want...)
+	}
+	var got []string
+	path := "/traces?limit=5"
+	for range 5 {
+		code, _, b := e.do("GET", "/api/v1/orgs/"+a.org+"/observe"+path, map[string]string{"X-Test-User": a.owner}, nil)
+		var pg tracePage
+		if err := json.Unmarshal(b, &pg); code != 200 || err != nil {
+			t.Fatalf("page %d %s", code, b)
+		}
+		for _, tr := range pg.Traces {
+			got = append(got, tr.RootName)
+		}
+		if pg.NextCursor == nil {
+			break
+		}
+		path = "/traces?limit=5&cursor=" + *pg.NextCursor
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("pages %v, want %v", got, want)
 	}
 }

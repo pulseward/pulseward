@@ -4,6 +4,24 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-30
+
+### Added
+
+- Notification channels **PagerDuty** (Events API v2: triggers with the alert's dedup key, resolutions resolve the incident), **ntfy** (topic URL, optional access token, priority and emoji tag from the severity, a tap opens the dashboard) and **Telegram** (bot token, chat ID and optional forum topic, HTML messages, Telegram's rate limit respected). PagerDuty takes a US or EU region; a refused key, chat or topic fails the delivery at once with a hint.
+- Uptime: open incidents can be **acknowledged** (`PATCH /incidents/{id} {acknowledged: true|false}`, permission `uptime.incidents.manage`), which stops their reminders and "resend every" repeats until they are resolved or unacknowledged. The incident list and page show who acknowledged when, the list filters with `?ack=true|false`, and the Inbox leaves acknowledged incidents out.
+- Observe: alert rules can alert **per group** ("Alert per": `service.name`, an attribute key, or a metric attribute; `groupBy` in the API). Each value fires, escalates, cools down and resolves on its own, notifications name it (one dedup key per rule and group), the history records it, and the rule list shows the firing groups. A rule evaluates at most 50 groups.
+- Errors: **repository links and suspect commits**. A project names its repository (GitHub, GitLab, Bitbucket or Gitea/Forgejo) with an optional code mapping under Errors > Repository; in-app stack frames link to their file and line at the release's commit, else the default branch. The changed files `sentry-cli releases set-commits` sends are kept, and the issue page names the commits of the event's release that touched the stack's files (else the release's commits); Copy for AI and the event API (`suspectCommits`, `sourceLinks`) include them.
+- Errors: **external links** on issues (a Jira, Linear or GitHub ticket): added and removed on the issue page or with `POST/DELETE /issues/{issue}/links`, recorded in the activity, marked in the issue list and included in Copy for AI.
+- Errors: **saved searches** of the issue list, shared within the organization (new permission `errors.views.manage`, members by default): save, rename and delete from the filter bar. A search is listed only to members who see all its projects.
+- Errors: **Sentry Crons check-ins** are no longer dropped: each pings the Uptime heartbeat monitor of the same project whose name matches the monitor slug (`in_progress` starts a run, `ok` succeeds, `error` fails), and, once the project switches on "Create Uptime monitors from Sentry Crons check-ins" (Errors > Inbound filters, off by default since a DSN is public), a check-in with `monitor_config` creates the monitor with its schedule, time zone and margin. The envelope answer no longer rate-limits the `monitor` category.
+- Observe: per-minute RED rollups of server and consumer spans, written at ingest. The Services list and page and the service map's nodes read them, so wide ranges stay fast. Counts are exact; p95 is estimated from a duration histogram (within about 9 %).
+- **Personal notifications**: a bell in the top bar with the unread count and the latest items, and Account > Notifications with the full inbox and per-category switches (assignments, comments, mentions, account security). You hear when someone else assigns you an Errors issue, an Uptime incident or a Security finding, comments on your issue or mentions you with `@name` in an Errors comment, and when your password changes, 2FA is turned off or an API token is created. Items are permission-checked when sent and again when read, kept 90 days, and readable only in a dashboard session (`/api/v1/notifications`, not with API tokens).
+
+### Changed
+
+- Observe: the trace list over several projects reads the newest root spans of each project in index order instead of sorting every root of the range.
+
 ## [0.9.1] - 2026-11-29
 
 ### Added

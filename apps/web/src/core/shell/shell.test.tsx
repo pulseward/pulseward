@@ -120,7 +120,7 @@ describe("navigation", () => {
     const sub = within(await screen.findByRole("navigation", { name: "Errors" }));
     // The subnav's own pages; its footer links out (website, release notes, GitHub).
     const labels = sub.getAllByRole("link").filter((a) => !a.getAttribute("href")!.startsWith("http")).map((a) => a.textContent);
-    expect(labels).toEqual(["Overview", "Issues", "Events", "Releases", "Feedback", "Alerts", "Source maps", "Inbound filters", "Connect"]);
+    expect(labels).toEqual(["Overview", "Issues", "Events", "Releases", "Feedback", "Alerts", "Source maps", "Inbound filters", "Repository", "Connect"]);
     expect(sub.getByText("Configure")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Web settings" })).toBeNull();
     // The rail: Overview and the products; Connect and Settings at the bottom.
@@ -128,7 +128,7 @@ describe("navigation", () => {
     expect(rail.getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Inbox", "Errors", "Connect", "Settings"]);
     await userEvent.click(rail.getByRole("link", { name: "Settings" }));
     const settings = within(await screen.findByRole("navigation", { name: "Settings" }));
-    expect(settings.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => !h!.startsWith("http"))).toEqual(["/beta/settings", "/beta/api/settings", "/beta/web/settings", ...["profile", "security", "linked", "sessions", "tokens", "api"].map((p) => `/beta/settings/account/${p}`)]);
+    expect(settings.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => !h!.startsWith("http"))).toEqual(["/beta/settings", "/beta/api/settings", "/beta/web/settings", ...["profile", "security", "linked", "sessions", "notifications", "tokens", "api"].map((p) => `/beta/settings/account/${p}`)]);
   });
 
   it("lists open work of every visible product in the Inbox, newest first, linking to each item", async () => {
@@ -148,7 +148,7 @@ describe("navigation", () => {
     expect(second!.textContent).toContain("Regressed");
     expect(screen.getByRole("link", { name: "Errors: 37 regressed" }).getAttribute("href")).toBe("/beta/errors/issues?q=is%3Aregressed");
     expect(screen.getByText(/Errors: showing the first 1\./)).toBeTruthy(); // capped sections say so
-    expect(screen.getByRole("link", { name: "Uptime: All open incidents" }).getAttribute("href")).toBe("/beta/uptime/incidents?status=open");
+    expect(screen.getByRole("link", { name: "Uptime: All unacknowledged open incidents" }).getAttribute("href")).toBe("/beta/uptime/incidents?status=open&ack=false");
     expect(within(screen.getByRole("navigation", { name: "Main" })).getByRole("link", { name: "Inbox" }).getAttribute("aria-current")).toBe("page");
   });
 

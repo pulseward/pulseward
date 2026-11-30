@@ -54,6 +54,8 @@ type Module struct {
 	hosts   hostCache // page domains (domains.go)
 	subIP   *windowLimit
 	subPage *windowLimit
+	// checkInCreates caps the heartbeat monitors Sentry check-ins create per project (checkin.go).
+	checkInCreates *windowLimit
 }
 
 // New reads PULSEWARD_UPTIME_RETENTION_DAYS (raw check results, default 30, minimum 1),
@@ -70,16 +72,17 @@ func New(deps kernel.Deps) *Module {
 		own = strings.ToLower(u.Hostname())
 	}
 	return &Module{
-		ownHost:   own,
-		marker:    newMarker(s),
-		subIP:     newWindowLimit(subscribesPerIP, time.Hour),
-		subPage:   newWindowLimit(subscribesPerPage, time.Hour),
-		deps:      deps,
-		retention: envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
-		baseURL:   base,
-		sealer:    s,
-		checks:    newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
-		slots:     make(chan struct{}, maxConcurrent),
+		ownHost:        own,
+		marker:         newMarker(s),
+		subIP:          newWindowLimit(subscribesPerIP, time.Hour),
+		checkInCreates: newWindowLimit(checkInCreatesPerHour, time.Hour),
+		subPage:        newWindowLimit(subscribesPerPage, time.Hour),
+		deps:           deps,
+		retention:      envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
+		baseURL:        base,
+		sealer:         s,
+		checks:         newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
+		slots:          make(chan struct{}, maxConcurrent),
 	}
 }
 

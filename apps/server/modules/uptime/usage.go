@@ -17,21 +17,20 @@ import (
 
 const orgRetentionEvery = time.Hour
 
-// checkMonitorQuota refuses a new monitor (create, clone, import) when the org reached its limit;
+// checkMonitorQuota refuses a new monitor (create, clone, import, Sentry check-in) when the org reached its limit;
 // extra = monitors an import dry run counts as created.
 // Groups run no checks and do not count. ponytail: count then insert, so concurrent creates may
 // overshoot by one each; a per-org lock if limits ever need to be exact.
-func (m *Module) checkMonitorQuota(ctx context.Context, typ string, extra int64) error {
+func (m *Module) checkMonitorQuota(ctx context.Context, orgID, typ string, extra int64) error {
 	if typ == "group" {
 		return nil
 	}
-	org := kernel.OrgFrom(ctx)
-	limit, ok, err := m.deps.Usage.Limit(ctx, org.ID, "uptime")
+	limit, ok, err := m.deps.Usage.Limit(ctx, orgID, "uptime")
 	if err != nil || !ok {
 		return err
 	}
 	var n int64
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM uptime.monitors WHERE org_id = $1 AND type <> 'group'`, org.ID).Scan(&n); err != nil {
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM uptime.monitors WHERE org_id = $1 AND type <> 'group'`, orgID).Scan(&n); err != nil {
 		return fmt.Errorf("count org monitors: %w", err)
 	}
 	if n+extra >= limit {

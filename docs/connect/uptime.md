@@ -15,6 +15,8 @@ Checks run from the Pulseward server, so from one location, and reach only publi
 
 Create monitors under **Uptime > Monitors**. Incidents, maintenance windows, badges and public status pages (on your own domain, with the [Caddy profile](../getting-started/public-install.md#option-1-the-bundled-caddy) for automatic certificates) build on them.
 
+An open incident can be assigned (display only) and acknowledged: **Acknowledge** on the incident page stops its reminders (the rule's "remind every" and a monitor's "resend every N down checks") until the incident is resolved; **Unacknowledge** resumes them. The recovery notice is still sent, and a new incident starts unacknowledged. The Inbox lists only unacknowledged open incidents; the Incidents list filters by both.
+
 Status page posts and their updates can be corrected afterwards (the correction mails nobody). Subscribers of a published page get a mail when a scheduled or recurring maintenance window is created for one of its monitors (title and times only).
 
 ## Heartbeats

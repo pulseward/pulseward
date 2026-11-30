@@ -9,7 +9,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { BreadcrumbsPanel } from "./breadcrumbs";
 import { RequestPanel } from "./request";
 import { Exceptions, Threads, useStackView } from "./stacktrace";
-import type { ErrorEvent } from "./types";
+import type { ErrorEvent, SourceLinks } from "./types";
 
 const str = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 const kv = (o: Record<string, unknown> | [string, string][]) =>
@@ -50,8 +50,8 @@ function WithNotes({ event, children }: { event: ErrorEvent; children: ReactNode
 }
 
 /** Every section of one event. Sections without data are left out. */
-export function EventSections({ event }: { event: ErrorEvent }) {
-  const stack = useStackView(event);
+export function EventSections({ event, links }: { event: ErrorEvent; links?: SourceLinks | null }) {
+  const stack = useStackView(event, links);
   const hasThreads = (event.threads ?? []).some((t) => t.stacktrace?.frames.length);
 
   const sections: { title: string; icon: ReactNode; tone?: "danger"; description?: string; actions?: ReactNode; body: ReactNode; show: boolean; panel?: ReactNode }[] = [

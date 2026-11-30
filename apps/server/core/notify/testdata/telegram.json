@@ -1,0 +1,8 @@
+{
+  "chat_id": -1001234567890,
+  "link_preview_options": {
+    "is_disabled": true
+  },
+  "parse_mode": "HTML",
+  "text": "\u003cb\u003e🔴 [Web] New issue WEB-42: TypeError: a \u0026lt; b \u0026amp; c\u003c/b\u003e\napp.js in run\n\u003cb\u003eLevel:\u003c/b\u003e error\n\u003cb\u003eEnvironment:\u003c/b\u003e production\n\u003cb\u003eEvents:\u003c/b\u003e 3\n\u003ca href=\"https://pw.example/acme/errors/issues/WEB-42\"\u003eOpen in Pulseward\u003c/a\u003e\n\u003ci\u003ePulseward · Acme · web · 2026-11-22 11:00 UTC\u003c/i\u003e"
+}

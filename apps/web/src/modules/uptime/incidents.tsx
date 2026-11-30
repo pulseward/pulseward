@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Siren } from "lucide-react";
+import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { useToast } from "@a31labs/rax/toast";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -25,6 +26,12 @@ import { personName } from "@/kernel/format";
 import { DetailFallback, LoadMore, useCursorList } from "@/kernel/data";
 import type { Incident, TimelineEntry } from "./types";
 
+const ACKS = [
+  { value: "all", label: "Any" },
+  { value: "false", label: "Not acknowledged" },
+  { value: "true", label: "Acknowledged" },
+];
+
 const STATUSES = [
   { value: "open", label: "Open" },
   { value: "resolved", label: "Resolved" },
@@ -37,8 +44,9 @@ export function IncidentsPage() {
   const [params, setParams] = useSearchParams();
   const status = params.get("status") ?? "all";
   const mine = params.get("assignee") === "me";
+  const ack = ACKS.find((a) => a.value === params.get("ack"))?.value ?? "all";
   const [query, setQuery, applied] = useDebouncedParam("q");
-  const res = useCursorList<Incident>(u.api("/incidents", { status: status === "all" ? null : status, assignee: mine ? "me" : null }), "incidents", {
+  const res = useCursorList<Incident>(u.api("/incidents", { status: status === "all" ? null : status, assignee: mine ? "me" : null, ack: ack === "all" ? null : ack }), "incidents", {
     next: "nextCursor",
     param: "before",
   });
@@ -89,6 +97,18 @@ export function IncidentsPage() {
             { value: "me", label: "Assigned to me" },
           ]}
         />
+        <SegmentedControl
+          label="Acknowledged"
+          value={ack}
+          onValueChange={(v) =>
+            setParams((p) => {
+              if (v === "all") p.delete("ack");
+              else p.set("ack", v);
+              return p;
+            })
+          }
+          items={ACKS}
+        />
         {open > 0 && status !== "open" && (
           <Link to={u.href("/incidents", { status: "open" })} className={textLink}>
             {open} open
@@ -125,14 +145,14 @@ export function IncidentPage() {
   const [busy, setBusy] = useState("");
   const id = validId(useParams().id);
   const res = useApi<{ incident: Incident; timeline: TimelineEntry[] }>(id && u.api(`/incidents/${id}`));
-  // Display only ("I'm on it"): alerts and reminders go on as before.
-  const assign = async (key: string, assignee: string) => {
+  // Assigning is display only ("I'm on it"); acknowledging stops the reminders until it is resolved.
+  const update = async (key: string, body: { assignee: string } | { acknowledged: boolean }) => {
     setBusy(key);
     try {
-      await api(`${u.apiBase}/incidents/${id}`, { method: "PATCH", body: { assignee } });
+      await api(`${u.apiBase}/incidents/${id}`, { method: "PATCH", body });
       res.reload();
     } catch (e) {
-      toast.show({ title: "Could not assign the incident", description: (e as Error).message, tone: "danger" });
+      toast.show({ title: "Could not update the incident", description: (e as Error).message, tone: "danger" });
     } finally {
       setBusy("");
     }
@@ -160,11 +180,21 @@ export function IncidentPage() {
             <div className="flex flex-wrap gap-2">
               {u.canIn(i.project, "uptime.incidents.manage") && (
                 <>
-                  <Button loading={busy === "me"} onClick={() => void assign("me", "me")}>
+                  {!i.resolvedAt && !i.acknowledgedAt && (
+                    <Button loading={busy === "ack"} onClick={() => void update("ack", { acknowledged: true })}>
+                      Acknowledge
+                    </Button>
+                  )}
+                  {!i.resolvedAt && i.acknowledgedAt && (
+                    <Button variant="ghost" loading={busy === "unack"} onClick={() => void update("unack", { acknowledged: false })}>
+                      Unacknowledge
+                    </Button>
+                  )}
+                  <Button loading={busy === "me"} onClick={() => void update("me", { assignee: "me" })}>
                     Assign to me
                   </Button>
                   {i.assignee && (
-                    <Button variant="ghost" loading={busy === "un"} onClick={() => void assign("un", "")}>
+                    <Button variant="ghost" loading={busy === "un"} onClick={() => void update("un", { assignee: "" })}>
                       Unassign
                     </Button>
                   )}
@@ -195,11 +225,23 @@ export function IncidentPage() {
                 { key: "Resolved", value: i.resolvedAt ? <RelativeTime date={i.resolvedAt} /> : "Ongoing" },
                 { key: "Duration", value: fmtDuration(i.durationSeconds) },
                 { key: "Assignee", value: personName(i.assignee) },
+                {
+                  key: "Acknowledged",
+                  value: i.acknowledgedAt ? (
+                    <span className="flex flex-wrap items-center gap-2">
+                      <RelativeTime date={i.acknowledgedAt} />
+                      {i.acknowledgedBy && <span>by {personName(i.acknowledgedBy)}</span>}
+                      {!i.resolvedAt && <span className="text-ink-2">Reminders stopped</span>}
+                    </span>
+                  ) : (
+                    "No"
+                  ),
+                },
                 { key: "Incident ID", value: <Copyable value={i.id} what="incident ID" mono /> },
               ]}
             />
           </Panel>
-          <Panel title="Timeline" description="Start, failed checks (up to 100), alerts sent and the recovery.">
+          <Panel title="Timeline" description="Start, failed checks (up to 100), alerts sent, the acknowledgement and the recovery.">
             <Timeline
               items={tl.map((t, n) => ({
                 id: String(n),
@@ -236,4 +278,17 @@ export const incidentColumns: Column<Incident>[] = [
   { id: "started", header: "Started", cell: (i) => <RelativeTime date={i.startedAt} />, sortValue: (i) => i.startedAt, firstSort: "desc", hideable: true },
   { id: "duration", header: "Duration", numeric: true, cell: (i) => `${fmtDuration(i.durationSeconds)}${i.resolvedAt ? "" : " so far"}`, sortValue: (i) => i.durationSeconds, firstSort: "desc", hideable: true },
   { id: "assignee", header: "Assignee", cell: (i) => personName(i.assignee), sortValue: (i) => (i.assignee ? personName(i.assignee) : ""), hideable: true },
+  {
+    id: "acknowledged",
+    header: "Acknowledged",
+    cell: (i) =>
+      i.acknowledgedAt ? (
+        <Badge tone="info" title={i.acknowledgedBy ? `By ${personName(i.acknowledgedBy)}` : undefined}>
+          Acknowledged
+        </Badge>
+      ) : null,
+    sortValue: (i) => i.acknowledgedAt ?? "",
+    firstSort: "desc",
+    hideable: true,
+  },
 ];

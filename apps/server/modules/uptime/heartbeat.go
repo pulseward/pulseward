@@ -3,6 +3,7 @@
 package uptime
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -105,45 +106,75 @@ func (m *Module) ping(w http.ResponseWriter, r *http.Request, where string, args
 		b, _ := io.ReadAll(io.LimitReader(r.Body, maxPingBody))
 		body = strings.ToValidUTF8(string(b), "")
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+monitorCols+`, m.paused, coalesce(m.last_ping_at > now() - interval '1 second' AND m.status = 'up', false),
-			(SELECT count(*) FROM (SELECT 1 FROM uptime.pings p WHERE p.monitor_id = m.id AND p.received_at > now() - interval '1 second' LIMIT 5) x) >= 5, m.last_start_at
-		FROM uptime.monitors m WHERE m.type = 'heartbeat' AND `+where, args...)
-	var mon monitor
-	var paused, recent, flood bool
-	var lastStart *time.Time
-	_, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
-		return struct{}{}, row.Scan(append(monitorPtrs(&mon), &paused, &recent, &flood, &lastStart)...)
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errNoMonitor
-	}
+	hb, err := m.findHeartbeat(ctx, where, args...)
 	if err != nil {
-		return fmt.Errorf("find heartbeat: %w", err)
-	}
-	if paused || flood || recent && kind == "success" {
-		kernel.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": paused, "recorded": false})
-		return nil
+		return err
 	}
 	msg := strings.TrimSpace(q.Get("msg"))
 	if msg == "" && body != "" {
 		msg, _, _ = strings.Cut(strings.TrimSpace(body), "\n")
 	}
-	msg = cut(msg, 500)
 	var dur *int
 	if v, err := strconv.Atoi(q.Get("ping")); err == nil && v >= 0 && v < 86_400_000 {
 		dur = &v
-	} else if (kind == "success" || kind == "fail") && lastStart != nil && time.Since(*lastStart) < 24*time.Hour {
+	}
+	recorded, err := m.applyPing(ctx, hb, kind, exit, dur, msg, body, r.Method)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": hb.paused, "recorded": recorded})
+	return nil
+}
+
+// heartbeatRow is a heartbeat monitor found for a ping, with what decides whether it is recorded.
+type heartbeatRow struct {
+	mon                   monitor
+	paused, recent, flood bool
+	lastStart             *time.Time
+}
+
+// findHeartbeat loads the heartbeat monitor matching where (on uptime.monitors m); errNoMonitor
+// without one.
+func (m *Module) findHeartbeat(ctx context.Context, where string, args ...any) (heartbeatRow, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+monitorCols+`, m.paused, coalesce(m.last_ping_at > now() - interval '1 second' AND m.status = 'up', false),
+			(SELECT count(*) FROM (SELECT 1 FROM uptime.pings p WHERE p.monitor_id = m.id AND p.received_at > now() - interval '1 second' LIMIT 5) x) >= 5, m.last_start_at
+		FROM uptime.monitors m WHERE m.type = 'heartbeat' AND `+where, args...)
+	var hb heartbeatRow
+	_, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		return struct{}{}, row.Scan(append(monitorPtrs(&hb.mon), &hb.paused, &hb.recent, &hb.flood, &hb.lastStart)...)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return hb, errNoMonitor
+	}
+	if err != nil {
+		return hb, fmt.Errorf("find heartbeat: %w", err)
+	}
+	return hb, nil
+}
+
+// applyPing stores a ping and applies it: start records the run start, fail and success a result.
+// dur nil takes the time since the last start (within a day) for success and fail. Pings of a
+// paused monitor, beyond 5 per second, or a success within a second of the last one while up are
+// not recorded (false).
+func (m *Module) applyPing(ctx context.Context, hb heartbeatRow, kind string, exit, dur *int, msg, body, method string) (bool, error) {
+	if hb.paused || hb.flood || hb.recent && kind == "success" {
+		return false, nil
+	}
+	mon, lastStart := hb.mon, hb.lastStart
+	msg = cut(msg, 500)
+	if dur == nil && (kind == "success" || kind == "fail") && lastStart != nil && time.Since(*lastStart) < 24*time.Hour {
 		d := int(time.Since(*lastStart).Milliseconds())
 		dur = &d
 	}
 	if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO uptime.pings (monitor_id, kind, exit_code, duration_ms, message, body, method) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		mon.ID, kind, exit, dur, msg, body, r.Method); err != nil {
-		return fmt.Errorf("store ping: %w", err)
+		mon.ID, kind, exit, dur, msg, body, method); err != nil {
+		return false, fmt.Errorf("store ping: %w", err)
 	}
+	var err error
 	switch kind {
 	case "start":
 		if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET last_start_at = now() WHERE id = $1`, mon.ID); err != nil {
-			return fmt.Errorf("heartbeat start: %w", err)
+			return false, fmt.Errorf("heartbeat start: %w", err)
 		}
 	case "fail":
 		reason := cmp(msg, "The job reported a failure")
@@ -157,9 +188,5 @@ func (m *Module) ping(w http.ResponseWriter, r *http.Request, where string, args
 	case "success":
 		err = m.record(ctx, mon, result{Status: resUp, Msg: msg, Ms: dur}, srcPing)
 	}
-	if err != nil {
-		return err
-	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": false, "recorded": true})
-	return nil
+	return err == nil, err
 }
