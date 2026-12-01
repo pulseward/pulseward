@@ -279,9 +279,10 @@ export function ActionsPage() {
   const navigate = useNavigate();
   const { params, set } = useParam();
   const active = params.get("active") === "true";
+  const blocks = active && params.get("type") === "block"; // the overview's "Active blocks"
   const [query, setQuery, applied] = useDebouncedParam("q");
   // The server searches (q: an IP, also within blocked ranges, an account or text), so older actions are found too.
-  const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null, q: applied.trim() || null }), "actions");
+  const list = useCursorList<Action>(s.api("/actions", { active: active ? "true" : null, type: blocks ? "block" : null, q: applied.trim() || null }), "actions");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
   const actIn = s.projectsWith("security.actions.manage");
   return (
@@ -303,11 +304,12 @@ export function ActionsPage() {
       <FilterBar query={query} onQueryChange={setQuery} placeholder="IP, account, or text in value or reason">
         <SegmentedControl
           label="Show"
-          value={active ? "active" : "all"}
-          onValueChange={(v) => set({ active: v === "active" ? "true" : null })}
+          value={blocks ? "blocks" : active ? "active" : "all"}
+          onValueChange={(v) => set({ active: v === "all" ? null : "true", type: v === "blocks" ? "block" : null })}
           items={[
             { value: "all", label: "All actions" },
             { value: "active", label: "Active" },
+            { value: "blocks", label: "Active blocks" },
           ]}
         />
       </FilterBar>

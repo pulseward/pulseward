@@ -334,6 +334,9 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 			IPs         int `json:"ips"`
 			Accounts    int `json:"accounts"`
 			OpenFinding int `json:"openFindings"`
+			// ActiveBlocks: block actions in force now (project rows in scope plus the org-wide ones),
+			// the rows of /actions?active=true&type=block; not bound to the range.
+			ActiveBlocks int `json:"activeBlocks"`
 		} `json:"totals"`
 		Volume      []point        `json:"volume"`
 		TopIPs      []ipRow        `json:"topIps"`
@@ -412,6 +415,8 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		_, err := pgx.ForEachRow(rows, []any{&id}, func() error { out.Enforce = append(out.Enforce, slug[id]); return nil })
 		return err
 	})
+	b.Queue(`SELECT count(*) FROM security.actions WHERE (project_id = ANY($1) OR org_id = $2) AND type = 'block'
+		AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, ids, orgID).QueryRow(func(row pgx.Row) error { return row.Scan(&t.ActiveBlocks) })
 	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND status IN ('open', 'acknowledged') GROUP BY 1`,
 		ids).Query(func(rows pgx.Rows) error {
 		var s string

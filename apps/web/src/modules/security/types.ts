@@ -89,7 +89,7 @@ export type Overview = {
   /** Data ever arrived for the projects in scope (any time and environment): the setup shows only before that. */
   setUp: boolean;
   interval: number;
-  totals: { events: number; failedAuth: number; logins: number; blocked: number; denied: number; ips: number; accounts: number; openFindings: number };
+  totals: { events: number; failedAuth: number; logins: number; blocked: number; denied: number; ips: number; accounts: number; openFindings: number; activeBlocks: number };
   volume: { t: string; total: number; failed: number; blocked: number }[];
   topIps: IpRow[];
   topAccounts: AccountRow[];

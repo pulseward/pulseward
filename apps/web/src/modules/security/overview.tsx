@@ -3,7 +3,7 @@
 import { useNavigate } from "react-router";
 import { ButtonLink } from "@a31labs/rax/button";
 import { Alert } from "@a31labs/rax/alert";
-import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, TriangleAlert, UserX } from "lucide-react";
+import { Ban, Globe, KeyRound, LayoutDashboard, List, Network, ShieldAlert, ShieldBan, TriangleAlert, UserX } from "lucide-react";
 import { DataTable } from "@a31labs/rax/data-table";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import { TimeBars } from "@/kernel/time-bars";
@@ -53,6 +53,7 @@ export function OverviewPage() {
           <Stat label="Events" {...stat(d?.totals.events, s.href("/events", range))} icon={<List />} />
           <Stat label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", failed))} icon={<UserX />} iconTone="danger" />
           <Stat label="Blocked or denied" {...stat(d && d.totals.blocked + d.totals.denied, s.href("/events", { ...range, outcome: "blocked,denied" }))} icon={<Ban />} iconTone="warn" />
+          <Stat label="Active blocks" {...stat(d?.totals.activeBlocks, s.href("/actions", { active: "true", type: "block" }))} icon={<ShieldBan />} iconTone="warn" />
           <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
         </StatGrid>
         {d && d.enforce.length < d.projects && <WouldBlock s={s} d={d} range={range} />}

@@ -207,7 +207,7 @@ describe("security UI", () => {
     const overview = {
       setUp: true,
       interval: 3600,
-      totals: { events: 1, failedAuth: 0, logins: 0, blocked: 0, denied: 0, ips: 1, accounts: 0, openFindings: 0 },
+      totals: { events: 1, failedAuth: 0, logins: 0, blocked: 0, denied: 0, ips: 1, accounts: 0, openFindings: 0, activeBlocks: 0 },
       volume: [],
       topIps: [],
       topAccounts: [],

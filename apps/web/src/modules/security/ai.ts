@@ -139,6 +139,7 @@ export function overviewMarkdown(o: Overview, ctx: { scope: string; from: string
       ["Blocked", o.totals.blocked],
       ["Denied", o.totals.denied],
       ["Open findings", o.totals.openFindings],
+      ["Active blocks (now)", o.totals.activeBlocks],
       ["Projects in enforce mode", `${o.enforce.length} of ${o.projects}`],
       ...(o.wouldBlock && o.enforce.length < o.projects
         ? ([["Enforce would have blocked", `${o.wouldBlock.requests} requests by SDK rules, ${o.wouldBlock.findings} findings automatically, ${o.wouldBlock.subjects} IPs and accounts`]] as [string, string][])
