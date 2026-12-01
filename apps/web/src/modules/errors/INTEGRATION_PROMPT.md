@@ -59,17 +59,17 @@ Releases: the bundler plugins create and finalize the release themselves. Withou
 ## 5. Verify
 
 - Run the app's lint, typecheck, tests and build; all must pass with no DSN set.
-- **Review before reporting**: read your whole diff once more against this guide and fix what you find: only the official Sentry SDK (no custom reporter), tracing, Logs and metrics off for Pulseward (Crons check-ins may stay: they reach Uptime), the same `release` in the SDK and the source map upload, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
+- **Review before reporting** (never skipped): review your whole diff as a separate pass, through a reviewer subagent without your context if your client has one, else yourself as a reviewer would, against this guide, and fix everything it finds before the report, which lists what was found and fixed. Check: only the official Sentry SDK (no custom reporter), tracing, Logs and metrics off for Pulseward (Crons check-ins may stay: they reach Uptime), the same `release` in the SDK and the source map upload, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 - Tell the user how to check it: with the DSN set, trigger `Sentry.captureException(new Error("Pulseward test"))` once (a temporary script or console, not a route left in the code); it appears in Pulseward → Errors → Issues within seconds, with the environment and release.
 
 ## 6. Report
 
-Finish with:
+Finish with a report. Everything the user still has to do, or has to look up, is in it, nothing only in a file you wrote or an earlier message:
 
-1. Files changed or added, SDK packages and versions installed.
+1. Files changed or added, and files written outside the diff by path (an untracked env file with real values), SDK packages and versions installed.
 2. Each runtime and how it is initialized.
 3. Places where capture was added, and catch blocks deliberately left alone.
-4. Env vars added and where to set them (app vs. CI only).
+4. Env vars added and where to set them (app vs. CI only), and where each value is (the file you wrote it to, the Pulseward page, or the key still to create).
 5. Release, deploy and source map setup.
 6. Sentry features turned off or left out (tracing, Logs, metrics) and where their data goes instead; Crons monitors kept and the Uptime heartbeat monitor each one maps to (created, or still to create by the user).
 7. Open questions and risks (other reporters, OpenTelemetry conflicts, runtimes you could not cover).
