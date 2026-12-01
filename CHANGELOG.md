@@ -4,10 +4,22 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-02
+
+### Added
+
+- Uptime: the monitor form's Group select offers "+ Add new group", which creates a group in the monitor's project and puts the monitor in it.
+- Uptime: an HTTP monitor's page shows its keyword and JSON checks with the last outcome ("Keyword "ok" found", "not found", or not checked when the request itself failed).
+
 ### Changed
 
 - AI setup (MCP guide, copied setup prompt, every product's integration prompt): the review before each report is never skipped, runs as a separate pass (a reviewer subagent where the assistant has one), fixes what it finds and lists it in the report; the final review runs also when only one product was set up. The report names every file written outside the diff (such as an untracked env file with real keys) and, for each env var, where its value is, so everything left to the user is in the report.
 - Docker Compose (`compose.yaml`, `compose.coolify.yaml`): the database health check runs every 30 seconds instead of every 5 once the database is up (still every second while it starts), which removes a CPU spike on the database container every 5 seconds. Existing installs pick it up with the new compose file; with your own file, set `interval: 30s` and `start_interval: 1s` on the database's `healthcheck`.
+
+### Fixed
+
+- Uptime: a failed check or missed heartbeat that the monitor's "Retries before down" still tolerates no longer counts as down: it shows as a grey "pending" check and keeps the uptime figures, daily bars and charts at up. Only the failure beyond the retries counts as down. Earlier results keep their status.
+- Uptime: multi-line messages (a push or heartbeat `msg`, check messages) keep their line breaks on the incident page, in its timeline and in the monitor's "Last check"; Copy for AI puts a multi-line incident cause into a code block instead of one flattened line.
 
 ## [0.12.1] - 2026-12-01
 

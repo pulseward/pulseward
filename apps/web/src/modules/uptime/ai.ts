@@ -98,22 +98,24 @@ export function monitorsMarkdown(title: string, list: Monitor[], f: { status: st
 }
 
 export function incidentMarkdown(i: Incident, timeline: TimelineEntry[]) {
+  const multiline = i.cause.includes("\n"); // a table cell or list item would flatten it into one line
   return md.join(
     md.heading(1, `Uptime incident: ${i.monitorName} ${i.kind}`),
     `An incident of a ${TYPE_LABEL[i.monitorType]} monitor in Pulseward (project ${i.project}). Please explain the likely cause and suggest next steps.`,
     md.kv([
       ["Monitor", i.monitorName],
       ["Kind", i.kind],
-      ["Cause", i.cause],
+      ["Cause", multiline ? "see below" : i.cause],
       ["Started", i.startedAt],
       ["Resolved", i.resolvedAt ?? "ongoing"],
       ["Duration", fmtDuration(i.durationSeconds)],
       ["Acknowledged", i.acknowledgedAt ? `${i.acknowledgedAt}${i.acknowledgedBy?.name ? ` by ${i.acknowledgedBy.name}` : ""}${i.resolvedAt ? "" : " (reminders stopped)"}` : "no"],
     ]),
+    multiline && md.join(md.heading(2, "Cause"), md.code(i.cause)),
     md.heading(2, "Timeline"),
     md.table(
       ["Time", "Event", "Status", "Details"],
-      timeline.map((t) => [t.time, t.title, t.status, t.message]),
+      timeline.map((t) => [t.time, t.title, t.status, t.message === i.cause && multiline ? "the cause above" : t.message]),
     ),
   );
 }

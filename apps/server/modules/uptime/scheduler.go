@@ -182,7 +182,7 @@ func heartbeatDeadline(mon monitor, t time.Time) time.Time {
 	return nextExpected(mon, t).Add(time.Duration(mon.Config.GraceS) * time.Second)
 }
 
-var statusCode = map[int]string{resDown: "down", resUp: "up", resDegraded: "degraded"}
+var statusCode = map[int]string{resDown: "down", resUp: "up", resDegraded: "degraded", resPending: "pending"}
 
 // inMaintenance is true for the monitor aliased m while a maintenance window covers it (directly,
 // through its group, or as one of all the project's monitors).
@@ -232,8 +232,12 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		if r.Status != resUp {
 			msg = &r.Msg
 		}
+		stored := r.Status
+		if r.Status == resDown && newStreak <= mon.Retries {
+			stored = resPending // tolerated by the retries: not down (in uptime, bars and charts)
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO uptime.check_results (monitor_id, checked_at, status, response_ms, message) VALUES ($1, $2, $3, $4, $5)`,
-			mon.ID, now, r.Status, r.Ms, msg); err != nil {
+			mon.ID, now, stored, r.Ms, msg); err != nil {
 			return fmt.Errorf("insert result: %w", err)
 		}
 		checked = true
@@ -246,7 +250,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			ON CONFLICT (monitor_id, day) DO UPDATE SET up = d.up + EXCLUDED.up, down = d.down + EXCLUDED.down,
 				degraded = d.degraded + EXCLUDED.degraded, sum_ms = d.sum_ms + EXCLUDED.sum_ms, timed = d.timed + EXCLUDED.timed,
 				min_ms = LEAST(d.min_ms, EXCLUDED.min_ms), max_ms = GREATEST(d.max_ms, EXCLUDED.max_ms)`,
-			mon.ID, now, b2i(r.Status == resUp), b2i(r.Status == resDown), b2i(r.Status == resDegraded), ms, timed, r.Ms); err != nil {
+			mon.ID, now, b2i(stored == resUp || stored == resPending), b2i(stored == resDown), b2i(stored == resDegraded), ms, timed, r.Ms); err != nil {
 			return fmt.Errorf("daily stats: %w", err)
 		}
 
