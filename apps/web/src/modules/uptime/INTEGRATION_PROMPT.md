@@ -106,13 +106,13 @@ Rules:
 
 Run the app's lint, typecheck, tests and build; all must pass with no heartbeat URLs set.
 
-- **Review before reporting**: read your whole diff once more against this guide and fix what you find: the health endpoint unauthenticated and excluded from auth, rate limits and guards, every job from step 1.3 wired or named, every baseline monitor present per environment, no secrets in `pulseward-monitors.json`, only URLs you found or the user confirmed, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
+- **Review before reporting** (never skipped): review your whole diff as a separate pass, through a reviewer subagent without your context if your client has one, else yourself as a reviewer would, against this guide, and fix everything it finds before the report, which lists what was found and fixed. Check: the health endpoint unauthenticated and excluded from auth, rate limits and guards, every job from step 1.3 wired or named, every baseline monitor present per environment, no secrets in `pulseward-monitors.json`, only URLs you found or the user confirmed, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 
 ## 6. Report
 
-Finish with:
+Finish with a report. Everything the user still has to do, or has to look up, is in it, nothing only in a file you wrote or an earlier message:
 
-1. Files changed or added.
+1. Files changed or added, and files written outside the diff by path (an untracked env file with real values).
 2. The health endpoint: path, what it checks, how it answers.
 3. A table of the jobs: name, schedule, file, env var, where start/success/fail are sent.
 4. The monitors in the file and why each one is there, with the baseline (uptime, health, TLS, DNS, heartbeats) ticked off per environment.

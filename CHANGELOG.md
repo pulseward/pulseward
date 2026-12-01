@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- AI setup (MCP guide, copied setup prompt, every product's integration prompt): the review before each report is never skipped, runs as a separate pass (a reviewer subagent where the assistant has one), fixes what it finds and lists it in the report; the final review runs also when only one product was set up. The report names every file written outside the diff (such as an untracked env file with real keys) and, for each env var, where its value is, so everything left to the user is in the report.
+
 ## [0.12.1] - 2026-12-01
 
 ### Added

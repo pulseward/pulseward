@@ -160,18 +160,18 @@ services:
 ## 5. Verify
 
 - Run the app's lint, typecheck, tests and build; all must pass without the OTEL env vars set. Tests must not export anything.
-- **Review before reporting**: read your whole diff once more against this guide and fix what you find: only official OpenTelemetry packages and the Collector (no custom client or exporter), one tracer provider per process, `service.name` and `deployment.environment.name` set for every process, `send_batch_max_size` in every Collector config, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
+- **Review before reporting** (never skipped): review your whole diff as a separate pass, through a reviewer subagent without your context if your client has one, else yourself as a reviewer would, against this guide, and fix everything it finds before the report, which lists what was found and fixed. Check: only official OpenTelemetry packages and the Collector (no custom client or exporter), one tracer provider per process, `service.name` and `deployment.environment.name` set for every process, `send_batch_max_size` in every Collector config, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 - Tell the user how to check it: start the app with the env vars set and make a few requests; traces appear in Pulseward → Observe → Traces under the `service.name`, logs under Logs (linked to their traces), metrics under Metrics and, for runtime and HTTP metrics, as cards under Dashboards, within seconds. A host's Collector shows up as a card under Dashboards → Hosts (and Containers, PostgreSQL) within a minute.
 
 ## 6. Report
 
-Finish with:
+Finish with a report. Everything the user still has to do, or has to look up, is in it, nothing only in a file you wrote or an earlier message:
 
-1. Files changed or added, packages and versions installed.
+1. Files changed or added, and files written outside the diff by path (an untracked env file with real values), packages and versions installed.
 2. Each process: service name, how telemetry starts and stops, signals exported.
 3. Instrumentations enabled and disabled, manual spans and custom metrics added.
 4. How logs reach Pulseward and whether they carry trace IDs.
-5. Env vars added and where to set them.
+5. Env vars added and where to set them, and where each value is (the file you wrote it to, the Pulseward page, or the key still to create).
 6. Servers and infrastructure: the hosts found, what the Collector collects on each (or why step 4 was skipped), and what the user still deploys.
 7. Open questions and risks (Sentry/APM conflicts, serverless flushing, sampling, data that might be sensitive).
 8. Last, as the final lines: **Finish in Pulseward**: open {{ORIGIN}}/<org>/connect?project=<slug> → "Finish setup" (what is still open, and the recommended alert rules with one click); or, with the Pulseward MCP tools connected (see above), say "finish the Pulseward setup" and you create the alert rules.
