@@ -222,7 +222,7 @@ export function IncidentPage() {
                     </Link>
                   ),
                 },
-                { key: "Cause", value: i.cause },
+                { key: "Cause", value: <span className="whitespace-pre-line">{i.cause}</span> },
                 { key: "Started", value: <RelativeTime date={i.startedAt} /> },
                 { key: "Resolved", value: i.resolvedAt ? <RelativeTime date={i.resolvedAt} /> : "Ongoing" },
                 { key: "Duration", value: fmtDuration(i.durationSeconds) },
@@ -249,7 +249,7 @@ export function IncidentPage() {
                 id: String(n),
                 title: t.title,
                 time: new Date(t.time).toLocaleString(),
-                description: t.message,
+                description: t.message && <span className="whitespace-pre-line">{t.message}</span>,
                 tone: TONE[t.status] ?? "neutral",
               }))}
             />

@@ -163,7 +163,7 @@ export { textLink } from "@/kernel/entity-link";
 // URL values go into API paths: accept only their real shape.
 export const validId = (s: string | undefined) => (s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : null);
 
-const BEAT_TONE = { up: "ok", degraded: "warn", down: "danger" } as const;
+const BEAT_TONE = { up: "ok", degraded: "warn", down: "danger", pending: "idle" } as const;
 // One formatter for every beat of every bar (toLocaleString with options builds one per call).
 const beatTimeFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
 const fmtTime = (t: string) => beatTimeFmt.format(new Date(t));

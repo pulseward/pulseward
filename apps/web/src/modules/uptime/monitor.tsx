@@ -312,7 +312,7 @@ export function MonitorPage() {
                   tone={m.status === "down" ? "danger" : "warn"}
                   title="Last check"
                 >
-                  {m.lastMessage}
+                  <span className="whitespace-pre-line">{m.lastMessage}</span>
                 </Alert>
               )}
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
@@ -346,6 +346,11 @@ export function MonitorPage() {
                   {m.retries > 0 &&
                     ` · ${m.retries} ${m.retries === 1 ? "retry" : "retries"}`}
                 </span>
+                {contentChecks(m).map((c) => (
+                  <Badge key={c.label} tone={c.tone}>
+                    {c.label}
+                  </Badge>
+                ))}
                 {m.tags.map((t) => (
                   <Link
                     key={t.name}
@@ -1177,3 +1182,31 @@ const CheckLog = memo(function CheckLog({
     </div>
   );
 });
+
+/**
+ * The HTTP monitor's body checks (keyword, JSON query) with the last check's outcome:
+ * passed when the check was up or degraded (the body checks run before the response time check),
+ * failed when the down message names that check (see checks.go), else not checked (the request failed).
+ */
+export function contentChecks(m: Monitor): { label: string; tone: "ok" | "danger" | "neutral" }[] {
+  if (m.type !== "http") return [];
+  const c = m.config;
+  const known = !m.paused && !m.upsideDown && m.status !== "pending";
+  const passed = known && (m.status === "up" || m.status === "degraded");
+  const failed = (prefix: string) => known && m.status === "down" && m.lastMessage.startsWith(prefix);
+  const out: { label: string; tone: "ok" | "danger" | "neutral" }[] = [];
+  if (c.keyword) {
+    const k = `Keyword "${c.keyword}"${c.keywordIgnoreCase ? " (any case)" : ""}`;
+    const bad = failed("Keyword ");
+    out.push(
+      passed || bad
+        ? { label: `${k} ${passed !== !!c.keywordAbsent ? "found" : "not found"}`, tone: passed ? "ok" : "danger" }
+        : { label: `${k} ${c.keywordAbsent ? "must be absent" : "expected"}`, tone: "neutral" },
+    );
+  }
+  if (c.jsonPath) {
+    const q = `JSON ${c.jsonPath}${c.jsonExpected ? ` ${c.jsonOp || "=="} "${c.jsonExpected}"` : ""}`;
+    out.push(passed ? { label: `${q} ok`, tone: "ok" } : failed("JSON ") ? { label: `${q} failed`, tone: "danger" } : { label: q, tone: "neutral" });
+  }
+  return out;
+}

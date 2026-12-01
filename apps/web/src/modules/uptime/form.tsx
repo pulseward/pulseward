@@ -10,6 +10,7 @@ import { CodeBlock } from "@a31labs/rax/code-block";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
+import { Dialog } from "@a31labs/rax/dialog";
 import { ChipGroup } from "@a31labs/rax/chip-group";
 import { Field, FieldGroup, useBlurValidation } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
@@ -126,6 +127,44 @@ const NOTIFY_LABEL: Record<Monitor["notifyMode"], string> = {
   none: "muted",
 };
 
+const NEW_GROUP = "+new";
+
+/** Creates a group monitor in the form's project from the Group select. */
+function NewGroupDialog({ apiBase, project, onClose, onCreated }: { apiBase: string; project: string; onClose: () => void; onCreated: (g: Monitor) => void }) {
+  const [name, setName] = useState("");
+  const act = useAction();
+  const create = (ev: FormEvent) => {
+    ev.preventDefault();
+    ev.stopPropagation(); // the dialog is portalled, but React still bubbles submit to the monitor form
+    void act.run(async () => {
+      const r = await api<{ monitor: Monitor }>(`${apiBase}/monitors`, { method: "POST", body: { project, name, type: "group", config: {}, notifyMode: "default" } });
+      onCreated(r.monitor);
+    });
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="New group"
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" type="submit" form="new-group" loading={act.busy}>
+            Create group
+          </Button>
+        </>
+      }
+    >
+      <form id="new-group" onSubmit={create} noValidate className="flex flex-col gap-4">
+        {act.message && <Alert tone="danger">{act.message}</Alert>}
+        <Field label="Name" error={act.field("name")}>
+          <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={200} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
 function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: Monitor | null }) {
   const u = useUptime();
   const navigate = useNavigate();
@@ -188,7 +227,9 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
   const f = (k: string, local?: string) => sf[k] ?? local;
   const general = act.message;
   const groupProject = monitor?.project ?? project;
-  const groups = (monitors.data?.monitors ?? []).filter((m) => m.id !== monitor?.id && (!groupProject || m.project === groupProject));
+  const [newGroup, setNewGroup] = useState(false);
+  const [addedGroups, setAddedGroups] = useState<Monitor[]>([]);
+  const groups = [...(monitors.data?.monitors ?? []), ...addedGroups].filter((m) => m.id !== monitor?.id && (!groupProject || m.project === groupProject));
   const tagColor = (n: string) => knownTags.data?.tags.find((t) => t.name === n)?.color;
 
   const input = () => {
@@ -530,7 +571,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     </div>
                   )}
                   <div className="grid gap-4 sm:grid-cols-3">
-                    <Field label="Retries before down" hint="failures in a row tolerated" error={sf.retries}>
+                    <Field label="Retries before down" hint="failures in a row tolerated; shown as pending, not counted as down" error={sf.retries}>
                       <NumberInput min={0} value={numOrNull(retries)} onValueChange={(v) => setRetries(numText(v))} />
                     </Field>
                     {fs.checks && (
@@ -720,13 +761,15 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                     <Field label="Group" hint="The group shows the worst status of its monitors." error={sf.parentId}>
                       <Select
                         value={parentId || "-"}
-                        onValueChange={(v) => setParentId(v === "-" ? "" : v)}
+                        onValueChange={(v) => (v === NEW_GROUP ? setNewGroup(true) : setParentId(v === "-" ? "" : v))}
                         items={[
                           { value: "-", label: "No group" },
                           ...groups.map((g) => ({
                             value: g.id,
                             label: g.name,
                           })),
+                          // ponytail: a sentinel item opens the dialog; rax Select has no action slot (add one for a separator or icon)
+                          ...(groupProject ? [{ value: NEW_GROUP, label: "+ Add new group" }] : []),
                         ]}
                       />
                     </Field>
@@ -740,6 +783,18 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
           ].filter((x) => !!x)}
         />
 
+        {newGroup && (
+          <NewGroupDialog
+            apiBase={u.apiBase}
+            project={groupProject}
+            onClose={() => setNewGroup(false)}
+            onCreated={(g) => {
+              setNewGroup(false);
+              setAddedGroups((x) => [...x, g]);
+              setParentId(g.id);
+            }}
+          />
+        )}
         {test && (
           <Alert tone={test.status === "up" ? "ok" : test.status === "degraded" ? "warn" : "danger"} title="Test result" aria-live="polite">
             <span className="inline-flex flex-wrap items-center gap-2 break-words [overflow-wrap:anywhere]">

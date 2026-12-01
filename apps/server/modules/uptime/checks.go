@@ -27,11 +27,13 @@ import (
 	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 )
 
-// Result statuses, as stored in check_results.status.
+// Result statuses, as stored in check_results.status. resPending is only stored, never returned by a
+// check: a down result the monitor's retries still tolerate (it does not count as down in uptime).
 const (
 	resDown     = 0
 	resUp       = 1
 	resDegraded = 2
+	resPending  = 3
 )
 
 // config holds the type-specific settings of a monitor (monitors.config). The API speaks the same

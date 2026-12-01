@@ -73,7 +73,8 @@ export type Day = {
 export type Tag = { name: string; color: string };
 export type Beat = {
   t: string;
-  s: "up" | "down" | "degraded";
+  /** pending: a failure the monitor's retries still tolerate (not counted as down). */
+  s: "up" | "down" | "degraded" | "pending";
   ms: number | null;
   msg?: string;
 };
@@ -180,7 +181,7 @@ export type Stats = {
 
 export type CheckResult = {
   checkedAt: string;
-  status: "up" | "down" | "degraded";
+  status: "up" | "down" | "degraded" | "pending";
   responseMs: number | null;
   message: string;
   tlsInfo?: TLSInfo;
@@ -196,7 +197,7 @@ type ChartPoint = {
   up: number;
   down: number;
   degraded: number;
-  status: "up" | "down" | "degraded";
+  status: "up" | "down" | "degraded" | "pending";
   message?: string;
 };
 export type Chart = {

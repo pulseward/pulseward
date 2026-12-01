@@ -1458,8 +1458,8 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 			return fmt.Errorf("count checks: %w", err)
 		}
 		if n <= maxPoints {
-			rows, _ := m.deps.Pool.Query(ctx, `SELECT checked_at, response_ms, response_ms, response_ms, (status = 1)::int, (status = 0)::int, (status = 2)::int,
-					CASE status WHEN 0 THEN 'down' WHEN 2 THEN 'degraded' ELSE 'up' END, coalesce(left(message, 300), '')
+			rows, _ := m.deps.Pool.Query(ctx, `SELECT checked_at, response_ms, response_ms, response_ms, (status IN (1, 3))::int, (status = 0)::int, (status = 2)::int,
+					CASE status WHEN 0 THEN 'down' WHEN 2 THEN 'degraded' WHEN 3 THEN 'pending' ELSE 'up' END, coalesce(left(message, 300), '')
 				FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > $2 AND checked_at <= $3 ORDER BY checked_at`, mo.ID, from, to)
 			points, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pointJSON])
 		} else {
@@ -1471,7 +1471,7 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 			rows, _ := m.deps.Pool.Query(ctx, `SELECT date_bin($2::interval, checked_at, '2000-01-01') AS t, avg(response_ms)::int, min(response_ms), max(response_ms),
-					count(*) FILTER (WHERE status = 1)::int, count(*) FILTER (WHERE status = 0)::int, count(*) FILTER (WHERE status = 2)::int, `+worst+`, ''
+					count(*) FILTER (WHERE status IN (1, 3))::int, count(*) FILTER (WHERE status = 0)::int, count(*) FILTER (WHERE status = 2)::int, `+worst+`, ''
 				FROM uptime.check_results WHERE monitor_id = $1 AND checked_at > $3 AND checked_at <= $4 GROUP BY 1 ORDER BY 1`, mo.ID, bucket, from, to)
 			points, err = pgx.CollectRows(rows, pgx.RowToStructByPos[pointJSON])
 		}

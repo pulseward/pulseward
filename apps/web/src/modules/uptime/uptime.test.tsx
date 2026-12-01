@@ -10,6 +10,7 @@ import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { uptime } from "./index";
 import { changesMarkdown, incidentMarkdown, monitorMarkdown, statusPostMarkdown } from "./ai";
 import { HeartbeatBar, UptimeBars } from "./lib";
+import { contentChecks } from "./monitor";
 import { filterMonitors, sections } from "./monitors";
 import { pushEnv } from "./import";
 import { MonitorsSummary, summarySections } from "./summary-view";
@@ -245,6 +246,19 @@ describe("uptime", () => {
     await waitFor(() => expect(location().split("?")[0]).toBe("/acme/uptime"));
   });
 
+  it("creates a group from the Group select and puts the monitor in it", async () => {
+    const group: Monitor = { ...monitor, id: "0195f000-0000-7000-8000-0000000000aa", name: "Backend", type: "group" };
+    const calls = mockApi({ [`POST ${API}/monitors`]: { body: { monitor: group } }, [`GET ${API}/monitors`]: { body: { monitors: [] } } });
+    open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
+    await userEvent.click(await screen.findByRole("button", { name: /^Details/ }));
+    await userEvent.click(await screen.findByRole("combobox", { name: "Group" }));
+    await userEvent.click(await screen.findByRole("option", { name: "+ Add new group" }));
+    await userEvent.type(await screen.findByLabelText("Name", { selector: "#new-group input" }), "Backend");
+    await userEvent.click(screen.getByRole("button", { name: "Create group" }));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Group" }).textContent).toContain("Backend"));
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ project: "web", name: "Backend", type: "group" });
+  });
+
   it("keeps optional settings collapsed and opens the section of a server field error", async () => {
     mockApi({ [`POST ${API}/monitors`]: { status: 422, body: { error: { code: "invalid", message: "Some fields are invalid.", fields: { interval: "must be between 20 and 86400 seconds" } } } } });
     open("/acme/uptime/monitors/new", ["uptime.monitors.manage"], { id: "p1", slug: "web", name: "Web" });
@@ -328,6 +342,12 @@ describe("uptime", () => {
     const closed = incidentMarkdown({ ...acked, resolvedAt: "2026-11-27T11:00:00Z" }, []);
     expect(closed).toContain("by Ada");
     expect(closed).not.toContain("reminders stopped");
+    // A multi-line cause (a job's log tail) keeps its lines in a code block instead of a flattened list item.
+    const cause = "restic backup failed - FAILED jobs: db\nFatal: unable to save snapshot";
+    const multi = incidentMarkdown({ ...incident, cause }, [{ time: incident.startedAt, type: "started", title: "Monitor down", status: "down", message: cause }]);
+    expect(multi).toContain("```\n" + cause + "\n```");
+    expect(multi).toContain("**Cause**: see below");
+    expect(multi).toContain("| the cause above |");
 
     await uptime.inbox!("acme", new AbortController().signal, { mine: false });
     expect(calls.some((c) => c.url.includes("/incidents?") && c.url.includes("ack=false") && c.url.includes("status=open"))).toBe(true);
@@ -436,6 +456,16 @@ describe("uptime", () => {
     expect(screen.getByRole("button", { name: "Show older incidents" })).toBeTruthy();
     await userEvent.click(screen.getByRole("link", { name: "Back to the current status" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+  });
+
+  it("shows a keyword check with its last outcome", () => {
+    expect(contentChecks(monitor)).toEqual([{ label: 'Keyword "ok" not found', tone: "danger" }]);
+    expect(contentChecks(upMonitor)).toEqual([{ label: 'Keyword "ok" found', tone: "ok" }]);
+    expect(contentChecks({ ...upMonitor, config: { keyword: "error", keywordAbsent: true } })).toEqual([{ label: 'Keyword "error" not found', tone: "ok" }]);
+    // Down for another reason: the body was never checked.
+    expect(contentChecks({ ...monitor, lastMessage: "HTTP 500 (expected 200-299)" })).toEqual([{ label: 'Keyword "ok" expected', tone: "neutral" }]);
+    expect(contentChecks({ ...upMonitor, config: { jsonPath: "status", jsonExpected: "ok" } })).toEqual([{ label: 'JSON status == "ok" ok', tone: "ok" }]);
+    expect(contentChecks({ ...upMonitor, config: {} })).toEqual([]);
   });
 
   it("builds Copy for AI text without header values", () => {

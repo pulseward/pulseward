@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
@@ -343,12 +344,15 @@ func TestMonitorLifecycleIncidentsAndAlerts(t *testing.T) {
 	// Stats, results, chart.
 	got := e.must(200, "GET", p.api("/monitors/"+id), p.owner, nil)
 	st := got["stats"].(map[string]any)
-	if up := st["uptime"].(map[string]any)["24h"].(float64); st["checks"].(float64) != 6 || up < 33.3 || up > 33.4 { // 2 of 6 passed
+	if up := st["uptime"].(map[string]any)["24h"].(float64); st["checks"].(float64) != 6 || up < 66.6 || up > 66.7 { // 2 passed, 2 tolerated (pending), 2 down
 		t.Fatalf("stats: %v", st)
 	}
 	res := e.must(200, "GET", p.api("/monitors/"+id+"/results?status=down"), p.owner, nil)["results"].([]any)
-	if len(res) != 4 {
+	if len(res) != 2 {
 		t.Fatalf("down results: %d", len(res))
+	}
+	if res := e.must(200, "GET", p.api("/monitors/"+id+"/results?status=problems"), p.owner, nil)["results"].([]any); len(res) != 4 {
+		t.Fatalf("problem results (incl. pending): %d", len(res))
 	}
 	if pts := e.must(200, "GET", p.api("/monitors/"+id+"/chart?range=7d"), p.owner, nil)["points"].([]any); len(pts) == 0 {
 		t.Fatal("no chart points")
@@ -506,6 +510,41 @@ func TestHeartbeats(t *testing.T) {
 	e.h.ServeHTTP(rec, httptest.NewRequest("POST", "/ingest/uptime/v1/heartbeat/"+otherID+"?key="+key.Secret, nil))
 	if rec.Code != 404 {
 		t.Fatalf("other project's heartbeat with this key: %d", rec.Code)
+	}
+}
+
+// A miss the retries tolerate is stored as pending: not down in uptime, bars or charts.
+func TestToleratedMissIsPending(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	mon := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"name": "Bot", "type": "heartbeat", "interval": 60, "retries": 2,
+		"config": map[string]any{"graceSeconds": 300}})["monitor"].(map[string]any)
+	id, push := mon["id"].(string), mon["pushPath"].(string)
+	e.must(200, "GET", push, "", nil)
+	e.tick(id)
+	if s, open := e.monitorStatus(id); s != "up" || open != 0 {
+		t.Fatalf("tolerated miss: %s open=%d", s, open)
+	}
+	list := e.must(200, "GET", p.api("/monitors"), p.owner, nil)["monitors"].([]any)
+	if beats := list[0].(map[string]any)["beats"].([]any); beats[len(beats)-1].(map[string]any)["s"] != "pending" {
+		t.Fatalf("beats %v", beats)
+	}
+	got := e.must(200, "GET", p.api("/monitors/"+id), p.owner, nil)
+	if up := got["stats"].(map[string]any)["uptime"].(map[string]any)["24h"]; up != 100.0 {
+		t.Fatalf("uptime 24h %v", up)
+	}
+	var down, ups int
+	_ = e.pool.QueryRow(t.Context(), `SELECT down, up FROM uptime.daily_stats WHERE monitor_id = $1`, id).Scan(&down, &ups)
+	if down != 0 || ups != 2 {
+		t.Fatalf("daily stats down=%d up=%d", down, ups)
+	}
+	e.tick(id)
+	e.tick(id) // the third miss in a row is beyond the retries: down
+	var statuses []int
+	rows, _ := e.pool.Query(t.Context(), `SELECT status FROM uptime.check_results WHERE monitor_id = $1 ORDER BY checked_at`, id)
+	statuses, _ = pgx.CollectRows(rows, pgx.RowTo[int])
+	if s, _ := e.monitorStatus(id); s != "down" || fmt.Sprint(statuses) != "[1 3 3 0]" {
+		t.Fatalf("after three misses: %s %v", s, statuses)
 	}
 }
 
