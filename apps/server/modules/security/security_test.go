@@ -1188,6 +1188,13 @@ func TestOrgWideActions(t *testing.T) {
 	if code, _, body := e.do("POST", p.papi("/actions"), lh, map[string]any{"type": "block", "kind": "ip", "value": "203.0.113.51"}); code != 201 {
 		t.Errorf("project holder per project: %d %s", code, body)
 	}
+	// The overview's active blocks: the org-wide block plus the project's own, never another org's.
+	activeBlocks := func(pr proj, query string) int {
+		return get[struct{ Totals struct{ ActiveBlocks int } }](e, pr.api("/overview"+query), pr.owner).Totals.ActiveBlocks
+	}
+	if p, q, x := activeBlocks(p, "?project="+p.slug), activeBlocks(p, "?project="+q.slug), activeBlocks(x, ""); p != 2 || q != 1 || x != 0 {
+		t.Errorf("active blocks: p %d, q %d, other org %d; want 2, 1, 0", p, q, x)
+	}
 	// Revoking: not through a project route nor by another org; then in every project's clear list.
 	if code, _, _ := e.do("POST", p.papi("/actions/"+created.Action.ID+"/revoke"), owner, nil); code != 404 {
 		t.Errorf("revoked an org action per project: %d", code)

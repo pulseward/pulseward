@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-01
+
+### Added
+
+- Security: the overview shows "Active blocks", the IPs, ranges and accounts blocked right now (including org-wide blocks), next to the blocked or denied requests of the time range; it links to the new "Active blocks" filter of the Actions page.
+
 ## [0.12.0] - 2026-11-30
 
 ### Added
