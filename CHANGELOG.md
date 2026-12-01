@@ -7,6 +7,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Changed
 
 - AI setup (MCP guide, copied setup prompt, every product's integration prompt): the review before each report is never skipped, runs as a separate pass (a reviewer subagent where the assistant has one), fixes what it finds and lists it in the report; the final review runs also when only one product was set up. The report names every file written outside the diff (such as an untracked env file with real keys) and, for each env var, where its value is, so everything left to the user is in the report.
+- Docker Compose (`compose.yaml`, `compose.coolify.yaml`): the database health check runs every 30 seconds instead of every 5 once the database is up (still every second while it starts), which removes a CPU spike on the database container every 5 seconds. Existing installs pick it up with the new compose file; with your own file, set `interval: 30s` and `start_interval: 1s` on the database's `healthcheck`.
 
 ## [0.12.1] - 2026-12-01
 
