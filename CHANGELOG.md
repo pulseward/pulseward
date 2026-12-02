@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-02
+
 ### Added
 
 - The Connect page's MCP setup token can also let the assistant maintain your apps (triage errors, security findings and uptime incidents with the fix and check prompts); the assistant now asks about that during setup and explains when a change fails for lack of permission.
