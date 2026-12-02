@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
+import { commentsMarkdown } from "@/kernel/comments";
 import { md, truncate } from "@/kernel/copy-for-ai";
 import { fmt, personName } from "@/kernel/format";
 import type { Comment, Commit, ErrorEvent, Feedback, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails, SuspectCommits } from "./types";
@@ -168,7 +169,6 @@ export type IssueExtras = { url?: string; comments?: Comment[]; feedback?: Feedb
 /** One issue and, if given, the event shown with it. */
 export function issueMarkdown(project: string, shortId: string, d: IssueDetail, ev?: ErrorEvent, x: IssueExtras = {}): string {
   const i = d.issue;
-  const comments = (x.comments ?? []).slice(-5);
   const feedback = (x.feedback ?? []).slice(0, 5);
   const commits = (x.commits ?? []).slice(0, MAX_COMMITS);
   return md.join(
@@ -195,11 +195,7 @@ export function issueMarkdown(project: string, shortId: string, d: IssueDetail, 
     ]),
     d.activity.length > 0 &&
       md.join(md.heading(2, "Activity (newest first)"), md.table(["Time", "Change", "By"], d.activity.slice(0, 10).map((a) => [a.createdAt, activityText(a), a.user ? personName(a.user) : "automatic"]))),
-    comments.length > 0 &&
-      md.join(
-        md.heading(2, `Comments (last ${comments.length}, oldest first)`),
-        md.table(["Time", "Author", "Comment"], comments.map((c) => [c.createdAt, c.author ? personName(c.author) : "deleted user", truncate(c.body, 1000)])),
-      ),
+    commentsMarkdown(x.comments),
     feedback.length > 0 &&
       md.join(
         md.heading(2, `User feedback (newest ${feedback.length})`),

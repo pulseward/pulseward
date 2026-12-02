@@ -17,6 +17,7 @@ import { FilterBar } from "@a31labs/rax/filter-bar";
 import { useDebouncedParam } from "@/kernel/url-state";
 import { Copyable } from "@/kernel/copy";
 import { withProjectColumn } from "@/kernel/project-column";
+import { CommentsPanel, type Comment } from "@/kernel/comments";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { FixWithAI } from "@/kernel/fix-with-ai";
 import { incidentMarkdown } from "./ai";
@@ -203,7 +204,12 @@ export function IncidentPage() {
                 </>
               )}
               <FixWithAI org={u.org.slug} target={`incident:${i.id}`} />
-              <CopyForAI getText={() => incidentMarkdown(i, tl)} />
+              <CopyForAI
+                getText={async () => {
+                  const comments = await api<{ comments: Comment[] }>(`${u.apiBase}/incidents/${i.id}/comments`).then((c) => c.comments, () => undefined);
+                  return incidentMarkdown(i, tl, comments);
+                }}
+              />
             </div>
           )
         }
@@ -254,6 +260,11 @@ export function IncidentPage() {
               }))}
             />
           </Panel>
+          <CommentsPanel
+            path={`${u.apiBase}/incidents/${i.id}/comments`}
+            canWrite={u.canIn(i.project, "uptime.incidents.manage")}
+            canModerate={u.canIn(i.project, "uptime.settings.manage")}
+          />
         </>
       )}
     </div>

@@ -86,7 +86,7 @@ func (*Module) Permissions() []kernel.Permission {
 		{Key: "security.overview.view", Label: "View Security", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
 		{Key: "security.settings.manage", Label: "Manage Security policies", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Sensitive: "Switches the SDKs between monitor and enforce mode", Requires: []string{"security.overview.view"}},
-		{Key: "security.findings.manage", Label: "Triage and assign security findings", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember,
+		{Key: "security.findings.manage", Label: "Triage, assign and comment on security findings", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember,
 			Requires: []string{"security.overview.view"}},
 		{Key: "security.alerts.manage", Label: "Manage security alert rules", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Requires: []string{"security.overview.view"}},
@@ -100,6 +100,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerAPI(r)
 	m.registerActions(r)
 	m.registerAlertAPI(r)
+	m.registerComments(r)
 	return nil
 }
 

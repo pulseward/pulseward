@@ -66,8 +66,8 @@ Besides alert rules, every user has a personal inbox: the bell in the top bar sh
 | Category | What lands in your inbox |
 |---|---|
 | Assignments | someone else assigned an Errors issue, an Uptime incident or a Security finding to you |
-| Comments | a new comment on an Errors issue assigned to you |
-| Mentions | someone mentioned you in an Errors comment with `@` and your name without spaces (`@AdaLovelace`), your first name (`@ada`, only when no other member shares it) or the part of your email address before the `@` |
+| Comments | a new comment on an Errors issue, a Security finding or an Uptime incident assigned to you |
+| Mentions | someone mentioned you in a comment (Errors issue, Security finding, Uptime incident) with `@` and your name without spaces (`@AdaLovelace`), your first name (`@ada`, only when no other member shares it) or the part of your email address before the `@` |
 | Account security | your password was changed, two-factor authentication was turned off or an API token was created (also without SMTP) |
 
 You only get notifications about projects you can see, and the inbox checks again whenever it is read: items of a project you lost access to, or of an organization you left, disappear. Your own actions never notify you (account security excepted). Each item names who caused it ("by Anna"); someone who has left the organization shows as a former member. Repeats of an unread item (more comments on the same issue) update it instead of adding new ones. Items are kept 90 days, at most 2000 per user, and at most 100 arrive per hour (account security items always arrive). API tokens cannot read the inbox.

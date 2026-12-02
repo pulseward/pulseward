@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { commentsMarkdown, type Comment } from "@/kernel/comments";
 import { md } from "@/kernel/copy-for-ai";
 import { sdkUpdateText } from "./lib";
 import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEvent } from "./types";
@@ -40,7 +41,7 @@ export function eventsMarkdown(events: SecurityEvent[], ctx: { scope: string; fr
   );
 }
 
-export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { mode: string; autoBlock: boolean } } = {}) {
+export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { mode: string; autoBlock: boolean }; comments?: Comment[] } = {}) {
   return md.join(
     md.heading(1, `Security finding: ${f.title}`),
     md.kv([
@@ -65,6 +66,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
       : "None yet.",
     md.heading(2, `Evidence (${evidence.length} events)`),
     evidence.length ? eventRows(evidence) : "No evidence kept.",
+    commentsMarkdown(ctx.comments),
     md.heading(2, "Request"),
     "Assess this finding: real attack or false positive? Explain the evidence, recommend a response (temporary block, require new sign-in, account lock, nothing) and changes to the app or the detection thresholds.",
   );

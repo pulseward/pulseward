@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { commentsMarkdown, type Comment } from "@/kernel/comments";
 import { md } from "@/kernel/copy-for-ai";
 import { fmtDuration, fmtInterval, fmtMs, fmtPct, shownStatus, TYPE_LABEL } from "./lib";
 import type { CheckResult, ContentChange, Incident, Monitor, Ping, Post, Stats, StatusPage, TimelineEntry } from "./types";
@@ -97,7 +98,7 @@ export function monitorsMarkdown(title: string, list: Monitor[], f: { status: st
   );
 }
 
-export function incidentMarkdown(i: Incident, timeline: TimelineEntry[]) {
+export function incidentMarkdown(i: Incident, timeline: TimelineEntry[], comments?: Comment[]) {
   const multiline = i.cause.includes("\n"); // a table cell or list item would flatten it into one line
   return md.join(
     md.heading(1, `Uptime incident: ${i.monitorName} ${i.kind}`),
@@ -117,6 +118,7 @@ export function incidentMarkdown(i: Incident, timeline: TimelineEntry[]) {
       ["Time", "Event", "Status", "Details"],
       timeline.map((t) => [t.time, t.title, t.status, t.message === i.cause && multiline ? "the cause above" : t.message]),
     ),
+    commentsMarkdown(comments),
   );
 }
 

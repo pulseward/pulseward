@@ -59,3 +59,31 @@ func (m *Module) notifyBulkAssigned(ctx context.Context, list []findingJSON, in 
 		m.deps.Log.Error("user notification", "event", n.Event, "err", err)
 	}
 }
+
+// notifyComment tells the members mentioned in a new comment on f, and f's assignee.
+func (m *Module) notifyComment(ctx context.Context, f findingJSON, body string) {
+	if m.deps.UserNotify == nil {
+		return
+	}
+	org := kernel.OrgFrom(ctx)
+	p := kernel.Project{ID: f.ProjectID, OrgID: org.ID, Slug: f.Project}
+	n := kernel.Notification{Source: "security", Severity: kernel.SeverityInfo, Body: body, Project: &p, DedupKey: f.ID,
+		URL: config.BaseURL() + "/" + org.Slug + "/security/findings/" + f.ID + "?project=" + f.Project}
+	mentioned, err := m.deps.UserNotify.Mentioned(ctx, org, body)
+	if err != nil {
+		m.deps.Log.Error("comment mentions", "finding_id", f.ID, "err", err)
+	}
+	notify := func(users []string, category string) {
+		if err := m.deps.UserNotify.NotifyUsers(ctx, &org, users, category, n); err != nil {
+			m.deps.Log.Error("user notification", "event", n.Event, "err", err)
+		}
+	}
+	if len(mentioned) > 0 {
+		n.Event, n.Title = "finding.mention", "You were mentioned on finding "+f.Title
+		notify(mentioned, kernel.CategoryMentions)
+	}
+	if f.AssigneeID != nil && !slices.Contains(mentioned, *f.AssigneeID) {
+		n.Event, n.Title = "finding.comment", "New comment on finding "+f.Title
+		notify([]string{*f.AssigneeID}, kernel.CategoryComments)
+	}
+}
