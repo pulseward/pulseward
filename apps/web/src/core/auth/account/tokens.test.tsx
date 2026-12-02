@@ -8,7 +8,7 @@ import { ToastProvider } from "@a31labs/rax/toast";
 import { SessionCtx } from "@/kernel/context";
 import { mcpSnippets } from "@/kernel/mcp";
 import { accessLabels, scopeLabel, scopesFor, TokensPage } from "./tokens";
-import { SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
+import { MAINTAIN_SCOPES, SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
 
 afterEach(() => {
   cleanup();
@@ -26,6 +26,9 @@ describe("token scopes", () => {
     // The setup preset never covers security actions, members, org security or deletion.
     for (const k of ["security.actions.manage", "security.settings.manage", "tenancy.projects.delete", "tenancy.members.manage", "tenancy.org.security", "tenancy.org.delete"]) expect(SETUP_SCOPES).not.toContain(k);
     expect(accessLabels([...SETUP_SCOPES].reverse())).toEqual(["App setup"]);
+    expect(accessLabels([...MAINTAIN_SCOPES].reverse())).toEqual(["AI assistant"]);
+    expect(MAINTAIN_SCOPES.filter((s) => s === "*.*.view")).toHaveLength(1);
+    for (const k of ["errors.issues.manage", "security.findings.manage", "uptime.incidents.manage", ...SETUP_SCOPES]) expect(MAINTAIN_SCOPES).toContain(k);
     expect(accessLabels(["*.*.view", "uptime.*"])).toEqual(["Read only", "uptime: full"]);
   });
   it("labels scopes", () => {

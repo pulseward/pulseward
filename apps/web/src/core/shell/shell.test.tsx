@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { routes } from "@/app";
-import { SETUP_SCOPES } from "@/core/auth/account/scopes";
+import { MAINTAIN_SCOPES, SETUP_SCOPES } from "@/core/auth/account/scopes";
 import { lastOrgKey } from "./routing";
 
 const user = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: false };
@@ -290,6 +290,26 @@ describe("navigation", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Create setup token/ }));
     expect(await screen.findByText(/claude mcp add --transport http pulseward .*Bearer pwt_new/)).toBeTruthy();
     expect(sent).toEqual({ name: "AI setup (beta)", org: "beta", expiresInDays: 7, scopes: SETUP_SCOPES });
+  });
+
+  it("adds the triage scopes to the setup token when the assistant should maintain the apps", async () => {
+    const replies = acme(["errors.overview.view"]);
+    let sent: { scopes?: string[] } = {};
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input === "/api/v1/account/tokens" && init?.method === "POST") {
+        sent = JSON.parse(init.body as string);
+        return new Response(JSON.stringify({ secret: "pwt_new" }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      const [status, body] = replies[input.split("?")[0]!] ?? [404, { error: { code: "not_found", message: "Not found" } }];
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    });
+    open("/beta/connect");
+    const box = await screen.findByRole("checkbox", { name: "Also let the assistant maintain your apps" });
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: /Create setup token/ }));
+    expect(await screen.findByText(/claude mcp add --transport http pulseward .*Bearer pwt_new/)).toBeTruthy();
+    expect(sent.scopes).toEqual(MAINTAIN_SCOPES);
   });
 
   it("shows a failed product figure load with Retry, not the setup", async () => {

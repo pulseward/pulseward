@@ -1,12 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+const NAME_KEY = "pulseward:mcp-name";
+/** Names MCP clients accept for a server (Claude Code: letters, digits, `-` and `_`). */
+export const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+/**
+ * The name this instance has in the user's MCP client: "pulseward" unless changed (several instances need
+ * one each, e.g. `pulseward-prod`). Kept per browser in localStorage, which is per origin, so each instance
+ * remembers its own. It names the server in the client snippets and the prompt commands (`/mcp__<name>__fix`).
+ */
+export function mcpServerName(): string {
+  try {
+    const v = localStorage.getItem(NAME_KEY);
+    if (v && MCP_NAME_RE.test(v)) return v;
+  } catch {
+    // ponytail: no storage (private window), the default name
+  }
+  return "pulseward";
+}
+
+export function setMcpServerName(name: string) {
+  try {
+    if (name === "pulseward") localStorage.removeItem(NAME_KEY);
+    else localStorage.setItem(NAME_KEY, name);
+  } catch {
+    // not remembered; the snippets on screen still use it
+  }
+}
+
 /** The MCP client setup for this server; `token` may be a placeholder. */
-export function mcpSnippets(origin: string, token: string) {
+export function mcpSnippets(origin: string, token: string, name = mcpServerName()) {
   return {
-    claude: `claude mcp add --transport http pulseward ${origin}/mcp --header "Authorization: Bearer ${token}"`,
-    json: JSON.stringify({ mcpServers: { pulseward: { type: "http", url: `${origin}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }, null, 2),
+    claude: `claude mcp add --transport http ${name} ${origin}/mcp --header "Authorization: Bearer ${token}"`,
+    json: JSON.stringify({ mcpServers: { [name]: { type: "http", url: `${origin}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }, null, 2),
   };
 }
+
+/** Claude Code's command for one of the server's MCP prompts (`setup`, `fix`, `check`). */
+export const mcpPromptCommand = (prompt: string) => `/mcp__${mcpServerName()}__${prompt}`;
 
 /**
  * The request that starts the setup over MCP. The server offers the same text as its `setup` prompt
@@ -28,8 +59,8 @@ export function mcpSetupPrompt(org?: string, project?: string) {
  * checkRequest): arguments are positional in the prompts' order, so keep both in sync.
  * `target`: an Errors short ID (WEB-42), `trace:<id>`, `finding:<id>`, `monitor:<id>` or `incident:<id>`.
  */
-export const mcpFixCommand = (target: string, org: string) => `/mcp__pulseward__fix ${target} ${org}`;
-export const mcpCheckCommand = (org: string, project?: string) => `/mcp__pulseward__check ${org}${project ? ` ${project}` : ""}`;
+export const mcpFixCommand = (target: string, org: string) => `${mcpPromptCommand("fix")} ${target} ${org}`;
+export const mcpCheckCommand = (org: string, project?: string) => `${mcpPromptCommand("check")} ${org}${project ? ` ${project}` : ""}`;
 
 /**
  * The text of the server's `fix` prompt (core/mcp/mcp.go fixRequest, pinned by

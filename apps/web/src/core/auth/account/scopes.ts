@@ -26,3 +26,9 @@ export const SETUP_SCOPES = [
 
 /** "Triage": read everything, resolve and comment on issues, triage findings, assign incidents (core/mcp/debug.md). */
 export const TRIAGE_SCOPES = ["*.*.view", "errors.issues.manage", "security.findings.manage", "uptime.incidents.manage"];
+
+/**
+ * "AI assistant": `SETUP_SCOPES` plus the manage scopes of `TRIAGE_SCOPES`, for a setup token whose
+ * assistant also maintains the apps afterwards (the fix and check prompts of core/mcp/debug.md).
+ */
+export const MAINTAIN_SCOPES = [...new Set([...SETUP_SCOPES, ...TRIAGE_SCOPES])];

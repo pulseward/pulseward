@@ -8,7 +8,7 @@ import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { SetupToken } from "@/core/auth/routes";
 import { useTenant } from "@/kernel/context";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { mcpCheckCommand, mcpSetupPrompt } from "@/kernel/mcp";
+import { mcpCheckCommand, mcpPromptCommand, mcpSetupPrompt } from "@/kernel/mcp";
 import { SetupDone, SetupSteps, StepLink, type SetupStep } from "@/kernel/setup-guide";
 import { useParam } from "@/kernel/url-state";
 import { modules } from "@/modules";
@@ -58,7 +58,7 @@ export function ConnectPage() {
           <CodeBlock code={request} wrap />
           <CopyForAI label="Copy prompt" prompt getText={() => request} />
           <span>
-            In Claude Code you can type <code className="font-mono">/mcp__pulseward__setup</code> instead.
+            In Claude Code you can type <code className="font-mono">{mcpPromptCommand("setup")}</code> instead.
           </span>
         </div>
       ),
