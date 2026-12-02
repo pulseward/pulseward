@@ -5,7 +5,6 @@ import { KeyRound } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
-import { CodeBlock } from "@a31labs/rax/code-block";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { CopyField } from "@a31labs/rax/copy-field";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -19,9 +18,9 @@ import { TileGroup } from "@a31labs/rax/tile-group";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
-import { mcpSnippets } from "@/kernel/mcp";
+import { McpSnippets } from "@/kernel/mcp-snippets";
 import { useReauth } from "./reauth";
-import { SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
+import { MAINTAIN_SCOPES, SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
 
 type Token = {
   id: string;
@@ -36,13 +35,14 @@ type Token = {
 type Org = { id: string; slug: string; name: string };
 type Catalog = { modules: { id: string; label: string }[]; permissions: { key: string; label: string; module: string }[] };
 
-export type Access = "setup" | "triage" | "read" | "full" | "custom";
+export type Access = "ai" | "setup" | "triage" | "read" | "full" | "custom";
 export type ModuleAccess = "none" | "read" | "full";
 
 /** The scope patterns for the form's choice (server: kernel.ScopeMatch); `exact` adds single permissions to Custom. */
 export function scopesFor(access: Access, perModule: Record<string, ModuleAccess>, exact: string[] = []): string[] {
   if (access === "full") return ["*"];
   if (access === "read") return ["*.*.view"];
+  if (access === "ai") return MAINTAIN_SCOPES;
   if (access === "setup") return SETUP_SCOPES;
   if (access === "triage") return TRIAGE_SCOPES;
   const areas = Object.entries(perModule).flatMap(([id, a]) => (a === "full" ? [`${id}.*`] : a === "read" ? [`${id}.*.view`] : []));
@@ -66,6 +66,7 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
 export function accessLabels(scopes: string[]): string[] {
   if (sameSet(scopes, SETUP_SCOPES)) return ["App setup"];
   if (sameSet(scopes, TRIAGE_SCOPES)) return ["Triage"];
+  if (sameSet(scopes, MAINTAIN_SCOPES)) return ["AI assistant"];
   return scopes.map(scopeLabel);
 }
 
@@ -77,7 +78,6 @@ export function TokensPage() {
   const [revoking, setRevoking] = useState<Token | null>(null);
 
   const orgName = (id: string | null) => (id ? (orgs.find((o) => o.id === id)?.name ?? "Former organization") : "All");
-  const snippets = mcpSnippets(window.location.origin, "<your token>");
 
   const columns: Column<Token>[] = [
     { id: "name", header: "Name", cell: (t) => t.name, sortValue: (t) => t.name },
@@ -143,8 +143,7 @@ export function TokensPage() {
       >
         <div className="flex flex-col gap-4">
           <CopyField showLabel label="MCP endpoint (Streamable HTTP)" value={`${window.location.origin}/mcp`} />
-          <CodeBlock title="Claude Code" language="bash" code={snippets.claude} wrap />
-          <CodeBlock title="Other MCP clients" language="json" code={snippets.json} />
+          <McpSnippets token="<your token>" />
         </div>
       </Panel>
       {creating && (
@@ -184,7 +183,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
   const [name, setName] = useState("");
   const [org, setOrg] = useState(orgs.length === 1 ? orgs[0]!.slug : "");
   const [expiry, setExpiry] = useState("90");
-  const [access, setAccess] = useState<Access>("setup");
+  const [access, setAccess] = useState<Access>("ai");
   const [perModule, setPerModule] = useState<Record<string, ModuleAccess>>({});
   const [exact, setExact] = useState<string[]>([]);
   const scopes = useApi<Catalog>("/api/v1/account/tokens/scopes");
@@ -208,7 +207,6 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
     );
   };
 
-  const snippets = secret ? mcpSnippets(window.location.origin, secret) : null;
   return (
     <Dialog
       open
@@ -231,12 +229,11 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
       }
     >
       {reauth.dialog}
-      {snippets && secret ? (
+      {secret ? (
         <div className="flex flex-col gap-5">
           <Alert tone="warn">Copy the token now. It is shown only once and cannot be recovered.</Alert>
           <CopyField showLabel label="API token" value={secret} />
-          <CodeBlock title="Claude Code" language="bash" code={snippets.claude} wrap />
-          <CodeBlock title="Other MCP clients" language="json" code={snippets.json} />
+          <McpSnippets token={secret} />
         </div>
       ) : (
         <form id="token-form" onSubmit={submit} className="flex flex-col gap-5">
@@ -256,6 +253,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
             onValueChange={setAccess}
             columns={3}
             items={[
+              { value: "ai", label: "AI assistant", description: "An assistant setting up and maintaining your apps: App setup plus resolving and commenting on issues, triaging findings and incidents. No security actions, Security policy, members or project deletion." },
               { value: "setup", label: "App setup", description: "An assistant setting up an app: projects, keys, channels, monitors, alert rules. No security actions, Security policy, members or project deletion." },
               { value: "triage", label: "Triage", description: "Read everything; resolve and comment on issues, triage findings, assign incidents." },
               { value: "read", label: "Read only", description: "View data and settings, change nothing." },

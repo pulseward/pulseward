@@ -12,7 +12,8 @@ Every instance serves an MCP endpoint (Streamable HTTP) at `<PULSEWARD_BASE_URL>
 In Pulseward open **Account > API tokens** and create a token:
 
 - **Access**: a preset or your own choice.
-  - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters and Observe privacy rules. No security actions (blocking), Security policy changes, members, organization security or deletion. The Connect page's one-click setup token uses it.
+  - **AI assistant** (default): App setup plus Triage, for an assistant that sets up your apps and then maintains them with the `fix` and `check` prompts. The Connect page's one-click token uses it when you tick "Also let the assistant maintain your apps".
+  - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters and Observe privacy rules. No security actions (blocking), Security policy changes, members, organization security or deletion. The Connect page's one-click setup token uses it by default.
   - **Triage**: read everything, resolve and comment on issues, triage findings, assign incidents: enough for the `fix` and `check` prompts.
   - **Read only**: investigate, change nothing.
   - **Full access**: everything you may do.
@@ -46,6 +47,8 @@ Other clients (JSON config):
 ```
 
 The API tokens page shows both snippets with your instance's URL. Restart the client after adding the server.
+
+**Several instances**: add each under its own name (`pulseward-prod`, `pulseward-staging`), each with a token of that instance. Enter the name in "Name in your MCP client" next to the snippets: the browser remembers it per instance, and the commands that instance copies ("Fix with AI", the Connect page) use it, e.g. `/mcp__pulseward-prod__fix`.
 
 ## 3. Use it
 
