@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-02
+
 ### Added
 
 - Comments on Security findings and Uptime incidents, like on Errors issues: members write what happened and what was done; the assignee and members mentioned with `@name` are notified; authors edit and delete their own, admins delete any (audited). Comments are included in Copy for AI.
