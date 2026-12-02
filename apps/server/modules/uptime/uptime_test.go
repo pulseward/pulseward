@@ -636,7 +636,7 @@ func TestPublicStatusPage(t *testing.T) {
 	}
 }
 
-func TestRetentionAndRollups(t *testing.T) {
+func TestRetentionAndCleanup(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	p := e.project()
@@ -647,14 +647,18 @@ func TestRetentionAndRollups(t *testing.T) {
 		old.Format(time.RFC3339)+`') TO ('`+old.AddDate(0, 0, 1).Format(time.RFC3339)+`')`); err != nil {
 		t.Fatal(err)
 	}
-	for i, ms := range []int{10, 20, 30, 40, 1000} {
-		if _, err := e.pool.Exec(ctx, `INSERT INTO uptime.check_results VALUES ($1, now() - make_interval(mins => $2), 1, $3, NULL)`, id, i+1, ms); err != nil {
+	oldPing := func() {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, `INSERT INTO uptime.pings (monitor_id, kind, received_at) VALUES ($1, 'success', $2)`, id, old); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.pool.Exec(ctx, `INSERT INTO uptime.daily_stats (monitor_id, day, up) VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 5)`, id); err != nil {
-		t.Fatal(err)
+	pings := func() (n int) {
+		_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM uptime.pings WHERE monitor_id = $1`, id).Scan(&n)
+		return n
 	}
+	// The cleanup deletes run once per cleanupEvery, not on every round (newEnv ran one).
+	oldPing()
 	e.mod.housekeep(ctx)
 	var exists bool
 	_ = e.pool.QueryRow(ctx, `SELECT to_regclass('uptime.`+name+`') IS NOT NULL`).Scan(&exists)
@@ -665,9 +669,12 @@ func TestRetentionAndRollups(t *testing.T) {
 	if !exists {
 		t.Fatal("partition two days ahead missing")
 	}
-	var p50, p95 int
-	_ = e.pool.QueryRow(ctx, `SELECT p50_ms, p95_ms FROM uptime.daily_stats WHERE monitor_id = $1`, id).Scan(&p50, &p95)
-	if p50 != 30 || p95 != 1000 {
-		t.Fatalf("percentiles p50 %d p95 %d", p50, p95)
+	if n := pings(); n != 1 {
+		t.Fatalf("cleanup ran again within the hour: %d pings", n)
+	}
+	e.mod.cleanedAt = time.Now().Add(-cleanupEvery)
+	e.mod.housekeep(ctx)
+	if n := pings(); n != 0 {
+		t.Fatalf("ping past retention kept after an hour: %d", n)
 	}
 }

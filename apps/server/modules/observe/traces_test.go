@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
@@ -173,6 +174,39 @@ func TestTraceOrphanProbeCap(t *testing.T) {
 	// at the cap, the second reads the rest and finds the orphan.
 	if got, sizes := pages("&q=pay"); strings.Join(got, ",") != "POST /pay" || len(sizes) < 2 || sizes[0] != 0 {
 		t.Errorf("filtered pages %q %v", got, sizes)
+	}
+}
+
+// The catalog row of a metric is rewritten only for something new or once a minute, not on every
+// export (senders repeat the same metrics every few seconds).
+func TestMetricCatalogWrites(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	key := e.key(p, "observe")
+	now := time.Now().UTC().Add(-5 * time.Minute)
+	send := func(service string, at time.Time, attrs ...*commonpb.KeyValue) (version, keys string) {
+		t.Helper()
+		e.export("/v1/metrics", key, &metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{{
+			Resource: testResource(service, "prod"),
+			ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: []*metricspb.Metric{{Name: "queue.depth", Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{
+				DataPoints: []*metricspb.NumberDataPoint{{TimeUnixNano: ns(at), Value: &metricspb.NumberDataPoint_AsDouble{AsDouble: 1}, Attributes: attrs}}}}}}}},
+		}}})
+		if err := e.pool.QueryRow(t.Context(), `SELECT xmin::text, array_to_string(services, ',') || ' ' || array_to_string(attribute_keys, ',')
+			FROM observe.metrics WHERE project_id = $1 AND name = 'queue.depth'`, p.id).Scan(&version, &keys); err != nil {
+			t.Fatal(err)
+		}
+		return version, keys
+	}
+	v1, _ := send("api", now)
+	if v2, _ := send("api", now.Add(10*time.Second)); v2 != v1 {
+		t.Fatal("an unchanged metric rewrote its catalog row")
+	}
+	v3, keys := send("worker", now.Add(20*time.Second), str("queue", "mail"))
+	if v3 == v1 || !strings.Contains(keys, "api,worker") || !strings.Contains(keys, "queue") {
+		t.Fatalf("new service and attribute key not stored: %q", keys)
+	}
+	if v4, _ := send("api", now.Add(2*time.Minute)); v4 == v3 {
+		t.Fatal("last_seen not moved after a minute")
 	}
 }
 

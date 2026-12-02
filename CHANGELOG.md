@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Less background database work: Uptime no longer recomputes daily response time percentiles every minute (nothing showed them; the monitor page computes its 24 h percentiles itself) and runs its cleanup of old pings, daily stats and unconfirmed subscribers once an hour instead of every minute; Observe rewrites a metric's catalog entry only when something about it changes (or once a minute) instead of on every export; Errors drops an unused index that made every event's environment update more expensive.
+
 ## [0.13.0] - 2026-12-02
 
 ### Added

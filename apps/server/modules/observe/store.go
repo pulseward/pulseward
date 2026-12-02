@@ -90,7 +90,13 @@ func (m *Module) storeMetrics(r *http.Request, projectID string, b *batch) error
 					temporality = EXCLUDED.temporality, monotonic = EXCLUDED.monotonic,
 					services = ARRAY(SELECT DISTINCT unnest(m.services || EXCLUDED.services) ORDER BY 1 LIMIT 50),
 					attribute_keys = ARRAY(SELECT DISTINCT unnest(m.attribute_keys || EXCLUDED.attribute_keys) ORDER BY 1 LIMIT 50),
-					last_seen = GREATEST(m.last_seen, EXCLUDED.last_seen)`,
+					last_seen = GREATEST(m.last_seen, EXCLUDED.last_seen)
+				-- Senders export the same metrics every few seconds: rewrite the row only for something
+				-- new, or to move last_seen (it only orders the catalog) once a minute.
+				WHERE m.last_seen < EXCLUDED.last_seen - interval '1 minute'
+					OR (m.type, m.unit, m.temporality, m.monotonic) IS DISTINCT FROM (EXCLUDED.type, EXCLUDED.unit, EXCLUDED.temporality, EXCLUDED.monotonic)
+					OR (EXCLUDED.description <> '' AND m.description <> EXCLUDED.description)
+					OR NOT m.services @> EXCLUDED.services OR NOT m.attribute_keys @> EXCLUDED.attribute_keys`,
 				projectID, name, mi.typ, mi.unit, mi.description, mi.temporality, mi.monotonic, services, keys, mi.lastSeen)
 		}
 		if err := tx.SendBatch(ctx, &q).Close(); err != nil {

@@ -12,14 +12,15 @@ import (
 )
 
 // Housekeeping, every minute and under an advisory lock (one instance at a time): day partitions
-// of check_results from the retention cutoff to two days ahead, dropping older ones; response time
-// percentiles of today and yesterday into daily_stats; cleanup of old daily stats; the next
-// occurrence of recurring maintenance windows; push ping and unconfirmed subscriber cleanup. Then
-// reminders for monitors still down (alerts.go, claimed per incident) and status page status
-// mails to subscribers (subscribers.go, claimed per page).
+// of check_results from the retention cutoff to two days ahead, dropping older ones; the next
+// occurrence of recurring maintenance windows; once an hour (cleanupEvery) the cleanup of old daily
+// stats, push pings and unconfirmed subscribers. Then reminders for monitors still down (alerts.go,
+// claimed per incident) and status page status mails to subscribers (subscribers.go, claimed per
+// page). daily_stats.p50_ms/p95_ms/p99_ms are no longer filled: nothing read them.
 
 const (
 	housekeepEvery  = time.Minute
+	cleanupEvery    = time.Hour // the cleanup deletes scan whole tables
 	partitionsAhead = 2
 	housekeepLock   = 7_311_087 // advisory lock key
 	statsHistory    = 400       // days of daily_stats
@@ -39,6 +40,7 @@ func (m *Module) runHousekeeping(ctx context.Context) {
 }
 
 func (m *Module) housekeep(ctx context.Context) {
+	cleaned := false
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var ok bool
 		if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock($1)", housekeepLock).Scan(&ok); err != nil || !ok {
@@ -48,11 +50,11 @@ func (m *Module) housekeep(ctx context.Context) {
 		if err := m.partitions(ctx, tx, now); err != nil {
 			return err
 		}
-		if err := percentiles(ctx, tx, now); err != nil {
-			return err
-		}
 		if err := m.refreshOccurrences(ctx, tx, now); err != nil {
 			return err
+		}
+		if time.Since(m.cleanedAt) < cleanupEvery {
+			return nil
 		}
 		// Push pings: the retention period, at most 1000 per monitor.
 		if _, err := tx.Exec(ctx, `DELETE FROM uptime.pings WHERE received_at < $1`, now.AddDate(0, 0, -m.retention)); err != nil {
@@ -68,8 +70,12 @@ func (m *Module) housekeep(ctx context.Context) {
 		if _, err := tx.Exec(ctx, `DELETE FROM uptime.status_subscribers WHERE confirmed_at IS NULL AND created_at < now() - $1::interval`, unconfirmedTTL); err != nil {
 			return fmt.Errorf("subscriber cleanup: %w", err)
 		}
+		cleaned = true
 		return nil
 	})
+	if err == nil && cleaned {
+		m.cleanedAt = time.Now() // a failed or skipped (lock held elsewhere) run is retried next minute
+	}
 	if err == nil {
 		err = m.remind(ctx)
 	}
@@ -101,19 +107,4 @@ func (m *Module) partitions(ctx context.Context, tx pgx.Tx, now time.Time) error
 	}
 	_, err := checkResults.Drop(ctx, tx, cutoff)
 	return err
-}
-
-// percentiles recomputes the response time percentiles of today and yesterday from raw results.
-func percentiles(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	_, err := tx.Exec(ctx, `UPDATE uptime.daily_stats d SET p50_ms = x.p50, p95_ms = x.p95, p99_ms = x.p99
-		FROM (SELECT monitor_id, (checked_at AT TIME ZONE 'UTC')::date AS day,
-				percentile_disc(0.5) WITHIN GROUP (ORDER BY response_ms) AS p50,
-				percentile_disc(0.95) WITHIN GROUP (ORDER BY response_ms) AS p95,
-				percentile_disc(0.99) WITHIN GROUP (ORDER BY response_ms) AS p99
-			FROM uptime.check_results WHERE checked_at >= $1 AND response_ms IS NOT NULL GROUP BY 1, 2) x
-		WHERE d.monitor_id = x.monitor_id AND d.day = x.day`, day(now).AddDate(0, 0, -1))
-	if err != nil {
-		return fmt.Errorf("percentiles: %w", err)
-	}
-	return nil
 }

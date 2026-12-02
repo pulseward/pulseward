@@ -10,7 +10,7 @@
 // Files: checks*.go run one check (every outbound connection through internal/safehttp),
 // scheduler.go claims due monitors and records results (state machine, incidents, alerts),
 // groups.go rolls group status up, heartbeat.go receives pushes, alerts.go holds the alert rule,
-// housekeeping.go keeps partitions, percentiles, maintenance occurrences and reminders,
+// housekeeping.go keeps partitions, maintenance occurrences and reminders,
 // api.go/api_org.go/api_more.go/status.go serve the dashboard and the public status pages,
 // domains.go custom page domains (kernel.HostClaimer), subscribers.go email subscriptions, status
 // mails and the Atom feed, badges.go the SVG badges and metrics, cron.go parses cron schedules.
@@ -42,6 +42,7 @@ type Module struct {
 	dir         kernel.Directory // incident assignee names
 	retention   int
 	orgRetainAt time.Time // last per-org retention run (housekeeping goroutine only)
+	cleanedAt   time.Time // last hourly cleanup (housekeeping goroutine only)
 	baseURL     string
 	sealer      sealer
 	checks      *checker
@@ -127,7 +128,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run runs the scheduler and housekeeping (partitions, percentiles, reminders) until ctx is done.
+// Run runs the scheduler and housekeeping (partitions, cleanup, reminders) until ctx is done.
 func (m *Module) Run(ctx context.Context) error {
 	m.housekeep(ctx) // partitions exist before the first result is written
 	var wg sync.WaitGroup
