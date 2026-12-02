@@ -123,7 +123,7 @@ export type Activity = {
 
 /** A user as the Errors API shows them (assignee, comment author). `former`: can no longer see the project; name withheld. */
 /** GET /issues/{issue}/comments. `author` is null when the user was deleted. */
-export type Comment = { id: string; author: Person | null; body: string; createdAt: string; updatedAt: string; mine: boolean };
+export type { Comment } from "@/kernel/comments";
 
 import type { Person } from "@/kernel/format";
 export type { Person };

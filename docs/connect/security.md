@@ -113,6 +113,8 @@ The SDK evaluates `brute_force_ip`, `brute_force_account`, `credential_stuffing`
 
 Each rule's threshold, window, severity and automatic block are set per project on the Policy page. By default findings of high and critical rules block their IP or account automatically (only in enforce mode with automatic blocks on); a platform rule's Block column sets its own block duration (0 = the project's automatic block duration). Findings of the SDK's own detections come from the rule "Detected by the SDK", so its Auto block decides for all of them (by default those the SDK reports as high or critical). In monitor mode, or with automatic blocks off, a finding records the block it would have created instead (`details.wouldBlock`) and nothing is blocked. Defaults and thresholds are in the [SDK README](https://github.com/pulseward/pulseward/blob/main/packages/security-sdk/README.md#detection-and-policy).
 
+On a finding's page, members triage it (acknowledge, resolve, dismiss, false positive, assign) and comment on it in Markdown, so the team can see what happened and what was done; the assignee and members mentioned with `@name` are notified.
+
 ## Countries and IP reputation
 
 On the Policy page each project can refuse guarded requests by country, in every mode. Use either **blocked countries** or **allowed countries** (only these may sign in or call the guarded routes), not both. Both need a country header your edge sets and the SDK's `country` option (for example `{ header: "cf-ipcountry" }` behind Cloudflare). With allowed countries, a request without a known country passes: a missing or misconfigured header would otherwise lock everyone out. `T1` is Tor in Cloudflare's header.

@@ -110,7 +110,7 @@ func (*Module) Permissions() []kernel.Permission {
 		{Key: "uptime.monitors.view", Label: "View monitors, incidents and status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer, Requires: []string{"uptime.overview.view"}},
 		{Key: "uptime.monitors.manage", Label: "Create, edit, pause and delete monitors", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view,
 			Sensitive: "Monitors send requests from this server to the addresses they name."},
-		{Key: "uptime.incidents.manage", Label: "Assign incidents", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
+		{Key: "uptime.incidents.manage", Label: "Assign, acknowledge and comment on incidents", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
 		{Key: "uptime.maintenance.manage", Label: "Manage maintenance windows", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
 		{Key: "uptime.statuspages.manage", Label: "Manage public status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: view,
 			Sensitive: "Status pages are public: anyone can see the monitors and posts chosen for them."},
@@ -121,6 +121,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerAPI(r)
 	m.registerMoreAPI(r)
 	m.registerAlertAPI(r)
+	m.registerComments(r)
 	m.registerStatusAPI(r)
 	m.registerHeartbeat(r)
 	m.registerOrgAPI(r)

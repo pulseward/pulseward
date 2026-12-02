@@ -19,7 +19,7 @@ import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { FixWithAI } from "@/kernel/fix-with-ai";
 import { issueMarkdown } from "./ai";
-import { CommentsPanel } from "./comments";
+import { CommentsPanel } from "@/kernel/comments";
 import { EventViewer, useEventDetail, validEvent } from "./event-viewer";
 import { IssueFeedbackPanel } from "./feedback";
 import { LinksPanel, linkLabel } from "./links";
@@ -178,7 +178,7 @@ export function IssuePage() {
           </Panel>
           <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none">
           {event.data?.suspectCommits && <SuspectCommitsPanel suspects={event.data.suspectCommits} project={issue.project} />}
-          <CommentsPanel issueId={number} project={issue.project} />
+          <CommentsPanel path={e.issueApi(number, "/comments")} canWrite={e.canIn(issue.project, "errors.issues.manage")} canModerate={e.canIn(issue.project, "errors.settings.manage")} />
           <IssueFeedbackPanel issueId={number} />
           <MergedPanel key={number} issue={issue} />
           <Panel icon={<Tag />} title="Releases">

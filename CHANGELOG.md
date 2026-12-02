@@ -4,6 +4,18 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Comments on Security findings and Uptime incidents, like on Errors issues: members write what happened and what was done; the assignee and members mentioned with `@name` are notified; authors edit and delete their own, admins delete any (audited). Comments are included in Copy for AI.
+
+### Changed
+
+- Comments render Markdown (GitHub flavoured: bold, code, lists, links, tables) with a Write / Preview switch; raw HTML is never rendered and images show as links.
+
+### Fixed
+
+- Security findings list on narrow screens: the attacked IP or account under a finding's title is plain text, no longer a link inside the row's link (invalid HTML, a console warning).
+
 ## [0.14.0] - 2026-12-02
 
 ### Added

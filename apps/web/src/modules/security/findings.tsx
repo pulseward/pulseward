@@ -18,6 +18,7 @@ import { useToast } from "@a31labs/rax/toast";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api, withQuery } from "@/kernel/api";
 import { DetailFallback, useAction } from "@/kernel/data";
+import { CommentsPanel, type Comment } from "@/kernel/comments";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { FixWithAI } from "@/kernel/fix-with-ai";
 import { Copyable } from "@/kernel/copy";
@@ -43,8 +44,9 @@ export function findingColumns(s: Sec): Column<Finding>[] {
           <span className="truncate text-sm font-normal text-ink-2" title={`${f.projects.join(", ") || f.project} · ${f.rule}`}>
             {f.projects.join(", ") || f.project} · {f.rule}
           </span>
-          {/* The Subject column is hidden below md: show the attacked IP or account here instead. */}
-          <span className="truncate text-sm font-normal md:hidden">{subject(s, f)}</span>
+          {/* The Subject column is hidden below md: name the attacked IP or account here instead, as
+              text: this cell is the row's link (rowHref), and a link inside it is invalid HTML. */}
+          <span className="truncate text-sm font-normal md:hidden">{f.subjectKind === "ip" ? f.ip || f.subject : f.subject}</span>
         </span>
       ),
       sortValue: (f) => f.title,
@@ -260,7 +262,12 @@ export function FindingPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <FixWithAI org={s.org.slug} target={`finding:${f.id}`} />
-            <CopyForAI getText={() => findingMarkdown(f, d.evidence, d.actions, { rule: d.rule, policy: d.policy })} />
+            <CopyForAI
+              getText={async () => {
+                const comments = await api<{ comments: Comment[] }>(s.entityApi(`/findings/${f.id}/comments`)).then((c) => c.comments, () => undefined);
+                return findingMarkdown(f, d.evidence, d.actions, { rule: d.rule, policy: d.policy, comments });
+              }}
+            />
           </div>
         }
       />
@@ -360,6 +367,7 @@ export function FindingPage() {
               </div>
             </Panel>
           )}
+          <CommentsPanel path={s.entityApi(`/findings/${f.id}/comments`)} canWrite={triage} canModerate={s.canIn(f.project, "security.settings.manage")} />
         </div>
       </div>
       {d.actions.length > 0 && (
