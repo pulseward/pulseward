@@ -173,7 +173,8 @@ type monitorJSON struct {
 	LastMessage    string          `json:"lastMessage"`
 	TLSExpiresAt   *time.Time      `json:"tlsExpiresAt"`
 	TLS            *tlsInfo        `json:"tlsInfo"`
-	PushPath       string          `json:"pushPath,omitempty"` // heartbeat: path of the push URL
+	TLSFindings    []tlsFinding    `json:"tlsFindings,omitempty"` // tlsfindings.go, judged at read time
+	PushPath       string          `json:"pushPath,omitempty"`    // heartbeat: path of the push URL
 	PushToken      string          `json:"pushToken,omitempty"`
 	KumaPushPath   string          `json:"kumaPushPath,omitempty"` // heartbeat imported from Uptime Kuma with its token: /api/push/{token}
 	BadgeToken     string          `json:"badgeToken,omitempty"`   // public badges at /api/v1/uptime/badge/{token}/...
@@ -214,6 +215,7 @@ func scanMonitor(row pgx.CollectableRow) (monitorJSON, error) {
 		*v = ""
 	}
 	j.Config = mon.Config
+	j.TLSFindings = tlsFindings(j.TLS, mon.Config.WarnDays, time.Now())
 	j.Tags = make([]tagJSON, len(tags))
 	for i, t := range tags {
 		j.Tags[i] = tagJSON{Name: t}
@@ -1131,14 +1133,17 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// A new target drops the old certificate (panel, badges, TLS findings, certificate.changed) until its first check.
+	newTarget := originOf(cur.Type, cur.Config) != originOf(mon.Type, mon.Config)
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET name = $3, config = $4, interval_s = $5, timeout_s = $6, retries = $7,
 				org_slug = $8, project_slug = $9, updated_at = now(), description = $11, parent_id = $12, tags = $13, retry_interval_s = $14,
 				resend_every = $15, upside_down = $16, channel_ids = $17, notify_mode = $18,
+				tls_info = CASE WHEN $19 THEN NULL ELSE tls_info END, tls_expires_at = CASE WHEN $19 THEN NULL ELSE tls_expires_at END,
 				next_check_at = CASE WHEN type = 'heartbeat' THEN $10 WHEN type = 'group' THEN '9999-12-31' ELSE now() END
 			WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
 			kernel.OrgFrom(ctx).Slug, kernel.ProjectSlugs(ctx)[cur.ProjectID], due, strings.TrimSpace(in.Description), mon.ParentID,
-			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode); err != nil {
+			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode, newTarget); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
 		}
 		for _, g := range []*string{cur.ParentID, mon.ParentID} {

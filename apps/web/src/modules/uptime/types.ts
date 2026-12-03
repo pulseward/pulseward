@@ -94,6 +94,9 @@ type TLSInfo = {
   postQuantum?: boolean;
 };
 
+/** tlsfindings.go: judged at read time from tlsInfo; problem = broken or about to break, notice = should be changed. */
+export type TLSFinding = { level: "problem" | "notice"; code: string; message: string };
+
 export type Monitor = {
   id: string;
   project: string;
@@ -137,6 +140,7 @@ export type Monitor = {
   lastMessage: string;
   tlsExpiresAt: string | null;
   tlsInfo: TLSInfo | null;
+  tlsFindings?: TLSFinding[];
   pushPath?: string;
   pushToken?: string;
   /** Uptime Kuma push path, only for heartbeats imported from Kuma with their token. */
