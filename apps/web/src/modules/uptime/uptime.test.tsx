@@ -169,7 +169,7 @@ describe("uptime", () => {
   it("groups monitors by their group, keeping filtered children", () => {
     const group: Monitor = { ...upMonitor, id: "g", name: "API group", type: "group", tags: [] };
     const child = { ...monitor, parentId: "g" };
-    const f = { q: "", status: [], type: "", tags: [], group: "group", sort: "status" };
+    const f = { q: "", status: [], type: "", tags: [], group: "group", sort: "status", tls: "" };
     const s = sections([group, child, upMonitor], filterMonitors([group, child, upMonitor], f), f);
     expect(s.map((x) => [x.title, x.rows.map((r) => r.name)])).toEqual([
       ["Not in a group", ["Docs"]],
@@ -186,6 +186,37 @@ describe("uptime", () => {
     ]);
     const down = { ...f, status: ["down"] };
     expect(sections([group, child, upMonitor], filterMonitors([group, child, upMonitor], down), down).map((x) => x.title)).toEqual(["API group"]);
+  });
+
+  it("filters monitors by their TLS findings", () => {
+    const notice: Monitor = { ...upMonitor, id: "n", name: "Notice", tlsFindings: [{ level: "notice", code: "weak_key", message: "weak" }] };
+    const problem: Monitor = { ...upMonitor, id: "p", name: "Problem", tlsFindings: [{ level: "problem", code: "expiring", message: "soon" }] };
+    const all = [upMonitor, notice, problem];
+    const f = { q: "", status: [], type: "", tags: [], group: "group", sort: "status", tls: "" };
+    expect(filterMonitors(all, f).map((m) => m.name)).toEqual(["Docs", "Notice", "Problem"]);
+    expect(filterMonitors(all, { ...f, tls: "problems" }).map((m) => m.name)).toEqual(["Problem"]);
+    expect(filterMonitors(all, { ...f, tls: "any" }).map((m) => m.name)).toEqual(["Notice", "Problem"]);
+  });
+
+  it("clears the selection when the TLS filter changes", async () => {
+    const weak: Monitor = { ...monitor, tlsFindings: [{ level: "problem", code: "expiring", message: "soon" }] };
+    mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [weak, upMonitor], counts } } });
+    open("/acme/uptime");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select Docs" }));
+    await userEvent.click(screen.getByRole("combobox", { name: "TLS" }));
+    await userEvent.click(await screen.findByRole("option", { name: "TLS problems (1)" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Docs" })).toBeNull());
+    await userEvent.click(screen.getByRole("combobox", { name: "TLS" }));
+    await userEvent.click(await screen.findByRole("option", { name: "All TLS states" }));
+    expect((await screen.findByRole("checkbox", { name: "Select Docs" })).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("names TLS findings in Copy for AI", () => {
+    const m: Monitor = { ...monitor, tlsFindings: [{ level: "notice", code: "weak_key", message: "RSA 2048 is deprecated." }] };
+    const text = monitorMarkdown(m, undefined, [], []);
+    expect(text).toContain("TLS findings");
+    expect(text).toContain("RSA 2048 is deprecated.");
+    expect(monitorMarkdown(monitor, undefined, [], [])).not.toContain("TLS findings");
   });
 
   const pickType = async (name: RegExp) => {

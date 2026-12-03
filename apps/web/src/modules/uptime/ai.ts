@@ -57,6 +57,8 @@ export function monitorMarkdown(m: Monitor, stats: Stats | undefined, results: C
           ["Checks in 24h", stats.checks],
         ]),
       ),
+    !!m.tlsFindings?.length &&
+      md.join(md.heading(2, "TLS findings"), m.tlsFindings.map((f) => `- [${f.level}] ${f.message}`).join("\n")),
     incidents.length > 0 &&
       md.join(
         md.heading(2, "Recent incidents"),

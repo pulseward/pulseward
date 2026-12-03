@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router";
 import { BellMinus, BellPlus, ChevronDown, ChevronRight, Download, Pause, Pencil, Play, Plus, Radio, RefreshCw, Trash2, Upload } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
+import { Badge } from "@a31labs/rax/badge";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { Combobox } from "@a31labs/rax/combobox";
@@ -38,7 +39,8 @@ const ORDER = ["down", "degraded", "pending", "up", "paused"];
 export const chipOf = (m: Monitor): Chip => (m.inMaintenance && !m.paused ? "maintenance" : (shownStatus(m) as Chip));
 const splitList = (v: string | null) => (v ? v.split(",").filter(Boolean) : []);
 
-export type ListFilters = { q: string; status: string[]; type: string; tags: string[]; group: string; sort: string };
+/** tls: "" all, "problems" = a problem finding, "any" = any TLS finding (tlsfindings.go). */
+export type ListFilters = { q: string; status: string[]; type: string; tags: string[]; group: string; sort: string; tls: string };
 
 /** The filter state of the monitor list, kept in the URL (shareable, back button works). */
 export function useListFilters() {
@@ -52,6 +54,7 @@ export function useListFilters() {
       tags: splitList(params.get("tag")),
       group: params.get("group") ?? "group",
       sort: params.get("sort") ?? "status",
+      tls: params.get("tls") ?? "",
     }),
     [params],
   );
@@ -77,7 +80,8 @@ export function filterMonitors(all: Monitor[], f: ListFilters) {
       (!q || [m.name, m.target, m.description, ...m.tags.map((t) => t.name)].some((s) => s.toLowerCase().includes(q))) &&
       (f.status.length === 0 || f.status.includes(chipOf(m)) || (f.status.includes("maintenance") && m.inMaintenance)) &&
       (!f.type || m.type === f.type) &&
-      f.tags.every((t) => m.tags.some((x) => x.name === t)),
+      f.tags.every((t) => m.tags.some((x) => x.name === t)) &&
+      (!f.tls || !!m.tlsFindings?.some((x) => f.tls === "any" || x.level === "problem")),
   );
 }
 
@@ -146,7 +150,7 @@ export function MonitorsPage() {
   const secs = useMemo(() => sections(all, shown, f, projectName), [all, shown, f, projectName]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // Changing a filter or the scope clears the selection, so bulk actions never hit hidden monitors.
-  const scope = [u.api("/monitors"), f.q, f.status, f.type, f.tags].join("|");
+  const scope = [u.api("/monitors"), f.q, f.status, f.type, f.tags, f.tls].join("|");
   const [selectedFor, setSelectedFor] = useState(scope);
   if (selectedFor !== scope) {
     setSelectedFor(scope);
@@ -172,6 +176,10 @@ export function MonitorsPage() {
       if (m.inMaintenance) counts.maintenance++;
     }
     return counts;
+  }, [all, f]);
+  const tlsCounts = useMemo(() => {
+    const rest = filterMonitors(all, { ...f, tls: "" });
+    return { problems: filterMonitors(rest, { ...f, tls: "problems" }).length, any: filterMonitors(rest, { ...f, tls: "any" }).length };
   }, [all, f]);
   const tagOptions = [...new Map(all.flatMap((m) => m.tags).map((t) => [t.name, t])).values()].sort((a, b) => a.name.localeCompare(b.name));
   const visibleIds = [...new Set(secs.flatMap((s) => (collapsed.has(s.key) ? [] : s.rows.filter(canSelect).map((m) => m.id))))];
@@ -236,7 +244,7 @@ export function MonitorsPage() {
     return () => document.removeEventListener("keydown", onKey);
   }); // ponytail: re-subscribes each render so onKey sees the current rows and selection
 
-  const filtered = !!(f.q || f.status.length || f.type || f.tags.length);
+  const filtered = !!(f.q || f.status.length || f.type || f.tags.length || f.tls);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -278,6 +286,17 @@ export function MonitorsPage() {
           value={f.type}
           onValueChange={(v) => set("type", v)}
           items={[{ value: "", label: "All types" }, ...TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))]}
+        />
+        <Select
+          aria-label="TLS"
+          className="w-[calc(50%-6px)] sm:w-44"
+          value={f.tls}
+          onValueChange={(v) => set("tls", v)}
+          items={[
+            { value: "", label: "All TLS states" },
+            { value: "problems", label: `TLS problems (${tlsCounts.problems})` },
+            { value: "any", label: `TLS findings (${tlsCounts.any})` },
+          ]}
         />
         {tagOptions.length > 0 && (
           <Combobox
@@ -506,6 +525,7 @@ const MonitorRow = memo(function MonitorRow(p: {
           <Link to={href} data-row-link={m.id} className="min-w-0 truncate font-semibold hover:underline" title={m.name}>
             {m.name}
           </Link>
+          <TLSBadge m={m} />
           {m.tags.map((t) => (
             <TagPill key={t.name} tag={t} onClick={() => p.onTag(t.name)} />
           ))}
@@ -554,4 +574,15 @@ const EXAMPLES = (
 export function HeartbeatsPage() {
   const u = useUptime();
   return <Navigate to={u.href("", { type: "heartbeat" })} replace />;
+}
+
+/** A monitor's TLS findings in the list: red for a problem, yellow for notices; the messages on hover. */
+function TLSBadge({ m }: { m: Monitor }) {
+  const f = m.tlsFindings;
+  if (!f?.length) return null;
+  return (
+    <span title={f.map((x) => x.message).join("\n")}>
+      <Badge tone={f.some((x) => x.level === "problem") ? "danger" : "warn"}>TLS</Badge>
+    </span>
+  );
 }

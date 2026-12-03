@@ -687,18 +687,29 @@ const ResponseChart = memo(function ResponseChart({
   );
 });
 
+function WithBadge({ text, badge }: { text: string; badge: string }) {
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      {text}
+      {badge && <Badge tone="warn">{badge}</Badge>}
+    </span>
+  );
+}
+
 function CertPanel({ m }: { m: Monitor }) {
   const c = m.tlsInfo!;
+  const findings = m.tlsFindings ?? [];
+  const has = (code: string) => findings.some((f) => f.code === code);
   return (
     <Panel
       title="Certificate"
       description="As seen by the last check that used TLS."
     >
       <div className="flex min-w-0 flex-col gap-3">
-        {c.valid ? (
-          <Alert tone="ok">Valid: chain, host name and dates check out.</Alert>
-        ) : (
+        {!c.valid ? (
           <Alert tone="danger">Invalid: {c.error}</Alert>
+        ) : (
+          !findings.some((f) => f.level === "problem") && <Alert tone="ok">Valid: chain, host name and dates check out.</Alert>
         )}
         <KeyValueList
           items={[
@@ -729,9 +740,9 @@ function CertPanel({ m }: { m: Monitor }) {
               ),
             },
             ...(c.keyAlgorithm
-              ? [{ key: "Public key", value: c.keyAlgorithm }]
+              ? [{ key: "Public key", value: <WithBadge text={c.keyAlgorithm} badge={has("weak_key") ? "Deprecated after 2030" : ""} /> }]
               : []),
-            ...(c.version ? [{ key: "Protocol", value: c.version }] : []),
+            ...(c.version ? [{ key: "Protocol", value: <WithBadge text={c.version} badge={has("legacy_version") ? "Not TLS 1.3" : ""} /> }] : []),
             ...(c.keyExchange
               ? [
                   {
@@ -749,15 +760,14 @@ function CertPanel({ m }: { m: Monitor }) {
               : []),
           ]}
         />
-        {c.keyExchange && !c.postQuantum && (
-          <Alert tone="warn">
-            The key exchange relies on elliptic curves alone. Recorded traffic
-            could be decrypted later if those break (quantum computers, new
-            discrete-logarithm attacks). Enable the hybrid group X25519MLKEM768
-            on the server or proxy: current Go, OpenSSL 3.5, Caddy, nginx and
-            Cloudflare support it.
-          </Alert>
-        )}
+        {/* invalid has its own Alert above; problems first, as the server orders them. */}
+        {findings
+          .filter((f) => f.code !== "invalid")
+          .map((f) => (
+            <Alert key={f.code} tone={f.level === "problem" ? "danger" : "warn"}>
+              {f.message}
+            </Alert>
+          ))}
       </div>
     </Panel>
   );
