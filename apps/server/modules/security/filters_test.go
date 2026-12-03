@@ -5,6 +5,7 @@ package security
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Invalid filters answer 422 instead of matching rows without an IP (or nothing at all).
@@ -14,7 +15,7 @@ func TestFilterValidation(t *testing.T) {
 	e.send(p, ev("auth.login.failed", map[string]any{"actor": map[string]any{"id": "u1"}}), // no IP
 		ev("auth.login.failed", map[string]any{"ip": "192.0.2.20"}))
 	owner := map[string]string{"X-Test-User": p.owner}
-	for _, path := range []string{"/events?ip=nope", "/findings?ip=nope", "/events?severity=urgent", "/findings?severity=urgent", "/findings?rule=nope", "/events?outcome=failed,nope", "/findings?limit=0", "/findings?limit=51", "/events?type=" + strings.Repeat("a,", 50) + "a"} {
+	for _, path := range []string{"/events?ip=nope", "/findings?ip=nope", "/events?severity=urgent", "/findings?severity=urgent", "/findings?rule=nope", "/events?outcome=failed,nope", "/findings?limit=0", "/findings?limit=51", "/events?type=" + strings.Repeat("a,", 50) + "a", "/events?id=nope"} {
 		if code, _, body := e.do("GET", p.api(path), owner, nil); code != 422 {
 			t.Errorf("%s: %d %s", path, code, body)
 		}
@@ -34,6 +35,16 @@ func TestFilterValidation(t *testing.T) {
 		if n := len(get[struct{ Events []eventJSON }](e, p.api("/events?"+q), p.owner).Events); n != want {
 			t.Errorf("%s: %d, want %d", q, n, want)
 		}
+	}
+	// id: one event over the whole retention (not only the default 24 hours), never another org's.
+	old := ev("auth.login.failed", map[string]any{"timestamp": time.Now().UTC().AddDate(0, 0, -3).Format(time.RFC3339Nano)})
+	e.send(p, old)
+	if evs := get[struct{ Events []eventJSON }](e, p.api("/events?id="+old["id"].(string)), p.owner).Events; len(evs) != 1 || evs[0].ID != old["id"] {
+		t.Errorf("by id: %+v", evs)
+	}
+	other := e.project("", "")
+	if evs := get[struct{ Events []eventJSON }](e, other.api("/events?id="+old["id"].(string)), other.owner).Events; len(evs) != 0 {
+		t.Errorf("other org by id: %+v", evs)
 	}
 	if n := len(e.findings(p, "rule=brute_force_ip&severity=high")); n != 0 {
 		t.Errorf("known rule: %d", n)

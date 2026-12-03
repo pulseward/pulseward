@@ -283,7 +283,7 @@ var fixPrompt = map[string]any{
 	"name": "fix", "title": "Fix a problem from Pulseward",
 	"description": "Investigate one problem from Pulseward (an Errors issue, trace, finding, monitor or incident), fix its cause in this repository and record the outcome in Pulseward.",
 	"arguments": []any{
-		map[string]any{"name": "target", "description": "Errors short ID (WEB-42), trace:<id>, finding:<id>, monitor:<id>, incident:<id> or a dashboard URL", "required": true},
+		map[string]any{"name": "target", "description": "Errors short ID (WEB-42), trace:<id>, finding:<id>, event:<id>, monitor:<id>, incident:<id> or a dashboard URL", "required": true},
 		map[string]any{"name": "org", "description": "Organization slug (optional)"},
 	},
 }
