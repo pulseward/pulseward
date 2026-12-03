@@ -16,6 +16,7 @@ import { Select } from "@a31labs/rax/select";
 import { tracesMarkdown } from "./ai";
 import { SavedViews } from "./views";
 import { Copyable } from "@/kernel/copy";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { fmt, fmtDuration, LoadMore, serviceItems, TimeRangePicker, timeFmt, traceAlertFilters, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import type { FieldList, ServiceSummary, TopField, TraceSummary } from "./types";
@@ -100,6 +101,7 @@ export function TracesPage() {
                 Create alert
               </ButtonLink>
             )}
+            <AiActions org={o.org.slug} prompt="analyze" />
             <CopyForAI getText={() => tracesMarkdown(list.rows, o.aiContext(filters))} />
           </div>
         }

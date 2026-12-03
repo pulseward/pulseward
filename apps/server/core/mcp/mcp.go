@@ -200,7 +200,7 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 	case "tools/list":
 		return map[string]any{"tools": toolList}, nil
 	case "prompts/list":
-		return map[string]any{"prompts": []any{setupPrompt, fixPrompt, checkPrompt}}, nil
+		return map[string]any{"prompts": []any{setupPrompt, fixPrompt, analyzePrompt, checkPrompt}}, nil
 	case "prompts/get":
 		var in struct {
 			Name      string            `json:"name"`
@@ -217,6 +217,8 @@ func (m *Module) dispatch(r *http.Request, p kernel.Principal, req rpcRequest) (
 			def, text = setupPrompt, setupRequest(a["org"], a["project"])
 		case "fix":
 			def, text = fixPrompt, fixRequest(a["target"], a["org"])
+		case "analyze":
+			def, text = analyzePrompt, analyzeRequest(a["target"], a["org"])
 		case "check":
 			def, text = checkPrompt, checkRequest(a["org"], a["project"])
 		default:
@@ -277,13 +279,23 @@ func setupRequest(org, project string) string {
 		" Propose a plan and ask me before you create or change anything; ask me whatever you cannot find out yourself."
 }
 
-// fixPrompt and checkPrompt start the debugging workflows of debug.md (Claude Code:
-// /mcp__pulseward__fix WEB-42 acme, /mcp__pulseward__check acme web). Arguments go in that order.
+// fixPrompt, analyzePrompt and checkPrompt start the workflows of debug.md (Claude Code:
+// /mcp__pulseward__fix WEB-42 acme, /mcp__pulseward__analyze <dashboard URL> acme,
+// /mcp__pulseward__check acme web). Arguments go in that order.
 var fixPrompt = map[string]any{
 	"name": "fix", "title": "Fix a problem from Pulseward",
 	"description": "Investigate one problem from Pulseward (an Errors issue, trace, finding, monitor or incident), fix its cause in this repository and record the outcome in Pulseward.",
 	"arguments": []any{
 		map[string]any{"name": "target", "description": "Errors short ID (WEB-42), trace:<id>, finding:<id>, event:<id>, monitor:<id>, incident:<id> or a dashboard URL", "required": true},
+		map[string]any{"name": "org", "description": "Organization slug (optional)"},
+	},
+}
+
+var analyzePrompt = map[string]any{
+	"name": "analyze", "title": "Analyze data from Pulseward",
+	"description": "Read one item or a filtered dashboard view from Pulseward (a list, an overview, logs, security events), explain what it shows and recommend what to do, without changing anything.",
+	"arguments": []any{
+		map[string]any{"name": "target", "description": "A dashboard URL (filters included) or an ID as for fix: WEB-42, trace:<id>, finding:<id>, event:<id>, monitor:<id>, incident:<id>", "required": true},
 		map[string]any{"name": "org", "description": "Organization slug (optional)"},
 	},
 }
@@ -297,25 +309,41 @@ var checkPrompt = map[string]any{
 	},
 }
 
-// targetRe limits the fix target to an ID, a prefixed ID or a URL without spaces or quotes, so the
-// argument cannot smuggle text into the request.
-var targetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:/._?=&%#-]{0,299}$`)
+// targetRe limits the fix and analyze target to an ID, a prefixed ID or a URL without spaces or
+// quotes, so the argument cannot smuggle text into the request. 2000 characters fit a filtered list's
+// URL; the web encodes everything else (kernel/mcp.ts mcpTarget: change both together).
+// (Go's regexp caps repetition counts at 1000, so the length is checked apart.)
+var targetRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:/._?=&%#+*,@~!()-]*$`)
 
-// fixRequest and checkRequest are the requests the prompts send. The web copies them as a command
-// (kernel/mcp.ts mcpFixCommand, mcpCheckCommand: arguments and their order change together) and the fix
-// text itself (mcpFixRequest, pinned by testdata/requests.json on both sides).
+func validTarget(t string) bool { return len(t) <= 2000 && targetRe.MatchString(t) }
+
+// fixRequest, analyzeRequest and checkRequest are the requests the prompts send. The web copies them
+// as a command (kernel/mcp.ts mcpCommand: arguments and their order change together) and as text
+// (mcpFixRequest, mcpAnalyzeRequest, mcpCheckRequest, pinned by testdata/requests.json on both sides).
 func fixRequest(target, org string) string {
-	what := "the problem I will name"
-	if targetRe.MatchString(target) {
-		what = fmt.Sprintf("%q", target)
-	}
-	in := ""
-	if slugRe.MatchString(org) {
-		in = fmt.Sprintf(" in the organization %q", org)
-	}
+	what, in := targetIn(target, org, "the problem I will name")
 	return "Investigate and fix " + what + " from Pulseward" + in + " in this repository, using the Pulseward MCP tools." +
 		` Call get_api_reference with topic "debug" first and follow its "Fix one problem" steps: find the root cause in Pulseward's data and the code,` +
 		" fix it with a test, then propose the Pulseward side (comment, resolve) and apply it after my OK."
+}
+
+func analyzeRequest(target, org string) string {
+	what, in := targetIn(target, org, "what I will name")
+	return "Analyze " + what + " from Pulseward" + in + ", using the Pulseward MCP tools." +
+		` Call get_api_reference with topic "debug" first and follow its "Analyze" steps: read what it shows, explain what happened and what matters most,` +
+		" and recommend what to do. Change nothing in Pulseward or the code until I say which of it to do."
+}
+
+// targetIn quotes a valid target (else fallback) and names a valid org.
+func targetIn(target, org, fallback string) (what, in string) {
+	what = fallback
+	if validTarget(target) {
+		what = fmt.Sprintf("%q", target)
+	}
+	if slugRe.MatchString(org) {
+		in = fmt.Sprintf(" in the organization %q", org)
+	}
+	return what, in
 }
 
 func checkRequest(org, project string) string {

@@ -8,6 +8,7 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { ProjectCell } from "@/kernel/project-column";
 import { eventsMarkdown, releasesMarkdown } from "./ai";
@@ -59,7 +60,12 @@ export function EventsPage() {
       <PageHeader
         icon={<List />}
         title="Events"
-        actions={<CopyForAI getText={() => eventsMarkdown(e.scopeName, [q && `search "${q}"`, ...filters.map((f) => `${f.key} ${f.value}`), e.environment ? `environment ${e.environment}` : "all environments"].filter(Boolean).join(", "), list.rows)} />}
+        actions={
+          <>
+            <AiActions org={e.org.slug} prompt="analyze" />
+            <CopyForAI getText={() => eventsMarkdown(e.scopeName, [q && `search "${q}"`, ...filters.map((f) => `${f.key} ${f.value}`), e.environment ? `environment ${e.environment}` : "all environments"].filter(Boolean).join(", "), list.rows)} />
+          </>
+        }
       />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search events">
         <FilterChips
@@ -123,7 +129,12 @@ export function ReleasesPage() {
       <PageHeader
         icon={<Tag />}
         title="Releases"
-        actions={res.data && <CopyForAI getText={() => releasesMarkdown(e.scopeName, e.environment, res.data!.releases)} />}
+        actions={
+          <>
+            <AiActions org={e.org.slug} prompt="analyze" />
+            {res.data && <CopyForAI getText={() => releasesMarkdown(e.scopeName, e.environment, res.data!.releases)} />}
+          </>
+        }
       />
       <DataTable
         label="Releases"

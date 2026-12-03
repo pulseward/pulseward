@@ -19,8 +19,8 @@ import { Copyable } from "@/kernel/copy";
 import { withProjectColumn } from "@/kernel/project-column";
 import { CommentsPanel, type Comment } from "@/kernel/comments";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { FixWithAI } from "@/kernel/fix-with-ai";
-import { incidentMarkdown } from "./ai";
+import { AiActions } from "@/kernel/ai-actions";
+import { incidentMarkdown, incidentsMarkdown } from "./ai";
 import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
 import { api, ApiError } from "@/kernel/api";
 import { personName } from "@/kernel/format";
@@ -67,9 +67,27 @@ export function IncidentsPage() {
     },
     ...incidentColumns,
   ]);
+  // The rows the search shows (DataTable's default globalFilter: any column's sortValue contains it), for Copy for AI.
+  const shown = (list: Incident[]) => (applied ? list.filter((r) => columns.some((c) => String(c.sortValue?.(r) ?? "").toLowerCase().includes(applied.toLowerCase()))) : list);
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Siren />} title="Incidents" />
+      <PageHeader
+        icon={<Siren />}
+        title="Incidents"
+        actions={
+          <>
+            <AiActions org={u.org.slug} prompt="analyze" />
+            <CopyForAI
+              getText={() =>
+                incidentsMarkdown(
+                  shown(res.rows),
+                  [u.project ? `project ${u.project.slug}` : "all projects", `status ${status}`, mine && "assigned to me", ack !== "all" && `acknowledged ${ack}`, applied && `search "${applied}"`].filter(Boolean).join(", "),
+                )
+              }
+            />
+          </>
+        }
+      />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search monitors">
         <SegmentedControl
           label="Status"
@@ -203,7 +221,7 @@ export function IncidentPage() {
                   )}
                 </>
               )}
-              <FixWithAI org={u.org.slug} target={`incident:${i.id}`} />
+              <AiActions org={u.org.slug} prompt="fix" target={`incident:${i.id}`} alternate />
               <CopyForAI
                 getText={async () => {
                   const comments = await api<{ comments: Comment[] }>(`${u.apiBase}/incidents/${i.id}/comments`).then((c) => c.comments, () => undefined);

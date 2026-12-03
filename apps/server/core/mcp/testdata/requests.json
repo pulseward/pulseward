@@ -1,4 +1,32 @@
 {
+  "analyze": [
+    {
+      "org": "acme",
+      "target": "https://p.example/acme/security/events?type=auth.*%2Capi.key.invalid\u0026outcome=failed\u0026range=24h\u0026project=web",
+      "text": "Analyze \"https://p.example/acme/security/events?type=auth.*%2Capi.key.invalid\u0026outcome=failed\u0026range=24h\u0026project=web\" from Pulseward in the organization \"acme\", using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Analyze\" steps: read what it shows, explain what happened and what matters most, and recommend what to do. Change nothing in Pulseward or the code until I say which of it to do."
+    },
+    {
+      "org": "acme",
+      "target": "finding:0193c7a4-0d2e-7c11-9f0e-3b4f2a1c5d6e",
+      "text": "Analyze \"finding:0193c7a4-0d2e-7c11-9f0e-3b4f2a1c5d6e\" from Pulseward in the organization \"acme\", using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Analyze\" steps: read what it shows, explain what happened and what matters most, and recommend what to do. Change nothing in Pulseward or the code until I say which of it to do."
+    },
+    {
+      "org": "acme",
+      "target": "bad target \"x\"",
+      "text": "Analyze what I will name from Pulseward in the organization \"acme\", using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Analyze\" steps: read what it shows, explain what happened and what matters most, and recommend what to do. Change nothing in Pulseward or the code until I say which of it to do."
+    }
+  ],
+  "check": [
+    {
+      "org": "acme",
+      "text": "Check Pulseward in the organization \"acme\" for open work, using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Check for open work\" steps: list what is open in every product and what to do about it, then work through it: fix code problems in this repository one by one, and apply the Pulseward changes after my OK on the list."
+    },
+    {
+      "org": "acme",
+      "project": "web",
+      "text": "Check Pulseward in the organization \"acme\", project \"web\" for open work, using the Pulseward MCP tools. Call get_api_reference with topic \"debug\" first and follow its \"Check for open work\" steps: list what is open in every product and what to do about it, then work through it: fix code problems in this repository one by one, and apply the Pulseward changes after my OK on the list."
+    }
+  ],
   "fix": [
     {
       "org": "acme",

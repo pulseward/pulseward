@@ -54,22 +54,59 @@ export function mcpSetupPrompt(org?: string, project?: string) {
   );
 }
 
-/**
- * Claude Code commands of the server's `fix` and `check` prompts (core/mcp/mcp.go fixRequest,
- * checkRequest): arguments are positional in the prompts' order, so keep both in sync.
- * `target`: an Errors short ID (WEB-42), `trace:<id>`, `finding:<id>`, `event:<id>` (security event), `monitor:<id>` or `incident:<id>`.
- */
-export const mcpFixCommand = (target: string, org: string) => `${mcpPromptCommand("fix")} ${target} ${org}`;
-export const mcpCheckCommand = (org: string, project?: string) => `${mcpPromptCommand("check")} ${org}${project ? ` ${project}` : ""}`;
+/** The server's prompts that take a target or a scope (core/mcp/mcp.go). */
+export type McpPrompt = "fix" | "analyze" | "check";
 
 /**
- * The text of the server's `fix` prompt (core/mcp/mcp.go fixRequest, pinned by
- * core/mcp/testdata/requests.json), for assistants without slash commands: pasted as a message.
+ * Claude Code commands of the server's `fix`, `analyze` and `check` prompts (core/mcp/mcp.go
+ * fixRequest, analyzeRequest, checkRequest): arguments are positional in the prompts' order, so keep
+ * both in sync. fix and analyze take (target, org), check (org, project?).
+ * `target`: an Errors short ID (WEB-42), `trace:<id>`, `finding:<id>`, `event:<id>` (security event),
+ * `monitor:<id>`, `incident:<id>` or a dashboard URL (analyze: a filtered list too), see mcpTarget.
+ */
+export const mcpCommand = (prompt: McpPrompt, ...args: (string | undefined)[]) =>
+  [mcpPromptCommand(prompt), ...args.filter(Boolean)].join(" ");
+export const mcpFixCommand = (target: string, org: string) => mcpCommand("fix", target, org);
+export const mcpCheckCommand = (org: string, project?: string) => mcpCommand("check", org, project);
+
+/**
+ * A dashboard URL as a prompt target: the server takes only `[A-Za-z0-9:/._?=&%#+*,@~!()-]` (no
+ * spaces or quotes, so a target cannot carry text into the request; mcp.go targetRe: change both
+ * together), so every other character is percent-encoded. The server drops longer targets than
+ * MAX_TARGET.
+ */
+export const MAX_TARGET = 2000;
+
+export function mcpTarget(url: string) {
+  return url.replace(/[^A-Za-z0-9:/._?=&%#+*,@~!()-]/gu, (c) =>
+    c.length === 1 && c.charCodeAt(0) < 128 ? `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}` : encodeURIComponent(c),
+  );
+}
+
+/**
+ * The texts of the server's prompts (core/mcp/mcp.go fixRequest, analyzeRequest, checkRequest, pinned
+ * by core/mcp/testdata/requests.json), for assistants without slash commands: pasted as a message.
  */
 export function mcpFixRequest(target: string, org: string) {
   return (
     `Investigate and fix "${target}" from Pulseward in the organization "${org}" in this repository, using the Pulseward MCP tools.` +
     ' Call get_api_reference with topic "debug" first and follow its "Fix one problem" steps: find the root cause in Pulseward\'s data and the code,' +
     " fix it with a test, then propose the Pulseward side (comment, resolve) and apply it after my OK."
+  );
+}
+
+export function mcpAnalyzeRequest(target: string, org: string) {
+  return (
+    `Analyze "${target}" from Pulseward in the organization "${org}", using the Pulseward MCP tools.` +
+    ' Call get_api_reference with topic "debug" first and follow its "Analyze" steps: read what it shows, explain what happened and what matters most,' +
+    " and recommend what to do. Change nothing in Pulseward or the code until I say which of it to do."
+  );
+}
+
+export function mcpCheckRequest(org: string, project?: string) {
+  return (
+    `Check Pulseward in the organization "${org}"${project ? `, project "${project}"` : ""} for open work, using the Pulseward MCP tools.` +
+    ' Call get_api_reference with topic "debug" first and follow its "Check for open work" steps: list what is open in every product and what to do about it,' +
+    " then work through it: fix code problems in this repository one by one, and apply the Pulseward changes after my OK on the list."
   );
 }

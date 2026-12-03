@@ -29,8 +29,10 @@ import { useDefaultProject } from "@/kernel/project-field";
 import { useTenant } from "@/kernel/context";
 import { LoadMore, REQUEST_KINDS, useApi, useCursorList, useObserve, useParam, useQueryParam, withProject } from "./lib";
 import { clip, fmtDateTime } from "@/kernel/format";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { alertHistoryMarkdown, groupName } from "./ai";
+import { mcpTarget } from "@/kernel/mcp";
+import { alertHistoryMarkdown, alertsMarkdown, groupName } from "./ai";
 import type { AlertGroup, AlertHistoryEntry, AlertRule, MetricInfo } from "./types";
 
 export const MANAGE = "observe.alerts.manage";
@@ -313,11 +315,21 @@ export function AlertsPage() {
         icon={<BellRing />}
         title="Alerts"
         actions={
-          canCreate ? (
-            <Button variant="primary" onClick={() => setOpen({ draft: blank(), template: true })}>
-              <Plus aria-hidden /> New alert rule
-            </Button>
-          ) : undefined
+          <>
+            <AiActions org={o.org.slug} prompt="analyze" />
+            {list.data && (
+              <CopyForAI
+                getText={() =>
+                  alertsMarkdown(rows, condition, [o.project ? `project ${o.project.slug}` : "all projects", stateFilter && `state ${stateFilter}`, typeFilter && `signal ${typeFilter}`, ruleName && `rule ${ruleName}`, search && `search "${search}"`].filter(Boolean).join(", "))
+                }
+              />
+            )}
+            {canCreate && (
+              <Button variant="primary" onClick={() => setOpen({ draft: blank(), template: true })}>
+                <Plus aria-hidden /> New alert rule
+              </Button>
+            )}
+          </>
         }
       />
       <SilenceHint source="observe" />
@@ -660,7 +672,12 @@ function HistoryDrawer({ rule, onClose }: { rule: AlertRule; onClose: () => void
           error={list.error?.message}
           onRetry={list.reload}
           pageSize={100}
-          toolbar={<CopyForAI size="sm" getText={() => alertHistoryMarkdown(rule, condition(rule), list.rows)} />}
+          toolbar={
+            <div className="flex flex-wrap gap-2">
+              <AiActions org={o.org.slug} prompt="analyze" target={mcpTarget(`${window.location.origin}/${o.org.slug}/observe/alerts?rule=${rule.id}`)} size="sm" />
+              <CopyForAI size="sm" getText={() => alertHistoryMarkdown(rule, condition(rule), list.rows)} />
+            </div>
+          }
           empty={{ title: "No transitions yet", description: "Entries appear when the rule fires, escalates, reports no data or resolves." }}
         />
         <LoadMore list={list} />

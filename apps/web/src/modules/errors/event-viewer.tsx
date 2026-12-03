@@ -14,6 +14,8 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { ApiError } from "@/kernel/api";
 import { useCopy } from "@/kernel/copy";
+import { AiActions } from "@/kernel/ai-actions";
+import { mcpTarget } from "@/kernel/mcp";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { eventOnlyMarkdown } from "./ai";
 import { EventFacts } from "./client";
@@ -70,6 +72,7 @@ export function EventViewer({ issueId: number, shortId, title, event: res }: { i
 
   const actions = ev && (
     <div className="flex flex-wrap gap-2">
+      <AiActions org={e.org.slug} prompt="fix" target={mcpTarget(`${window.location.origin}${eventHref(ev.eventId)}`)} alternate size="sm" />
       <CopyForAI size="sm" label="Copy event for AI" getText={() => eventOnlyMarkdown(project, shortId, title, ev)} />
       <Menu
         align="end"

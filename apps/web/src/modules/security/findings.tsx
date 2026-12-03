@@ -20,7 +20,7 @@ import { api, withQuery } from "@/kernel/api";
 import { DetailFallback, useAction } from "@/kernel/data";
 import { CommentsPanel, type Comment } from "@/kernel/comments";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { FixWithAI } from "@/kernel/fix-with-ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
@@ -89,7 +89,12 @@ export function FindingsPage() {
       <PageHeader
         icon={<TriangleAlert />}
         title="Findings"
-        actions={<CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />}
+        actions={
+          <>
+            <AiActions org={s.org.slug} prompt="analyze" />
+            <CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />
+          </>
+        }
       />
       {/* On phones the filters pair up: half the row minus half of FilterBar's 12px gap. */}
       <FilterBar
@@ -261,7 +266,7 @@ export function FindingPage() {
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
-            <FixWithAI org={s.org.slug} target={`finding:${f.id}`} />
+            <AiActions org={s.org.slug} prompt="analyze" target={`finding:${f.id}`} alternate />
             <CopyForAI
               getText={async () => {
                 const comments = await api<{ comments: Comment[] }>(s.entityApi(`/findings/${f.id}/comments`)).then((c) => c.comments, () => undefined);

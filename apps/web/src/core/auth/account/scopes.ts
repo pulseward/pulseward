@@ -29,6 +29,6 @@ export const TRIAGE_SCOPES = ["*.*.view", "errors.issues.manage", "security.find
 
 /**
  * "AI assistant": `SETUP_SCOPES` plus the manage scopes of `TRIAGE_SCOPES`, for a setup token whose
- * assistant also maintains the apps afterwards (the fix and check prompts of core/mcp/debug.md).
+ * assistant also maintains the apps afterwards (the fix and check prompts of core/mcp/debug.md; analyze only reads).
  */
 export const MAINTAIN_SCOPES = [...new Set([...SETUP_SCOPES, ...TRIAGE_SCOPES])];

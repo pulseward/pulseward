@@ -11,6 +11,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { Sparkline } from "@a31labs/rax/sparkline";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { issuesMarkdown } from "./ai";
 import { capitalize, errorText, fmt, LevelBadge, LEVELS, personName, shortId, StatusBadge, useCursorList, useErrors, useUrlSearch } from "./lib";
@@ -135,17 +136,20 @@ export function IssuesPage() {
         title="Issues"
         description={total !== undefined ? `${total > MAX_BULK ? `More than ${fmt(MAX_BULK)}` : fmt(total)} ${total === 1 ? "issue matches" : "issues match"}` : undefined}
         actions={
-          <CopyForAI
-            getText={() =>
-              issuesMarkdown(
-                e.scopeName,
-                [`status ${status}`, level && `level ${level}`, q && `search "${q}"`, `sorted by ${SORTS[sort] ?? sort}${order === "asc" ? " (ascending)" : ""}`, e.environment ? `environment ${e.environment}` : "all environments", `${list.rows.length} shown`]
-                  .filter(Boolean)
-                  .join(", "),
-                list.rows,
-              )
-            }
-          />
+          <>
+            <AiActions org={e.org.slug} prompt="analyze" />
+            <CopyForAI
+              getText={() =>
+                issuesMarkdown(
+                  e.scopeName,
+                  [`status ${status}`, level && `level ${level}`, q && `search "${q}"`, `sorted by ${SORTS[sort] ?? sort}${order === "asc" ? " (ascending)" : ""}`, e.environment ? `environment ${e.environment}` : "all environments", `${list.rows.length} shown`]
+                    .filter(Boolean)
+                    .join(", "),
+                  list.rows,
+                )
+              }
+            />
+          </>
         }
       />
       <FilterBar query={query} onQueryChange={setQuery} inputRef={inputRef} placeholder="Search text, is:resolved, release:1.2, browser.name:Chrome">

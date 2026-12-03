@@ -20,6 +20,7 @@ import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { metricMarkdown } from "./ai";
 import { SavedViews } from "./views";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { clip } from "@/kernel/format";
@@ -122,6 +123,7 @@ export function MetricsPage() {
                 Create alert
               </ButtonLink>
             )}
+            <AiActions org={o.org.slug} prompt="analyze" />
             {s && (
               <CopyForAI
                 getText={() => metricMarkdown(s, o.aiContext({ service: service || undefined, attr: attrs, compare: compare ? "previous period (dashed series)" : undefined }))}

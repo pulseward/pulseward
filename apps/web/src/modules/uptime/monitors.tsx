@@ -20,6 +20,7 @@ import { Sparkline } from "@a31labs/rax/sparkline";
 import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useAction } from "@/kernel/data";
 import { SetupOverlay } from "@/kernel/setup-guide";
@@ -253,6 +254,7 @@ export function MonitorsPage() {
         title="Monitors"
         actions={
           <div className="flex flex-wrap gap-2">
+            <AiActions org={u.org.slug} prompt="analyze" />
             <CopyForAI getText={() => monitorsMarkdown("Monitors", shown, { status: f.status.join(","), type: f.type, q: f.q, project: u.project?.slug })} />
             <Button onClick={() => void exportJson()}>
               <Download aria-hidden size={16} /> Export

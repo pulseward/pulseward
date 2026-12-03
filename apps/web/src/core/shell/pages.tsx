@@ -16,6 +16,7 @@ import { Skeleton } from "@a31labs/rax/skeleton";
 import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api } from "@/kernel/api";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useSession, useTenant } from "@/kernel/context";
 import { LoadError } from "@/kernel/data";
@@ -206,12 +207,13 @@ type OnData = (module: string, hasData: boolean) => void;
  * Whether nothing is set up yet: every visible product with figures has reported and shows no data. From the panels'
  * own summaries, so it costs no request.
  */
-function useNothingSetUp(): [boolean, OnData] {
+/** [no visible product has data, onData, some product has data] */
+function useNothingSetUp(): [boolean, OnData, boolean] {
   const { can, moduleEnabled } = useTenant();
   const [withData, setWithData] = useState<Record<string, boolean>>({});
   const onData = useCallback<OnData>((id, has) => setWithData((d) => (d[id] === has ? d : { ...d, [id]: has })), []);
   const products = visibleModules(modules, can, moduleEnabled).filter((m) => m.summary);
-  return [products.length > 0 && products.every((m) => withData[m.id] === false), onData];
+  return [products.length > 0 && products.every((m) => withData[m.id] === false), onData, products.some((m) => withData[m.id])];
 }
 
 /**
@@ -251,10 +253,19 @@ function ProductPanels({ org, project, onData }: { org: string; project: string 
 export function OrgOverview() {
   const { org, can } = useTenant();
   const scope = useContext(ScopeCtx)!;
-  const [fresh, onData] = useNothingSetUp();
+  const [fresh, onData, hasData] = useNothingSetUp();
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title={org.name} icon={<Building2 />} actions={<SetupWithAI project={null} fresh={fresh} />} />
+      <PageHeader
+        title={org.name}
+        icon={<Building2 />}
+        actions={
+          <>
+            <SetupWithAI project={null} fresh={fresh} />
+            {hasData && <AiActions org={org.slug} prompt="check" />}
+          </>
+        }
+      />
       <UsageBanner />
       <ProductPanels org={org.slug} project={null} onData={onData} />
       <section className="flex flex-col gap-3">
@@ -320,7 +331,7 @@ function ProjectProducts({ org, project }: { org: string; project: string }) {
 /** /:org/:project: the products' figures and trends filtered to the project. */
 export function ProjectOverview() {
   const { org, project, can, moduleEnabled } = useTenant();
-  const [fresh, onData] = useNothingSetUp();
+  const [fresh, onData, hasData] = useNothingSetUp();
   if (!project) return <NotFound />; // OrgScope already answers unknown projects; this only narrows the type
   const settings = can("tenancy.environments.manage") || can("tenancy.keys.manage");
   return (
@@ -331,6 +342,7 @@ export function ProjectOverview() {
         actions={
           <>
             <SetupWithAI project={project} fresh={fresh} />
+            {hasData && <AiActions org={org.slug} prompt="check" project={project.slug} />}
             {settings && (
               <ButtonLink href={`/${org.slug}/${project.slug}/settings`}>
                 <Settings aria-hidden />

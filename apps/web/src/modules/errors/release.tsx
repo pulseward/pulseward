@@ -15,6 +15,7 @@ import { Spinner } from "@a31labs/rax/spinner";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { api, ApiError, projectPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { releaseMarkdown } from "./ai";
 import { OpenLink } from "@/kernel/entity-link";
@@ -78,7 +79,12 @@ export function ReleasePage() {
         icon={<Tag />}
         title={`Release ${version}`}
         breadcrumbs={crumbs}
-        actions={<CopyForAI getText={() => releaseMarkdown(version, e.environment, d, issues.data?.issues ?? [])} />}
+        actions={
+          <>
+            <AiActions org={e.org.slug} prompt="analyze" />
+            <CopyForAI getText={() => releaseMarkdown(version, e.environment, d, issues.data?.issues ?? [])} />
+          </>
+        }
       />
       <p className="m-0 text-ink-2">
         Version <Copyable value={version} what="release" mono />

@@ -69,6 +69,21 @@ The target is an Errors short ID (`WEB-42`), `trace:<id>`, `finding:<id>`, `even
 4. Fix it with the smallest change that removes the cause, plus a test that fails without it, following the repository's conventions. Run its tests.
 5. Then propose the Pulseward side in one list and apply it after the user's OK: comment on the issue, finding or incident (cause, fix), resolve the issue in the next release; or acknowledge or resolve the finding. Report what you changed and link `{{ORIGIN}}/{org}/...`.
 
+## Analyze (`analyze` prompt)
+
+Read only: explain and recommend, change nothing (no code, no Pulseward writes) until the user picks what to do. The target is an ID as for `fix`, or a dashboard URL `{{ORIGIN}}/{org}/...` with the filters the user had set.
+
+1. Read the target. An ID: as in "Fix one problem" step 1 (for a finding or a security event that is the evidence and the other events of its IP and account). A URL: turn it into reads. A product page `/{org}/<product>/<page>?<query>` reads the route of the same name under `/orgs/{org}/<product>/<page>` with the same query parameters (`project`, `env`, `q`, `status`, `level`, `type`, `outcome`, `ip`, `account`, `severity`, `service`, `traceId`, `attr`, ... carry over). Time: `range=<n>m|h|d|w` means the last n until now (pass `from`/`to`), `from`/`to` are absolute; without either, the page's default (Errors and Uptime have none, Observe the last hour, Security the last 24 hours). Exceptions:
+   - A product's own root `/{org}/errors`, `/{org}/security`, `/{org}/observe` is its overview: `GET /orgs/{org}/<product>/overview` (with the time range). `/{org}/uptime` is the monitor list (below).
+   - `/{org}` or `/{org}/{project}` (overview) and `/{org}/inbox`: the "Check for open work" steps 1 to 3 for that scope, without step 4 (Inbox `view=mine`: only what is assigned to the user; its `q` is a text filter in the browser).
+   - Detail pages: `/errors/issues/WEB-42` (`?event=<id>`: that event), `/errors/releases/<version>`, `/observe/traces/<id>`, `/observe/services/<name>`, `/security/findings/<id>`, `/security/ips/<ip>`, `/security/accounts/<hash>`, `/uptime/monitors/<id>`, `/uptime/incidents/<id>`: read them as in "Fix one problem" step 1.
+   - Observe: `log=<id>&at=<time>` is one log line (`GET /logs/context?id=&at=`); `groupBy=<field>` counts by it (`/logs/top` or `/spans/top?field=`); `/observe/metrics?name=&agg=&groupBy=` reads `/metrics/query`. `/observe/alerts?rule=<id>` (or `state=`, `type=`): `GET /alerts`, filtered yourself (`q` matches the rule name or condition), and each rule's `/alerts/{id}/history`.
+   - Uptime monitors (`/{org}/uptime?...`): `q`, `status`, `type`, `tag`, `group`, `tls` filter in the browser: read `GET /monitors` (`status=problems` for down or degraded) and apply them yourself. `/uptime/incidents`: `q` matches the monitor name in the browser; `status`, `ack` and `assignee` go to `GET /incidents`.
+   - Entity pages: `/{org}/ip/<ip>` = Errors `GET /events?ip=`, Security `GET /ips/{ip}`, `/events?ip=`, `/findings?ip=`; `/{org}/user/<id or email>` = Errors issues with `q=user.id:<id>` or `user.email:<email>`, Security `GET /accounts/{email}`.
+2. Read enough to answer, not everything: a list's first page or two, then the items that stand out (the most frequent, the newest, the most severe), with `/logs/top`, `/spans/top` or the overviews for counts.
+3. Report in a few short sections: what the data shows (numbers, time span, scope), patterns (one cause behind many rows, one IP or account, one release, one service, a start time), what is noise or expected, and what to do, most important first: fix in this repository (then offer the "Fix one problem" steps), triage in Pulseward, or something for the user (infrastructure, an attack to block, a rule to tune). Link `{{ORIGIN}}/{org}/...` for each item.
+4. Stop and ask which of it to do. Then follow "Fix one problem" for code and the Write routes for Pulseward changes, with the same OK rules.
+
 ## Check for open work (`check` prompt)
 
 1. Scope: the org (ask if there are several) and the app's project (match the repository to `list_projects`; all projects when the user wants that). Read what the token may see; skip products that answer 404.

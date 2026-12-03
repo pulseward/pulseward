@@ -11,7 +11,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { FixWithAI } from "@/kernel/fix-with-ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { eventMarkdown, eventsMarkdown } from "./ai";
@@ -46,7 +46,7 @@ const TYPES = [
 const account = (e: SecurityEvent) => e.emailHash || e.actorId;
 
 /** One event: a summary line that expands to every field. */
-/** `ai`: Fix with AI and Copy for AI for the event (off for a finding's evidence, which outlives retention). */
+/** `ai`: Analyze with AI and Copy for AI for the event (off for a finding's evidence, which outlives retention). */
 export function EventRow({ s, e, open, onToggle, ai = true }: { s: Sec; e: SecurityEvent; open: boolean; onToggle: () => void; ai?: boolean }) {
   const attrs = Object.keys(e.attributes ?? {}).length > 0;
   const c = e.client ?? {};
@@ -70,7 +70,7 @@ export function EventRow({ s, e, open, onToggle, ai = true }: { s: Sec; e: Secur
         <div className="flex flex-col gap-3 px-4 pt-1 pb-4 sm:pl-11">
           {ai && (
             <div className="flex flex-wrap gap-2">
-              <FixWithAI org={s.org.slug} target={`event:${e.id}`} size="sm" />
+              <AiActions org={s.org.slug} prompt="analyze" target={`event:${e.id}`} size="sm" />
               <CopyForAI size="sm" getText={() => eventMarkdown(e)} />
             </div>
           )}
@@ -139,7 +139,12 @@ export function EventsPage() {
       <PageHeader
         icon={<List />}
         title="Events"
-        actions={<CopyForAI getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />}
+        actions={
+          <>
+            <AiActions org={s.org.slug} prompt="analyze" />
+            <CopyForAI getText={() => eventsMarkdown(list.rows, { scope: s.scopeName, from: s.range.from, to: s.range.to, filters })} />
+          </>
+        }
       />
       <FilterBar query={filters.ip || filters.account} onQueryChange={(v) => set(subjectQuery(v), true)} placeholder="IP, user ID, email or email hash">
         <RangePicker s={s} />

@@ -252,10 +252,10 @@ describe("security UI", () => {
     });
     open(`/acme/security/findings/${finding.id}?project=hub`);
     expect(await screen.findByText("Evidence (1 events)")).toBeTruthy();
-    // Evidence outlives retention: no per-event Fix with AI there (the finding has its own).
+    // Evidence outlives retention: no per-event Analyze with AI there (the finding has its own).
     await userEvent.click(screen.getByRole("button", { name: /auth\.login\.failed/ }));
     expect(screen.getByText("Event ID")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: /Fix with AI/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Analyze with AI/ })).toHaveLength(1);
     // The finding is addressed by ID: no project filter on its API path.
     expect(calls[0]!.url).toBe(`${ORG}/findings/${finding.id}`);
     await userEvent.click(screen.getByRole("button", { name: "Resolve" }));
@@ -335,8 +335,8 @@ describe("security UI", () => {
     await userEvent.click(await screen.findByRole("button", { name: /auth\.login\.failed/ }));
     expect(screen.getByText("bad_password", { exact: false })).toBeTruthy();
     expect(calls[0]!.url).toMatch(/^\/api\/v1\/orgs\/acme\/security\/events\?outcome=failed&from=/);
-    // An opened event offers its own Fix with AI (MCP target event:<id>) and Copy for AI.
-    expect(screen.getByRole("button", { name: /Fix with AI/ })).toBeTruthy();
+    // An opened event offers its own Analyze with AI (MCP target event:<id>) and Copy for AI, next to the page's.
+    expect(screen.getAllByRole("button", { name: /Analyze with AI/ })).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "Copy for AI" })).toHaveLength(2);
   });
 

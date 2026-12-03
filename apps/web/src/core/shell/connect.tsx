@@ -73,8 +73,8 @@ export function ConnectPage() {
         <div className="flex flex-col items-start gap-2">
           <span>
             In Claude Code, this command looks through every product for regressions, new errors, firing alerts, security findings and failing monitors, fixes the causes in your
-            repository and asks once before it resolves or comments anything in Pulseward. &quot;Fix with AI&quot; on an issue, trace, finding or incident does the same for one
-            problem. For regular use, create a token without the 7-day expiry under{" "}
+            repository and asks once before it resolves or comments anything in Pulseward. &quot;Fix with AI&quot; on an issue, trace, monitor or incident does the same for one
+            problem; &quot;Analyze with AI&quot; on lists, findings, events and overviews reads and explains the view, filters included, without changing anything. For regular use, create a token without the 7-day expiry under{" "}
             <StepLink to="/account/tokens">Account &gt; API tokens</StepLink>.
           </span>
           <CodeBlock code={mcpCheckCommand(org.slug, project?.slug)} />

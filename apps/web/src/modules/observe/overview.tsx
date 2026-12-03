@@ -9,6 +9,7 @@ import { SetupOverlay } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
 import { fmt, LoadError, TimeRangePicker, useApi, useObserve, VolumeChart } from "./lib";
@@ -40,6 +41,7 @@ export function OverviewPage() {
         actions={
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <TimeRangePicker range={o.range} />
+            <AiActions org={o.org.slug} prompt="analyze" />
             {d && <CopyForAI getText={() => overviewMarkdown(d, o.aiContext())} />}
           </div>
         }

@@ -2,6 +2,7 @@
 
 import { commentsMarkdown, type Comment } from "@/kernel/comments";
 import { md } from "@/kernel/copy-for-ai";
+import { personName } from "@/kernel/format";
 import { fmtDuration, fmtInterval, fmtMs, fmtPct, shownStatus, TYPE_LABEL } from "./lib";
 import type { CheckResult, ContentChange, Incident, Monitor, Ping, Post, Stats, StatusPage, TimelineEntry } from "./types";
 
@@ -96,6 +97,18 @@ export function monitorsMarkdown(title: string, list: Monitor[], f: { status: st
     md.table(
       ["Name", "Project", "Type", "Target", "Status", "Uptime 24h", "Last response", "Last message"],
       list.map((m) => [m.name, m.project, TYPE_LABEL[m.type], m.target, shownStatus(m), fmtPct(m.uptime24h), fmtMs(m.lastResponseMs), m.lastMessage]),
+    ),
+  );
+}
+
+/** The incidents list as shown (filters named), newest first. */
+export function incidentsMarkdown(list: Incident[], filters: string) {
+  return md.join(
+    md.heading(1, `Uptime incidents (${filters})`),
+    `${list.length} incidents from Pulseward Uptime. Please point out monitors that fail repeatedly, shared causes and what to look at first.`,
+    md.table(
+      ["Monitor", "Project", "Type", "Kind", "Cause", "Started", "Resolved", "Duration", "Acknowledged", "Assignee"],
+      list.map((i) => [i.monitorName, i.project, TYPE_LABEL[i.monitorType], i.kind, i.cause, i.startedAt, i.resolvedAt ?? "ongoing", fmtDuration(i.durationSeconds), i.acknowledgedAt ? "yes" : "no", i.assignee ? personName(i.assignee) : ""]),
     ),
   );
 }
