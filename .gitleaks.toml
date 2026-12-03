@@ -1,7 +1,8 @@
 # Secret scan config (gitleaks, CI job "secrets"): the default rules plus one narrow exception.
-# generic-api-key flags made-up fixtures in two test files: a fake DSN key ("pwk_0123456789abc...")
+# generic-api-key flags made-up fixtures in test files: a fake DSN key ("pwk_0123456789abc...")
 # fake webhook signing secrets ("whsec_...test...", "whsec_0123...") and a fake PagerDuty routing key
-# ("0123456789abcdef" twice, also in the PagerDuty golden files). Only those values in those files are
+# ("0123456789abcdef" twice, also in the PagerDuty golden files), plus the TLS group name
+# "X25519MLKEM768" as `KeyExchange` in the Uptime TLS findings test. Only those values in those files are
 # allowed; every other rule, and any other value there, is still reported.
 [extend]
 useDefault = true
@@ -17,10 +18,12 @@ paths = [
   '''^apps/server/core/notify/notify_test\.go$''',
   '''^apps/server/modules/errors/ingest_test\.go$''',
   '''^apps/server/core/notify/testdata/pagerduty(-resolve)?\.json$''',
+  '''^apps/server/modules/uptime/tlsfindings_test\.go$''',
 ]
 regexes = [
   '''^pwk_0123456789abcdefghij''',
   '''^whsec_[\w-]*test''',
   '''^whsec_0123456789abcdef$''', # an earlier revision of notify_test.go
   '''^(0123456789abcdef){2}$''', # fake PagerDuty routing key
+  '''^X25519MLKEM768$''', # a TLS key exchange group, not a key
 ]
