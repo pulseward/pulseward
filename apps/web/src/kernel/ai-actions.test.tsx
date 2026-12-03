@@ -30,15 +30,15 @@ it("copies the MCP fix command and request, the alternate analyze command, and l
   const writeText = renderMenu(<AiActions org="acme" prompt="fix" target="WEB-42" alternate />);
   await user.click(screen.getByRole("button", { name: /Fix with AI/ }));
   expect((await screen.findByRole("menuitem", { name: /Connect your assistant/ })).getAttribute("href")).toBe("/acme/connect?way=mcp");
-  // Two lines: the label, then the command alone.
-  await user.click(screen.getByRole("menuitem", { name: /^Copy command.*\/mcp__pulseward__fix WEB-42 acme/ }));
+  // Two lines: what the assistant will do, then the command alone.
+  await user.click(screen.getByRole("menuitem", { name: /^Fix with AI.*\/mcp__pulseward__fix WEB-42 acme/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("/mcp__pulseward__fix WEB-42 acme"));
   expect(await screen.findByText(/Paste it into Claude Code/)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: /Fix with AI/ }));
-  await user.click(await screen.findByRole("menuitem", { name: /Copy request/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /Prompt for other assistants/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^Investigate and fix "WEB-42" from Pulseward in the organization "acme"/)));
   await user.click(screen.getByRole("button", { name: /Fix with AI/ }));
-  await user.click(await screen.findByRole("menuitem", { name: /Copy analyze command instead/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Analyze with AI/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("/mcp__pulseward__analyze WEB-42 acme"));
   expect(mcpCheckCommand("acme")).toBe("/mcp__pulseward__check acme");
   expect(mcpCheckCommand("acme", "web")).toBe("/mcp__pulseward__check acme web");
@@ -48,7 +48,7 @@ it("analyzes the current page with its filters by default", async () => {
   const user = userEvent.setup();
   const writeText = renderMenu(<AiActions org="acme" prompt="analyze" />, "/acme/security/events?type=auth.*&q=a b");
   await user.click(screen.getByRole("button", { name: /Analyze with AI/ }));
-  await user.click(await screen.findByRole("menuitem", { name: /Copy command/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Analyze with AI/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(`/mcp__pulseward__analyze ${window.location.origin}/acme/security/events?type=auth.*&q=a%20b acme`));
 });
 
@@ -56,7 +56,7 @@ it("drops the filters when the page URL is too long for the server", async () =>
   const user = userEvent.setup();
   const writeText = renderMenu(<AiActions org="acme" prompt="analyze" />, `/acme/observe/logs?q=${"x".repeat(2100)}`);
   await user.click(screen.getByRole("button", { name: /Analyze with AI/ }));
-  await user.click(await screen.findByRole("menuitem", { name: /Copy command/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Analyze with AI/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(`/mcp__pulseward__analyze ${window.location.origin}/acme/observe/logs acme`));
 });
 
@@ -64,7 +64,7 @@ it("copies the check command for the inbox", async () => {
   const user = userEvent.setup();
   const writeText = renderMenu(<AiActions org="acme" prompt="check" project="web" />);
   await user.click(screen.getByRole("button", { name: /Work through with AI/ }));
-  await user.click(await screen.findByRole("menuitem", { name: /Copy request/ }));
+  await user.click(await screen.findByRole("menuitem", { name: /Prompt for other assistants/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^Check Pulseward in the organization "acme", project "web" for open work/)));
 });
 

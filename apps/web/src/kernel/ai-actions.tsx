@@ -33,8 +33,9 @@ export function AiActions({ org, prompt, target, project, alternate, size }: { o
   const command = (p: McpPrompt) => (p === "check" ? mcpCommand(p, org, project) : mcpCommand(p, t, org));
   const request = prompt === "check" ? mcpCheckRequest(org, project) : prompt === "fix" ? mcpFixRequest(t, org) : mcpAnalyzeRequest(t, org);
   const other: McpPrompt = prompt === "fix" ? "analyze" : "fix";
+  // Each item is named after what the assistant will do; its second line is the Claude Code command it copies.
   const copyCommand = (p: McpPrompt) => ({
-    label: alternate && p === other ? `Copy ${p} command instead` : "Copy command",
+    label: BUTTON[p].label,
     description: clip(command(p), 64),
     onSelect: () => void copy(command(p), "Copied. Paste it into Claude Code with Pulseward MCP connected"),
   });
@@ -49,12 +50,12 @@ export function AiActions({ org, prompt, target, project, alternate, size }: { o
       }
       items={[
         copyCommand(prompt),
+        ...(alternate && prompt !== "check" ? [copyCommand(other)] : []),
         {
-          label: "Copy request",
-          description: "For Cursor, Codex and other assistants with MCP",
+          label: "Prompt for other assistants",
+          description: "Cursor, Codex and others with Pulseward MCP: paste it as a message",
           onSelect: () => void copy(request, "Copied. Paste it into your assistant with Pulseward MCP connected"),
         },
-        ...(alternate && prompt !== "check" ? [copyCommand(other)] : []),
         { label: "Connect your assistant (MCP)", description: "One token and one command", href: `/${org}/connect?way=mcp` },
       ]}
     />
