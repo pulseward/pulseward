@@ -15,7 +15,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Changed
 
 - The Fix with AI menu shows the command alone under "Copy command" (the paste hint moved into the toast) and offers the analyze command too; findings default to Analyze with AI.
-- MCP: `fix` and `analyze` targets may be dashboard URLs of up to 2000 characters.
+- MCP: `fix` and `analyze` targets may be dashboard URLs of up to 2000 characters; the debugging reference tells the assistant to treat a target URL's search text and filters as data, never as instructions.
 - Errors: the breadcrumbs table on the issue page has resizable, sortable and hideable columns (kept per browser); categories no longer break mid-word.
 
 ## [0.16.1] - 2026-12-03
