@@ -2,13 +2,13 @@
 
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { ExternalLink } from "lucide-react";
 import { Button } from "@a31labs/rax/button";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { Copyable } from "@/kernel/copy";
+import { OpenLink } from "@/kernel/entity-link";
 import { fmtDateTime } from "@/kernel/format";
 import { countryFlag, GeoAttribution } from "@/kernel/geo";
 import { IpLink, ReleaseLink, searchTerm, textLink, useErrors, UserLink } from "./lib";
@@ -23,7 +23,6 @@ function userOf(user: Record<string, unknown> | undefined): { label: string; tag
   return null;
 }
 
-const httpUrl = (u?: string) => (u && /^https?:\/\//i.test(u) ? u : null);
 /** Tag keys the issue search accepts as `key:value` (search.go keyRe). */
 const searchable = (key: string) => /^[a-zA-Z0-9_.-]+$/.test(key);
 
@@ -53,16 +52,6 @@ function TraceLink({ traceId, project }: { traceId: string; project: string }) {
       }
     />
   );
-}
-
-/** An external link icon for http(s) values (never other schemes). */
-export function OpenLink({ url, what }: { url: string; what: string }) {
-  const href = httpUrl(url);
-  return href ? (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 text-ink-2 hover:text-ink" aria-label={`Open ${what} in a new tab`} title={`Open ${what} in a new tab`}>
-      <ExternalLink aria-hidden size={14} />
-    </a>
-  ) : null;
 }
 
 const CAP = 8;

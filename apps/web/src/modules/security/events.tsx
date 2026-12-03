@@ -80,7 +80,7 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
               ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
               ...(e.reputation?.length ? [{ key: "Reputation", value: <ReputationBadges s={s} tags={e.reputation} /> }] : []),
               ...(c.browser ? [{ key: "Browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
-              ...(e.route ? [{ key: "Request", value: <span className="font-mono">{e.method} <FilterLink to={s.href("/events", { route: e.route })}>{e.route}</FilterLink> {e.status ?? ""}</span> }] : []),
+              ...(e.route ? [{ key: "Request", value: <span className="flex flex-wrap items-center gap-1 font-mono">{e.method} <Copyable value={e.route} what="path" mono display={<FilterLink to={s.href("/events", { route: e.route })}>{e.route}</FilterLink>} /> {e.status ?? ""}</span> }] : []),
               ...(e.service ? [{ key: "Service", value: <FilterLink to={s.href("/events", { service: e.service })}>{e.service}</FilterLink> }] : []),
               ...(e.environment ? [{ key: "Environment", value: e.environment }] : []),
               { key: "Severity", value: e.severity },

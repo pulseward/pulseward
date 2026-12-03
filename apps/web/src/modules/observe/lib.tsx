@@ -38,6 +38,7 @@ import {
 } from "@/kernel/time-range";
 import { clientFields } from "./client";
 import { Copyable } from "@/kernel/copy";
+import { OpenLink } from "@/kernel/entity-link";
 import { GeoAttribution } from "@/kernel/geo";
 import { entityHref } from "@/kernel/module";
 import type { Context } from "./ai";
@@ -267,19 +268,22 @@ export function AttrList({
           key: k,
           mono: true,
           value: (
-            <Copyable
-              value={v}
-              what={k}
-              display={
-                filterHref && scalar ? (
-                  <FilterLink to={filterHref(k, v)} label={`Filter by ${k}`}>
-                    {v}
-                  </FilterLink>
-                ) : (
-                  v
-                )
-              }
-            />
+            <span className="flex min-w-0 items-center gap-1">
+              <Copyable
+                value={v}
+                what={k}
+                display={
+                  filterHref && scalar ? (
+                    <FilterLink to={filterHref(k, v)} label={`Filter by ${k}`}>
+                      {v}
+                    </FilterLink>
+                  ) : (
+                    v
+                  )
+                }
+              />
+              {typeof attrs[k] === "string" && <OpenLink url={v} what={k} />}
+            </span>
           ),
         };
       })}

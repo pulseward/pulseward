@@ -4,6 +4,13 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-03
+
+### Added
+
+- Observe: attribute values that are http(s) URLs get an icon that opens them in a new tab.
+- Security: the request path of an event can be copied.
+
 ## [0.16.0] - 2026-12-03
 
 ### Added
