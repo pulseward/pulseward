@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Errors: the breadcrumbs table on the issue page has resizable, sortable and hideable columns (kept per browser); categories no longer break mid-word.
+
 ## [0.16.1] - 2026-12-03
 
 ### Added
