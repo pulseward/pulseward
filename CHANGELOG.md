@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-03
+
 ### Added
 
 - Uptime TLS findings: every monitor that speaks TLS is judged against current guidance: problems (invalid certificate, expiring within the warning days) and notices (RSA keys under 3072 bits, deprecated by NIST after 2030; below TLS 1.3; key exchange not post-quantum). They show on the certificate panel, as a TLS badge in the monitor list, in Copy for AI and in the API (`tlsFindings`); the list filters by them (TLS problems / TLS findings).
