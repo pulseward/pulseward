@@ -199,8 +199,20 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// id: one event (the MCP fix target event:<id>); without from it is looked up over the whole
+	// retention, a primary key probe per partition.
+	id := q.Get("id")
+	if id != "" && !uuidRe.MatchString(id) {
+		return kernel.Invalid(map[string]string{"id": "must be an event ID (UUID)"})
+	}
+	if id != "" && q.Get("from") == "" {
+		from = m.cutoff(time.Now())
+	}
 	var a args
 	where := `project_id = ANY(` + a.add(kernel.ProjectIDs(ctx)) + `) AND timestamp >= ` + a.add(from) + ` AND timestamp < ` + a.add(to)
+	if id != "" {
+		where += ` AND id = ` + a.add(id) + `::uuid`
+	}
 	// type: one or several (comma) types, each exact or a prefix ending in * (auth.*,api.key.invalid
 	// with outcome=failed are exactly the failed sign-ins the overview counts).
 	if t := q.Get("type"); t != "" {

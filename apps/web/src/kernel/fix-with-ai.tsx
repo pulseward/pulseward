@@ -12,14 +12,14 @@ import { mcpFixCommand, mcpFixRequest } from "./mcp";
  * itself, so nothing is pasted and nothing is capped. Without MCP the menu leads to its setup; the
  * page's Copy for AI stays for assistants without it. `target`: see mcpFixCommand.
  */
-export function FixWithAI({ org, target }: { org: string; target: string }) {
+export function FixWithAI({ org, target, size }: { org: string; target: string; size?: "sm" }) {
   const copy = useCopy();
   const command = mcpFixCommand(target, org);
   return (
     <Menu
       align="end"
       trigger={
-        <Button title="Let your coding assistant find and fix the cause in your repository">
+        <Button size={size} title="Let your coding assistant find and fix the cause in your repository">
           <Wrench aria-hidden size={16} /> Fix with AI
         </Button>
       }

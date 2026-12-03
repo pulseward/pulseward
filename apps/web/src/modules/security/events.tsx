@@ -11,9 +11,10 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Select } from "@a31labs/rax/select";
 import { CopyForAI } from "@/kernel/copy-for-ai";
+import { FixWithAI } from "@/kernel/fix-with-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
-import { eventsMarkdown } from "./ai";
+import { eventMarkdown, eventsMarkdown } from "./ai";
 import { AccountLink, capitalize, countryName, FAILED_AUTH_TYPES, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, subjectQuery, useCursorList, useParam, useSecurity } from "./lib";
 import { clip } from "@/kernel/format";
 import type { SecurityEvent } from "./types";
@@ -45,7 +46,8 @@ const TYPES = [
 const account = (e: SecurityEvent) => e.emailHash || e.actorId;
 
 /** One event: a summary line that expands to every field. */
-export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; open: boolean; onToggle: () => void }) {
+/** `ai`: Fix with AI and Copy for AI for the event (off for a finding's evidence, which outlives retention). */
+export function EventRow({ s, e, open, onToggle, ai = true }: { s: Sec; e: SecurityEvent; open: boolean; onToggle: () => void; ai?: boolean }) {
   const attrs = Object.keys(e.attributes ?? {}).length > 0;
   const c = e.client ?? {};
   const place = [c.city, c.region, c.country].filter(Boolean).join(", ");
@@ -66,6 +68,12 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
       </button>
       {open && (
         <div className="flex flex-col gap-3 px-4 pt-1 pb-4 sm:pl-11">
+          {ai && (
+            <div className="flex flex-wrap gap-2">
+              <FixWithAI org={s.org.slug} target={`event:${e.id}`} size="sm" />
+              <CopyForAI size="sm" getText={() => eventMarkdown(e)} />
+            </div>
+          )}
           <KeyValueList
             className="break-all"
             items={[
@@ -95,12 +103,12 @@ export function EventRow({ s, e, open, onToggle }: { s: Sec; e: SecurityEvent; o
   );
 }
 
-export function EventList({ s, events, label }: { s: Sec; events: SecurityEvent[]; label: string }) {
+export function EventList({ s, events, label, ai }: { s: Sec; events: SecurityEvent[]; label: string; ai?: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   return (
     <ul className="m-0 list-none divide-y divide-line p-0" aria-label={label}>
       {events.map((e) => (
-        <EventRow key={e.id} s={s} e={e} open={open === e.id} onToggle={() => setOpen(open === e.id ? null : e.id)} />
+        <EventRow key={e.id} s={s} e={e} open={open === e.id} onToggle={() => setOpen(open === e.id ? null : e.id)} ai={ai} />
       ))}
     </ul>
   );

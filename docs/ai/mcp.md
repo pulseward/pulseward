@@ -59,7 +59,7 @@ The server also offers three prompts (in Claude Code as slash commands):
 | Prompt | Does | Claude Code |
 |---|---|---|
 | `setup` | set up Pulseward for the app in this repository | `/mcp__pulseward__setup` |
-| `fix` | investigate one problem (an Errors short ID such as `WEB-42`, `trace:<id>`, `finding:<id>`, `monitor:<id>`, `incident:<id>` or a dashboard URL), fix its cause and record the outcome in Pulseward | `/mcp__pulseward__fix WEB-42 acme` |
+| `fix` | investigate one problem (an Errors short ID such as `WEB-42`, `trace:<id>`, `finding:<id>`, `event:<id>` (a security event), `monitor:<id>`, `incident:<id>` or a dashboard URL), fix its cause and record the outcome in Pulseward | `/mcp__pulseward__fix WEB-42 acme` |
 | `check` | look through every product for open work (regressions, new errors, firing alerts, findings, failing monitors) and work through it | `/mcp__pulseward__check acme web` |
 
 ## Tools

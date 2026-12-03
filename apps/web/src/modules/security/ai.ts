@@ -41,6 +41,17 @@ export function eventsMarkdown(events: SecurityEvent[], ctx: { scope: string; fr
   );
 }
 
+export function eventMarkdown(e: SecurityEvent) {
+  return md.join(
+    md.heading(1, `Pulseward Security: event ${e.type}`),
+    md.kv([["Event ID", e.id], ["Project", e.project], ["Severity", e.severity]]),
+    "One security event reported by our app through the Pulseward security SDK.",
+    eventRows([e]),
+    md.heading(2, "Request"),
+    "Explain what happened: attack or normal use? Did the app handle it right, and what should change in the app (a missing check, a leaking error, a route that should be guarded)?",
+  );
+}
+
 export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { mode: string; autoBlock: boolean }; comments?: Comment[] } = {}) {
   return md.join(
     md.heading(1, `Security finding: ${f.title}`),

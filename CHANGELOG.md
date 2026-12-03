@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security: an opened event offers Fix with AI (MCP `fix` target `event:<id>`) and its own Copy for AI; `GET /security/events?id=` finds one event over the whole retention.
+
 ### Changed
 
 - Errors: the breadcrumbs table on the issue page has resizable, sortable and hideable columns (kept per browser); categories no longer break mid-word.

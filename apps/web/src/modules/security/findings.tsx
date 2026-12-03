@@ -374,7 +374,7 @@ export function FindingPage() {
         <DataTable label="Actions on this finding" icon={<Ban />} title="Actions" rows={d.actions} columns={actionColumns(s, res.reload)} getRowId={(a) => a.id} pageSize={1000} />
       )}
       <Panel flush title={`Evidence (${d.evidence.length} events)`} description="Snapshots of the matching events, kept with the finding.">
-        {d.evidence.length === 0 ? <p className="m-0 p-4 text-sm text-ink-2">No evidence kept.</p> : <EventList s={s} events={d.evidence} label="Evidence" />}
+        {d.evidence.length === 0 ? <p className="m-0 p-4 text-sm text-ink-2">No evidence kept.</p> : <EventList s={s} events={d.evidence} label="Evidence" ai={false} />}
       </Panel>
       <p className="m-0 text-sm">
         <Link className="text-accent-text hover:underline" to={s.href("/events", { [f.subjectKind === "ip" ? "ip" : "account"]: f.subjectKind === "ip" ? f.ip || f.subject : f.subject, range: "7d" })}>

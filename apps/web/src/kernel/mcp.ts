@@ -57,7 +57,7 @@ export function mcpSetupPrompt(org?: string, project?: string) {
 /**
  * Claude Code commands of the server's `fix` and `check` prompts (core/mcp/mcp.go fixRequest,
  * checkRequest): arguments are positional in the prompts' order, so keep both in sync.
- * `target`: an Errors short ID (WEB-42), `trace:<id>`, `finding:<id>`, `monitor:<id>` or `incident:<id>`.
+ * `target`: an Errors short ID (WEB-42), `trace:<id>`, `finding:<id>`, `event:<id>` (security event), `monitor:<id>` or `incident:<id>`.
  */
 export const mcpFixCommand = (target: string, org: string) => `${mcpPromptCommand("fix")} ${target} ${org}`;
 export const mcpCheckCommand = (org: string, project?: string) => `${mcpPromptCommand("check")} ${org}${project ? ` ${project}` : ""}`;
