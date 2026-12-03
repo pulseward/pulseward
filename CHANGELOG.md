@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-03
+
+### Changed
+
+- The AI menus name their items after what the assistant does ("Fix with AI", "Analyze with AI", "Work through with AI", each with its command below); "Copy request" is now "Prompt for other assistants".
+
 ## [0.17.0] - 2026-12-03
 
 ### Added
