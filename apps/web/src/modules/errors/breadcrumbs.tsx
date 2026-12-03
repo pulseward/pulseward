@@ -5,9 +5,9 @@ import { ArrowLeftRight, ChevronRight, Circle, Compass, Database, Flag, Footprin
 import { Button } from "@a31labs/rax/button";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
-import { Panel } from "@a31labs/rax/panel";
+import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { MultiSelect } from "@a31labs/rax/select";
-import { LevelBadge } from "./lib";
+import { LEVELS, LevelBadge } from "./lib";
 import type { ErrorEvent, Level } from "./types";
 
 type Crumb = NonNullable<ErrorEvent["breadcrumbs"]>[number];
@@ -55,63 +55,85 @@ function eventSummary(event: ErrorEvent) {
   return event.message ?? "";
 }
 
-const cell = "px-3 py-2 align-top";
+/** A table row: a breadcrumb, or the event itself as the last row. */
+type Row = { kind: "crumb"; b: Crumb; index: number } | { kind: "event" };
 
-function CrumbRows({ b, index }: { b: Crumb; index: number }) {
+function CrumbMessage({ b }: { b: Crumb }) {
   const [open, setOpen] = useState(false);
   const hasData = !!b.data && Object.keys(b.data).length > 0;
   const long = (b.message?.length ?? 0) > LONG_MESSAGE;
-  const expandable = hasData || long;
-  const category = crumbCategory(b);
-  const detailsId = `crumb-${index}-details`;
   return (
-    <>
-      <tr className="border-t border-line">
-        <td className={cell}>
-          <Time iso={b.timestamp} />
-        </td>
-        <td className={`${cell} hidden sm:table-cell`}>{b.level && <LevelBadge level={b.level as Level} />}</td>
-        <td className={cell}>
-          <span className="flex min-w-0 items-center gap-2">
-            {categoryIcon(category)}
-            <span className="font-mono text-sm break-all">{category}</span>
-          </span>
-          {b.level && (
-            <span className="mt-1 block sm:hidden">
-              <LevelBadge level={b.level as Level} />
-            </span>
-          )}
-        </td>
-        <td className={`${cell} w-full`}>
-          <span className="flex items-start gap-2">
-            <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">
-              {b.message ? (long && !open ? `${b.message.slice(0, LONG_MESSAGE - 1)}…` : b.message) : hasData ? <span className="text-ink-2">{Object.keys(b.data!).join(", ")}</span> : null}
-            </span>
-            {expandable && (
-              <IconButton
-                size="sm"
-                variant="ghost"
-                label={open ? "Hide details" : "Show details"}
-                aria-expanded={open}
-                aria-controls={detailsId}
-                icon={<ChevronRight aria-hidden size={16} className={open ? "rotate-90" : ""} />}
-                onClick={() => setOpen(!open)}
-              />
-            )}
-          </span>
-        </td>
-      </tr>
+    <div className="min-w-0">
+      <span className="flex items-start gap-2">
+        <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">
+          {b.message ? (long && !open ? `${b.message.slice(0, LONG_MESSAGE - 1)}…` : b.message) : hasData ? <span className="text-ink-2">{Object.keys(b.data!).join(", ")}</span> : null}
+        </span>
+        {(hasData || long) && (
+          <IconButton
+            size="sm"
+            variant="ghost"
+            label={open ? "Hide details" : "Show details"}
+            aria-expanded={open}
+            icon={<ChevronRight aria-hidden size={16} className={open ? "rotate-90" : ""} />}
+            onClick={() => setOpen(!open)}
+          />
+        )}
+      </span>
       {open && hasData && (
-        <tr id={detailsId}>
-          <td colSpan={4} className="px-3 pb-3">
-            <div className="rounded-ctl bg-surface-2 p-3">
-              <KeyValueList items={dataItems(b.data!)} />
-            </div>
-          </td>
-        </tr>
+        <div className="mt-2 rounded-ctl bg-surface-2 p-3">
+          <KeyValueList items={dataItems(b.data!)} />
+        </div>
       )}
-    </>
+    </div>
   );
+}
+
+const levelRank = (l: string | undefined) => (l ? LEVELS.indexOf(l as Level) : null);
+
+function columns(event: ErrorEvent): Column<Row>[] {
+  return [
+    {
+      id: "time",
+      header: "Time",
+      main: false,
+      cell: (r) => <Time iso={r.kind === "event" ? event.timestamp : r.b.timestamp} />,
+      sortValue: (r) => Date.parse(r.kind === "event" ? event.timestamp : r.b.timestamp),
+    },
+    {
+      id: "level",
+      header: "Level",
+      hideable: true,
+      hideBelow: "sm",
+      cell: (r) => (r.kind === "event" ? <LevelBadge level={event.level} /> : r.b.level && <LevelBadge level={r.b.level as Level} />),
+      sortValue: (r) => levelRank(r.kind === "event" ? event.level : r.b.level),
+    },
+    {
+      id: "category",
+      header: "Category",
+      hideable: true,
+      cell: (r) =>
+        r.kind === "event" ? (
+          <span className="flex items-center gap-2 font-medium">
+            <Flag aria-hidden size={16} className="shrink-0" />
+            This event
+          </span>
+        ) : (
+          <span className="flex min-w-0 items-center gap-2">
+            {categoryIcon(crumbCategory(r.b))}
+            <span className="truncate font-mono text-sm">{crumbCategory(r.b)}</span>
+          </span>
+        ),
+      sortValue: (r) => (r.kind === "event" ? null : crumbCategory(r.b)),
+    },
+    {
+      id: "message",
+      header: "Message",
+      hideable: true,
+      wrap: true,
+      cell: (r) => (r.kind === "event" ? <span className="font-medium break-words">{eventSummary(event)}</span> : <CrumbMessage b={r.b} />),
+      sortValue: (r) => (r.kind === "event" ? eventSummary(event) : (r.b.message ?? "")),
+    },
+  ];
 }
 
 /** The breadcrumbs as a table, oldest first, ending with the event itself. */
@@ -122,7 +144,7 @@ export function BreadcrumbsPanel({ event }: { event: ErrorEvent }) {
   const [showAll, setShowAll] = useState(false);
   const filtered = selected.length ? crumbs.filter((b) => selected.includes(crumbCategory(b))) : crumbs;
   const hidden = showAll ? 0 : Math.max(0, filtered.length - RECENT_CRUMBS);
-  const rows = filtered.slice(hidden);
+  const rows: Row[] = [...filtered.slice(hidden).map((b): Row => ({ kind: "crumb", b, index: crumbs.indexOf(b) })), { kind: "event" }];
   const filter: ReactNode = categories.length > 1 && (
     <MultiSelect
       aria-label="Categories"
@@ -134,54 +156,28 @@ export function BreadcrumbsPanel({ event }: { event: ErrorEvent }) {
     />
   );
   return (
-    <Panel icon={<Footprints />} title="Breadcrumbs" description="Oldest first, up to the event." actions={filter || undefined}>
-      {hidden > 0 && (
-        <div className="mb-2">
+    <DataTable
+      icon={<Footprints />}
+      title="Breadcrumbs"
+      description="Oldest first, up to the event."
+      actions={filter || undefined}
+      label="Breadcrumbs"
+      // ponytail: arbitrary variant, rax has no per-row highlight prop
+      className="[&_tr[aria-current]]:bg-accent-soft"
+      rows={rows}
+      columns={columns(event)}
+      getRowId={(r) => (r.kind === "event" ? "event" : String(r.index))}
+      getRowAttrs={(r) => (r.kind === "event" ? { "aria-current": true } : {})}
+      pageSize={1000}
+      resizable
+      storageKey="errors.breadcrumbs"
+      toolbar={
+        hidden > 0 && (
           <Button size="sm" variant="ghost" onClick={() => setShowAll(true)}>
             Show {hidden} earlier
           </Button>
-        </div>
-      )}
-      <div className="-mx-3 overflow-x-auto">
-        <table className="w-full border-collapse text-left">
-          <thead className="text-sm text-ink-2">
-            <tr>
-              <th className={`${cell} font-semibold`}>Time</th>
-              <th className={`${cell} hidden font-semibold sm:table-cell`}>Level</th>
-              <th className={`${cell} font-semibold`}>Category</th>
-              <th className={`${cell} font-semibold`}>Message</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.length === 0 && (
-              <tr className="border-t border-line">
-                <td colSpan={4} className={`${cell} text-ink-2`}>
-                  No breadcrumbs in the selected categories.
-                </td>
-              </tr>
-            )}
-            {rows.map((b) => {
-              const index = crumbs.indexOf(b);
-              return <CrumbRows key={index} b={b} index={index} />;
-            })}
-            <tr className="border-t border-line bg-accent-soft font-medium" aria-current="true">
-              <td className={cell}>
-                <Time iso={event.timestamp} />
-              </td>
-              <td className={`${cell} hidden sm:table-cell`}>
-                <LevelBadge level={event.level} />
-              </td>
-              <td className={cell}>
-                <span className="flex items-center gap-2">
-                  <Flag aria-hidden size={16} className="shrink-0" />
-                  This event
-                </span>
-              </td>
-              <td className={`${cell} break-words`}>{eventSummary(event)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </Panel>
+        )
+      }
+    />
   );
 }
