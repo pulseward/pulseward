@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { Link } from "react-router";
+import { ExternalLink } from "lucide-react";
 import { Copyable } from "./copy";
 import { entityHref, type EntityKind } from "./module";
 
@@ -25,5 +26,15 @@ export function EntityLink({ org, kind, value, project, display, className = "" 
         </Link>
       }
     />
+  );
+}
+
+/** An external link icon for http(s) values (never other schemes), opening them in a new tab. */
+export function OpenLink({ url, what }: { url: string; what: string }) {
+  if (!/^https?:\/\//i.test(url)) return null;
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 text-ink-2 hover:text-ink" aria-label={`Open ${what} in a new tab`} title={`Open ${what} in a new tab`}>
+      <ExternalLink aria-hidden size={14} />
+    </a>
   );
 }

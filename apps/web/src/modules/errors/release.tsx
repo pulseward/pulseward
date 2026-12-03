@@ -17,7 +17,7 @@ import { api, ApiError, projectPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { releaseMarkdown } from "./ai";
-import { OpenLink } from "./client";
+import { OpenLink } from "@/kernel/entity-link";
 import { issueColumns } from "./issues";
 import { EventsChart, fmt, LoadError, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
 import type { ArtifactBundle, Commit, Deploy, Issue, Release, ReleaseDetail, SourceMaps } from "./types";
