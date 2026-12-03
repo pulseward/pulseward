@@ -10,6 +10,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { useTenant } from "@/kernel/context";
 import { Copyable } from "@/kernel/copy";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { countryFlag, GeoAttribution, geoLookup, type GeoLocation } from "@/kernel/geo";
 import type { EntityKind, ModuleDef } from "@/kernel/module";
@@ -48,7 +49,16 @@ function EntityPage({ kind, value, icon, title, summary, aiSummary, modules }: {
   };
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={icon} title={title} actions={<CopyForAI getText={copy} />} />
+      <PageHeader
+        icon={icon}
+        title={title}
+        actions={
+          <>
+            <AiActions org={org.slug} prompt="analyze" />
+            <CopyForAI getText={copy} />
+          </>
+        }
+      />
       {summary}
       {sections.length === 0 ? (
         <Panel>

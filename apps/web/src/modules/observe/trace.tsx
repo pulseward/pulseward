@@ -23,7 +23,7 @@ import { ApiError, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { spanTree, traceMarkdown } from "./ai";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { FixWithAI } from "@/kernel/fix-with-ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { Copyable } from "@/kernel/copy";
 import {
   AttrList,
@@ -216,7 +216,7 @@ export function TracePage() {
                   <Bug aria-hidden className="size-4" /> Errors in this trace
                 </ButtonLink>
               )}
-            <FixWithAI org={o.org.slug} target={`trace:${traceId}`} />
+            <AiActions org={o.org.slug} prompt="fix" target={`trace:${traceId}`} alternate />
             <CopyForAI
               getText={() =>
                 traceMarkdown(traceId, spans, logRows, {

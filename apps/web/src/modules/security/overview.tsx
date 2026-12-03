@@ -13,6 +13,7 @@ import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, IpLink, LoadError, ModeNote, RangePicker, SdkNotice, type Sec, useApi, useSecurity } from "./lib";
 import { findingColumns } from "./findings";
 import { overviewMarkdown } from "./ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import type { AccountRow, IpRow, Overview } from "./types";
@@ -36,6 +37,7 @@ export function OverviewPage() {
         actions={
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <RangePicker s={s} />
+            <AiActions org={s.org.slug} prompt="analyze" />
             {d && <CopyForAI getText={() => overviewMarkdown(d, { scope: s.scopeName, from: s.range.from, to: s.range.to })} />}
           </div>
         }

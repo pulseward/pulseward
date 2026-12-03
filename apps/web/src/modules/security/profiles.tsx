@@ -11,6 +11,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { DetailFallback, ListSkeleton } from "@/kernel/data";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
@@ -145,6 +146,7 @@ export function IpPage() {
                 <Button onClick={() => setDraft({ type: "clear", kind: "ip", value: p.ip })}>Lift local blocks</Button>
               </>
             )}
+            <AiActions org={s.org.slug} prompt="analyze" />
             <CopyForAI getText={() => profileMarkdown("IP", p.ip || p.ipHash, p, events.data?.events ?? [])} />
           </div>
         }
@@ -224,6 +226,7 @@ export function AccountPage() {
                 <Button onClick={() => setDraft({ type: "clear", kind: "account", value: key })}>Lift local blocks</Button>
               </>
             )}
+            <AiActions org={s.org.slug} prompt="analyze" />
             <CopyForAI getText={() => profileMarkdown("account", key, p, events.data?.events ?? [])} />
           </div>
         }

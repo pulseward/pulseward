@@ -15,7 +15,7 @@ In Pulseward open **Account > API tokens** and create a token:
   - **AI assistant** (default): App setup plus Triage, for an assistant that sets up your apps and then maintains them with the `fix` and `check` prompts. The Connect page's one-click token uses it when you tick "Also let the assistant maintain your apps".
   - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters and Observe privacy rules. No security actions (blocking), Security policy changes, members, organization security or deletion. The Connect page's one-click setup token uses it by default.
   - **Triage**: read everything, resolve and comment on issues, triage findings, assign incidents: enough for the `fix` and `check` prompts.
-  - **Read only**: investigate, change nothing.
+  - **Read only**: investigate, change nothing: enough for the `analyze` prompt (every preset reads everything, so each can analyze).
   - **Full access**: everything you may do.
   - **Custom**: read or read and write per area, plus single permissions (for example only `tenancy.keys.manage`).
 - **Organization**: restrict it to one.
@@ -54,13 +54,16 @@ The API tokens page shows both snippets with your instance's URL. Restart the cl
 
 In your app's repository, ask the assistant to "set up Pulseward for this app". It reads the setup guide, proposes a plan and asks before it creates anything: project, environments, API keys, uptime monitors, a notification channel and alert rules. It never switches Security to enforce mode.
 
-The server also offers three prompts (in Claude Code as slash commands):
+The server also offers four prompts (in Claude Code as slash commands):
 
 | Prompt | Does | Claude Code |
 |---|---|---|
 | `setup` | set up Pulseward for the app in this repository | `/mcp__pulseward__setup` |
 | `fix` | investigate one problem (an Errors short ID such as `WEB-42`, `trace:<id>`, `finding:<id>`, `event:<id>` (a security event), `monitor:<id>`, `incident:<id>` or a dashboard URL), fix its cause and record the outcome in Pulseward | `/mcp__pulseward__fix WEB-42 acme` |
+| `analyze` | read one item (the same IDs as `fix`) or a dashboard view with its filters and time range (a URL: a filtered list, an overview, an IP or user page, one log line), explain what it shows and recommend what to do; changes nothing until you pick | `/mcp__pulseward__analyze https://pulseward.example.com/acme/security/events?type=auth.*&range=24h acme` |
 | `check` | look through every product for open work (regressions, new errors, firing alerts, findings, failing monitors) and work through it | `/mcp__pulseward__check acme web` |
+
+The dashboard copies these commands for you: detail pages have **Fix with AI** (issues, events, traces, monitors, incidents) or **Analyze with AI** (findings, security events), every list, overview, entity page and log line has **Analyze with AI** (the command carries the page's URL, so your filters go with it), and the Inbox and the overviews have **Work through with AI** (`check`). Each menu also copies the same request as plain text for assistants without slash commands. **Copy for AI** next to it copies the data itself, for assistants without MCP.
 
 ## Tools
 

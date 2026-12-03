@@ -30,6 +30,8 @@ import { useTenant } from "@/kernel/context";
 import { ListSkeleton } from "@/kernel/data";
 import { SavedViews } from "./views";
 import { logMarkdown, logsMarkdown } from "./ai";
+import { AiActions } from "@/kernel/ai-actions";
+import { mcpTarget } from "@/kernel/mcp";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable, useCopy } from "@/kernel/copy";
 import { contextPath, LogContextView, logHref } from "./log-context";
@@ -231,6 +233,7 @@ export function LogsPage() {
                 Create alert
               </ButtonLink>
             )}
+            <AiActions org={o.org.slug} prompt="analyze" />
             <CopyForAI
               getText={() =>
                 logsMarkdown(
@@ -601,6 +604,7 @@ export const LogRow = memo(function LogRow({
             >
               Copy link
             </Button>
+            <AiActions org={o.org.slug} prompt="analyze" target={mcpTarget(permalink())} size="sm" />
             <CopyForAI
               size="sm"
               getText={() => logMarkdown(l, o.aiContext(), permalink())}

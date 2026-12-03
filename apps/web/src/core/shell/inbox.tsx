@@ -10,7 +10,9 @@ import { FilterBar } from "@a31labs/rax/filter-bar";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
+import { AiActions } from "@/kernel/ai-actions";
 import { ApiError } from "@/kernel/api";
+import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { useTenant } from "@/kernel/context";
 import { textLink } from "@/kernel/entity-link";
 import { personName } from "@/kernel/format";
@@ -101,9 +103,22 @@ export function InboxPage() {
     { id: "assignee", header: "Assignee", hideable: true, hideBelow: "md", sortValue: (r) => (r.assignee ? personName(r.assignee) : ""), cell: (r) => (r.assignee === undefined ? "" : personName(r.assignee)) },
   ]);
 
+  // The rows the search shows (DataTable's default globalFilter: any column's sortValue contains it), for Copy for AI.
+  const shown = (list: Row[]) => (applied ? list.filter((r) => columns.some((c) => String(c.sortValue?.(r) ?? "").toLowerCase().includes(applied.toLowerCase()))) : list);
+
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Inbox />} title="Inbox" description="Open work from every product: regressed and new issues, high and critical findings, unacknowledged open incidents and firing alerts." />
+      <PageHeader
+        icon={<Inbox />}
+        title="Inbox"
+        description="Open work from every product: regressed and new issues, high and critical findings, unacknowledged open incidents and firing alerts."
+        actions={
+          <>
+            {loaded && rows.length > 0 && <CopyForAI getText={() => inboxMarkdown(shown(rows), { org: org.name, project: project?.name, mine, search: applied, origin: window.location.origin, href })} />}
+            <AiActions org={org.slug} prompt="check" project={project?.slug} />
+          </>
+        }
+      />
       <FilterBar query={query} onQueryChange={setQuery} placeholder="Search">
         <SegmentedControl
           label="View"
@@ -157,4 +172,18 @@ export function InboxPage() {
       )}
     </div>
   );
+}
+
+/** Copy for AI of the Inbox: the open items as a table, each with its dashboard link. */
+function inboxMarkdown(rows: Row[], c: { org: string; project?: string; mine: boolean; search: string; origin: string; href: (m: ModuleDef, path: string) => string }) {
+  const scope = `the organization "${c.org}"${c.project ? `, project "${c.project}"` : ""}${c.search ? `, matching "${c.search}"` : ""}`;
+  return [
+    md.heading(1, `Pulseward Inbox: ${c.mine ? "assigned to me" : "needs attention"}`),
+    `Open work across products in ${scope}, newest first.`,
+    md.table(
+      ["Item", "Detail", "Product", "Project", "State", "Since", "Assignee", "Link"],
+      rows.map((r) => [r.title, r.detail, r.module.label, r.project, r.label, r.since, r.assignee === undefined ? "" : personName(r.assignee), c.origin + c.href(r.module, r.path)]),
+    ),
+    "Which of these matter most, what do they have in common, and what should I do first?",
+  ].join("\n\n");
 }

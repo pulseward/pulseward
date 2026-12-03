@@ -8,6 +8,7 @@ import { SetupOverlay } from "@/kernel/setup-guide";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { overviewMarkdown } from "./ai";
 import { EventsChart, fmt, LoadError, shortId, useApi, useErrors } from "./lib";
@@ -24,7 +25,16 @@ export function OverviewPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader icon={<Bug />} title="Overview" actions={d && <CopyForAI getText={() => overviewMarkdown(e.scopeName, e.environment, d)} />} />
+      <PageHeader
+        icon={<Bug />}
+        title="Overview"
+        actions={
+          <>
+            <AiActions org={e.org.slug} prompt="analyze" />
+            {d && <CopyForAI getText={() => overviewMarkdown(e.scopeName, e.environment, d)} />}
+          </>
+        }
+      />
       {res.error && (
         <LoadError title="Could not load the overview" error={res.error} retry={res.reload} />
       )}

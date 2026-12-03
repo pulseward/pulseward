@@ -196,6 +196,18 @@ export function overviewMarkdown(o: Overview, c: Context) {
 /** A group of a groupBy alert rule, e.g. "api" or "(no http.route)". */
 export const groupName = (groupBy: string, group: string) => group || `(no ${groupBy})`;
 
+/** The alert rules list as shown: state, condition and firing groups of each rule. */
+export function alertsMarkdown(rules: AlertRule[], condition: (r: AlertRule) => string, filters: string) {
+  return md.join(
+    md.heading(1, `Observe alert rules (${filters})`),
+    `${rules.length} alert rules of Pulseward Observe. Which ones fire or lack data, what do they have in common, and what should I look at first?`,
+    md.table(
+      ["Name", "Project", "Condition", "State", "Level", "Last value", "Last fired", "Firing groups"],
+      rules.map((r) => [r.name, r.project, condition(r), r.enabled ? r.state : "disabled", r.level, r.lastValue, r.lastFiredAt, r.groups.map((g) => `${groupName(r.groupBy, g.group)} (${g.state})`).join(", ")]),
+    ),
+  );
+}
+
 /** An alert rule's transitions, for tuning: is it flapping, are threshold, window and no-data setting right? */
 export function alertHistoryMarkdown(rule: AlertRule, condition: string, entries: AlertHistoryEntry[]) {
   return md.join(

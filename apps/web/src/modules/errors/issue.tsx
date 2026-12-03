@@ -17,7 +17,7 @@ import { api, ApiError } from "@/kernel/api";
 import { DetailFallback, useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { FixWithAI } from "@/kernel/fix-with-ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { issueMarkdown } from "./ai";
 import { CommentsPanel } from "@/kernel/comments";
 import { EventViewer, useEventDetail, validEvent } from "./event-viewer";
@@ -97,7 +97,7 @@ export function IssuePage() {
         breadcrumbs={[{ label: "Issues", href: e.href("/issues") }, { label: shortId }]}
         actions={
           <div className="flex flex-wrap gap-2">
-            <FixWithAI org={e.org.slug} target={shortId} />
+            <AiActions org={e.org.slug} prompt="fix" target={shortId} alternate />
             <CopyForAI getText={copyIssue} />
             {e.canIn(issue.project, "errors.settings.manage") && (
               <ButtonLink href={e.href("/filters", { project: issue.project, message: filterPattern(issue.title) })} title="Drop new events like this one with an inbound filter of the project">

@@ -50,7 +50,7 @@ export function SetupToken({ org }: { org: { slug: string; name: string } }) {
       {act.message && <Alert tone="danger">{act.message}</Alert>}
       <div className="flex flex-col gap-1">
         <Checkbox label="Also let the assistant maintain your apps" checked={maintain} onCheckedChange={setMaintain} />
-        <span className="text-sm text-ink-2">Triage errors, security findings and uptime incidents with the fix and check prompts. Without it the token only sets up.</span>
+        <span className="text-sm text-ink-2">Triage errors, security findings and uptime incidents with the fix and check prompts. Without it the token sets up and can analyze (read and explain), but changes nothing afterwards.</span>
       </div>
       <Button variant="primary" onClick={() => void create()} loading={act.busy}>
         <KeyRound aria-hidden /> Create setup token

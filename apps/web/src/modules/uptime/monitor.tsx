@@ -49,7 +49,7 @@ import { DetailFallback, useAction } from "@/kernel/data";
 import { useChannels } from "@/kernel/channels";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { FixWithAI } from "@/kernel/fix-with-ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { changesMarkdown, monitorMarkdown } from "./ai";
 import {
   CertBadge,
@@ -208,7 +208,7 @@ export function MonitorPage() {
         actions={
           m && (
             <div className="flex flex-wrap gap-2">
-              <FixWithAI org={u.org.slug} target={`monitor:${m.id}`} />
+              <AiActions org={u.org.slug} prompt="fix" target={`monitor:${m.id}`} alternate />
               <CopyForAI getText={aiText} />
               {canManage && checks && !m.paused && (
                 <Button

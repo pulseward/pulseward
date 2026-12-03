@@ -7,6 +7,7 @@ import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { serviceMarkdown, servicesMarkdown } from "./ai";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { FilterLink, fmt, fmtDuration, fmtPercent, LinesChart, LoadError, REQUEST_KINDS, TimeRangePicker, useApi, useObserve, VolumeChart, withProject } from "./lib";
@@ -56,7 +57,16 @@ export function ServicesPage() {
   const rows = res.stale?.services ?? [];
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<Boxes />} title="Services" actions={<CopyForAI getText={() => servicesMarkdown(rows, o.aiContext())} />} />
+      <PageHeader
+        icon={<Boxes />}
+        title="Services"
+        actions={
+          <>
+            <AiActions org={o.org.slug} prompt="analyze" />
+            <CopyForAI getText={() => servicesMarkdown(rows, o.aiContext())} />
+          </>
+        }
+      />
       <TimeRangePicker range={o.range} />
       <DataTable
         label="Services"
@@ -107,6 +117,7 @@ export function ServicePage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Copyable value={name} what="service name" display={<span className="sr-only">{name}</span>} />
+            <AiActions org={o.org.slug} prompt="analyze" />
             {d && <CopyForAI getText={() => serviceMarkdown(d, o.aiContext({ service: name }))} />}
             <ButtonLink href={o.href("/traces", { service: name })}>
               <Waypoints aria-hidden className="size-4" /> Traces

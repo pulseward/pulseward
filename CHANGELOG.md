@@ -4,12 +4,18 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-03
+
 ### Added
 
-- Security: an opened event offers Fix with AI (MCP `fix` target `event:<id>`) and its own Copy for AI; `GET /security/events?id=` finds one event over the whole retention.
+- Security: an opened event offers Analyze with AI (MCP target `event:<id>`) and its own Copy for AI; `GET /security/events?id=` finds one event over the whole retention.
+- MCP prompt `analyze`: reads one item or a dashboard view with its filters (a URL), explains it and recommends what to do without changing anything. The dashboard offers "Analyze with AI" on every list, overview, entity page, log line and alert history, "Work through with AI" (the `check` prompt) in the Inbox and on the overviews, and "Fix with AI" on an Errors event.
+- Copy for AI for the Inbox, the Uptime incidents list and the Observe alert rules.
 
 ### Changed
 
+- The Fix with AI menu shows the command alone under "Copy command" (the paste hint moved into the toast) and offers the analyze command too; findings default to Analyze with AI.
+- MCP: `fix` and `analyze` targets may be dashboard URLs of up to 2000 characters.
 - Errors: the breadcrumbs table on the issue page has resizable, sortable and hideable columns (kept per browser); categories no longer break mid-word.
 
 ## [0.16.1] - 2026-12-03

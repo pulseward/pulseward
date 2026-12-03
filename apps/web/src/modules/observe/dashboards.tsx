@@ -14,6 +14,7 @@ import { Progress } from "@a31labs/rax/progress";
 import { Select } from "@a31labs/rax/select";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Sparkline } from "@a31labs/rax/sparkline";
+import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { Copyable } from "@/kernel/copy";
 import { dashboardMarkdown } from "./ai";
@@ -219,6 +220,7 @@ export function DashboardPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             {value && <Copyable value={value} what={d?.instance.toLowerCase() ?? "name"} display={<span className="sr-only">{value}</span>} />}
+            <AiActions org={o.org.slug} prompt="analyze" />
             {d && (
               <CopyForAI
                 getText={() => dashboardMarkdown(d, value, d.panels.map((p) => ({ panel: p, series: data.current[`${inst}|${p.id}`] })), o.aiContext({ [key]: value }))}
