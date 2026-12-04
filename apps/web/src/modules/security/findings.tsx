@@ -63,8 +63,8 @@ export function FindingsPage() {
   const s = useSecurity();
   const navigate = useNavigate();
   const { params, set } = useParam();
-  // ponytail: "active" (the default and older links) means open + acknowledged, "all" means no filter.
-  const status = params.get("status") ?? "active";
+  // ponytail: the default is "open" (needs action); "active" (older links) means open + acknowledged, "all" means no filter.
+  const status = params.get("status") ?? "open";
   const statuses = (status === "active" ? "open,acknowledged" : status === "all" ? "" : status).split(",").filter(Boolean) as FindingStatus[];
   const severity = params.get("severity") ?? "";
   const rule = params.get("rule") ?? "";

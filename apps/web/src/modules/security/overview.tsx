@@ -56,7 +56,7 @@ export function OverviewPage() {
           <Stat label="Failed sign-ins" {...stat(d?.totals.failedAuth, s.href("/events", failed))} icon={<UserX />} iconTone="danger" />
           <Stat label="Blocked or denied" {...stat(d && d.totals.blocked + d.totals.denied, s.href("/events", { ...range, outcome: "blocked,denied" }))} icon={<Ban />} iconTone="warn" />
           <Stat label="Active blocks" {...stat(d?.totals.activeBlocks, s.href("/actions", { active: "true", type: "block" }))} icon={<ShieldBan />} iconTone="warn" />
-          <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "active" }))} icon={<ShieldAlert />} iconTone="danger" />
+          <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "open" }))} icon={<ShieldAlert />} iconTone="danger" />
         </StatGrid>
         {d && d.enforce.length < d.projects && <WouldBlock s={s} d={d} range={range} />}
         {d?.sdk?.map((p) => <SdkNotice key={p.project} sdk={p} project={s.project ? undefined : p.project} />)}
@@ -77,7 +77,7 @@ export function OverviewPage() {
               : undefined
           }
           actions={
-            <ButtonLink href={s.href("/findings", { status: "active" })} variant="ghost" size="sm">
+            <ButtonLink href={s.href("/findings", { status: "open" })} variant="ghost" size="sm">
               All open findings
             </ButtonLink>
           }

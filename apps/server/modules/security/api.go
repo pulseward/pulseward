@@ -429,7 +429,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	})
 	b.Queue(`SELECT count(*) FROM security.actions WHERE (project_id = ANY($1) OR org_id = $2) AND type = 'block'
 		AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, ids, orgID).QueryRow(func(row pgx.Row) error { return row.Scan(&t.ActiveBlocks) })
-	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND status IN ('open', 'acknowledged') GROUP BY 1`,
+	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND status = 'open' GROUP BY 1`,
 		ids).Query(func(rows pgx.Rows) error {
 		var s string
 		var n int
@@ -439,7 +439,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	if err := m.deps.Pool.SendBatch(ctx, b).Close(); err != nil {
 		return fmt.Errorf("overview: %w", err)
 	}
-	if out.Findings, _, err = m.findings(ctx, `status IN ('open', 'acknowledged')`, nil, 5); err != nil {
+	if out.Findings, _, err = m.findings(ctx, `status = 'open'`, nil, 5); err != nil {
 		return err
 	}
 	if ka, ok := m.tenancy.(kernel.KeyActivity); ok && !out.SetUp {
