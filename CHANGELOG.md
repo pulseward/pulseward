@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-04
+
+### Changed
+
+- Security: the findings list opens on open findings only, and the overview's "Open findings" count and list leave acknowledged findings out; the status filter still shows them (Acknowledged, or Open and Acknowledged together).
+
 ## [0.17.1] - 2026-12-03
 
 ### Changed

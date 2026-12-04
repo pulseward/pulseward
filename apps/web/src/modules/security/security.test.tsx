@@ -99,7 +99,7 @@ describe("security UI", () => {
     const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [finding], nextCursor: null } });
     open("/acme/security/findings", { project: false });
     expect(await screen.findByText("Brute force from an IP")).toBeTruthy();
-    expect(calls[0]!.url).toBe(`${ORG}/findings?status=active`);
+    expect(calls[0]!.url).toBe(`${ORG}/findings?status=open`);
     // Twice in jsdom: the Subject column and the title cell's phone line (md:hidden).
     expect(screen.getAllByRole("link", { name: "203.0.113.9" })[0]!.getAttribute("href")).toBe("/acme/ip/203.0.113.9");
   });
