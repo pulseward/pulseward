@@ -79,7 +79,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
       open={draft !== null}
       onOpenChange={(o) => !o && onClose()}
       title="New response action"
-      description="Actions are audited and can be revoked at any time. Blocks apply in every mode; temporary is the default."
+      description="Actions are audited and can be revoked at any time. Blocks always apply, whatever the policy's actions; temporary is the default."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

@@ -34,6 +34,10 @@ type coverageCheck struct {
 
 var coverageChecks = []coverageCheck{
 	{Key: "events", Label: "Events arrive", Hint: "The SDK has an endpoint and a Security ingest key.", types: []string{""}},
+	// policy and guarded come from the policy fetches (selftest.go), not from events.
+	{Key: "policy", Label: "Policy picked up", Hint: "The app fetches its policy (GET /v1/policy, every minute), so blocks and settings from Pulseward reach it."},
+	{Key: "guarded", Label: "Requests guarded", Hint: "The SDK's guard (or check) runs before the app's routes and says so on each policy fetch. Without it the app blocks nothing."},
+	{Key: "block_test", Label: "Blocking works", Hint: "Send one request with the test header below to a guarded route: the app answers 403 and reports it.", types: []string{"access.blocked"}, reason: "test"},
 	{Key: "login_failed", Label: "Failed sign-in", Hint: "auth.login.failed: brute force and credential stuffing detection.", types: []string{"auth.login.failed"}},
 	{Key: "login_succeeded", Label: "Successful sign-in", Hint: "auth.login.succeeded: new countries, account takeover.", types: []string{"auth.login.succeeded"}},
 	{Key: "signup", Label: "Sign-up", Hint: "auth.signup: sign-up abuse.", types: []string{"auth.signup"}},
@@ -49,6 +53,35 @@ var coverageChecks = []coverageCheck{
 		types: []string{"auth."}, reason: "unknown_user"},
 	{Key: "token_reused", Label: "Token reuse", Hint: "auth.token.reused when a rotated refresh or session token comes back: stolen sessions.", Optional: true,
 		types: []string{"auth.token.reused"}},
+}
+
+// ruleNeeds: the coverage checks whose events each detection rule counts, shown next to the rule on
+// the Policy page so a rule that never fires points at the event the app does not report yet. Rules
+// without an entry count what the SDK sees in the app (hammering, harvest's recordAccess) or events
+// without a coverage check (data.export, webhook.signature_invalid).
+var ruleNeeds = map[string][]string{
+	"brute_force_ip":          {"login_failed"},
+	"brute_force_account":     {"login_failed"},
+	"credential_stuffing":     {"login_failed"},
+	"distributed_attack":      {"login_failed"},
+	"multi_app":               {"login_failed"},
+	"authz_probe":             {"access_denied"},
+	"probing":                 {"access_denied", "not_found"},
+	"adaptive_probing":        {"access_denied", "not_found"},
+	"scanner":                 {"not_found"},
+	"enumeration":             {"unknown_user"},
+	"signup_flood":            {"signup"},
+	"reset_flood":             {"password_reset"},
+	"impossible_travel":       {"login_succeeded"},
+	"new_country":             {"login_succeeded"},
+	"account_takeover":        {"login_succeeded", "account_changes"},
+	"compromise_after_attack": {"login_failed", "login_succeeded"},
+	"api_hammering":           {"rate_limited"},
+	"token_reuse":             {"token_reused"},
+	"bot_traffic":             {"events"},
+	"sdk_detection":           {"events"},
+	"admin_burst":             {"admin_action"},
+	"sensitive_admin_action":  {"admin_action"},
 }
 
 func (c coverageCheck) matches(typ, reason string) bool {
@@ -77,6 +110,8 @@ type projectCoverage struct {
 	Project string         `json:"project"`
 	Checks  []coverageItem `json:"checks"`
 	SDK     *sdkStatus     `json:"sdk"` // null: no SDK version seen in 30 days (or an HTTP integration without the SDK)
+	// TestToken: the value of X-Pulseward-Test for the "Blocking works" check (selftest.go).
+	TestToken string `json:"testToken"`
 }
 
 func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
@@ -92,7 +127,7 @@ func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
 		if !slices.Contains(ids, p.ID) {
 			continue
 		}
-		pc := &projectCoverage{Project: p.Slug}
+		pc := &projectCoverage{Project: p.Slug, TestToken: m.testToken(p.ID)}
 		for _, c := range coverageChecks {
 			f := strings.Join(c.types, ",") // the events list takes several exact types, or one prefix
 			if strings.HasSuffix(f, ".") {
@@ -142,8 +177,19 @@ func (m *Module) coverage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("coverage sdk: %w", err)
 	}
+	fetches, err := m.policyFetches(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("coverage policy fetches: %w", err)
+	}
 	for id, pc := range byID {
 		pc.SDK = sdks[id]
+		f := fetches[id]
+		for i := range pc.Checks {
+			it := &pc.Checks[i]
+			if at := map[string]*time.Time{"policy": f.fetched, "guarded": f.guarded}[it.Key]; at != nil && at.After(since) {
+				it.LastSeen = at
+			}
+		}
 	}
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil

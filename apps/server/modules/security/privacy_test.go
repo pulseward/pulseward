@@ -19,7 +19,7 @@ func TestStoreIPSetting(t *testing.T) {
 		return raw
 	}
 	put := func(body map[string]any) {
-		body["mode"], body["autoBlockMinutes"] = "monitor", 60
+		body["autoBlockMinutes"] = 60
 		if code, _, b := e.do("PUT", p.papi("/policy"), owner, body); code != 200 {
 			t.Fatalf("put policy: %d %s", code, b)
 		}

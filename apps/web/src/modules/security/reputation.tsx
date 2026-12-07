@@ -2,12 +2,11 @@
 
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
-import { Checkbox } from "@a31labs/rax/checkbox";
 import { Field } from "@a31labs/rax/field";
 import { Switch } from "@a31labs/rax/switch";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { fmtDateTime } from "@/kernel/format";
-import type { Sec } from "./lib";
+import { ActionControl, categoryAction, type Sec, withCategoryAction } from "./lib";
 import type { ReputationSource } from "./types";
 
 // IP reputation (server reputation.go): tags of events from listed IPs, and the categories a project
@@ -49,13 +48,14 @@ export function ReputationBadges({ s, tags }: { s?: Sec; tags: string[] | null |
   );
 }
 
-/** Policy page settings: tagging on or off, the categories to block, and the lists' state. */
+/** Policy page settings: tagging on or off, each category's action, and the lists' state. */
 export function ReputationField({
   edit,
   on,
   setOn,
   block,
-  setBlock,
+  monitor,
+  setLists,
   sources,
   error,
 }: {
@@ -63,7 +63,8 @@ export function ReputationField({
   on: boolean;
   setOn: (v: boolean) => void;
   block: string[];
-  setBlock: (v: string[]) => void;
+  monitor: string[];
+  setLists: (block: string[], monitor: string[]) => void;
   sources: ReputationSource[];
   error?: string;
 }) {
@@ -94,20 +95,18 @@ export function ReputationField({
     <Field
       label="IP reputation"
       error={error}
-      hint="Off by default. When on, Pulseward downloads public lists daily (Tor exit nodes, Spamhaus DROP, abuse.ch Feodo Tracker) and tags events from listed IPs and well-known data center networks. Blocked categories are refused on guarded requests in every mode, like blocked countries."
+      hint="Off by default. When on, Pulseward downloads public lists daily (Tor exit nodes, Spamhaus DROP, abuse.ch Feodo Tracker) and tags events from listed IPs and well-known data center networks. Per category: Block refuses guarded requests, Monitor only reports them."
     >
       <div className="flex flex-col gap-2">
         <Switch label="Tag events from listed IPs" checked={on} onCheckedChange={setOn} disabled={!edit} />
         {on &&
           REPUTATION_BLOCKABLE.map((c) => (
-            <div key={c} className="flex flex-col gap-0.5">
-              <Checkbox
-                label={`Block ${reputationLabel(c)}`}
-                checked={block.includes(c)}
-                disabled={!edit}
-                onCheckedChange={(v) => setBlock(v ? [...block.filter((x) => x !== c), c] : block.filter((x) => x !== c))}
-              />
-              <span className="pl-6 text-sm text-ink-2">{source(c)}</span>
+            <div key={c} className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{reputationLabel(c)}</span>
+                <ActionControl label={`${reputationLabel(c)} action`} value={categoryAction(c, block, monitor)} disabled={!edit} onChange={(a) => setLists(...withCategoryAction(c, a, block, monitor))} />
+              </div>
+              <span className="text-sm text-ink-2">{source(c)}</span>
             </div>
           ))}
       </div>

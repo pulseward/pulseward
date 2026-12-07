@@ -48,7 +48,7 @@ describe("counting rules", () => {
     const e = new Engine({ brute_force_ip: { limit: 1 }, brute_force_account: { limit: 1 } }, "enforce");
     e.hit("brute_force_ip", ip("1.2.3.4"), T);
     e.hit("brute_force_account", acct("u1"), T);
-    const lift = policy({ mode: "enforce", clear: [{ id: "c1", kind: "ip", value: "1.2.3.4" }, { id: "c2", kind: "account", value: "u1" }] });
+    const lift = policy({ clear: [{ id: "c1", kind: "ip", value: "1.2.3.4" }, { id: "c2", kind: "account", value: "u1" }] });
     e.setPolicy(lift);
     expect(e.decide({ ip: "1.2.3.4", accounts: ["u1"] }, T + 1)).toEqual({ allowed: true });
     e.hit("brute_force_ip", ip("1.2.3.4"), T + 2); // blocked again after the lift
@@ -134,14 +134,23 @@ describe("decide", () => {
     return e;
   };
 
-  it("monitor mode never blocks on local rules but says it would", () => {
+  it("a rule on monitor never blocks but says it would", () => {
     expect(tripped("monitor").decide({ ip: "5.5.5.5" }, T)).toMatchObject({ allowed: true, wouldBlock: true, rule: "brute_force_ip" });
   });
 
-  it("the policy mode replaces the configured default once a policy arrived", () => {
+  it("the policy's rule action replaces the configured default", () => {
     const e = tripped("monitor");
-    e.setPolicy(policy({ mode: "enforce" }));
+    e.setPolicy(policy({ rules: { brute_force_ip: { action: "block", enabled: true, limit: 1, windowSeconds: 600, blockSeconds: 3600 } } }));
     expect(e.decide({ ip: "5.5.5.5" }, T).allowed).toBe(false);
+    e.setPolicy(policy({ rules: { brute_force_ip: { action: "monitor", enabled: true, limit: 1, windowSeconds: 600, blockSeconds: 3600 } } }));
+    expect(e.decide({ ip: "5.5.5.5" }, T)).toMatchObject({ allowed: true, wouldBlock: true });
+  });
+
+  it("a rule on block wins over one on monitor for the same subject", () => {
+    const e = new Engine({ brute_force_ip: { limit: 1, action: "monitor", blockSeconds: 7200 }, probing: { limit: 1, action: "block" } });
+    e.hit("brute_force_ip", ip("5.5.5.5"), T);
+    e.hit("probing", ip("5.5.5.5"), T);
+    expect(e.decide({ ip: "5.5.5.5" }, T)).toMatchObject({ allowed: false, rule: "probing" });
   });
 
   it("rules restricts which local blocks apply", () => {
@@ -170,7 +179,7 @@ describe("decide", () => {
 
   it("the allowlist wins over everything and stops counting", () => {
     const e = new Engine({ brute_force_ip: { limit: 1 } }, "enforce");
-    e.setPolicy(policy({ mode: "enforce", allowlist: [{ kind: "cidr", value: "10.0.0.0/8" }], blocklist: [{ kind: "ip", value: "10.1.1.1" }] }));
+    e.setPolicy(policy({ allowlist: [{ kind: "cidr", value: "10.0.0.0/8" }], blocklist: [{ kind: "ip", value: "10.1.1.1" }] }));
     expect(e.hit("brute_force_ip", ip("10.1.1.1"), T)).toBeNull();
     expect(e.decide({ ip: "10.1.1.1" }, T)).toEqual({ allowed: true });
   });
@@ -269,27 +278,27 @@ describe("new rules", () => {
 
   it("policy: exceptKnownIps account blocks and blocked countries", () => {
     const e = new Engine();
-    e.setPolicy(policy({ blocklist: [{ kind: "account", value: "victim", exceptKnownIps: true }, { kind: "account", value: "rogue" }], blockCountries: ["T1", "RU"] }));
+    e.setPolicy(policy({ countriesAction: "block", blocklist: [{ kind: "account", value: "victim", exceptKnownIps: true }, { kind: "account", value: "rogue" }], blockCountries: ["T1", "RU"] }));
     e.remember(["victim", "rogue"], "1.1.1.1", T);
     expect(e.decide({ ip: "1.1.1.1", accounts: ["victim"] }, T)).toEqual({ allowed: true });
     expect(e.decide({ ip: "8.8.8.8", accounts: ["victim"] }, T)).toMatchObject({ allowed: false, reason: "blocklist" });
     expect(e.decide({ ip: "1.1.1.1", accounts: ["rogue"] }, T)).toMatchObject({ allowed: false, reason: "blocklist" });
     expect(e.decide({ ip: "8.8.8.8", country: "t1" }, T)).toMatchObject({ allowed: false, reason: "country" });
     expect(e.decide({ ip: "8.8.8.8", country: "AT" }, T)).toEqual({ allowed: true });
-    e.setPolicy(policy({ blockCountries: ["RU"], allowlist: [{ kind: "ip", value: "8.8.8.8" }] }));
+    e.setPolicy(policy({ countriesAction: "block", blockCountries: ["RU"], allowlist: [{ kind: "ip", value: "8.8.8.8" }] }));
     expect(e.decide({ ip: "8.8.8.8", country: "RU" }, T)).toEqual({ allowed: true }); // the allowlist wins
   });
 
   it("policy: allowed countries, unknown country passes", () => {
     const e = new Engine();
-    e.setPolicy(policy({ allowCountries: ["AT", "DE"] }));
+    e.setPolicy(policy({ countriesAction: "block", allowCountries: ["AT", "DE"] }));
     expect(e.decide({ ip: "8.8.8.8", country: "at" }, T)).toEqual({ allowed: true });
     expect(e.decide({ ip: "8.8.8.8", country: "US" }, T)).toMatchObject({ allowed: false, reason: "country" });
     expect(e.decide({ ip: "8.8.8.8" }, T)).toEqual({ allowed: true }); // no country header: not refused
   });
 
-  it("policy: reputation ranges block in every mode, IPv6 by its /64, the allowlist wins", () => {
-    const e = new Engine({}, "monitor");
+  it("policy: blocked reputation ranges refuse, IPv6 by its /64, the allowlist wins", () => {
+    const e = new Engine();
     e.setPolicy(policy({ blockReputation: { tor: ["203.0.113.66/32", "2001:db8:66::1/128"], spamhaus: ["198.51.100.0/24", "junk", "1.2.3.4/99", "9.9.9.9/", "9.9.9.9/0x8"] } }));
     expect(e.decide({ ip: "203.0.113.66" }, T)).toEqual({ allowed: false, reason: "reputation", category: "tor" });
     expect(e.decide({ ip: "203.0.113.67" }, T)).toEqual({ allowed: true }); // also: no malformed range became a /0
@@ -301,5 +310,25 @@ describe("new rules", () => {
     expect(e.decide({ ip: "203.0.113.66" }, T)).toEqual({ allowed: true });
     e.setPolicy(policy({}));
     expect(e.decide({ ip: "198.51.100.200" }, T)).toEqual({ allowed: true }); // a new policy replaces the ranges
+  });
+
+  it("policy lists on monitor only say they would block; blocked entries win; manual blocks still block", () => {
+    const e = new Engine();
+    e.setPolicy(
+      policy({
+        blockCountries: ["RU"],
+        monitorReputation: { tor: ["203.0.113.66/32"], spamhaus: ["198.51.100.0/24"] },
+        blockReputation: { spamhaus: ["198.51.100.0/24"] },
+        monitorAgents: ["training"],
+        blockAgents: ["search"],
+        blocklist: [{ kind: "ip", value: "9.9.9.9" }],
+      }),
+    );
+    expect(e.decide({ ip: "198.51.100.7" }, T)).toEqual({ allowed: false, reason: "reputation", category: "spamhaus" });
+    expect(e.decide({ ip: "8.8.8.8", userAgent: "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)" }, T)).toMatchObject({ allowed: false, reason: "agent", category: "search" });
+    expect(e.decide({ ip: "8.8.8.8", country: "RU" }, T)).toEqual({ allowed: true, reason: "country", wouldBlock: true });
+    expect(e.decide({ ip: "203.0.113.66" }, T)).toEqual({ allowed: true, reason: "reputation", category: "tor", wouldBlock: true });
+    expect(e.decide({ ip: "8.8.8.8", userAgent: "Mozilla/5.0 (compatible; GPTBot/1.2)" }, T)).toEqual({ allowed: true, reason: "agent", category: "training", wouldBlock: true });
+    expect(e.decide({ ip: "9.9.9.9", country: "RU" }, T)).toMatchObject({ allowed: false, reason: "blocklist" });
   });
 });

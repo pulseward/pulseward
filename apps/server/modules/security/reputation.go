@@ -33,7 +33,7 @@ import (
 // Use: ingest tags the events of projects with reputation on (events.reputation, stored at ingest
 // so the tag shows what the lists said at the time and the events filter is a plain column test),
 // IP profiles add the lists' current answer, and the policy carries the ranges of the categories a
-// project blocks (blockReputation), which the SDKs refuse on guarded requests in every mode.
+// project blocks (blockReputation), which the SDKs refuse (or only report) on guarded requests.
 //
 // Sources (fixed vendor URLs, no user input, so a plain client; content is validated strictly and a
 // download that does not parse keeps the previous entries):
@@ -270,15 +270,20 @@ func (r *reputation) tags(ip netip.Addr, asn uint32) []string {
 	return out
 }
 
-// blocked returns the ranges of the given categories for the policy, at most repPolicyCap in all
-// (filled in repBlockable order).
-func (r *reputation) blocked(cats []string) map[string][]string {
-	out := map[string][]string{}
+// blocked returns the ranges of the categories the policy blocks and of those it only monitors,
+// at most repPolicyCap in all (filled in repBlockable order; a category in both lists blocks).
+func (r *reputation) blocked(block, monitor []string) (blocked, monitored map[string][]string) {
+	blocked, monitored = map[string][]string{}, map[string][]string{}
 	left := repPolicyCap
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, c := range repBlockable {
-		if !slices.Contains(cats, c) {
+		out := blocked
+		switch {
+		case slices.Contains(block, c):
+		case slices.Contains(monitor, c):
+			out = monitored
+		default:
 			continue
 		}
 		list := r.lists[c]
@@ -287,7 +292,7 @@ func (r *reputation) blocked(cats []string) map[string][]string {
 		}
 		out[c], left = list, left-len(list)
 	}
-	return out
+	return blocked, monitored
 }
 
 // reload reads the entries into memory when a download landed since the last reload.

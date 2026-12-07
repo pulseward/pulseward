@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +122,9 @@ func (m *Module) enrich(e *event) {
 	}
 	b, _ := json.Marshal(info)
 	_ = json.Unmarshal(b, &e.Client)
+	if name, cat := agentOf(e.UserAgent); name != "" {
+		e.Client["agent"], e.Client["agentCategory"] = name, cat
+	}
 	if e.IP.IsValid() {
 		e.IPHash = m.ipHash(e.IP.String())
 	}
@@ -192,21 +196,29 @@ func (m *Module) cutoff(now time.Time) time.Time {
 
 // Policy as the SDK pulls it (packages/security-sdk/src/types.ts mirrors it).
 type policyDoc struct {
-	Version        int64                 `json:"version"`
-	Mode           string                `json:"mode"`
-	RefreshSeconds int                   `json:"refreshSeconds"`
+	Version        int64 `json:"version"`
+	RefreshSeconds int   `json:"refreshSeconds"`
+	// Rules: every rule with its action (off, monitor, block); the SDK applies its local ones.
 	Rules          map[string]ruleConfig `json:"rules"`
 	Blocklist      []policyEntry         `json:"blocklist"`
 	Allowlist      []policyEntry         `json:"allowlist"`
 	StepUp         []policyEntry         `json:"stepUp"`
 	Clear          []clearEntry          `json:"clear"`
-	BlockCountries []string              `json:"blockCountries"` // refused on guarded routes, in every mode
-	// AllowCountries: when set, guarded requests with a known country outside it are refused, in
-	// every mode (requests without a country pass). Never set together with BlockCountries.
+	BlockCountries []string              `json:"blockCountries"`
+	// TestToken: a request carrying it in X-Pulseward-Test is refused on guarded routes (selftest.go).
+	TestToken string `json:"testToken"`
+	// AllowCountries: when set, guarded requests with a known country outside it count (requests
+	// without a country pass). Never set together with BlockCountries.
 	AllowCountries []string `json:"allowCountries"`
-	// BlockReputation: IP ranges per reputation category the project blocks (reputation.go), refused
-	// on guarded routes in every mode; at most repPolicyCap ranges in all.
-	BlockReputation map[string][]string `json:"blockReputation"`
+	// CountriesAction: what the country lists do: monitor (report what they would refuse) or block.
+	CountriesAction string `json:"countriesAction"`
+	// BlockReputation and MonitorReputation: IP ranges per reputation category (reputation.go) the
+	// project refuses, or only reports, on guarded routes; at most repPolicyCap ranges in all.
+	BlockReputation   map[string][]string `json:"blockReputation"`
+	MonitorReputation map[string][]string `json:"monitorReputation"`
+	// BlockAgents and MonitorAgents: AI agent categories (agents.go) refused, or only reported, on guarded routes.
+	BlockAgents   []string `json:"blockAgents"`
+	MonitorAgents []string `json:"monitorAgents"`
 }
 
 // clearEntry asks the SDKs to lift their local rule blocks and counters of a subject, once per
@@ -231,18 +243,35 @@ type policyEntry struct {
 }
 
 type policySettings struct {
-	Mode             string                `json:"mode"`
+	// Mode and AutoBlock: the global switches of policies saved before rule actions (legacyAction).
+	Mode             string                `json:"-"`
 	Rules            map[string]ruleConfig `json:"rules"` // stored overrides
-	AutoBlock        bool                  `json:"autoBlock"`
+	AutoBlock        bool                  `json:"-"`
 	AutoBlockMinutes int                   `json:"autoBlockMinutes"`
 	UserLink         string                `json:"userLink"` // "" or a URL with {userId}
 	BlockCountries   []string              `json:"blockCountries"`
 	AllowCountries   []string              `json:"allowCountries"`
+	CountriesAction  string                `json:"countriesAction"` // monitor | block
 	StoreIP          bool                  `json:"storeIp"`         // raw IPs in events (else only their hash)
 	Reputation       bool                  `json:"reputation"`      // tag events from listed IPs (reputation.go)
 	ReputationBlock  []string              `json:"reputationBlock"` // categories (repBlockable) served as blocks while Reputation is on
-	Version          int64                 `json:"version"`
-	UpdatedAt        *time.Time            `json:"updatedAt"`
+	// ReputationMonitor: categories (repBlockable) the SDKs only report while Reputation is on.
+	ReputationMonitor []string   `json:"reputationMonitor"`
+	BlockAgents       []string   `json:"blockAgents"`   // AI agent categories (agentCategories) the SDKs refuse
+	MonitorAgents     []string   `json:"monitorAgents"` // AI agent categories the SDKs only report
+	Version           int64      `json:"version"`
+	UpdatedAt         *time.Time `json:"updatedAt"`
+}
+
+// blocks reports whether some setting refuses requests: a rule or a list with action block.
+func (s policySettings) blocks() bool {
+	for _, c := range s.effectiveRules() {
+		if c.Action == "block" {
+			return true
+		}
+	}
+	countries := len(s.BlockCountries)+len(s.AllowCountries) > 0 && s.CountriesAction == "block"
+	return countries || len(s.BlockAgents) > 0 || (s.Reputation && len(s.ReputationBlock) > 0)
 }
 
 // settings returns a project's stored policy settings, or the defaults.
@@ -250,10 +279,12 @@ func (m *Module) settings(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, projectID string) (policySettings, error) {
 	s := policySettings{Mode: "monitor", Rules: map[string]ruleConfig{}, AutoBlockMinutes: 60, BlockCountries: []string{},
-		AllowCountries: []string{}, StoreIP: true, ReputationBlock: []string{}}
-	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, allow_countries, store_ip, reputation, reputation_block,
-		version, updated_at FROM security.policies WHERE project_id = $1`, projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink,
-		&s.BlockCountries, &s.AllowCountries, &s.StoreIP, &s.Reputation, &s.ReputationBlock, &s.Version, &s.UpdatedAt)
+		AllowCountries: []string{}, CountriesAction: "monitor", StoreIP: true, ReputationBlock: []string{}, ReputationMonitor: slices.Sorted(slices.Values(repBlockable)),
+		BlockAgents: []string{}, MonitorAgents: slices.Clone(agentCategories)}
+	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, allow_countries, countries_action, store_ip,
+		reputation, reputation_block, reputation_monitor, block_agents, monitor_agents, version, updated_at FROM security.policies WHERE project_id = $1`,
+		projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.BlockCountries, &s.AllowCountries, &s.CountriesAction,
+		&s.StoreIP, &s.Reputation, &s.ReputationBlock, &s.ReputationMonitor, &s.BlockAgents, &s.MonitorAgents, &s.Version, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
@@ -334,11 +365,12 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT version FROM security.org_policies WHERE org_id = $1), 0)`, orgID).Scan(&orgVersion); err != nil {
 		return policyDoc{}, fmt.Errorf("load org policy: %w", err)
 	}
-	doc := policyDoc{Version: s.Version + orgVersion, Mode: s.Mode, RefreshSeconds: refresh, Rules: mergeRules(s.Rules),
+	doc := policyDoc{Version: s.Version + orgVersion, RefreshSeconds: refresh, TestToken: m.testToken(projectID), Rules: s.effectiveRules(),
 		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries,
-		AllowCountries: s.AllowCountries, BlockReputation: map[string][]string{}}
+		AllowCountries: s.AllowCountries, CountriesAction: s.CountriesAction, BlockReputation: map[string][]string{}, MonitorReputation: map[string][]string{},
+		BlockAgents: s.BlockAgents, MonitorAgents: s.MonitorAgents}
 	if s.Reputation {
-		doc.BlockReputation = m.rep.blocked(s.ReputationBlock)
+		doc.BlockReputation, doc.MonitorReputation = m.rep.blocked(s.ReputationBlock, s.ReputationMonitor)
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips, created_at FROM security.actions
 		WHERE (project_id = $1 OR org_id = $2) AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
@@ -379,6 +411,7 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 func (m *Module) servePolicy(w http.ResponseWriter, r *http.Request) error {
 	p := kernel.ProjectFrom(r.Context())
 	m.noteSDK(r.Context(), r, p.ID)
+	m.noteFetch(r.Context(), r, p.ID)
 	doc, err := m.policy(r.Context(), p.OrgID, p.ID)
 	if err != nil {
 		return err

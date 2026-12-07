@@ -4,6 +4,26 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-08
+
+### Added
+
+- Security: the detection rule `adaptive_probing` ("Rapid probing of many endpoints", high): one IP hitting 15 different failing routes within 2 minutes, the breadth of an automated or AI-driven reconnaissance. The SDK blocks it at once, Pulseward correlates it across apps and blocks HTTP integrations through the policy. Crawlers following many broken links can trip it: raise its limit or turn it off on the Policy page.
+- Security: declared AI agents are recognised by user agent in three categories (training crawlers, AI assistants, AI search). Events show an agent badge and filter by `agent=training|assistant|search|any`.
+- Security: the Policy page's "AI agents" section sets an action per category (Monitor by default); on Block the SDK refuses those agents on guarded routes, reported as `access.blocked` with reason `agent:<category>`. Needs SDK 0.5.0; HTTP integrations match the agent list in `agents.ts` themselves.
+- Security SDK 0.5.0: the `adaptive_probing` rule, AI agent recognition and per-setting actions.
+- Security: the integration coverage (Connect) shows whether blocks reach the app: "Policy picked up", "Requests guarded" (the SDK sends `X-Pulseward-Guarded` with each policy fetch) and "Blocking works", a self-test with a per-project token (`curl -H "X-Pulseward-Test: <token>"` on a guarded route answers 403 and is reported as `access.blocked`, reason `test`). Needs SDK 0.5.0; HTTP integrations implement both (integration prompt, "Applying the policy").
+
+### Changed
+
+- Security: every rule and list has its own action, Off, Monitor or Block, instead of the project-wide monitor/enforce mode and automatic-block switch. Everything new starts on Monitor (reported as `access.would_block`, never blocked); Block makes the SDK refuse and findings of the rule block automatically. Existing policies keep their behavior (enforce: SDK rules on Block, platform rules on Block where automatic blocks were on; country lists with entries on Block). The policy document changes (`action` per rule, `countriesAction`, `monitorReputation`, `monitorAgents`, no `mode`): update the SDK to 0.5.0 and HTTP integrations per the integration prompt ("Applying the policy"). `PUT .../security/policy` no longer accepts `mode` and `autoBlock`.
+- Security: the Policy page's rule table replaces the column "Runs" (SDK, platform) with "Needs" (the events each rule counts, marked by whether the project reported them in the last 7 days) and "Reacts" (Instantly in the app, or After analysis by Pulseward). The detection rule catalog (`GET .../security/policy` `catalog`, `GET .../security/detection-rules`) gives each rule `needs`, the keys of the coverage checks.
+- Security: the Policy page groups the settings (who gets in, data) side by side on wide screens, explains the three actions once, and folds the policy document away.
+
+### Fixed
+
+- Security: a finding's event count no longer counts events twice when two checks of the same subject overlap.
+
 ## [0.17.2] - 2026-12-04
 
 ### Changed

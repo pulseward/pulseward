@@ -380,7 +380,7 @@ func TestPermissions(t *testing.T) {
 	if code, _, _ := e.do("POST", p.papi("/actions"), h, map[string]any{"type": "block", "kind": "ip", "value": "198.51.100.4"}); code != 404 {
 		t.Errorf("viewer action: %d", code)
 	}
-	if code, _, _ := e.do("PUT", p.papi("/policy"), h, map[string]any{"mode": "enforce", "autoBlockMinutes": 60}); code != 404 {
+	if code, _, _ := e.do("PUT", p.papi("/policy"), h, map[string]any{"autoBlockMinutes": 60}); code != 404 {
 		t.Errorf("viewer policy: %d", code)
 	}
 	if code, _, _ := e.do("GET", p.papi("/policy"), h, nil); code != 200 {
@@ -647,7 +647,7 @@ func TestExceptKnownIPsAndCountries(t *testing.T) {
 	p := e.project("", "")
 	owner := map[string]string{"X-Test-User": p.owner}
 	put := func(countries []string) (int, []byte) {
-		code, _, body := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15, "blockCountries": countries})
+		code, _, body := e.do("PUT", p.papi("/policy"), owner, map[string]any{"rules": enforced(), "autoBlockMinutes": 15, "blockCountries": countries})
 		return code, body
 	}
 	for _, bad := range [][]string{{"XX"}, {"Tor"}, {"de1"}} {
@@ -715,7 +715,7 @@ func TestPolicyAndActions(t *testing.T) {
 	p := e.project("", "")
 	auth := map[string]string{"Authorization": "Bearer " + p.key}
 	code, hdr, body := e.do("GET", "/ingest/security/v1/policy", auth, nil)
-	if code != 200 || hdr.Get("ETag") == "" || !strings.Contains(string(body), `"mode":"monitor"`) {
+	if code != 200 || hdr.Get("ETag") == "" || !strings.Contains(string(body), `"brute_force_ip":{"action":"monitor"`) {
 		t.Fatalf("policy: %d %s", code, body)
 	}
 	etag := hdr.Get("ETag")
@@ -800,20 +800,22 @@ func TestPolicyAndActions(t *testing.T) {
 		t.Errorf("revoke clear: %d", code)
 	}
 	// Policy settings, audited, with validation.
-	if code, _, _ := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlockMinutes": 60, "rules": map[string]any{"nope": map[string]any{}}}); code != 422 {
+	if code, _, _ := e.do("PUT", p.papi("/policy"), owner, map[string]any{"autoBlockMinutes": 60, "rules": map[string]any{"nope": map[string]any{}}}); code != 422 {
 		t.Errorf("unknown rule: %d", code)
 	}
 	for _, l := range []string{"javascript:alert({userId})", "https://app.example.com/users", "/users/{userId}"} {
-		if code, _, _ := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "monitor", "autoBlockMinutes": 60, "userLink": l}); code != 422 {
+		if code, _, _ := e.do("PUT", p.papi("/policy"), owner, map[string]any{"autoBlockMinutes": 60, "userLink": l}); code != 422 {
 			t.Errorf("user link %q: %d", l, code)
 		}
 	}
-	code, _, body = e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15,
-		"userLink": "https://app.example.com/users/{userId}", "rules": map[string]any{"brute_force_ip": map[string]any{"enabled": true, "limit": 5, "windowSeconds": 600, "blockSeconds": 600}}})
+	rules := enforced()
+	rules["brute_force_ip"] = map[string]any{"action": "block", "limit": 5, "windowSeconds": 600, "blockSeconds": 600}
+	code, _, body = e.do("PUT", p.papi("/policy"), owner, map[string]any{"autoBlockMinutes": 15,
+		"userLink": "https://app.example.com/users/{userId}", "rules": rules})
 	if code != 200 || !e.audit.has("security.policy.updated", p.id) {
 		t.Fatalf("put policy: %d %s", code, body)
 	}
-	if _, _, body := e.do("GET", "/ingest/security/v1/policy", auth, nil); !strings.Contains(string(body), `"mode":"enforce"`) || !strings.Contains(string(body), `"brute_force_ip":{"enabled":true,"limit":5`) {
+	if _, _, body := e.do("GET", "/ingest/security/v1/policy", auth, nil); !strings.Contains(string(body), `"brute_force_ip":{"action":"block","enabled":true,"limit":5`) {
 		t.Errorf("policy document: %s", body)
 	}
 	// Auto block: a new high finding blocks its IP for 15 minutes, audited.
@@ -886,7 +888,7 @@ func TestAlertRulePermission(t *testing.T) {
 	if code, _, _ := e.do("GET", p.papi("/alerts/rules"), lh, nil); code != 200 {
 		t.Errorf("list rules: %d", code)
 	}
-	if code, _, _ := e.do("PUT", p.papi("/policy"), lh, map[string]any{"mode": "enforce"}); code != 404 {
+	if code, _, _ := e.do("PUT", p.papi("/policy"), lh, map[string]any{"autoBlockMinutes": 60}); code != 404 {
 		t.Errorf("policy with security.alerts.manage only: %d", code)
 	}
 }
@@ -1213,7 +1215,7 @@ func TestOrgWideActions(t *testing.T) {
 	}
 	// Auto block: an attack across p and q (multi_app), raised by q (enforce, auto block). Without
 	// the org's opt-in, q's settings block in q only.
-	if code, _, body := e.do("PUT", q.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15}); code != 200 {
+	if code, _, body := e.do("PUT", q.papi("/policy"), owner, map[string]any{"autoBlockMinutes": 15, "rules": enforced()}); code != 200 {
 		t.Fatalf("put policy: %d %s", code, body)
 	}
 	attack := func(ip string) {
@@ -1328,13 +1330,14 @@ func TestDetectorBounded(t *testing.T) {
 	rule := platformRules[0] // brute_force_ip
 	hit := func(hash string) *event { return &event{IPHash: hash} }
 	d.add(org, proj, rule, hit("a"))
-	d.add(org, proj, rule, hit("a"))
+	latest := hit("a")
+	d.add(org, proj, rule, latest)
 	d.add(org, proj, rule, hit("b"))
 	d.add(org, proj, rule, hit("c"))
 	if len(d.pending) != 2 || len(d.keys) != 2 || d.dropped != 1 {
 		t.Fatalf("pending %d keys %d dropped %d", len(d.pending), len(d.keys), d.dropped)
 	}
-	if j := d.take(<-d.keys); j.c.n != 2 || j.c.subject != "a" {
+	if j := d.take(<-d.keys); j.c.ev != latest || j.c.subject != "a" {
 		t.Errorf("coalesced: %+v", j.c)
 	}
 	d.add(org, proj, rule, hit("c")) // room again

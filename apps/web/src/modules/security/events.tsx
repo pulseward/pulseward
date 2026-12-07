@@ -17,7 +17,7 @@ import { Copyable } from "@/kernel/copy";
 import { eventMarkdown, eventsMarkdown } from "./ai";
 import { AccountLink, capitalize, countryName, FAILED_AUTH_TYPES, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, subjectQuery, useCursorList, useParam, useSecurity } from "./lib";
 import { clip } from "@/kernel/format";
-import type { SecurityEvent } from "./types";
+import { AGENT_CATEGORIES, type SecurityEvent } from "./types";
 import { REPUTATION, ReputationBadges } from "./reputation";
 import { ListSkeleton } from "@/kernel/data";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -35,7 +35,7 @@ const TYPES = [
   { value: "auth.login.succeeded", label: "Sign-ins" },
   { value: "access.denied", label: "Access denied" },
   { value: "access.scanner", label: "Scanner requests" },
-  { value: "access.would_block", label: "Would have been blocked (monitor mode)" },
+  { value: "access.would_block", label: "Would have been blocked (on Monitor)" },
   { value: "rate.limited", label: "Rate limited" },
   { value: "input.rejected", label: "Input rejected" },
   { value: "admin.action", label: "Admin actions" },
@@ -60,6 +60,7 @@ export function EventRow({ s, e, open, onToggle, ai = true }: { s: Sec; e: Secur
         </time>
         <span className="min-w-0 flex-1 truncate font-mono text-sm" title={e.type}>{e.type}</span>
         {c.deviceType === "bot" && <Badge tone="info">bot</Badge>}
+        {c.agent && <Badge tone="info">{c.agent}</Badge>}
         <span className="max-sm:hidden">
           <ReputationBadges tags={e.reputation} />
         </span>
@@ -87,6 +88,7 @@ export function EventRow({ s, e, open, onToggle, ai = true }: { s: Sec; e: Secur
               ...(place ? [{ key: "Location", value: place }] : []),
               ...(c.asOrg ? [{ key: "Network", value: c.asn ? `${c.asOrg} (AS${c.asn})` : c.asOrg }] : []),
               ...(e.reputation?.length ? [{ key: "Reputation", value: <ReputationBadges s={s} tags={e.reputation} /> }] : []),
+              ...(c.agent ? [{ key: "AI agent", value: <span className="flex flex-wrap items-center gap-1">{c.agent}{c.agentCategory && <FilterLink to={s.href("/events", { agent: c.agentCategory })}>{AGENT_CATEGORIES[c.agentCategory] ?? c.agentCategory}</FilterLink>}</span> }] : []),
               ...(c.browser ? [{ key: "Browser", value: [c.browser, c.browserVersion, c.os && `on ${c.os}`].filter(Boolean).join(" ") }] : []),
               ...(e.route ? [{ key: "Request", value: <span className="flex flex-wrap items-center gap-1 font-mono">{e.method} <Copyable value={e.route} what="path" mono display={<FilterLink to={s.href("/events", { route: e.route })}>{e.route}</FilterLink>} /> {e.status ?? ""}</span> }] : []),
               ...(e.service ? [{ key: "Service", value: <FilterLink to={s.href("/events", { service: e.service })}>{e.service}</FilterLink> }] : []),
@@ -127,6 +129,7 @@ export function EventsPage() {
     route: params.get("route") ?? "",
     country: params.get("country") ?? "",
     reputation: params.get("reputation") ?? "",
+    agent: params.get("agent") ?? "",
   };
   const list = useCursorList<SecurityEvent>(s.api("/events", { ...filters, from: s.range.from, to: s.range.to }), "events");
   const typeItems = [{ value: "", label: "All types" }, ...TYPES];
@@ -162,6 +165,13 @@ export function EventsPage() {
           value={filters.reputation}
           onValueChange={(v) => set({ reputation: v || null })}
           items={[{ value: "", label: "Any reputation" }, ...Object.entries(REPUTATION).map(([value, label]) => ({ value, label }))]}
+        />
+        <Select
+          aria-label="AI agent"
+          className="w-full sm:w-44"
+          value={filters.agent}
+          onValueChange={(v) => set({ agent: v || null })}
+          items={[{ value: "", label: "All clients" }, { value: "any", label: "Any AI agent" }, ...Object.entries(AGENT_CATEGORIES).map(([value, label]) => ({ value, label }))]}
         />
         <FilterChips items={chips.map((k) => ({ value: k, label: `${k}: ${clip(k === "country" ? countryName(filters[k]) : filters[k], 24)}` }))} onRemove={(k) => set({ [k]: null })} />
       </FilterBar>

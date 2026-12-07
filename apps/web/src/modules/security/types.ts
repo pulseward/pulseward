@@ -6,7 +6,10 @@ export type Severity = "info" | "low" | "medium" | "high" | "critical";
 export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive" | "dismissed";
 
 /** Stored with each event at ingestion (server clientinfo); without the raw IP. */
-import type { ClientInfo } from "@/kernel/geo";
+import type { ClientInfo as GeoClientInfo } from "@/kernel/geo";
+
+/** The geo/user agent info plus the declared AI agent (name and category) when the user agent names one. */
+type ClientInfo = GeoClientInfo & { agent?: string; agentCategory?: string };
 
 export type SecurityEvent = {
   id: string;
@@ -32,6 +35,13 @@ export type SecurityEvent = {
   reputation?: string[] | null;
 };
 
+/** Declared AI agent categories (server agents.go) with their labels, in the order of the SDK's AGENT_CATEGORIES. */
+export const AGENT_CATEGORIES: Record<string, string> = {
+  training: "AI training crawlers",
+  assistant: "AI assistants",
+  search: "AI search",
+};
+
 import type { Person } from "@/kernel/format";
 
 export type Finding = {
@@ -50,7 +60,7 @@ export type Finding = {
     limit?: number;
     windowSeconds?: number;
     unit?: string;
-    /** Monitor mode (or automatic blocks off): the automatic block enforce mode would have created. */
+    /** Rule on Monitor: the automatic block it would have created. */
     wouldBlock?: { kind: "ip" | "cidr" | "account"; value: string; seconds: number };
   };
   status: FindingStatus;
@@ -96,10 +106,10 @@ export type Overview = {
   countries: { country: string; total: number; failed: number }[];
   openBySeverity: Partial<Record<Severity, number>>;
   recentFindings: Finding[];
-  /** Slugs of the projects in scope in enforce mode; the others of `projects` monitor. */
+  /** Slugs of the projects in scope with some rule or list on Block; the others of `projects` only monitor. */
   enforce: string[];
   projects: number;
-  /** What enforce mode would have blocked in the range: SDK requests, findings without their automatic block, distinct IPs and accounts. */
+  /** What the settings on Monitor would have blocked in the range: SDK requests, findings without their automatic block, distinct IPs and accounts. */
   wouldBlock: { requests: number; findings: number; subjects: number };
   /** Projects in scope running an older security SDK than this server's. */
   sdk?: (SdkStatus & { project: string })[];
@@ -126,7 +136,12 @@ export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accou
 type UserLink = { project: string; userId: string; url: string };
 export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[] };
 
+/** Off (not evaluated), Monitor (reported as would block, never blocks), Block (the SDK refuses, findings block automatically). */
+export type RuleAction = "off" | "monitor" | "block";
+
 export type RuleConfig = {
+  action: RuleAction;
+  /** Mirrors action (off = false). */
   enabled: boolean;
   limit: number;
   windowSeconds: number;
@@ -134,21 +149,25 @@ export type RuleConfig = {
   blockSeconds: number;
   /** Override of the rule's severity; absent = the rule's default. */
   severity?: Exclude<Severity, "info">;
-  /** Rules with a platform side: findings block automatically (enforce mode with automatic blocks on). */
-  autoBlock?: boolean;
 };
 /** `severity`: the platform rule's default ("" for SDK-only rules and SDK detections). */
-export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; severity: Severity | ""; default: RuleConfig };
+export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; severity: Severity | ""; default: RuleConfig; needs?: string[] };
 
 export type PolicyResponse = {
-  settings: { mode: "monitor" | "enforce"; rules: Record<string, RuleConfig>; autoBlock: boolean; autoBlockMinutes: number; userLink: string;
+  settings: { rules: Record<string, RuleConfig>; autoBlockMinutes: number; userLink: string;
     blockCountries: string[];
     /** The only countries guarded requests may come from (never together with blockCountries). Optional: hand-built fixtures. */
     allowCountries?: string[];
+    /** What the country lists do. Optional: hand-built fixtures (default monitor). */
+    countriesAction?: "monitor" | "block";
     storeIp: boolean;
-    /** IP reputation: tag events; reputationBlock = categories served to the SDKs as blocks. */
+    /** IP reputation: tag events; categories the SDKs refuse (block) or only report (monitor). */
     reputation?: boolean;
     reputationBlock?: string[];
+    reputationMonitor?: string[];
+    /** AI agent categories (AGENT_CATEGORIES) refused or only reported on guarded requests. Optional: hand-built fixtures. */
+    blockAgents?: string[];
+    monitorAgents?: string[];
     version: number;
     updatedAt: string | null;
   };
@@ -165,13 +184,13 @@ export type PolicyResponse = {
 /** `copyright` and `listedAt`: the list's own metadata (Spamhaus DROP), shown with its credit. */
 export type ReputationSource = { source: string; category: string; fetchedAt: string | null; checkedAt: string; entries: number; error: string; copyright?: string; listedAt?: string | null };
 
-/** GET /findings/{id}: the finding with its rule's description and the raising project's mode. */
+/** GET /findings/{id}: the finding with its rule's description and the rule's action in the raising project. */
 export type FindingDetail = {
   finding: Finding;
   evidence: SecurityEvent[];
   actions: Action[];
   rule?: { name: string; title: string; description: string };
-  policy?: { mode: "monitor" | "enforce"; autoBlock: boolean };
+  policy?: { action: RuleAction };
 };
 
 export type AlertRule = {
@@ -188,6 +207,7 @@ export type AlertEvent = "finding.opened" | "finding.escalated" | "finding.resol
 
 /** GET /coverage: which SDK event classes each project sent in the last 7 days. */
 export type CoverageCheck = { key: string; label: string; hint: string; optional: boolean; type: string; lastSeen: string | null; count: number };
-export type Coverage = { since: string; projects: { project: string; checks: CoverageCheck[]; sdk: SdkStatus | null }[] };
+/** `testToken`: the X-Pulseward-Test value of the "Blocking works" check. Optional: hand-built fixtures. */
+export type Coverage = { since: string; projects: { project: string; checks: CoverageCheck[]; sdk: SdkStatus | null; testToken?: string }[] };
 /** SDK versions a project reported in the last 30 days (newest sighting first); `running` = the oldest still in use, outdated when older than `latest` (it lacks `missing`). */
 export type SdkStatus = { versions: { version: string; lastSeen: string }[]; running: string; latest: string; outdated: boolean; missing: string[] };

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { VERSION } from "./version.js";
+import { AGENT_CATEGORIES, type AgentCategory } from "./agents.js";
 import { DEFAULT_POLICY, Engine, OPT_IN_RULES, type Subject } from "./engine.js";
 import type { ClearEntry, Decision, Detection, EventFields, EventType, LocalRule, Logger, Mode, Outcome, Policy, PolicyEntry, RuleConfig, Severity, Sink, WireEvent } from "./types.js";
 
@@ -12,7 +13,10 @@ export type SecurityOptions = {
   /** App/service name sent with every event. */
   service?: string;
   environment?: string;
-  /** Mode until the platform policy arrives (and in local-only mode). Default "monitor": detect, never block. */
+  /**
+   * Action of rules without one of their own (local-only mode, or until the platform policy, which
+   * sets one per rule, arrives). Default "monitor": detect, never block; "enforce": block.
+   */
   mode?: Mode;
   /** Local rule thresholds; the platform policy overrides them. */
   rules?: Partial<Record<LocalRule, Partial<RuleConfig>>>;
@@ -78,6 +82,8 @@ export type CheckOptions = {
   rules?: LocalRule[];
   /** Count this call as one request of the IP for the hammering rule (guard does). */
   request?: boolean;
+  /** The request's X-Pulseward-Test header (the adapters pass it): the self-test of the Connect page. */
+  test?: string | null;
 };
 
 type Fields = EventFields;
@@ -91,9 +97,9 @@ const MAX_BACKOFF_MS = 60_000;
 const TIMEOUT_MS = 10_000;
 /** Names the SDK and its version to the platform, so the dashboard can say when an update brings missing features. */
 const SDK_HEADER = { "X-Pulseward-SDK": `@pulseward/security/${VERSION}` };
-/** Monitor mode: requests a local rule would have refused (the platform's wouldBlockType). */
+/** Requests a rule or list on monitor would have refused (the platform's wouldBlockType). */
 const WOULD_BLOCK = "access.would_block";
-/** Repeats of one would-be block or reputation refusal are reported once per minute with their count, for at most this many subjects. */
+/** Repeats of one would-be block, reputation or AI agent refusal are reported once per minute with their count, for at most this many subjects. */
 const REPEAT_EVERY_MS = 60_000;
 const MAX_REPEAT_KEYS = 10_000;
 /** Local rules whose subject is an account (the others track IPs). */
@@ -292,16 +298,19 @@ export function createSecurity(options: SecurityOptions = {}) {
   let policyTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshing: Promise<void> | null = null;
   const policyOn = remote && options.policySync !== false;
+  // Requests checked since the last policy fetch, so Pulseward can tell the guard runs (coverage).
+  let guarded = 0;
 
   function refreshPolicy(): Promise<void> {
     if (!policyOn) return Promise.resolve();
     refreshing ??= run(async () => {
       try {
         const res = await doFetch(`${endpoint}/v1/policy`, {
-          headers: { Authorization: `Bearer ${options.key}`, ...SDK_HEADER, ...(etag && { "If-None-Match": etag }) },
+          headers: { Authorization: `Bearer ${options.key}`, ...SDK_HEADER, "X-Pulseward-Guarded": String(guarded), ...(etag && { "If-None-Match": etag }) },
           signal: AbortSignal.timeout(timeoutMs),
         });
         policyAt = Date.now();
+        guarded = 0;
         if (res.status === 200) {
           const p = normalizePolicy(await res.json());
           if (p) {
@@ -328,14 +337,14 @@ export function createSecurity(options: SecurityOptions = {}) {
   // ---- events -------------------------------------------------------------------------------
   function report(d: Detection, ctx: { ip?: string; route?: string; method?: string; userAgent?: string }, actor?: WireEvent["actor"]) {
     if (options.onDetection) safe(() => options.onDetection!(d));
-    const enforce = engine.mode === "enforce";
+    const action = engine.rule(d.rule).action;
     enqueue(
       build(`detection.${d.rule}`, {
-        outcome: d.blocks && enforce ? "blocked" : "detected",
+        outcome: d.blocks && action === "block" ? "blocked" : "detected",
         severity: severityOf(d),
         ...ctx,
         ...(d.subject.kind === "ip" && { ip: d.subject.id }),
-        attributes: { rule: d.rule, count: d.count, limit: d.limit, windowSeconds: d.windowSeconds, blockSeconds: d.blockSeconds, subjectKind: d.subject.kind, mode: engine.mode },
+        attributes: { rule: d.rule, count: d.count, limit: d.limit, windowSeconds: d.windowSeconds, blockSeconds: d.blockSeconds, subjectKind: d.subject.kind, action },
       }, actor),
     );
   }
@@ -349,7 +358,7 @@ export function createSecurity(options: SecurityOptions = {}) {
     return s ?? "high";
   }
 
-  // Repeated would-be blocks (monitor mode) and reputation refusals: the first of a subject is
+  // Repeated would-be blocks (on monitor) and reputation or AI agent refusals: the first of a subject is
   // reported at once, the repeats within the minute after it as one event with their count when the
   // minute is over (one timer), at shutdown, or when the subject is evicted at the cap.
   const repeats = new Map<string, { at: number; n: number; make: (count: number) => WireEvent }>();
@@ -391,11 +400,12 @@ export function createSecurity(options: SecurityOptions = {}) {
     enqueue(make((r?.n ?? 0) + 1));
   }
 
-  // Monitor mode: what enforce would have refused, so the dashboard can count it.
+  // On monitor: what a local rule or a policy list would have refused, so the dashboard can count it.
   function reportWouldBlock(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
     const userId = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
     const emailHash = accounts.find((a) => a !== userId);
-    reportRepeat(`w|${d.rule}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
+    const reason = d.category ? `${d.reason}:${d.category}` : d.reason;
+    reportRepeat(`w|${d.rule ?? reason}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
       build(WOULD_BLOCK, {
         outcome: "detected",
         ip,
@@ -403,14 +413,14 @@ export function createSecurity(options: SecurityOptions = {}) {
         method: o.method,
         userAgent: o.userAgent ?? undefined,
         country: o.country ?? undefined,
-        attributes: { rule: d.rule, reason: d.reason, count, subjectKind: ACCOUNT_RULES.has(d.rule!) ? "account" : "ip", retryAfterSeconds: d.retryAfterSeconds },
+        attributes: { rule: d.rule, reason, count, subjectKind: d.rule && ACCOUNT_RULES.has(d.rule) ? "account" : "ip", retryAfterSeconds: d.retryAfterSeconds },
       }, { ...(userId && { id: userId }), ...(emailHash && { emailHash }) }),
     );
   }
 
-  // Requests refused by IP reputation (every mode): access.blocked per category and IP.
-  function reportReputation(d: Decision, o: CheckOptions, ip: string | undefined) {
-    reportRepeat(`r|${d.category}|${ip ?? ""}`, (count) =>
+  // Requests refused by IP reputation or as an AI agent (on block): access.blocked per reason, category and IP.
+  function reportRefusal(d: Decision, o: CheckOptions, ip: string | undefined) {
+    reportRepeat(`${d.reason}|${d.category}|${ip ?? ""}`, (count) =>
       build("access.blocked", {
         ip,
         route: o.route,
@@ -418,7 +428,7 @@ export function createSecurity(options: SecurityOptions = {}) {
         status: 403,
         userAgent: o.userAgent ?? undefined,
         country: o.country ?? undefined,
-        attributes: { reason: `reputation:${d.category}`, count },
+        attributes: { reason: d.category ? `${d.reason}:${d.category}` : d.reason, count },
       }),
     );
   }
@@ -450,6 +460,7 @@ export function createSecurity(options: SecurityOptions = {}) {
     return run(async () => {
       if (closed) return;
       if (!TYPE_RE.test(type) || type.length > 100) return warnOnce(`type:${type}`, "invalid event type ignored", { type });
+      if (fields.embedded) fields = { ...fields, attributes: { ...fields.attributes, embedded: true } }; // see isEmbedded (http.ts)
       const emailHash = fields.email ? await hash(fields.email) : undefined;
       const actor = { ...(fields.userId && { id: fields.userId }), ...(emailHash && { emailHash }) };
       const ip = fields.ip ?? undefined;
@@ -476,8 +487,16 @@ export function createSecurity(options: SecurityOptions = {}) {
         const d = engine.hit("authz_probe", { kind: "account", id: fields.userId }, now);
         if (d) report(d, ctx, actor);
       }
+      const embedded = fields.attributes?.embedded === true; // a cross-site page can cause these hits: see isEmbedded (http.ts)
+      const scan = type === "access.scanner" && !embedded;
       if (isProbing(type, outcome)) ipHit("probing");
-      if (type === "access.scanner" && fields.attributes?.embedded !== true) ipHit("scanner"); // embedded: see trackScanner (http.ts)
+      if (scan) ipHit("scanner");
+      const route = fields.route?.split("?")[0];
+      // not for signed-in users (authz_probe covers them) nor the adapters' automatic 401/403 reports (attributes.auto)
+      if ((scan || isProbing(type, outcome)) && !embedded && ip && route && !account && fields.attributes?.auto !== true) {
+        const d = engine.hitDistinct("adaptive_probing", { kind: "ip", id: ip }, route, now); // distinct failing routes: recon of an agent, too fast for the policy poll
+        if (d) report(d, ctx);
+      }
       if (type.startsWith("auth.") && fields.attributes?.reason === "unknown_user") ipHit("enumeration");
       if (type === "auth.signup") ipHit("signup_flood");
       if (RESET_TYPES.has(type)) {
@@ -558,10 +577,11 @@ export function createSecurity(options: SecurityOptions = {}) {
         if (d) report(d, { ip: opts.ip ?? undefined, route: opts.route }, { id: userId });
       }, undefined),
 
-    /** Allow or deny a request: allowlist, blocklist, active local blocks (enforced in enforce mode). Fails open. */
+    /** Allow or deny a request: allowlist, blocklist (every mode), policy lists and active local blocks (on block). Fails open. */
     check: (o: CheckOptions): Promise<Decision> =>
       run(async () => {
         if (policyOn && Date.now() - policyAt > engine.policy.refreshSeconds * 2000) void refreshPolicy();
+        guarded++;
         const accounts = await accountIds(o);
         const ip = o.ip ?? undefined;
         const now = Date.now();
@@ -570,9 +590,9 @@ export function createSecurity(options: SecurityOptions = {}) {
           if (d) report(d, { ip, route: o.route, method: o.method, userAgent: o.userAgent ?? undefined });
         }
         const created = o.sessionCreatedAt == null ? NaN : new Date(o.sessionCreatedAt).getTime();
-        const d = engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined, ...(!isNaN(created) && { sessionCreatedAt: created }) }, now);
+        const d = engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined, userAgent: o.userAgent ?? undefined, test: o.test ?? undefined, ...(!isNaN(created) && { sessionCreatedAt: created }) }, now);
         if (d.wouldBlock && !closed) reportWouldBlock(d, o, ip, accounts);
-        if (d.reason === "reputation" && !closed) reportReputation(d, o, ip);
+        else if ((d.reason === "reputation" || d.reason === "agent" || d.reason === "test") && !closed) reportRefusal(d, o, ip);
         return d;
       }, { allowed: true } as Decision),
 
@@ -593,9 +613,6 @@ export function createSecurity(options: SecurityOptions = {}) {
     /** The policy in force (defaults until the platform answered). */
     get policy(): Policy {
       return engine.policy;
-    },
-    get mode(): Mode {
-      return engine.mode;
     },
     /** Queue diagnostics. */
     stats: () => ({ queued: queue.length, dropped, remote }),
@@ -680,6 +697,7 @@ export function normalizePolicy(raw: unknown): Policy | null {
       if (!v || typeof v !== "object") continue;
       const c: Partial<RuleConfig> = {};
       if (typeof v.enabled === "boolean") c.enabled = v.enabled;
+      if (v.action === "off" || v.action === "monitor" || v.action === "block") c.action = v.action;
       for (const n of ["limit", "windowSeconds", "blockSeconds"] as const) if (typeof v[n] === "number" && v[n]! > 0) c[n] = v[n];
       if (typeof v.severity === "string" && ["low", "medium", "high", "critical"].includes(v.severity)) c.severity = v.severity;
       rules[k] = c as RuleConfig;
@@ -687,7 +705,6 @@ export function normalizePolicy(raw: unknown): Policy | null {
   }
   return {
     version: r.version,
-    mode: r.mode === "enforce" ? "enforce" : "monitor",
     refreshSeconds: typeof r.refreshSeconds === "number" && r.refreshSeconds >= 5 ? r.refreshSeconds : DEFAULT_POLICY.refreshSeconds,
     rules,
     blocklist: entries(r.blocklist),
@@ -695,7 +712,12 @@ export function normalizePolicy(raw: unknown): Policy | null {
     stepUp: entries(r.stepUp),
     blockCountries: countries(r.blockCountries),
     allowCountries: countries(r.allowCountries),
+    countriesAction: r.countriesAction === "block" ? "block" : "monitor",
     blockReputation: reputationLists(r.blockReputation),
+    monitorReputation: reputationLists(r.monitorReputation),
+    blockAgents: agentList(r.blockAgents),
+    monitorAgents: agentList(r.monitorAgents),
+    testToken: typeof r.testToken === "string" && r.testToken.length <= 64 ? r.testToken : "",
     clear: Array.isArray(r.clear)
       ? r.clear.filter((e): e is ClearEntry => !!e && typeof e === "object" && ["ip", "account"].includes((e as ClearEntry).kind) && typeof (e as ClearEntry).value === "string" && typeof (e as ClearEntry).id === "string")
       : [],
@@ -704,6 +726,10 @@ export function normalizePolicy(raw: unknown): Policy | null {
 
 function countries(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((c): c is string => typeof c === "string").map((c) => c.toUpperCase()) : [];
+}
+
+function agentList(v: unknown): AgentCategory[] {
+  return Array.isArray(v) ? AGENT_CATEGORIES.filter((c) => v.includes(c)) : [];
 }
 
 /** At most this many reputation ranges are applied, like the platform's cap. */

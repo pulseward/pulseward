@@ -3,6 +3,7 @@
 import { type ReactNode } from "react";
 import { Link } from "react-router";
 import { Badge } from "@a31labs/rax/badge";
+import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { EntityLink, textLink } from "@/kernel/entity-link";
@@ -12,7 +13,7 @@ export { useParam } from "@/kernel/url-state";
 import { TimeRangePicker, useTimeRange } from "@/kernel/time-range";
 import { Copyable } from "@/kernel/copy";
 import { Alert } from "@a31labs/rax/alert";
-import type { FindingStatus, SdkStatus, Severity } from "./types";
+import type { FindingStatus, RuleAction, SdkStatus, Severity } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";
 
 // Time range presets of Security (kernel/time-range keeps the range in the URL).
@@ -152,17 +153,49 @@ export function FilterLink({ to, children }: { to: string; children: ReactNode }
 export const describeAction = (a: { type: string; kind: string }) =>
   ({ block: "Block", allow: "Allow", step_up: "Require new sign-in of", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + (a.kind === "cidr" ? "range" : a.kind);
 
+/** What a rule or list action does, one line each. */
+export const ACTION_TEXT = {
+  off: "Not evaluated.",
+  monitor: "Reported as would block, never blocks.",
+  block: "Refused in the app; findings block the IP or account automatically.",
+} as const;
+
+const ACTIONS = ["off", "monitor", "block"] as const;
+
+/** Off | Monitor | Block of one rule or list (`off={false}`: Monitor | Block only). */
+export function ActionControl({ label, value, onChange, disabled, off = true }: { label: string; value: RuleAction; onChange: (a: RuleAction) => void; disabled?: boolean; off?: boolean }) {
+  return (
+    <SegmentedControl
+      label={label}
+      value={value}
+      onValueChange={onChange}
+      disabled={disabled}
+      items={(off ? ACTIONS : ACTIONS.slice(1)).map((a) => ({ value: a, label: capitalize(a), title: ACTION_TEXT[a] }))}
+    />
+  );
+}
+
+/** A category's action from the block and monitor lists of a policy (block wins). */
+export const categoryAction = (c: string, block: string[], monitor: string[]): RuleAction => (block.includes(c) ? "block" : monitor.includes(c) ? "monitor" : "off");
+
+/** The block and monitor lists with category `c` set to action `a`. */
+export function withCategoryAction(c: string, a: RuleAction, block: string[], monitor: string[]): [string[], string[]] {
+  const rest = (l: string[]) => l.filter((x) => x !== c);
+  return [a === "block" ? [...rest(block), c] : rest(block), a === "monitor" ? [...rest(monitor), c] : rest(monitor)];
+}
+
 /**
- * Whether detections block: Monitor detects without blocking (manual blocks still apply), Enforce
- * blocks on the SDK rules. `enforce` of `of` projects are in enforce mode. Links to the Policy.
+ * Whether settings block: `enforce` of `of` projects have a rule or list on Block (the others only
+ * monitor; manual blocks apply everywhere). With `action`: one rule's action instead. Links to the Policy.
  */
-export function ModeNote({ s, enforce, of, project, autoBlock }: { s: Sec; enforce: number; of: number; project?: string; autoBlock?: boolean }) {
-  const [tone, label, text]: ["warn" | "ok" | "info", string, string] =
-    enforce === 0
-      ? ["warn", "Monitor", "Detected, not blocked; manual blocks still apply."]
+export function ModeNote({ s, enforce, of, project, action }: { s: Sec; enforce: number; of: number; project?: string; action?: RuleAction }) {
+  const [tone, label, text]: ["warn" | "ok" | "info" | "idle", string, string] = action
+    ? [action === "block" ? "ok" : action === "monitor" ? "warn" : "idle", capitalize(action), ACTION_TEXT[action]]
+    : enforce === 0
+      ? ["warn", "Monitor", "No setting is on Block: detected, not blocked; manual blocks still apply."]
       : enforce >= of
-        ? ["ok", "Enforce", autoBlock === undefined ? "SDK rules block in real time." : autoBlock ? "SDK rules block in real time; findings of rules with automatic blocks are blocked automatically." : "SDK rules block in real time; findings are not blocked automatically."]
-        : ["info", "Mixed", `${enforce} of ${of} projects enforce; the others detect without blocking. Manual blocks apply everywhere.`];
+        ? ["ok", "Blocking", "Settings on Block refuse requests in real time; the others only report."]
+        : ["info", "Mixed", `${enforce} of ${of} projects have settings on Block; the others only report. Manual blocks apply everywhere.`];
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <Badge tone={tone}>{label}</Badge>

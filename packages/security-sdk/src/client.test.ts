@@ -296,7 +296,7 @@ describe("local detection through the client", () => {
 });
 
 describe("policy sync", () => {
-  const policyBody = { version: 2, mode: "enforce", refreshSeconds: 30, rules: {}, blocklist: [{ kind: "ip", value: "8.8.8.8", expiresAt: null, reason: "manual" }], allowlist: [], stepUp: [] };
+  const policyBody = { version: 2, refreshSeconds: 30, rules: {}, blocklist: [{ kind: "ip", value: "8.8.8.8", expiresAt: null, reason: "manual" }], allowlist: [], stepUp: [] };
 
   it("fetches with the ETag, applies 200, keeps the policy on 304 and on errors", async () => {
     let n = 0;
@@ -312,7 +312,6 @@ describe("policy sync", () => {
     });
     const s = createSecurity({ endpoint: EP, key: "k", fetch: f.fn, logger: quiet });
     await s.refreshPolicy();
-    expect(s.mode).toBe("enforce");
     expect(await s.check({ ip: "8.8.8.8" })).toMatchObject({ allowed: false, reason: "blocklist" });
     await vi.advanceTimersByTimeAsync(30_000); // 304
     await vi.advanceTimersByTimeAsync(30_000); // network error
@@ -326,16 +325,23 @@ describe("policy sync", () => {
     const f = mockFetch(() => new Response("", { status: 500 }));
     const s = createSecurity({ endpoint: EP, key: "k", fetch: f.fn, logger: quiet });
     await s.refreshPolicy();
-    expect(s.mode).toBe("monitor");
     expect((await s.check({ ip: "8.8.8.8" })).allowed).toBe(true);
     await s.shutdown();
   });
 
   it("normalizePolicy rejects junk and filters bad entries", () => {
     expect(normalizePolicy("x")).toBeNull();
-    expect(normalizePolicy({ mode: "enforce" })).toBeNull();
-    const p = normalizePolicy({ version: 1, mode: "weird", refreshSeconds: 1, rules: { hammering: { limit: -1, enabled: false } }, blocklist: [{ kind: "nope", value: "x" }, { kind: "ip", value: "1.1.1.1" }] })!;
-    expect(p).toMatchObject({ mode: "monitor", refreshSeconds: 60, rules: { hammering: { enabled: false } }, blocklist: [{ kind: "ip", value: "1.1.1.1" }] });
+    expect(normalizePolicy({ refreshSeconds: 30 })).toBeNull();
+    const p = normalizePolicy({
+      version: 1,
+      countriesAction: "weird",
+      refreshSeconds: 1,
+      rules: { hammering: { limit: -1, enabled: false }, scanner: { action: "block" }, probing: { action: "deny" } },
+      monitorAgents: ["training", "nope"],
+      blocklist: [{ kind: "nope", value: "x" }, { kind: "ip", value: "1.1.1.1" }],
+    })!;
+    expect(p).toMatchObject({ countriesAction: "monitor", monitorAgents: ["training"], refreshSeconds: 60, rules: { hammering: { enabled: false }, scanner: { action: "block" } }, blocklist: [{ kind: "ip", value: "1.1.1.1" }] });
+    expect(p.rules.probing).not.toHaveProperty("action");
     expect(p.rules.hammering).not.toHaveProperty("limit");
     expect(p.clear).toEqual([]);
     const c = normalizePolicy({ version: 1, clear: [{ id: "a", kind: "ip", value: "1.1.1.1" }, { kind: "ip", value: "2.2.2.2" }, { id: "b", kind: "cidr", value: "1.0.0.0/8" }] })!;
@@ -353,9 +359,9 @@ describe("policy sync", () => {
     expect(normalizePolicy({ version: 1 })).toMatchObject({ allowCountries: [], blockReputation: {} });
   });
 
-  it("refuses IPs of blocked reputation categories in monitor mode and reports them once a minute", async () => {
+  it("refuses IPs of blocked reputation categories in enforce mode and reports them once a minute", async () => {
     const f = mockFetch((c) =>
-      c.url.endsWith("/v1/policy") ? new Response(JSON.stringify({ version: 3, mode: "monitor", blockReputation: { tor: ["203.0.113.66/32"] } }), { status: 200 }) : ok(),
+      c.url.endsWith("/v1/policy") ? new Response(JSON.stringify({ version: 3, mode: "enforce", blockReputation: { tor: ["203.0.113.66/32"] } }), { status: 200 }) : ok(),
     );
     const s = createSecurity({ endpoint: EP, key: "k", fetch: f.fn, logger: quiet });
     await s.refreshPolicy();

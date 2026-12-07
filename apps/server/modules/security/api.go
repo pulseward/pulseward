@@ -29,7 +29,7 @@ import (
 // projects the user may see (kernel.ProjectIDs, narrowed by ?project=). types.ts mirrors it.
 //
 //	GET   /overview?from&to                      -> Overview
-//	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&country&reputation&cursor -> {events, nextCursor, from, to}
+//	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&country&reputation&agent&cursor -> {events, nextCursor, from, to}
 //	      (from/to default to the last 24 hours; the response names the applied range)
 //	GET   /findings?status&severity&rule&ip&account&wouldBlock&from&to&cursor      -> {findings, nextCursor}
 //	      (from/to: created in the range, only when given)
@@ -258,6 +258,14 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 		where += ` AND ` + a.add(v) + ` = ANY(reputation)`
 	}
+	switch v := q.Get("agent"); { // an AI agent category (agents.go) or any
+	case v == "any":
+		where += ` AND client->>'agentCategory' IS NOT NULL`
+	case slices.Contains(agentCategories, v):
+		where += ` AND client->>'agentCategory' = ` + a.add(v)
+	case v != "":
+		return kernel.Invalid(map[string]string{"agent": "must be one of " + strings.Join(agentCategories, ", ") + " or any"})
+	}
 	if c := q.Get("cursor"); c != "" {
 		t, id, err := decodeCursor(c)
 		if err != nil {
@@ -359,11 +367,11 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		// SetUp: the projects in scope ever reported an event, have a finding (any time; events within
 		// retention) or used a Security ingest key, e.g. the SDK's policy fetch (kernel.KeyActivity).
 		SetUp bool `json:"setUp"`
-		// Enforce: the slugs of the projects in scope in enforce mode (the others monitor: their SDK
-		// rules detect but never block; manual blocks apply in both modes).
+		// Enforce: the slugs of the projects in scope where some setting blocks (a rule or a list with
+		// action block); in the others everything only monitors. Manual blocks apply everywhere.
 		Enforce  []string `json:"enforce"`
 		Projects int      `json:"projects"`
-		// WouldBlock: what enforce mode would have blocked in the range (monitor mode, or auto block
+		// WouldBlock: what rules and lists on monitor would have blocked in the range (or auto block
 		// off): requests the SDKs' local rules would have refused (access.would_block events, each
 		// carrying a count), findings whose automatic block was not created, and their distinct subjects.
 		WouldBlock struct {
@@ -421,12 +429,6 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		ids, from, to).QueryRow(func(row pgx.Row) error { return row.Scan(&wb.Requests, &wb.Findings, &wb.Subjects) })
 	out.BySeverity = map[string]int{}
 	out.Enforce, out.Projects = []string{}, len(ids)
-	b.Queue(`SELECT project_id::text FROM security.policies WHERE project_id = ANY($1) AND mode = 'enforce'`, ids).Query(func(rows pgx.Rows) error {
-		slug := kernel.ProjectSlugs(ctx)
-		var id string
-		_, err := pgx.ForEachRow(rows, []any{&id}, func() error { out.Enforce = append(out.Enforce, slug[id]); return nil })
-		return err
-	})
 	b.Queue(`SELECT count(*) FROM security.actions WHERE (project_id = ANY($1) OR org_id = $2) AND type = 'block'
 		AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, ids, orgID).QueryRow(func(row pgx.Row) error { return row.Scan(&t.ActiveBlocks) })
 	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND status = 'open' GROUP BY 1`,
@@ -438,6 +440,16 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	})
 	if err := m.deps.Pool.SendBatch(ctx, b).Close(); err != nil {
 		return fmt.Errorf("overview: %w", err)
+	}
+	slugs := kernel.ProjectSlugs(ctx)
+	for _, id := range ids { // ponytail: one settings query per project in scope; one query if orgs grow to hundreds
+		ps, err := m.settings(ctx, m.deps.Pool, id)
+		if err != nil {
+			return err
+		}
+		if ps.blocks() {
+			out.Enforce = append(out.Enforce, slugs[id])
+		}
 	}
 	if out.Findings, _, err = m.findings(ctx, `status = 'open'`, nil, 5); err != nil {
 		return err
@@ -614,7 +626,7 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 		where += ` AND subject_kind = 'account' AND subject = ` + a.add(accountKey(s))
 	}
 	switch q.Get("wouldBlock") {
-	case "true": // findings whose automatic block monitor mode (or auto block off) did not create
+	case "true": // findings whose automatic block was not created (rule on monitor)
 		where += ` AND details ? 'wouldBlock'`
 	case "":
 	default:
@@ -697,8 +709,8 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// The rule's description and the raising project's mode explain what the finding did and did
-	// not cause (monitor: detected, not blocked).
+	// The rule's description and its action in the raising project explain what the finding did and
+	// did not cause (monitor: detected, not blocked).
 	ri, _ := ruleByName(f.Rule)
 	ps, err := m.settings(ctx, m.deps.Pool, f.ProjectID)
 	if err != nil {
@@ -706,7 +718,7 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f, "evidence": evidence, "actions": actions,
 		"rule":   map[string]string{"name": f.Rule, "title": ri.Title, "description": ri.Description},
-		"policy": map[string]any{"mode": ps.Mode, "autoBlock": ps.AutoBlock}})
+		"policy": map[string]any{"action": ps.effectiveRules()[f.Rule].Action}})
 	return nil
 }
 

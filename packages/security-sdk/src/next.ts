@@ -6,7 +6,7 @@
  * "next" (NextRequest extends Request).
  */
 import type { CountrySource, IpSource, Security } from "./client.js";
-import { clientCountry, clientIp, denial, guardFields, reportAnswer, resolveUser, trackScanner, type GuardOptions, type User } from "./http.js";
+import { clientCountry, clientIp, denial, guardFields, isEmbedded, reportAnswer, resolveUser, trackScanner, type GuardOptions, type User } from "./http.js";
 import type { Decision, LocalRule } from "./types.js";
 
 export { clientIp, clientCountry, type GuardOptions } from "./http.js";
@@ -20,7 +20,8 @@ export function requestInfo(request: Request, source?: IpSource, countrySource?:
     // relative or invalid URL: leave the route out
   }
   const country = clientCountry(request, countrySource);
-  return { ip: clientIp(request, source), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method, ...(country && { country }) };
+  const test = request.headers.get("x-pulseward-test");
+  return { ip: clientIp(request, source), userAgent: request.headers.get("user-agent") ?? undefined, route, method: request.method, ...(country && { country }), ...(isEmbedded(request.headers) && { embedded: true }), ...(test && { test }) };
 }
 
 export type GuardResult = Decision & {

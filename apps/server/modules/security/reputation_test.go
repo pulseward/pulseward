@@ -128,7 +128,7 @@ func TestReputation(t *testing.T) {
 	p, other := e.project("", ""), e.project("", "")
 	owner := map[string]string{"X-Test-User": p.owner}
 	put := func(body map[string]any) (int, []byte) {
-		body["mode"], body["autoBlockMinutes"] = "monitor", 60
+		body["autoBlockMinutes"] = 60
 		code, _, b := e.do("PUT", p.papi("/policy"), owner, body)
 		return code, b
 	}

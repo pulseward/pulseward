@@ -41,6 +41,7 @@ type Module struct {
 	retention int
 	storeIP   bool
 	ipKey     []byte // HMAC key for ip_hash
+	testKey   []byte // HMAC key for the block self-test token (selftest.go)
 	limits    *ratelimit.Limiter
 	dir       kernel.Directory // assignee names
 	tenancy   kernel.Tenancy   // who may be assigned
@@ -66,6 +67,9 @@ func New(deps kernel.Deps) *Module {
 	h := hmac.New(sha256.New, master)
 	h.Write([]byte("pulseward/security/ip-hash"))
 	m.ipKey = h.Sum(nil)
+	h = hmac.New(sha256.New, master)
+	h.Write([]byte("pulseward/security/test-token"))
+	m.testKey = h.Sum(nil)
 	m.det = newDetector(deps.Log, maxPendingChecks)
 	m.rep = newReputation()
 	return m
@@ -85,7 +89,7 @@ func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "security.overview.view", Label: "View Security", Scope: kernel.ScopeProject, MinRole: kernel.RoleViewer},
 		{Key: "security.settings.manage", Label: "Manage Security policies", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
-			Sensitive: "Switches the SDKs between monitor and enforce mode", Requires: []string{"security.overview.view"}},
+			Sensitive: "Decides which detection rules and lists block requests", Requires: []string{"security.overview.view"}},
 		{Key: "security.findings.manage", Label: "Triage, assign and comment on security findings", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember,
 			Requires: []string{"security.overview.view"}},
 		{Key: "security.alerts.manage", Label: "Manage security alert rules", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,

@@ -96,7 +96,8 @@ Pairs no compiler connects. Change both sides in the same commit. "Test" names w
 | Side A | Side B | Test |
 |---|---|---|
 | `packages/security-sdk/package.json` version | SDK `src/version.ts`, server `sdkLatest` (`modules/security/sdk.go`) | `version.test.ts`, `TestSDKLatest` |
-| SDK event and policy types, `deriveOutcome`/`isFailedAuth`/`isProbing` (`client.ts`), `DEFAULT_RULES` | `modules/security` `model.go`/`ingest.go`, `deriveOutcome`/`failedAuth`/`probingEvent`, `sdkRules` | - |
+| SDK event and policy types, `deriveOutcome`/`isFailedAuth`/`isProbing` and the `adaptive_probing` counting (`client.ts`), `DEFAULT_RULES` | `modules/security` `model.go`/`ingest.go`, `deriveOutcome`/`failedAuth`/`probingEvent`, `probingSQL`/`scannerSQL` and `adaptive_probing` (`detect.go`), `sdkRules` | - |
+| SDK `src/agents.ts` `AI_AGENTS`/`AGENT_CATEGORIES` | `modules/security/agents.go`, web `modules/security/types.ts` `AGENT_CATEGORIES` | `TestAgentsMatchSDK` (Go side only) |
 | `modules/security` `coverageChecks` | Connect page `CoveragePanel`, the SDK's `INTEGRATION_PROMPT.md` verification list | - |
 | `core/mcp` `setupRequest`/`fixRequest`/`analyzeRequest`/`checkRequest` | web `kernel/mcp.ts` `mcpSetupPrompt`/`mcpFixRequest`/`mcpAnalyzeRequest`/`mcpCheckRequest` | `TestRequestsGolden` (`testdata/requests.json`), `kernel/mcp.test.ts` |
 | `STANDARDS`, `MEET` in `core/shell/setup-prompt.ts` | `core/mcp/guide.md` | `kernel/mcp.test.ts` |

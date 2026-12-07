@@ -3,7 +3,9 @@
 package security
 
 import (
+	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +17,38 @@ func (e *env) putPolicy(p proj, body map[string]any) (int, []byte) {
 	return code, b
 }
 
+// enforced is the rules map of the old global "enforce mode with auto block": every rule that
+// blocked then, set to block.
+func enforced() map[string]any {
+	out := map[string]any{}
+	s := policySettings{Mode: "enforce", AutoBlock: true}
+	for _, r := range allRules() {
+		if c := r.Default; legacyAction(s, r, c) == "block" {
+			c.Action = "block"
+			out[r.Name] = c
+		}
+	}
+	return out
+}
+
+// blockRules is a PUT /policy rules map setting the named rules to block with their defaults.
+func blockRules(names ...string) map[string]any {
+	out := map[string]any{}
+	for _, r := range allRules() {
+		if slices.Contains(names, r.Name) {
+			c := r.Default
+			c.Action = "block"
+			out[r.Name] = c
+		}
+	}
+	return out
+}
+
 func TestBotTraffic(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
-	if code, b := e.putPolicy(p, map[string]any{"mode": "monitor", "autoBlockMinutes": 60,
-		"rules": map[string]any{"bot_traffic": map[string]any{"enabled": true, "limit": 3, "windowSeconds": 600}}}); code != 200 {
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 60,
+		"rules": map[string]any{"bot_traffic": map[string]any{"action": "monitor", "limit": 3, "windowSeconds": 600}}}); code != 200 {
 		t.Fatalf("policy: %d %s", code, b)
 	}
 	req := func(typ, ip, ua, route string) map[string]any {
@@ -53,10 +82,10 @@ func TestBotTraffic(t *testing.T) {
 	}
 }
 
-func TestRuleSeverityAndAutoBlock(t *testing.T) {
+func TestRuleSeverityAndAction(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
-	base := map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 60}
+	base := map[string]any{"autoBlockMinutes": 60}
 	with := func(rules map[string]any) map[string]any {
 		out := map[string]any{"rules": rules}
 		for k, v := range base {
@@ -65,40 +94,36 @@ func TestRuleSeverityAndAutoBlock(t *testing.T) {
 		return out
 	}
 	rule := func(limit, block int, extra map[string]any) map[string]any {
-		r := map[string]any{"enabled": true, "limit": limit, "windowSeconds": 600, "blockSeconds": block}
+		r := map[string]any{"action": "block", "limit": limit, "windowSeconds": 600, "blockSeconds": block}
 		for k, v := range extra {
 			r[k] = v
 		}
 		return r
 	}
 	// 422 per field.
-	code, b := e.putPolicy(p, with(map[string]any{"probing": rule(5, 0, map[string]any{"severity": "extreme"}), "hammering": rule(5, 0, map[string]any{"autoBlock": true})}))
+	code, b := e.putPolicy(p, with(map[string]any{"probing": rule(5, 0, map[string]any{"severity": "extreme"}), "hammering": rule(5, 0, map[string]any{"action": "enforce"})}))
 	var verr struct {
 		Error struct{ Fields map[string]string }
 	}
 	_ = json.Unmarshal(b, &verr)
-	if code != 422 || verr.Error.Fields["rules.probing.severity"] == "" || verr.Error.Fields["rules.hammering.autoBlock"] == "" {
+	if code != 422 || verr.Error.Fields["rules.probing.severity"] == "" || verr.Error.Fields["rules.hammering.action"] == "" {
 		t.Fatalf("validation: %d %s", code, b)
 	}
-	// The merged defaults name today's behaviour: auto block for high and critical rules.
+	// Every rule starts on monitor (opt-in rules off).
 	pol := get[struct {
 		Rules   map[string]ruleConfig
 		Catalog []ruleInfo
 	}](e, p.papi("/policy"), p.owner)
-	if r := pol.Rules["scanner"]; r.AutoBlock == nil || !*r.AutoBlock {
-		t.Errorf("scanner default: %+v", r)
+	for _, name := range []string{"scanner", "api_hammering", "hammering"} {
+		if r := pol.Rules[name]; r.Action != "monitor" || !r.Enabled || r.AutoBlock != nil {
+			t.Errorf("%s default: %+v", name, r)
+		}
 	}
-	if r := pol.Rules["api_hammering"]; r.AutoBlock == nil || *r.AutoBlock {
-		t.Errorf("api_hammering default: %+v", r)
-	}
-	if r := pol.Rules["hammering"]; r.AutoBlock != nil {
-		t.Errorf("SDK-only rule with autoBlock: %+v", r)
-	}
-	// api_hammering (medium) blocks for its own 2 minutes; brute_force_ip (high) with autoBlock off
-	// does not; probing raised to high reports high and blocks for the project's 60 minutes.
+	// api_hammering (medium) on block blocks for its own 2 minutes; brute_force_ip on monitor does
+	// not; probing raised to high reports high and blocks for the project's 60 minutes.
 	code, b = e.putPolicy(p, with(map[string]any{
-		"api_hammering":  rule(2, 120, map[string]any{"autoBlock": true}),
-		"brute_force_ip": rule(2, 3600, map[string]any{"autoBlock": false}),
+		"api_hammering":  rule(2, 120, nil),
+		"brute_force_ip": rule(2, 3600, map[string]any{"action": "monitor"}),
 		"probing":        rule(2, 900, map[string]any{"severity": "high"}),
 	}))
 	if code != 200 {
@@ -119,14 +144,14 @@ func TestRuleSeverityAndAutoBlock(t *testing.T) {
 		t.Errorf("api_hammering block: %+v", a)
 	}
 	if _, ok := byIP["203.0.113.71"]; ok {
-		t.Error("brute_force_ip blocked with autoBlock off")
+		t.Error("brute_force_ip blocked on monitor")
 	}
 	if a, ok := byIP["203.0.113.72"]; !ok || time.Until(*a.ExpiresAt) < 50*time.Minute {
 		t.Errorf("probing block: %+v", a)
 	}
 	// The policy document carries the overrides to the SDKs.
 	_, _, body := e.do("GET", "/ingest/security/v1/policy", map[string]string{"Authorization": "Bearer " + p.key}, nil)
-	if !strings.Contains(string(body), `"probing":{"enabled":true,"limit":2,"windowSeconds":600,"blockSeconds":900,"severity":"high"`) {
+	if !strings.Contains(string(body), `"probing":{"action":"block","enabled":true,"limit":2,"windowSeconds":600,"blockSeconds":900,"severity":"high"`) {
 		t.Errorf("policy document: %s", body)
 	}
 }
@@ -134,7 +159,7 @@ func TestRuleSeverityAndAutoBlock(t *testing.T) {
 func TestWouldBlock(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
-	if code, b := e.putPolicy(p, map[string]any{"mode": "monitor", "autoBlock": true, "autoBlockMinutes": 30}); code != 200 {
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 30}); code != 200 {
 		t.Fatalf("policy: %d %s", code, b)
 	}
 	for _, r := range []string{"/.env", "/.git/config", "/.aws/credentials"} {
@@ -211,31 +236,111 @@ func TestWouldBlock(t *testing.T) {
 	}
 }
 
-// Overrides equal to a rule's defaults are not stored, and an auto block equal to its severity's
-// default follows a later severity change.
+// Overrides equal to a rule's defaults are not stored.
 func TestRuleOverrideNormalized(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
 	put := func(rule map[string]any) map[string]ruleConfig {
 		t.Helper()
-		if code, b := e.putPolicy(p, map[string]any{"mode": "monitor", "autoBlockMinutes": 60, "rules": map[string]any{"api_hammering": rule}}); code != 200 {
+		if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 60, "rules": map[string]any{"api_hammering": rule}}); code != 200 {
 			t.Fatalf("policy: %d %s", code, b)
 		}
 		return get[struct {
 			Settings struct{ Rules map[string]ruleConfig }
 		}](e, p.papi("/policy"), p.owner).Settings.Rules
 	}
-	r := map[string]any{"enabled": true, "limit": 20, "windowSeconds": 300, "blockSeconds": 0}
-	r["severity"], r["autoBlock"] = "medium", false // the defaults, as the UI sends them back
+	r := map[string]any{"action": "monitor", "limit": 20, "windowSeconds": 300, "blockSeconds": 0}
+	r["severity"] = "medium" // the defaults, as the UI sends them back
 	if s := put(r); len(s) != 0 {
 		t.Errorf("defaults stored: %+v", s)
 	}
-	r["severity"], r["autoBlock"] = "high", true // auto block = high's default: stored as the default
-	if s := put(r)["api_hammering"]; s.Severity != "high" || s.AutoBlock != nil {
+	r["severity"] = "high"
+	if s := put(r)["api_hammering"]; s.Severity != "high" || s.Action != "monitor" {
 		t.Errorf("severity override: %+v", s)
 	}
-	r["severity"], r["autoBlock"] = "high", false // explicit
-	if s := put(r)["api_hammering"]; s.AutoBlock == nil || *s.AutoBlock {
-		t.Errorf("explicit auto block: %+v", s)
+	r["severity"], r["action"] = "medium", "block"
+	if s := put(r)["api_hammering"]; s.Action != "block" || !s.Enabled || s.Severity != "" {
+		t.Errorf("action override: %+v", s)
+	}
+}
+
+// A policy saved before rule actions keeps its behaviour: enforce mode blocks in the SDK, and with
+// auto block on findings of high and critical rules (or an explicit autoBlock) block.
+func TestLegacyPolicyActions(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO security.policies (project_id, mode, auto_block, rules) VALUES ($1, 'enforce', true, $2)`, p.id,
+		map[string]any{"api_hammering": map[string]any{"enabled": true, "limit": 20, "windowSeconds": 300, "blockSeconds": 0, "autoBlock": true},
+			"impossible_travel": map[string]any{"enabled": false, "limit": 2, "windowSeconds": 7200, "blockSeconds": 0}}); err != nil {
+		t.Fatal(err)
+	}
+	rules := get[struct{ Rules map[string]ruleConfig }](e, p.papi("/policy"), p.owner).Rules
+	for name, want := range map[string]string{"brute_force_ip": "block", "scanner": "block", "distributed_attack": "block",
+		"api_hammering": "block", "new_country": "monitor", "impossible_travel": "off"} {
+		if got := rules[name].Action; got != want {
+			t.Errorf("%s: %s, want %s", name, got, want)
+		}
+	}
+}
+
+// The lists carry their own action: AI agents and reputation per category (block wins over
+// monitor), the country lists one for both; a project counts as blocking once one setting blocks.
+func TestListActions(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	auth := map[string]string{"Authorization": "Bearer " + p.key}
+	doc := func() policyDoc {
+		t.Helper()
+		_, _, body := e.do("GET", "/ingest/security/v1/policy", auth, nil)
+		var d policyDoc
+		if err := json.Unmarshal(body, &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	if d := doc(); d.CountriesAction != "monitor" || !slices.Equal(d.MonitorAgents, agentCategories) || len(d.BlockAgents) != 0 {
+		t.Fatalf("defaults: %+v", d)
+	}
+	code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 60, "countriesAction": "deny", "monitorAgents": []string{"robots"}})
+	var verr struct {
+		Error struct{ Fields map[string]string }
+	}
+	_ = json.Unmarshal(b, &verr)
+	if code != 422 || verr.Error.Fields["countriesAction"] == "" || verr.Error.Fields["monitorAgents"] == "" {
+		t.Fatalf("validation: %d %s", code, b)
+	}
+	if ov := get[struct{ Enforce []string }](e, p.api("/overview"), p.owner); len(ov.Enforce) != 0 {
+		t.Errorf("monitoring project counted as blocking: %+v", ov)
+	}
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 60, "blockCountries": []string{"RU"}, "countriesAction": "block",
+		"blockAgents": []string{"training"}, "monitorAgents": []string{"training", "search"}}); code != 200 {
+		t.Fatalf("put: %d %s", code, b)
+	}
+	d := doc()
+	if d.CountriesAction != "block" || !slices.Equal(d.BlockCountries, []string{"RU"}) || !slices.Equal(d.BlockAgents, []string{"training"}) ||
+		!slices.Equal(d.MonitorAgents, []string{"search"}) {
+		t.Errorf("document: %+v", d)
+	}
+	if ov := get[struct{ Enforce []string }](e, p.api("/overview"), p.owner); !slices.Equal(ov.Enforce, []string{p.slug}) {
+		t.Errorf("blocking project: %+v", ov)
+	}
+}
+
+// Every rule's needs name existing coverage checks, and every entry names an existing rule.
+func TestRuleNeeds(t *testing.T) {
+	for name, keys := range ruleNeeds {
+		if !slices.ContainsFunc(allRules(), func(r ruleInfo) bool { return r.Name == name }) {
+			t.Errorf("ruleNeeds: unknown rule %q", name)
+		}
+		for _, k := range keys {
+			if !slices.ContainsFunc(coverageChecks, func(c coverageCheck) bool { return c.Key == k }) {
+				t.Errorf("ruleNeeds[%q]: unknown coverage check %q", name, k)
+			}
+		}
+	}
+	for _, r := range allRules() {
+		if r.Name == "new_country" && !slices.Equal(r.Needs, []string{"login_succeeded"}) {
+			t.Errorf("new_country needs = %v", r.Needs)
+		}
 	}
 }

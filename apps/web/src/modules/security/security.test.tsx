@@ -2,7 +2,7 @@
 
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
@@ -127,7 +127,7 @@ describe("security UI", () => {
   it("asks before turning off IP storage, which deletes stored IPs", async () => {
     const PROJECT = "/api/v1/orgs/acme/projects/web/security";
     const policy = {
-      settings: { mode: "monitor", rules: {}, autoBlock: false, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
       rules: {},
       catalog: [],
       document: {},
@@ -152,11 +152,11 @@ describe("security UI", () => {
     expect(calls.find((c) => c.url.startsWith(`${ORG}/findings`))!.url).toBe(`${ORG}/findings?project=web&status=resolved`);
   });
 
-  it("asks before switching to enforce and names the SDK rules that start blocking", async () => {
+  it("asks before putting an SDK rule on Block and names it", async () => {
     const PROJECT = "/api/v1/orgs/acme/projects/web/security";
-    const rule = { enabled: true, limit: 20, windowSeconds: 600, blockSeconds: 3600 };
+    const rule = { action: "monitor", enabled: true, limit: 20, windowSeconds: 600, blockSeconds: 3600 };
     const policy = {
-      settings: { mode: "monitor", rules: {}, autoBlock: false, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
       rules: { brute_force_ip: rule },
       catalog: [{ name: "brute_force_ip", title: "Brute force from an IP", description: "", where: "both", default: rule }],
       document: {},
@@ -166,19 +166,47 @@ describe("security UI", () => {
     const calls = mockApi({ [`GET ${PROJECT}/policy`]: policy, [`PUT ${PROJECT}/policy`]: {}, [`GET ${ORG}/actions`]: { actions: [], nextCursor: null } });
     open("/acme/security/policies");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Enforce" }));
+    await user.click(within(await screen.findByRole("group", { name: "brute_force_ip action" })).getByRole("button", { name: "Block" }));
     await user.click(screen.getByRole("button", { name: "Save policy" }));
-    expect(await screen.findByText(/Brute force from an IP \(1 h\)/)).toBeTruthy();
+    expect(await screen.findByText(/The SDKs refuse requests in real time on Brute force from an IP \(1 h\)/)).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Save and block" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"mode":"enforce"'));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"brute_force_ip":{"action":"block","enabled":true'));
   });
 
-  it("enforce confirmation names what enforce would have blocked; rule severity and auto block are saved", async () => {
+  it("the rule table shows what each rule needs, whether it arrived, and how fast it reacts", async () => {
     const PROJECT = "/api/v1/orgs/acme/projects/web/security";
-    const rule = { enabled: true, limit: 3, windowSeconds: 600, blockSeconds: 0, autoBlock: false };
+    const rule = { action: "monitor", enabled: true, limit: 1, windowSeconds: 600, blockSeconds: 0 };
     const policy = {
-      settings: { mode: "monitor", rules: {}, autoBlock: true, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
+      rules: { enumeration: rule, new_country: rule },
+      catalog: [
+        { name: "enumeration", title: "Account enumeration", description: "", where: "both", severity: "high", default: rule, needs: ["unknown_user"] },
+        { name: "new_country", title: "Sign-in from a new country", description: "", where: "platform", severity: "low", default: rule, needs: ["login_succeeded"] },
+      ],
+      document: {},
+      orgAutoBlock: false,
+      instanceStoreIp: true,
+    };
+    const check = (key: string, label: string, lastSeen: string | null) => ({ key, label, hint: "", optional: false, type: "", lastSeen, count: lastSeen ? 1 : 0 });
+    mockApi({
+      [`GET ${PROJECT}/policy`]: policy,
+      [`GET ${ORG}/actions`]: { actions: [], nextCursor: null },
+      [`GET ${ORG}/coverage`]: { since: "", projects: [{ project: "web", sdk: null, checks: [check("unknown_user", "Unknown accounts", "2026-12-01T00:00:00Z"), check("login_succeeded", "Successful sign-in", null)] }] },
+    });
+    open("/acme/security/policies");
+    const row = (name: string) => screen.getByRole("group", { name: `${name} action` }).closest("tr")!;
+    await waitFor(() => expect(within(row("new_country")).getByText("Successful sign-in").title).toContain("Not reported in 7 days."));
+    expect(within(row("new_country")).getByText("After analysis")).toBeTruthy();
+    expect(within(row("enumeration")).getByText("Unknown accounts").title).toContain("Reported in the last 7 days.");
+    expect(within(row("enumeration")).getByText("Instantly")).toBeTruthy();
+  });
+
+  it("the block confirmation names what Monitor would have blocked; a platform rule on Block is saved", async () => {
+    const PROJECT = "/api/v1/orgs/acme/projects/web/security";
+    const rule = { action: "monitor", enabled: true, limit: 3, windowSeconds: 600, blockSeconds: 0 };
+    const policy = {
+      settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
       rules: { api_hammering: rule },
       catalog: [{ name: "api_hammering", title: "API hammering", description: "", where: "platform", severity: "medium", default: rule }],
       document: {},
@@ -193,17 +221,16 @@ describe("security UI", () => {
     });
     open("/acme/security/policies");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("switch", { name: "api_hammering automatic block" }));
-    await user.click(screen.getByRole("button", { name: "Enforce" }));
+    await user.click(within(await screen.findByRole("group", { name: "api_hammering action" })).getByRole("button", { name: "Block" }));
     await user.click(screen.getByRole("button", { name: "Save policy" }));
-    expect(await screen.findByText(/would have blocked 42 requests by SDK rules and 3 findings automatically, 5 IPs and accounts/)).toBeTruthy();
-    expect(screen.getByText(/New findings of 1 rule with Auto block/)).toBeTruthy();
+    expect(await screen.findByText(/settings on Monitor would have blocked 42 requests and 3 findings, 5 IPs and accounts/)).toBeTruthy();
+    expect(screen.getByText(/New findings of API hammering block their IP or account automatically/)).toBeTruthy();
     expect(calls.find((c) => c.url.startsWith(`${ORG}/overview`))!.url).toMatch(/project=web&from=/);
     await user.click(screen.getByRole("button", { name: "Save and block" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"api_hammering":{"enabled":true,"limit":3,"windowSeconds":600,"blockSeconds":0,"autoBlock":true}'));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"api_hammering":{"action":"block","enabled":true,"limit":3,"windowSeconds":600,"blockSeconds":0}'));
   });
 
-  it("overview in monitor mode links what enforce would have blocked", async () => {
+  it("overview links what the settings on Monitor would have blocked", async () => {
     const overview = {
       setUp: true,
       interval: 3600,
@@ -267,19 +294,19 @@ describe("security UI", () => {
     expect(body).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", findingId: finding.id, minutes: 60 });
   });
 
-  it("finding detail: rule description and monitor mode; no Allow for an IP known only by its hash", async () => {
+  it("finding detail: rule description and its action; no Allow for an IP known only by its hash", async () => {
     mockApi({
       [`GET ${ORG}/findings/${finding.id}`]: {
         finding: { ...finding, ip: "" },
         evidence: [],
         actions: [],
         rule: { name: "brute_force_ip", title: "Brute force from an IP", description: "Failed sign-ins from one IP." },
-        policy: { mode: "monitor", autoBlock: false },
+        policy: { action: "monitor" },
       },
     });
     open(`/acme/security/findings/${finding.id}`);
     expect(await screen.findByText("Failed sign-ins from one IP.")).toBeTruthy();
-    expect(screen.getByText("Detected, not blocked; manual blocks still apply.")).toBeTruthy();
+    expect(screen.getByText("Reported as would block, never blocks.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Block IP" })).toBeNull();
   });
@@ -394,6 +421,21 @@ describe("integration coverage", () => {
     // Two instances on different versions: the older one counts.
     expect(screen.getByText(/SDK 0.3.1 in use, 0.4.0 available: update to get blocking by IP reputation, allowed countries\./)).toBeTruthy();
     expect(screen.getByRole("link", { name: "@pulseward/security releases" })).toBeTruthy();
+  });
+
+  it("shows when the policy and the guard were last seen, and the self-test with the project's token", async () => {
+    const check = (key: string, lastSeen: string | null, type = "") => ({ key, label: key, hint: `${key} hint`, optional: false, type, lastSeen, count: lastSeen ? 1 : 0 });
+    mockApi({
+      [`GET ${ORG}/coverage`]: {
+        since: "2026-11-16T10:00:00Z",
+        projects: [{ project: "web", sdk: null, testToken: "abc123", checks: [check("policy", "2026-11-22T10:00:00Z"), check("guarded", null), check("block_test", null, "access.blocked")] }],
+      },
+    });
+    open("/acme/security/connect");
+    expect(await screen.findByText(/X-Pulseward-Test: abc123/)).toBeTruthy();
+    // The fetch checks have no events to link to.
+    expect(screen.queryByRole("link", { name: /in 7 days/ })).toBeNull();
+    expect(screen.getAllByText("Not seen in 7 days.", { exact: false })).toHaveLength(2);
   });
 
   it("shows no SDK notice when up to date or unknown", async () => {
