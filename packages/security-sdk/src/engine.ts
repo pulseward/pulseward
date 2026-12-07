@@ -279,17 +279,27 @@ export class Engine {
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
       return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(signOut && { signOut }) };
     }
-    // The policy's lists (reputation, countries, AI agents) refuse on block; on monitor they only say they would.
-    const list = (d: Decision, action: ListAction): Decision => (action === "block" ? d : { ...d, allowed: true, wouldBlock: true });
+    // The policy's lists (reputation, countries, AI agents) refuse on block; on monitor they only say
+    // they would. A monitor match is never final: a later list or local rule on block still refuses.
+    let would: Decision | undefined;
+    const list = (d: Decision, action: ListAction): Decision | undefined => {
+      if (action === "block") return d;
+      would ??= { ...d, allowed: true, wouldBlock: true };
+      return undefined;
+    };
     const rep = this.reputationOf(ip);
-    if (rep) return list({ allowed: false, reason: "reputation", category: rep.category, ...(signOut && { signOut }) }, rep.action);
+    const repD = rep && list({ allowed: false, reason: "reputation", category: rep.category, ...(signOut && { signOut }) }, rep.action);
+    if (repD) return repD;
     const country = input.country?.trim().toUpperCase();
     const allow = this.policy.allowCountries;
     // Unknown country passes the allowlist: without a country header every request would be refused.
-    if (country && (this.policy.blockCountries.includes(country) || (allow.length > 0 && !allow.includes(country)))) return list({ allowed: false, reason: "country", ...(signOut && { signOut }) }, this.policy.countriesAction);
+    const countryD =
+      country && (this.policy.blockCountries.includes(country) || (allow.length > 0 && !allow.includes(country))) && list({ allowed: false, reason: "country", ...(signOut && { signOut }) }, this.policy.countriesAction);
+    if (countryD) return countryD;
     const agent = (this.policy.blockAgents.length || this.policy.monitorAgents.length) && input.userAgent ? agentOf(input.userAgent) : undefined;
     const agentAction = !agent ? undefined : this.policy.blockAgents.includes(agent.category) ? "block" : this.policy.monitorAgents.includes(agent.category) ? "monitor" : undefined;
-    if (agent && agentAction) return list({ allowed: false, reason: "agent", category: agent.category, ...(signOut && { signOut }) }, agentAction);
+    const agentD = agent && agentAction && list({ allowed: false, reason: "agent", category: agent.category, ...(signOut && { signOut }) }, agentAction);
+    if (agentD) return agentD;
     // A rule on block wins over one on monitor; among each, the longest block.
     const found = { block: { until: 0, rule: undefined as LocalRule | undefined }, monitor: { until: 0, rule: undefined as LocalRule | undefined } };
     const consider = (r: LocalRule, key: string) => {
@@ -306,6 +316,7 @@ export class Engine {
     }
     const { block, monitor } = found;
     if (block.rule) return { allowed: false, reason: "rule", rule: block.rule, retryAfterSeconds: Math.ceil((block.until - now) / 1000), ...(signOut && { signOut }) };
+    if (would) return would;
     if (monitor.rule)
       return { allowed: true, reason: "rule", rule: monitor.rule, retryAfterSeconds: Math.ceil((monitor.until - now) / 1000), wouldBlock: true, ...(signOut && { signOut }) };
     return { allowed: true, ...(signOut && { signOut }) };

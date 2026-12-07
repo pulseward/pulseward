@@ -344,3 +344,13 @@ func TestRuleNeeds(t *testing.T) {
 		}
 	}
 }
+
+// SDKs before 0.5.0 read only the policy's mode: enforce while a rule they run is on block.
+func TestLegacyMode(t *testing.T) {
+	if got := legacyMode(map[string]ruleConfig{"brute_force_ip": {Action: "monitor"}, "api_hammering": {Action: "block"}}); got != "monitor" {
+		t.Errorf("platform-only rule on block: %s, want monitor", got)
+	}
+	if got := legacyMode(map[string]ruleConfig{"brute_force_ip": {Action: "block"}}); got != "enforce" {
+		t.Errorf("SDK rule on block: %s, want enforce", got)
+	}
+}
