@@ -40,7 +40,7 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   key: process.env.PULSEWARD_SECURITY_KEY,
   service: "my-app",
   environment: process.env.NODE_ENV,
-  mode: "monitor",                  // the Pulseward policy can switch it to enforce
+  mode: "monitor",                  // until the policy arrives; Block is set per rule in Pulseward
   clientIp: { trustedProxies: 1 },  // match your deployment (README: Client IP)
   // country: { header: "cf-ipcountry" }, // behind Cloudflare: countries for the policy's blocked countries
 }));
@@ -201,7 +201,8 @@ curl "$PULSEWARD_SECURITY_ENDPOINT/v1/policy" -H "Authorization: Bearer $PULSEWA
 # -> {"blocklist":[{"kind":"ip","value":"203.0.113.7"}],"allowlist":[],"stepUp":[],"blockCountries":[],...}
 # In a middleware: allowlist wins; refuse blocklisted IPs, CIDRs and accounts with 403, except
 # account entries with "exceptKnownIps" for an IP the account signed in from before; also refuse
-# IPs in "blockReputation" ranges and countries outside a non-empty "allowCountries".
+# IPs in "blockReputation" ranges, countries outside a non-empty "allowCountries" and user
+# agents of the AI agent categories in "blockAgents" (tokens in the SDK's src/agents.ts).
 # A blocked account also loses its sessions; "stepUp" entries ("Require new sign-in") end the
 # account's sessions created before their "since".`,
   };
@@ -258,7 +259,10 @@ export function ConnectPage() {
 }
 
 /** A check of the coverage list: done once its events arrived, linked to exactly those events. */
-function checkItem(s: Sec, slug: string, c: CoverageCheck) {
+// Checks read from the policy fetches, not from events: no event list to link to.
+const FETCH_CHECKS = new Set(["policy", "guarded"]);
+
+function checkItem(s: Sec, slug: string, c: CoverageCheck, testToken?: string) {
   const seen = c.lastSeen !== null;
   return {
     status: seen ? ("done" as const) : ("todo" as const),
@@ -271,12 +275,23 @@ function checkItem(s: Sec, slug: string, c: CoverageCheck) {
     description: (
       <span>
         {c.hint}{" "}
-        {seen ? (
+        {seen && FETCH_CHECKS.has(c.key) ? (
+          <>
+            Last <RelativeTime date={c.lastSeen!} />.
+          </>
+        ) : seen ? (
           <Link to={s.href("/events", { project: slug, type: c.type || null, range: "7d" })} className={textLink}>
             {fmt(c.count)} in 7 days, last <RelativeTime date={c.lastSeen!} />
           </Link>
         ) : (
           "Not seen in 7 days."
+        )}
+        {c.key === "block_test" && testToken && (
+          // A one-column grid track of minmax(0, 1fr): the long command scrolls inside its block instead of widening the step.
+          <span className="mt-2 grid grid-cols-[minmax(0,1fr)]">
+            <CodeBlock title="Self-test (replace the URL with a guarded route of your app)" language="bash" code={`curl -i -H "X-Pulseward-Test: ${testToken}" https://your-app.example.com/api/me`} />
+            <span className="mt-1 block text-sm">Expected: HTTP 403 with the header X-Pulseward-Test: blocked. Any other answer means the guard does not run on that route.</span>
+          </span>
         )}
       </span>
     ),
@@ -315,7 +330,7 @@ export function CoveragePanel({ s }: { s: Sec }) {
                   {done} of {required.length} required event classes seen.
                 </p>
                 <SdkNotice sdk={p.sdk} />
-                <Steps orientation="vertical" items={p.checks.map((c) => checkItem(s, p.project, c))} />
+                <Steps orientation="vertical" items={p.checks.map((c) => checkItem(s, p.project, c, p.testToken))} />
               </section>
             );
           })}

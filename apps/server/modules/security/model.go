@@ -203,14 +203,29 @@ func (e *event) embedded() bool {
 	return a.Embedded
 }
 
+// auto: the SDK adapter reported the answer itself (attributes.auto = true), not the app.
+func (e *event) auto() bool {
+	var a struct {
+		Auto bool `json:"auto"`
+	}
+	_ = json.Unmarshal(e.Attributes, &a)
+	return a.Auto
+}
+
 // Rules: one format for the SDK (local, real time) and the platform (correlation). The policy
 // carries both sets; each side uses the rules it knows.
 
-// wouldBlockType: the SDK's report of requests a local rule would have refused in enforce mode
-// (monitor mode; attributes rule, reason, subjectKind, count). client.ts reports it.
+// wouldBlockType: the SDK's report of requests a rule or list on monitor would have refused
+// (attributes rule, reason, subjectKind, count). client.ts reports it.
 const wouldBlockType = "access.would_block"
 
+// Rule actions: off (not evaluated), monitor (detects and reports what it would block, never
+// blocks) and block (the SDK blocks locally, the rule's findings block their subject automatically).
+var ruleActions = []string{"off", "monitor", "block"}
+
 type ruleConfig struct {
+	Action string `json:"action"`
+	// Enabled mirrors Action (not off); policies saved before actions only stored this.
 	Enabled       bool `json:"enabled"`
 	Limit         int  `json:"limit"`
 	WindowSeconds int  `json:"windowSeconds"`
@@ -220,29 +235,23 @@ type ruleConfig struct {
 	// Severity overrides the rule's severity (low|medium|high|critical); "" = the rule's default
 	// (each tier's own: the SDK reports high for blocking detections, medium otherwise).
 	Severity string `json:"severity,omitempty"`
-	// AutoBlock (rules with a platform side): findings of the rule block their subject automatically
-	// (still only in enforce mode with the project's autoBlock on). Absent = the default: on for
-	// high and critical severities (mergeRules fills it in).
+	// AutoBlock: stored by policies saved before actions (findings blocked automatically); only
+	// legacyAction reads it.
 	AutoBlock *bool `json:"autoBlock,omitempty"`
 }
 
+// rc is a rule's default config: monitor (or off for opt-in rules).
 func rc(enabled bool, limit, window, block int) ruleConfig {
-	return ruleConfig{Enabled: enabled, Limit: limit, WindowSeconds: window, BlockSeconds: block}
+	action := "off"
+	if enabled {
+		action = "monitor"
+	}
+	return ruleConfig{Action: action, Enabled: enabled, Limit: limit, WindowSeconds: window, BlockSeconds: block}
 }
 
-// same compares two configs by value (AutoBlock is a pointer).
+// same compares two configs by what the policy page sets.
 func (c ruleConfig) same(d ruleConfig) bool {
-	b := func(p *bool) int {
-		if p == nil {
-			return -1
-		}
-		if *p {
-			return 1
-		}
-		return 0
-	}
-	return c.Enabled == d.Enabled && c.Limit == d.Limit && c.WindowSeconds == d.WindowSeconds && c.BlockSeconds == d.BlockSeconds &&
-		c.Severity == d.Severity && b(c.AutoBlock) == b(d.AutoBlock)
+	return c.Action == d.Action && c.Limit == d.Limit && c.WindowSeconds == d.WindowSeconds && c.BlockSeconds == d.BlockSeconds && c.Severity == d.Severity
 }
 
 var ruleSeverities = []string{"low", "medium", "high", "critical"}
@@ -256,22 +265,26 @@ type ruleInfo struct {
 	// findings take the SDK's severity).
 	Severity string     `json:"severity"`
 	Default  ruleConfig `json:"default"`
+	// Needs: the coverage checks (coverage.go) whose events the rule counts; empty = nothing to report
+	// beyond the SDK's middleware (or a call like recordAccess).
+	Needs []string `json:"needs"`
 }
 
 // sdkRules are evaluated by the SDK in the app (packages/security-sdk/src/engine.ts has the same defaults).
 var sdkRules = []ruleInfo{
-	{"brute_force_ip", "Brute force from an IP", "Failed sign-ins and code checks from one IP; blocks the IP.", "sdk", "", rc(true, 20, 600, 3600)},
-	{"brute_force_account", "Brute force on an account", "Failed sign-ins for one account; blocks sign-ins to that account.", "sdk", "", rc(true, 10, 600, 900)},
-	{"authz_probe", "Permission probing", "Access denials for one signed-in user; blocks the user.", "sdk", "", rc(true, 30, 600, 3600)},
-	{"harvest", "Record harvesting", "Distinct records one user viewed (recordAccess); alerts at 60%, blocks at the limit.", "sdk", "", rc(true, 1000, 86400, 0)},
-	{"hammering", "Request hammering", "Guarded requests from one IP; blocks the IP briefly.", "sdk", "", rc(true, 300, 60, 300)},
+	{"brute_force_ip", "Brute force from an IP", "Failed sign-ins and code checks from one IP; blocks the IP.", "sdk", "", rc(true, 20, 600, 3600), nil},
+	{"brute_force_account", "Brute force on an account", "Failed sign-ins for one account; blocks sign-ins to that account.", "sdk", "", rc(true, 10, 600, 900), nil},
+	{"authz_probe", "Permission probing", "Access denials for one signed-in user; blocks the user.", "sdk", "", rc(true, 30, 600, 3600), nil},
+	{"harvest", "Record harvesting", "Distinct records one user viewed (recordAccess); alerts at 60%, blocks at the limit.", "sdk", "", rc(true, 1000, 86400, 0), nil},
+	{"hammering", "Request hammering", "Guarded requests from one IP; blocks the IP briefly.", "sdk", "", rc(true, 300, 60, 300), nil},
 	// Shared with platform rules of the same name (detect.go): keep the defaults equal.
-	{"credential_stuffing", "Credential stuffing", "Failed sign-ins for many different accounts from one IP; blocks the IP.", "sdk", "", rc(true, 5, 600, 3600)},
-	{"probing", "Unusual denials (probing)", "Denials, unauthenticated calls, rejected input and unknown routes from one IP; blocks the IP.", "sdk", "", rc(true, 30, 600, 900)},
-	{"scanner", "Vulnerability scanner", "Requests for files no app serves (/.env, /.git/, ...) from one IP; blocks the IP.", "sdk", "", rc(true, 3, 600, 3600)},
-	{"enumeration", "Account enumeration", "Auth requests for accounts that do not exist (reason unknown_user) from one IP; blocks the IP.", "sdk", "", rc(true, 10, 600, 3600)},
-	{"signup_flood", "Sign-up flood", "Sign-ups from one IP; blocks further sign-ups where the app checks this rule.", "sdk", "", rc(true, 10, 3600, 3600)},
-	{"reset_flood", "Reset and link flood", "Password reset and magic link requests per account and per IP (mail bombing); blocks further requests where the app checks this rule.", "sdk", "", rc(true, 5, 3600, 3600)},
+	{"credential_stuffing", "Credential stuffing", "Failed sign-ins for many different accounts from one IP; blocks the IP.", "sdk", "", rc(true, 5, 600, 3600), nil},
+	{"probing", "Unusual denials (probing)", "Denials, unauthenticated calls, rejected input and unknown routes from one IP; blocks the IP.", "sdk", "", rc(true, 30, 600, 900), nil},
+	{"scanner", "Vulnerability scanner", "Requests for files no app serves (/.env, /.git/, ...) from one IP; blocks the IP.", "sdk", "", rc(true, 3, 600, 3600), nil},
+	{"adaptive_probing", "Rapid probing of many endpoints", "Many different failing routes from one IP in a short time (not signed-in users' events or the adapters' automatic 401/403 reports); blocks the IP.", "sdk", "", rc(true, 15, 120, 3600), nil},
+	{"enumeration", "Account enumeration", "Auth requests for accounts that do not exist (reason unknown_user) from one IP; blocks the IP.", "sdk", "", rc(true, 10, 600, 3600), nil},
+	{"signup_flood", "Sign-up flood", "Sign-ups from one IP; blocks further sign-ups where the app checks this rule.", "sdk", "", rc(true, 10, 3600, 3600), nil},
+	{"reset_flood", "Reset and link flood", "Password reset and magic link requests per account and per IP (mail bombing); blocks further requests where the app checks this rule.", "sdk", "", rc(true, 5, 3600, 3600), nil},
 }
 
 func allRules() []ruleInfo {
@@ -281,12 +294,12 @@ func allRules() []ruleInfo {
 			out[i].Where = "both" // one config for both tiers
 			continue
 		}
-		out = append(out, ruleInfo{r.Name, r.Title, r.Description, "platform", "", r.Default})
+		out = append(out, ruleInfo{r.Name, r.Title, r.Description, "platform", "", r.Default, nil})
 	}
 	for i := range out {
+		out[i].Needs = ruleNeeds[out[i].Name]
 		if r := platformRuleByName(out[i].Name); r != nil {
 			out[i].Severity = r.Severity
-			out[i].Default.AutoBlock = defaultAutoBlock(r, "")
 		}
 	}
 	return out
@@ -301,30 +314,49 @@ func platformRuleByName(name string) *platformRule {
 	return nil
 }
 
-// defaultAutoBlock: today's behaviour, automatic blocks for high and critical findings. sdk_detection
-// takes the SDK's severity per finding, so it defaults to on and evaluate checks the severity.
-func defaultAutoBlock(r *platformRule, severity string) *bool {
-	if severity == "" {
-		severity = r.Severity
+// legacyAction is the action matching a rule's behaviour in a policy saved before actions, from
+// the global mode and auto block: enforce mode blocked in the SDK, and findings blocked their
+// subject with auto block on for rules whose autoBlock was on (default: high and critical).
+// putPolicy stores every action and resets mode and auto block, so this only reads old policies.
+func legacyAction(s policySettings, r ruleInfo, c ruleConfig) string {
+	switch {
+	case !c.Enabled:
+		return "off"
+	case s.Mode != "enforce":
+		return "monitor"
+	case r.Where != "platform":
+		return "block"
 	}
-	on := severity == "" || severityRank(severity) >= severityRank("high")
-	return &on
+	auto := c.AutoBlock
+	if auto == nil {
+		sev := c.Severity
+		if sev == "" {
+			sev = r.Severity
+		}
+		on := sev == "" || severityRank(sev) >= severityRank("high")
+		auto = &on
+	}
+	if s.AutoBlock && *auto {
+		return "block"
+	}
+	return "monitor"
 }
 
-// mergeRules overlays stored overrides on the defaults; unknown names are dropped.
-func mergeRules(overrides map[string]ruleConfig) map[string]ruleConfig {
+// effectiveRules overlays the stored overrides on the defaults, every rule with its action; unknown
+// names are dropped.
+func (s policySettings) effectiveRules() map[string]ruleConfig {
 	out := map[string]ruleConfig{}
 	for _, r := range allRules() {
 		c := r.Default
-		if o, ok := overrides[r.Name]; ok {
+		if o, ok := s.Rules[r.Name]; ok {
 			c = o
+		} else {
+			c.Action = "" // a default of an old policy follows its mode (new policies: monitor)
 		}
-		if p := platformRuleByName(r.Name); p != nil && c.AutoBlock == nil {
-			c.AutoBlock = defaultAutoBlock(p, c.Severity)
+		if c.Action == "" {
+			c.Action = legacyAction(s, r, c)
 		}
-		if r.Where == "sdk" {
-			c.AutoBlock = nil // no platform side
-		}
+		c.Enabled, c.AutoBlock = c.Action != "off", nil
 		out[r.Name] = c
 	}
 	return out

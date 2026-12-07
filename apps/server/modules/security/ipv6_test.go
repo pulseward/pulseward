@@ -61,7 +61,7 @@ func TestIPv6AutoBlockCoversSlash64(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("", "")
 	owner := map[string]string{"X-Test-User": p.owner}
-	if code, _, body := e.do("PUT", p.papi("/policy"), owner, map[string]any{"mode": "enforce", "autoBlock": true, "autoBlockMinutes": 15}); code != 200 {
+	if code, _, body := e.do("PUT", p.papi("/policy"), owner, map[string]any{"autoBlockMinutes": 15, "rules": enforced()}); code != 200 {
 		t.Fatalf("put policy: %d %s", code, body)
 	}
 	var evs []map[string]any

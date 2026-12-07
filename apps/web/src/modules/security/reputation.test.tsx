@@ -2,7 +2,7 @@
 
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
@@ -74,9 +74,9 @@ const event: SecurityEvent = {
 };
 
 describe("IP reputation", () => {
-  it("saves reputation, blocked categories and allowed countries after confirming the block", async () => {
+  it("saves reputation, a category and allowed countries on Block after confirming", async () => {
     const policy = {
-      settings: { mode: "monitor", rules: {}, autoBlock: false, autoBlockMinutes: 60, userLink: "", blockCountries: [], allowCountries: [], storeIp: true, reputation: false, reputationBlock: [], version: 1, updatedAt: null },
+      settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], allowCountries: [], storeIp: true, reputation: false, reputationBlock: [], version: 1, updatedAt: null },
       rules: {},
       catalog: [],
       document: {},
@@ -93,16 +93,16 @@ describe("IP reputation", () => {
     await user.click(await screen.findByRole("switch", { name: "Tag events from listed IPs" }));
     expect(screen.getByText(/Tor Project exit list: 1257 ranges/)).toBeTruthy();
     expect(screen.getByText(/^Data: The Spamhaus Project, \(c\) 2026 The Spamhaus Project SLU, list of /)).toBeTruthy();
-    await user.click(screen.getByRole("checkbox", { name: "Block Tor exit node" }));
+    await user.click(within(screen.getByRole("group", { name: "Tor exit node action" })).getByRole("button", { name: "Block" }));
     await user.type(screen.getByPlaceholderText("AT, DE, CH"), "AT");
+    await user.click(within(screen.getByRole("group", { name: "Countries action" })).getByRole("button", { name: "Block" }));
     await user.click(screen.getByRole("button", { name: "Save policy" }));
-    expect(await screen.findByText(/Tor exit node IPs are refused in every mode/)).toBeTruthy();
-    expect(screen.getByText(/countries other than AT are refused in every mode/)).toBeTruthy();
+    expect(await screen.findByText(/countries other than AT \(requests without a known country pass\); Tor exit node IPs/)).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Save and block" }));
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")).toBeTruthy());
     const body = JSON.parse(calls.find((c) => c.method === "PUT")!.body!) as Record<string, unknown>;
-    expect(body).toMatchObject({ reputation: true, reputationBlock: ["tor"], allowCountries: ["AT"] });
+    expect(body).toMatchObject({ reputation: true, reputationBlock: ["tor"], allowCountries: ["AT"], countriesAction: "block" });
   });
 
   it("shows reputation tags on events and filters by them", async () => {

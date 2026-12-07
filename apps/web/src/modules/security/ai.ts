@@ -2,7 +2,7 @@
 
 import { commentsMarkdown, type Comment } from "@/kernel/comments";
 import { md } from "@/kernel/copy-for-ai";
-import { sdkUpdateText } from "./lib";
+import { ACTION_TEXT, sdkUpdateText } from "./lib";
 import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEvent } from "./types";
 
 // "Copy for AI" texts: self-contained Markdown with the data and a request for analysis. Account
@@ -10,7 +10,7 @@ import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEven
 
 const eventRows = (events: SecurityEvent[]) =>
   md.table(
-    ["Time", "Project", "Type", "Outcome", "Account", "IP", "Country", "Reputation", "Request", "Attributes"],
+    ["Time", "Project", "Type", "Outcome", "Account", "IP", "Country", "Reputation", "AI agent", "Request", "Attributes"],
     events.map((e) => [
       e.timestamp,
       e.project,
@@ -20,6 +20,7 @@ const eventRows = (events: SecurityEvent[]) =>
       e.ip || (e.ipHash ? `hash:${e.ipHash.slice(0, 12)}` : ""),
       e.country,
       (e.reputation ?? []).join(", "),
+      e.client?.agent ? `${e.client.agent} (${e.client.agentCategory ?? ""})` : "",
       [e.method, e.route, e.status].filter(Boolean).join(" "),
       Object.keys(e.attributes ?? {}).length ? JSON.stringify(e.attributes) : "",
     ]),
@@ -52,21 +53,20 @@ export function eventMarkdown(e: SecurityEvent) {
   );
 }
 
-export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { mode: string; autoBlock: boolean }; comments?: Comment[] } = {}) {
+export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { action: string }; comments?: Comment[] } = {}) {
   return md.join(
     md.heading(1, `Security finding: ${f.title}`),
     md.kv([
       ["Rule", f.rule],
       ["Rule description", ctx.rule?.description],
-      ["Mode of the raising project", ctx.policy && (ctx.policy.mode === "enforce" ? "enforce (SDK rules block)" : "monitor (detected, not blocked; manual blocks still apply)")],
-      ["Automatic blocks", ctx.policy && (ctx.policy.autoBlock ? "on (high and critical findings, enforce mode only)" : "off")],
+      ["Rule action in the raising project", ctx.policy && (`${ctx.policy.action} (${ACTION_TEXT[ctx.policy.action as keyof typeof ACTION_TEXT] ?? ""})`)],
       ["Severity", f.severity],
       ["Status", f.status],
       ["Subject", `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`],
       ["Country", f.country],
       ["Projects", f.projects.join(", ")],
       ["Measured", f.details.measured !== undefined ? `${f.details.measured} ${f.details.unit ?? ""} (limit ${f.details.limit} in ${f.details.windowSeconds} s)` : undefined],
-      ["Would have blocked", f.details.wouldBlock ? `${f.details.wouldBlock.kind} ${f.details.wouldBlock.value} for ${f.details.wouldBlock.seconds} s (enforce mode with automatic blocks)` : undefined],
+      ["Would have blocked", f.details.wouldBlock ? `${f.details.wouldBlock.kind} ${f.details.wouldBlock.value} for ${f.details.wouldBlock.seconds} s (rule on Block)` : undefined],
       ["Events", f.eventCount],
       ["First seen", f.firstSeen],
       ["Last seen", f.lastSeen],
@@ -153,7 +153,7 @@ export function overviewMarkdown(o: Overview, ctx: { scope: string; from: string
       ["Denied", o.totals.denied],
       ["Open findings", o.totals.openFindings],
       ["Active blocks (now)", o.totals.activeBlocks],
-      ["Projects in enforce mode", `${o.enforce.length} of ${o.projects}`],
+      ["Projects with a setting on Block", `${o.enforce.length} of ${o.projects}`],
       ...(o.wouldBlock && o.enforce.length < o.projects
         ? ([["Enforce would have blocked", `${o.wouldBlock.requests} requests by SDK rules, ${o.wouldBlock.findings} findings automatically, ${o.wouldBlock.subjects} IPs and accounts`]] as [string, string][])
         : []),

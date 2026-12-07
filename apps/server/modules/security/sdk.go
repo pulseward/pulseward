@@ -25,7 +25,7 @@ import (
 
 // sdkLatest is the version of packages/security-sdk this build ships (TestSDKLatest keeps it equal
 // to package.json, so bump both together).
-const sdkLatest = "0.4.0"
+const sdkLatest = "0.5.0"
 
 // sdkFeatures: what an update brings, by the SDK version that introduced it (oldest first).
 var sdkFeatures = []struct{ Since, Feature string }{
@@ -33,6 +33,8 @@ var sdkFeatures = []struct{ Since, Feature string }{
 	{"0.4.0", "allowed countries"},
 	{"0.4.0", "would-block reporting in monitor mode"},
 	{"0.4.0", "rule severity set in the dashboard"},
+	{"0.5.0", "blocking AI agents"},
+	{"0.5.0", "rapid probing rule in the app"},
 }
 
 const (

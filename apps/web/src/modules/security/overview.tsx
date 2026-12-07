@@ -58,7 +58,7 @@ export function OverviewPage() {
           <Stat label="Active blocks" {...stat(d?.totals.activeBlocks, s.href("/actions", { active: "true", type: "block" }))} icon={<ShieldBan />} iconTone="warn" />
           <Stat label="Open findings" {...stat(d?.totals.openFindings, s.href("/findings", { status: "open" }))} icon={<ShieldAlert />} iconTone="danger" />
         </StatGrid>
-        {d && d.enforce.length < d.projects && <WouldBlock s={s} d={d} range={range} />}
+        {d && <WouldBlock s={s} d={d} range={range} />}
         {d?.sdk?.map((p) => <SdkNotice key={p.project} sdk={p} project={s.project ? undefined : p.project} />)}
         <Panel icon={<List />} title="Event volume" description="All events, failed sign-ins and blocked or denied requests.">
           <VolumeChart data={d} />
@@ -148,27 +148,26 @@ export function OverviewPage() {
 }
 
 /**
- * Monitor mode: what enforce would have blocked in the range. Requests the SDKs' local rules would
- * have refused (access.would_block events) and findings whose automatic block was not created.
+ * What the rules and lists on Monitor would have blocked in the range: requests the SDKs would have
+ * refused (access.would_block events) and findings whose automatic block was not created.
  */
 function WouldBlock({ s, d, range }: { s: Sec; d: Overview; range: { range: string | null } }) {
   const w = d.wouldBlock;
   return (
-    <Alert tone="info" title="What enforce mode would have blocked">
+    <Alert tone="info" title="What the settings on Monitor would have blocked">
       {w.requests + w.findings === 0 ? (
-        "Nothing in this range: no SDK rule would have refused a request and no finding would have been blocked automatically."
+        "Nothing in this range: no rule or list on Monitor would have refused a request or blocked a finding."
       ) : (
         <>
           Would have blocked:{" "}
           <FilterLink to={s.href("/events", { ...range, type: "access.would_block" })}>
             {fmt(w.requests)} {w.requests === 1 ? "request" : "requests"}
           </FilterLink>{" "}
-          by SDK rules and{" "}
+          and{" "}
           <FilterLink to={s.href("/findings", { status: "all", wouldBlock: "true", from: s.range.from, to: s.range.to })}>
             {fmt(w.findings)} {w.findings === 1 ? "finding" : "findings"}
           </FilterLink>{" "}
           automatically, {fmt(w.subjects)} {w.subjects === 1 ? "IP or account" : "IPs and accounts"} in the range.
-          {d.enforce.length > 0 && " Projects already in enforce mode add only findings their automatic blocks (off) did not block."}
         </>
       )}
     </Alert>

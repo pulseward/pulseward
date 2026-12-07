@@ -107,20 +107,31 @@ var platformRules = []*platformRule{
 		Name: "probing", Title: "Unusual denials (probing)", Severity: "medium", Subject: "ip", Unit: "denied requests",
 		Description: "Access denials, unauthenticated calls, rejected input and unknown routes from one IP: endpoint enumeration or permission probing.",
 		Match:       probingEvent,
-		Where:       "(outcome = 'denied' OR type IN ('access.unauthenticated', 'input.rejected', 'access.not_found'))",
+		Where:       probingSQL,
 		Measure:     "count(*)", Default: rc(true, 30, 600, 900), // shared with the SDK: same defaults
 	},
 	{
 		Name: "scanner", Title: "Vulnerability scanner", Severity: "high", Subject: "ip", Unit: "scanner requests",
 		Description: "Requests for files no app serves (/.env, /.git/, ...) from one IP, reported as access.scanner or with such a route.",
-		// Embedded hits (a cross-site page loading scanner URLs as subresources) are kept as events
-		// but never counted: a third-party page could otherwise open findings against its visitors.
-		Match: func(e *event) bool {
-			return (e.Type == "access.scanner" || scannerRoute.MatchString(e.Route)) && !e.embedded()
-		},
-		Where:   "(type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "') AND attributes->'embedded' IS DISTINCT FROM 'true'::jsonb",
-		Measure: "count(*)",
+		Match:       scannerEvent, Where: scannerSQL, Measure: "count(*)",
 		Default: rc(true, 3, 600, 3600), // shared with the SDK: same defaults
+	},
+	{
+		Name: "adaptive_probing", Title: "Rapid probing of many endpoints", Severity: "high", Subject: "ip", Unit: "distinct routes",
+		Description: "Many different failing routes from one IP in a short time (denials, unauthenticated calls, rejected input, unknown routes, scanner paths): the breadth of an automated or AI-driven reconnaissance. A search engine crawling broken links can trip it: raise the limit or turn the rule off for such traffic.",
+		// The events of probing and scanner, but only with a route, never embedded cross-site
+		// subresource loads (a third-party page could otherwise open findings against its visitors,
+		// whichever event type it provokes) and never SDK reports (detection.*): no requests of their own. Signed-in actors are left to
+		// authz_probe and the adapters' automatic 401/403 reports (attributes.auto) are skipped: an
+		// expired session or a missing permission on a page of many resources is no recon.
+		Match: func(e *event) bool {
+			return e.Route != "" && e.ActorID == "" && e.EmailHash == "" && !e.auto() && !e.embedded() && !strings.HasPrefix(e.Type, "detection.") &&
+				(probingEvent(e) || scannerEvent(e))
+		},
+		Where: "route <> '' AND actor_id = '' AND email_hash = '' AND attributes->'auto' IS DISTINCT FROM 'true'::jsonb AND attributes->'embedded' IS DISTINCT FROM 'true'::jsonb AND type NOT LIKE 'detection.%' AND (" +
+			probingSQL + " OR " + scannerSQL + ")",
+		Measure: "count(DISTINCT route)",
+		Default: rc(true, 15, 120, 3600), // shared with the SDK: same defaults
 	},
 	{
 		Name: "enumeration", Title: "Account enumeration", Severity: "high", Subject: "ip", Unit: "unknown accounts",
@@ -215,7 +226,7 @@ var platformRules = []*platformRule{
 	},
 	{
 		Name: "sdk_detection", Title: "Detected by the SDK", Subject: "ip", Unit: "SDK detections",
-		Description: "A rule of the SDK tripped in the app (detection.* events); the SDK blocked locally in enforce mode.",
+		Description: "A rule of the SDK tripped in the app (detection.* events); the SDK blocked locally where the rule is on Block.",
 		Match:       func(e *event) bool { return strings.HasPrefix(e.Type, "detection.") },
 		Where:       "type LIKE 'detection.%'", Measure: "count(*)",
 		Default: rc(true, 1, 600, 0),
@@ -254,10 +265,22 @@ func botEvent(e *event) bool {
 	return strings.HasPrefix(e.Type, "auth.") || strings.HasPrefix(e.Type, "api.key.") || !goodCrawler.MatchString(ua)
 }
 
-// probingEvent: what counts toward probing (SQL twin in the rule's Where; SDK twin in client.ts).
+// probingEvent: what counts toward probing (SQL twin probingSQL; SDK twin in client.ts).
 func probingEvent(e *event) bool {
 	return e.Outcome == "denied" || e.Type == "access.unauthenticated" || e.Type == "input.rejected" || e.Type == "access.not_found"
 }
+
+// scannerEvent: what counts toward scanner (SQL twin scannerSQL). Embedded hits (a cross-site page
+// loading scanner URLs as subresources) are kept as events but never counted: a third-party page
+// could otherwise open findings against its visitors.
+func scannerEvent(e *event) bool {
+	return (e.Type == "access.scanner" || scannerRoute.MatchString(e.Route)) && !e.embedded()
+}
+
+const (
+	probingSQL = "(outcome = 'denied' OR type IN ('access.unauthenticated', 'input.rejected', 'access.not_found'))"
+	scannerSQL = "((type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "') AND attributes->'embedded' IS DISTINCT FROM 'true'::jsonb)"
+)
 
 // victim: automatic blocks of this check's account let through the account's known IPs.
 func (c *check) victim() bool {
@@ -268,7 +291,6 @@ type check struct {
 	rule                  *platformRule
 	kind, subject, column string
 	ev                    *event // the latest matching event
-	n                     int    // matching events since the check was queued
 }
 
 // subjectOf returns the subject a rule tracks for e, or "" when e has none.
@@ -333,7 +355,7 @@ func (d *detector) add(org kernel.Org, proj kernel.Project, r *platformRule, e *
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if j := d.pending[key]; j != nil {
-		j.c.ev, j.c.n = e, j.c.n+1
+		j.c.ev = e
 		return
 	}
 	if len(d.pending) >= d.max {
@@ -344,7 +366,7 @@ func (d *detector) add(org kernel.Org, proj kernel.Project, r *platformRule, e *
 		}
 		return
 	}
-	d.pending[key] = &detectJob{org, proj, &check{rule: r, kind: kind, subject: subject, column: column, ev: e, n: 1}}
+	d.pending[key] = &detectJob{org, proj, &check{rule: r, kind: kind, subject: subject, column: column, ev: e}}
 	d.busy.Add(1)
 	d.keys <- key // cannot block: the channel holds at most len(pending) keys
 }
@@ -360,7 +382,7 @@ func (d *detector) take(key string) *detectJob {
 
 // detect queues the checks of newly stored events (called after their commit). The SDK's monitor
 // mode reports (access.would_block) are no requests of their own: no rule counts them (also
-// excluded in check.filter), so monitor mode raises no findings from its own reports.
+// excluded in check.filter), so settings on monitor raise no findings from their own reports.
 func (m *Module) detect(org kernel.Org, proj kernel.Project, events []*event) {
 	for _, e := range events {
 		if e.Type == wouldBlockType {
@@ -407,7 +429,7 @@ func (m *Module) runCheck(ctx context.Context, j *detectJob) {
 		m.deps.Log.Error("security detection settings", "project", j.proj.ID, "err", err)
 		return
 	}
-	cfg := mergeRules(s.Rules)[j.c.rule.Name]
+	cfg := s.effectiveRules()[j.c.rule.Name]
 	if !cfg.Enabled || cfg.Limit < 1 || cfg.WindowSeconds < 1 {
 		return
 	}
@@ -452,9 +474,10 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			sev = "medium"
 		}
 	}
-	// The rule's automatic block (default: high and critical); with the SDK's severity only high and
-	// critical detections block (opt-in SDK rules report medium, so a mail flood never auto-blocks).
-	blocks := cfg.AutoBlock != nil && *cfg.AutoBlock && (!fromSDK || severityRank(sev) >= severityRank("high"))
+	// A new finding blocks its subject when the rule's action is block, else it records what it would
+	// have blocked; with the SDK's severity only high and critical detections do either (opt-in SDK
+	// rules report medium, so a mail flood never auto-blocks).
+	acts := !fromSDK || severityRank(sev) >= severityRank("high")
 	title := c.rule.Title
 	if c.rule.Name == "sdk_detection" {
 		title = "SDK: " + strings.ReplaceAll(strings.TrimPrefix(c.ev.Type, "detection."), "_", " ")
@@ -465,6 +488,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	}
 	details := map[string]any{"measured": measured, "limit": cfg.Limit, "windowSeconds": cfg.WindowSeconds, "unit": c.rule.Unit}
 	var findingID, prevSev string
+	var prevLast time.Time
 	var inserted bool
 	var auto *autoBlock
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
@@ -479,9 +503,19 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			return nil
 		}
 		// The open finding's severity before this update tells an escalation (raised in place).
-		if err := tx.QueryRow(ctx, `SELECT severity FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
-			AND subject = $4 AND status IN ('open', 'acknowledged') FOR UPDATE`, org.ID, c.rule.Name, c.kind, c.subject).Scan(&prevSev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRow(ctx, `SELECT severity, last_seen FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
+			AND subject = $4 AND status IN ('open', 'acknowledged') FOR UPDATE`, org.ID, c.rule.Name, c.kind, c.subject).Scan(&prevSev, &prevLast); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("previous severity: %w", err)
+		}
+		// An open finding grows by the window's events after its last_seen only: an earlier check may
+		// already have counted events that queued this one.
+		// ponytail: events arriving with an older timestamp than last_seen are not counted.
+		added := count
+		if prevSev != "" {
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM security.events WHERE `+c.filter()+` AND timestamp > $4`,
+				append(c.args(org.ID, cfg)[:3], prevLast)...).Scan(&added); err != nil {
+				return fmt.Errorf("new events: %w", err)
+			}
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO security.findings AS f (org_id, project_id, rule, severity, title, subject_kind, subject, ip,
 				country, projects, details, event_count, first_seen, last_seen)
@@ -497,7 +531,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 				event_count = f.event_count + $16
 			RETURNING id::text, xmax = 0`,
 			org.ID, proj.ID, c.rule.Name, sev, title, c.kind, c.subject, ip, c.ev.Country, projects, details, count,
-			first, last, severities, c.n).Scan(&findingID, &inserted); err != nil {
+			first, last, severities, added).Scan(&findingID, &inserted); err != nil {
 			return fmt.Errorf("upsert finding: %w", err)
 		}
 		// Evidence: the newest matching events, up to 200 per finding ($4: the filter never uses the measure's extra args).
@@ -507,14 +541,11 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			ON CONFLICT DO NOTHING`, append(c.args(org.ID, cfg)[:3], findingID)...); err != nil {
 			return fmt.Errorf("evidence: %w", err)
 		}
-		if !inserted {
-			return nil
-		}
-		if !blocks {
+		if !inserted || !acts {
 			return nil
 		}
 		var err error
-		auto, err = m.autoBlock(ctx, tx, s, org, proj, findingID, blockMinutes(s, cfg, c.rule), title, c, ip, len(projects) > 1)
+		auto, err = m.autoBlock(ctx, tx, cfg.Action == "block", org, proj, findingID, blockMinutes(s, cfg, c.rule), title, c, ip, len(projects) > 1)
 		return err
 	})
 	if err != nil {
@@ -553,15 +584,14 @@ func blockMinutes(s policySettings, cfg ruleConfig, r *platformRule) int {
 	return s.AutoBlockMinutes
 }
 
-// autoBlock blocks the subject of a new finding of a rule with automatic blocks (default: high and
-// critical) for minutes when the project that raised it opted in (enforce mode and auto block on).
-// Otherwise (monitor mode or auto block off) it records in the finding's details what it would have
-// blocked (wouldBlock: kind, value, seconds) and creates no action. Temporary and revocable by
+// autoBlock blocks the subject of a new finding for minutes when block (the rule's action in the
+// project that raised it is block). Otherwise (monitor) it records in the finding's details what it
+// would have blocked (wouldBlock: kind, value, seconds) and creates no action. Temporary and revocable by
 // design: a detection alone never justifies an irreversible action. A finding whose events span
 // several projects of the org (multi_app always, any rule once the subject hit two apps) blocks
 // org-wide when the org opted in too (auto_block_org_wide), else in the raising project only;
-// each project's own mode still decides whether its SDK enforces the block.
-func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org kernel.Org, proj kernel.Project, findingID string, minutes int, title string,
+// every project's SDK enforces the block list.
+func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, block bool, org kernel.Org, proj kernel.Project, findingID string, minutes int, title string,
 	c *check, ip string, orgWide bool) (*autoBlock, error) {
 	kind, value := "account", c.subject
 	if c.kind == "ip" {
@@ -575,7 +605,7 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, s policySettings, org
 			kind, value = "cidr", netip.PrefixFrom(a.Unmap(), 64).Masked().String()
 		}
 	}
-	if s.Mode != "enforce" || !s.AutoBlock {
+	if !block {
 		if _, err := tx.Exec(ctx, `UPDATE security.findings SET details = details || jsonb_build_object('wouldBlock', $2::jsonb) WHERE id = $1`,
 			findingID, map[string]any{"kind": kind, "value": value, "seconds": minutes * 60}); err != nil {
 			return nil, fmt.Errorf("would block: %w", err)

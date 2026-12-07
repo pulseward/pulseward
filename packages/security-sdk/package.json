@@ -1,6 +1,6 @@
 {
   "name": "@pulseward/security",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Detect and block brute force, credential stuffing and scanners inside your Node.js app, and report to Pulseward. Next.js, Express, Fastify and Hono adapters, zero dependencies.",
   "license": "MIT",
   "author": "Armin Reiter",

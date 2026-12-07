@@ -135,6 +135,8 @@ export function FindingsPage() {
       </FilterBar>
       <DataTable
         label="Findings"
+        resizable
+        storageKey="security.findings"
         rows={list.rows}
         columns={findingColumns(s)}
         getRowId={(f) => f.id}
@@ -293,12 +295,12 @@ export function FindingPage() {
                   </span>
                 ),
               },
-              ...(d.policy ? [{ key: "Mode", value: <ModeNote s={s} enforce={d.policy.mode === "enforce" ? 1 : 0} of={1} project={f.project} autoBlock={d.policy.autoBlock} /> }] : []),
+              ...(d.policy ? [{ key: "Rule action", value: <ModeNote s={s} enforce={0} of={1} project={f.project} action={d.policy.action} /> }] : []),
               ...(f.details.measured !== undefined
                 ? [{ key: "Measured", value: `${fmt(f.details.measured)} ${f.details.unit ?? ""} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
                 : []),
               ...(f.details.wouldBlock
-                ? [{ key: "Would have blocked", value: `${f.details.wouldBlock.kind === "account" ? "The account" : f.details.wouldBlock.kind === "cidr" ? `The network ${f.details.wouldBlock.value}` : `The IP ${f.details.wouldBlock.value}`} for ${fmtSeconds(f.details.wouldBlock.seconds)} in enforce mode with automatic blocks on` }]
+                ? [{ key: "Would have blocked", value: `${f.details.wouldBlock.kind === "account" ? "The account" : f.details.wouldBlock.kind === "cidr" ? `The network ${f.details.wouldBlock.value}` : `The IP ${f.details.wouldBlock.value}`} for ${fmtSeconds(f.details.wouldBlock.seconds)} with the rule on Block` }]
                 : []),
               { key: "Events", value: <FilterLink to={s.href(f.subjectKind === "ip" ? `/ips/${encodeURIComponent(f.ip || f.subject)}` : `/accounts/${encodeURIComponent(f.subject)}`)}>{fmt(f.eventCount)}</FilterLink> },
               {

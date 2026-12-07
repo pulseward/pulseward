@@ -47,7 +47,13 @@ export function clientCountry(input: Request | Headers, source?: CountrySource):
 }
 
 /** What the SDK records about a request: never the query string, body or cookies. */
-export type RequestFields = { ip?: string; userAgent?: string; route: string; method: string; country?: string };
+export type RequestFields = { ip?: string; userAgent?: string; route: string; method: string; country?: string; embedded?: boolean; test?: string };
+
+/** A cross-site subresource load (<img src="https://app/...">): Sec-Fetch-Site cross-site with mode no-cors or cors. */
+export function isEmbedded(headers: Headers): boolean {
+  const mode = headers.get("sec-fetch-mode");
+  return headers.get("sec-fetch-site") === "cross-site" && (mode === "no-cors" || mode === "cors");
+}
 
 /** Headers of a Node.js request (IncomingMessage: lower-case names, string or string[] values). */
 export type NodeHeaders = Record<string, string | string[] | undefined>;
@@ -79,7 +85,8 @@ export function fieldsOf(security: Security, headers: Headers, url: string | und
   }
   const ip = security.clientIp ? clientIp(headers, security.clientIp) : runtimeIp || undefined;
   const country = clientCountry(headers, security.country);
-  return { ip, userAgent: headers.get("user-agent") ?? undefined, route, method: (method ?? "GET").toUpperCase(), ...(country && { country }) };
+  const test = headers.get("x-pulseward-test");
+  return { ip, userAgent: headers.get("user-agent") ?? undefined, route, method: (method ?? "GET").toUpperCase(), ...(country && { country }), ...(isEmbedded(headers) && { embedded: true }), ...(test && { test }) };
 }
 
 export type GuardOptions = Pick<CheckOptions, "userId" | "email" | "account" | "sessionCreatedAt" | "rules"> & {
@@ -95,10 +102,11 @@ export async function guardFields(security: Security, info: RequestFields, opts:
   return security.check({ ...info, ...opts, ip: opts.ip !== undefined ? opts.ip : info.ip, request: true });
 }
 
-/** The answer to a denied decision: 403 for the blocklist, countries and IP reputation, else 429 with Retry-After. */
+/** The answer to a denied decision: 403 for the blocklist, countries, IP reputation and AI agents, else 429 with Retry-After. */
 export function denial(d: Decision): { status: number; headers: Record<string, string>; body: string } {
   const headers: Record<string, string> = { "Content-Type": "application/json", "Cache-Control": "no-store" };
-  if (d.reason === "blocklist" || d.reason === "country" || d.reason === "reputation") return { status: 403, headers, body: JSON.stringify({ error: "Forbidden" }) };
+  if (d.reason === "test") return { status: 403, headers: { ...headers, "X-Pulseward-Test": "blocked" }, body: JSON.stringify({ error: "Forbidden", test: "Pulseward blocked this request: blocking works." }) };
+  if (d.reason === "blocklist" || d.reason === "country" || d.reason === "reputation" || d.reason === "agent") return { status: 403, headers, body: JSON.stringify({ error: "Forbidden" }) };
   if (d.retryAfterSeconds) headers["Retry-After"] = String(d.retryAfterSeconds);
   return { status: 429, headers, body: JSON.stringify({ error: "Too many requests. Try again later." }) };
 }
@@ -117,9 +125,8 @@ export function denial(d: Decision): { status: number; headers: Record<string, s
  */
 export async function trackScanner(security: Security, info: RequestFields, headers: Headers, rules?: LocalRule[]): Promise<Decision | undefined> {
   if (!isScannerPath(info.route)) return undefined;
-  const mode = headers.get("sec-fetch-mode");
-  const embedded = headers.get("sec-fetch-site") === "cross-site" && (mode === "no-cors" || mode === "cors");
-  await security.track("access.scanner", { ...info, status: 404, ...(embedded && { attributes: { embedded: true } }) });
+  const embedded = isEmbedded(headers);
+  await security.track("access.scanner", { ...info, status: 404, ...(embedded && { embedded }) });
   return embedded ? undefined : guardFields(security, info, { rules });
 }
 
@@ -178,8 +185,8 @@ export async function middlewareFlow<R>(
   return { ...(!d.allowed && { deny: d }), signOut: !!d.signOut && !!user, guarded: true, user };
 }
 
-/** Reports a guarded request's denied answer (see deniedEvent). */
+/** Reports a guarded request's denied answer (see deniedEvent). `auto` marks it: adaptive_probing ignores these (a user with an expired session trips them without probing). */
 export function reportAnswer(security: Security, info: RequestFields, status: number, user: User) {
   const type = deniedEvent(status);
-  if (type) void security.track(type, { ...info, status, userId: user?.userId, email: user?.email });
+  if (type) void security.track(type, { ...info, status, userId: user?.userId, email: user?.email, attributes: { auto: true } });
 }

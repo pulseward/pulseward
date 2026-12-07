@@ -42,7 +42,7 @@ export const security = (g.__pulsewardSecurity ??= createSecurity({
   key: process.env.PULSEWARD_SECURITY_KEY,
   service: "member-portal",
   environment: process.env.NODE_ENV,
-  mode: "monitor", // until the platform policy says otherwise; "enforce" blocks on local detections
+  mode: "monitor", // until the platform policy (an action per rule) arrives; "enforce" blocks on local detections
   clientIp: { trustedProxies: 1 }, // see "Client IP": match your deployment
   country: { header: "cf-ipcountry" }, // optional, only behind an edge that sets it (Vercel: x-vercel-ip-country)
 }));
@@ -289,6 +289,7 @@ Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-conn
 | `hammering` | guarded requests per IP (`guard`, `check({ request: true })`) | 300 per min, block 5 min |
 | `credential_stuffing` | distinct accounts with failed auth per IP | 5 in 10 min, block 1 h |
 | `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP | 30 in 10 min, block 15 min |
+| `adaptive_probing` | distinct routes with failing requests per IP (the events of `probing`, plus `access.scanner`; embedded cross-site loads (`embedded: true` from `requestFields`/`requestInfo`, so spread them into `notFound`), repeats of one route, events without a route, events with a user (`authz_probe` covers them) and the adapters' automatic 401/403 reports do not count; report a 401 or 404 yourself with `track` to count it): the breadth of an automated or AI-driven recon. A crawler following many broken links, or an SPA reporting every unknown route, can trip it: raise the limit or disable it | 15 distinct routes in 2 min, block 1 h |
 | `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` and the Express, Fastify and Hono middleware report them as `access.scanner` on every path; cross-site subresource loads (`Sec-Fetch-Site: cross-site` with `Sec-Fetch-Mode: no-cors` or `cors`, e.g. an `<img>` another site embeds) are reported with `attributes.embedded: true` but counted neither by the local rule nor by the platform's scanner rule, so another site cannot get its visitors blocked or flagged) | 3 in 10 min, block 1 h |
 | `enumeration` | auth events with `reason: "unknown_user"` per IP | 10 in 10 min, block 1 h |
 | `compromise_after_attack` | platform only (the SDK does not evaluate it): a successful sign-in from an IP with an open `brute_force_ip`, `credential_stuffing` or `multi_app` finding | 1 in 1 h, critical, platform blocks the IP |
@@ -299,9 +300,11 @@ Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-conn
 
 **Lockout protection**: `loginSucceeded` with an `ip` makes that IP known to the account (user id and email hash, 30 days, 5 IPs per account, in process memory). Blocks of `brute_force_account`, and automatic account blocks from the platform marked `exceptKnownIps`, do not apply to known IPs: a stranger who fails sign-ins on purpose cannot lock the owner out. On serverless the memory is per instance, so a cold instance does not know the IP yet.
 
-- **monitor** (default): rules never block; `check` answers `{ allowed: true, wouldBlock: true }` and reports the request as an `access.would_block` event (attributes `rule`, `reason`, `subjectKind`, `count`; per rule and subject the first at once, the repeats of the following minute as one event with their `count`, the rest at `shutdown()`), so the dashboard can show what enforce would have blocked.
-- **enforce**: tripped rules block for `blockSeconds`.
-- Block list entries from the platform (manual blocks by an admin), blocked or allowed countries (with a `country` source) and blocked IP reputation categories block in both modes; the allow list wins over everything. With `allowCountries`, a request without a known country passes (a missing header would otherwise refuse everyone). An IP in a blocked reputation range (`blockReputation`: Tor exit nodes, botnet C2s, Spamhaus DROP; IPv6 by its /64) gets `{ allowed: false, reason: "reputation", category }` and the SDK reports it as `access.blocked` with `attributes.reason` `reputation:<category>` (aggregated the same way per IP and category).
+Every rule and list has its own action, set per project in the dashboard's Policy page (rules: `action` `off|monitor|block`; country lists: `countriesAction`; reputation and AI agent categories: `blockReputation`/`monitorReputation`, `blockAgents`/`monitorAgents`). The `mode` option is only the action of rules without one: until the platform policy arrives, and in local-only mode (`"enforce"` = block).
+
+- **monitor** (the default for everything): nothing blocks except the platform's block list. Tripped rules and requests a list on monitor would refuse get `{ allowed: true, wouldBlock: true }` (with `reason`, and `rule` or `category`) and are reported as an `access.would_block` event (attributes `rule`, `reason` (`rule`, `country`, `reputation:<category>`, `agent:<category>`), `subjectKind`, `count`; per rule or reason and subject the first at once, the repeats of the following minute as one event with their `count`, the rest at `shutdown()`), so the dashboard can show what would have been blocked.
+- **block**: tripped rules block for `blockSeconds` (a rule on block wins over one on monitor for the same subject), and the lists on block refuse guarded requests: blocked or allowed countries (with a `country` source), IP reputation categories and AI agent categories. With `allowCountries`, a request without a known country passes (a missing header would otherwise refuse everyone). An IP in a blocked reputation range (`blockReputation`: Tor exit nodes, botnet C2s, Spamhaus DROP; IPv6 by its /64) gets `{ allowed: false, reason: "reputation", category }` and the SDK reports it as `access.blocked` with `attributes.reason` `reputation:<category>` (aggregated the same way per IP and category). `blockAgents` (declared AI agent categories `training`, `assistant`, `search`; needs SDK 0.5.0) refuses guarded requests whose `userAgent` matches one of the categories: `{ allowed: false, reason: "agent", category }`, reported as `access.blocked` with `attributes.reason` `agent:<category>` (aggregated per IP and category). Unguarded paths are never refused. The recognised agents are listed in `src/agents.ts` (pass `userAgent` to `check`; the adapters do). 0.5.0 needs the per-setting policy format; older SDKs read the old global `mode`.
+- Block list entries from the platform (manual blocks by an admin) always block; the allow list wins over everything.
 - The policy (`GET {endpoint}/v1/policy`, ETag) is polled every `refreshSeconds` (default 60). Fallback: last known policy, then the built-in defaults.
 
 ## API
@@ -312,7 +315,7 @@ createSecurity(options?: SecurityOptions): Security
 type SecurityOptions = {
   endpoint?: string; key?: string; service?: string; environment?: string;
   mode?: "monitor" | "enforce";
-  rules?: Partial<Record<LocalRule, Partial<RuleConfig>>>;   // { limit, windowSeconds, blockSeconds, enabled }
+  rules?: Partial<Record<LocalRule, Partial<RuleConfig>>>;   // { action, limit, windowSeconds, blockSeconds, enabled }
   sink?: (events: WireEvent[]) => void | Promise<void>;       // consoleSink, webhookSink(url, headers?)
   clientIp?: { trustedProxies } | { header } | (headers) => string;   // see Client IP
   country?: { header: "cf-ipcountry" | "x-vercel-ip-country" | ... } | (headers) => string;
@@ -323,7 +326,7 @@ type SecurityOptions = {
 }
 
 // Every event method returns Promise<void> that never rejects (fire and forget with `void`).
-type Fields = { userId?, email?, ip?, userAgent?, country?, route?, method?, status?, outcome?, severity?, attributes? }
+type Fields = { userId?, email?, ip?, userAgent?, country?, route?, method?, status?, outcome?, severity?, embedded?, attributes? }
 // country: ISO 3166-1 alpha-2 from a header your edge sets (cf-ipcountry, "T1" = Tor; x-vercel-ip-country); wins over Pulseward's GeoIP
 security.track(type: EventType, fields?: Fields)
 security.loginSucceeded(f & { authMethod? })    // auth.login.succeeded  (e.g. "password", "magic_link", "google")
@@ -349,15 +352,15 @@ security.dataExport(f & { kind?, rows? })       // data.export
 security.recordAccess(userId, keys: string[], { alertOnly?, ip?, route? })
 security.check({ ip?, ipTrusted?, country?, userId?, email?, account?, sessionCreatedAt?, route?, method?, userAgent?, rules?, request? }): Promise<Decision>
 security.clear({ ip?, account? })               // lift local blocks of a subject (in this process; "Lift local blocks" in the dashboard reaches every instance via the policy)
-security.refreshPolicy(); security.policy; security.mode; security.stats()
+security.refreshPolicy(); security.policy; security.stats()
 security.flush(); security.shutdown()
 
-type Decision = { allowed: boolean; reason?: "blocklist" | "rule" | "country"; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; signOut?: boolean }
+type Decision = { allowed: boolean; reason?: "blocklist" | "rule" | "country" | "reputation" | "agent"; category?: string; rule?: string; retryAfterSeconds?: number; wouldBlock?: boolean; signOut?: boolean }
 
 // @pulseward/security/next
 clientIp(requestOrHeaders, source?: { trustedProxies } | { header } | (headers) => string): string | undefined
 clientCountry(requestOrHeaders, source?): string | undefined
-requestInfo(request, ipSource?, countrySource?): { ip, userAgent, route, method, country? }
+requestInfo(request, ipSource?, countrySource?): { ip, userAgent, route, method, country?, embedded? }
 guard(security, request, { userId?, email?, account?, sessionCreatedAt?, rules?, ip? }): Promise<Decision & { response?: Response }>
 withSecurity(security, handler, { rules?, reportDenied?, user?, signOut?(request, user) })
 securityProxy(security, { match?, rules?, scanners?, user?, signOut?(request, user) }): (request) => Promise<Response | undefined>   // scanner paths reported on every path
@@ -368,7 +371,7 @@ denied(decision): Response
 securityMiddleware(security, { match?, rules?, scanners?, reportDenied?, user?(req), signOut?(req, res, user) }): (req, res, next) => void
 guard(security, req, { userId?, email?, account?, rules?, ip? }): Promise<Decision>
 deny(res, decision)                             // 403 or 429 with Retry-After
-requestFields(security, req): { ip?, userAgent?, route, method, country? }
+requestFields(security, req): { ip?, userAgent?, route, method, country?, embedded? }
 
 // @pulseward/security/fastify
 securityPlugin(security, opts)                  // app.register(...): onRequest + onResponse on every route
@@ -388,8 +391,9 @@ Event types the platform understands: `auth.login.succeeded|failed`, `auth.logou
 The SDK is a convenience, not a requirement: the wire format is two endpoints with a Security ingest key (`Authorization: Bearer <key>`).
 
 - `POST {endpoint}/v1/events` with `{"events": [...]}` (at most 500 events, 1 MB): each event `{id (UUID), type, timestamp (RFC 3339), outcome?, severity?, actor?: {id?, emailHash?}, ip?, userAgent?, country?, route?, method?, status?, service?, environment?, attributes?}`. `emailHash` is the hex SHA-256 of the trimmed, lowercased email. Answer `{accepted, duplicates, rejected: [{index, error}]}`; resending an id is harmless; retry on network errors, 429 and 5xx. Send after the response, never in the request path.
-- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockReputation` (IP ranges per category: refuse, report as `access.blocked` with reason `reputation:<category>`), `blockCountries`, `allowCountries` (when not empty, only these countries; a request without a country passes) and `stepUp` ("Require new sign-in": end the account's sessions created before the entry's `since`) in a middleware; an `account` block also ends the account's sessions. Detection runs in Pulseward on the events; in enforce mode with automatic blocking its blocks arrive through the blocklist.
+- `GET {endpoint}/v1/policy` (ETag, poll every `refreshSeconds`): apply `allowlist` (wins), `blocklist` (ip, cidr, account; account entries with `exceptKnownIps` spare IPs the account signed in from), `blockReputation` (IP ranges per category: refuse, report as `access.blocked` with reason `reputation:<category>`; `monitorReputation`: only report as `access.would_block`), `blockAgents` (AI agent categories `training|assistant|search`: refuse with `403` when the request's user agent contains a token of a listed category from [`src/agents.ts`](https://github.com/pulseward/pulseward/blob/main/packages/security-sdk/src/agents.ts), only on guarded routes; report as `access.blocked` with reason `agent:<category>`, at most once a minute per IP), `monitorAgents` (only report), `blockCountries`, `allowCountries` (when not empty, only these countries; a request without a country passes) with `countriesAction` (`block` refuses, `monitor` reports) and `stepUp` ("Require new sign-in": end the account's sessions created before the entry's `since`) in a middleware; an `account` block also ends the account's sessions. Detection runs in Pulseward on the events; for rules on block its blocks arrive through the blocklist.
 - Report unknown routes from the not-found handler as `access.not_found` with their `route`: Pulseward recognises scanner paths and probing from them.
+- Self-test: refuse a request whose `X-Pulseward-Test` header equals the policy's `testToken` with `403` and `X-Pulseward-Test: blocked`, reported as `access.blocked` with reason `test`; send `X-Pulseward-Guarded: <requests checked since the last fetch>` with each policy fetch. Pulseward's coverage panel then shows that blocks reach the app.
 
 Step 8 of `INTEGRATION_PROMPT.md` has the details, and the Security → Connect page has PHP and curl snippets.
 

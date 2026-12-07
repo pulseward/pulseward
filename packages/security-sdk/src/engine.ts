@@ -6,7 +6,8 @@
  * harvest) and the ecosystem hub's security-rules.ts (per-target windows capped at `limit`
  * timestamps, so each hit is O(limit)). No I/O: the client feeds it and reports what it returns.
  */
-import type { Decision, Detection, LocalRule, Mode, Policy, PolicyEntry, RuleConfig } from "./types.js";
+import { agentOf } from "./agents.js";
+import type { Decision, Detection, ListAction, LocalRule, Mode, Policy, PolicyEntry, RuleAction, RuleConfig } from "./types.js";
 
 export const DEFAULT_RULES: Record<LocalRule, RuleConfig> = {
   brute_force_ip: { enabled: true, limit: 20, windowSeconds: 600, blockSeconds: 3600 },
@@ -16,6 +17,7 @@ export const DEFAULT_RULES: Record<LocalRule, RuleConfig> = {
   hammering: { enabled: true, limit: 300, windowSeconds: 60, blockSeconds: 300 },
   credential_stuffing: { enabled: true, limit: 5, windowSeconds: 600, blockSeconds: 3600 },
   probing: { enabled: true, limit: 30, windowSeconds: 600, blockSeconds: 900 },
+  adaptive_probing: { enabled: true, limit: 15, windowSeconds: 120, blockSeconds: 3600 },
   scanner: { enabled: true, limit: 3, windowSeconds: 600, blockSeconds: 3600 },
   enumeration: { enabled: true, limit: 10, windowSeconds: 600, blockSeconds: 3600 },
   signup_flood: { enabled: true, limit: 10, windowSeconds: 3600, blockSeconds: 3600 },
@@ -33,7 +35,23 @@ const LOCAL_RULES = Object.keys(DEFAULT_RULES) as LocalRule[];
 /** Harvest raises one alert-only detection at this share of its limit. */
 const HARVEST_ALERT_AT = 0.6;
 
-export const DEFAULT_POLICY: Policy = { version: 0, mode: "monitor", refreshSeconds: 60, rules: {}, blocklist: [], allowlist: [], stepUp: [], clear: [], blockCountries: [], allowCountries: [], blockReputation: {} };
+export const DEFAULT_POLICY: Policy = {
+  version: 0,
+  refreshSeconds: 60,
+  rules: {},
+  blocklist: [],
+  allowlist: [],
+  stepUp: [],
+  clear: [],
+  blockCountries: [],
+  allowCountries: [],
+  countriesAction: "monitor",
+  blockReputation: {},
+  monitorReputation: {},
+  blockAgents: [],
+  monitorAgents: [],
+  testToken: "",
+};
 
 const SWEEP_EVERY_MS = 60_000;
 
@@ -54,6 +72,10 @@ export type CheckInput = {
   country?: string;
   /** When the signed-in user's session was created (ms), for the policy's "require new sign-in" entries. */
   sessionCreatedAt?: number;
+  /** The request's User-Agent header, for blockAgents. */
+  userAgent?: string;
+  /** The request's X-Pulseward-Test header: the policy's testToken refuses it in every case. */
+  test?: string;
 };
 
 /**
@@ -76,8 +98,8 @@ export class Engine {
   // "<rule>|<kind>|<key>" -> blocked until (ms), per class: see blockClass.
   private blocks = { account: new Map<string, number>(), ip: new Map<string, number>(), hammering: new Map<string, number>() };
   private nextSweepAt = 0;
-  // blockReputation as "<v>|<bits>|<network hex>" -> category, plus the prefix lengths present per family.
-  private reputation = { nets: new Map<string, string>(), lens: { 4: [] as number[], 6: [] as number[] } };
+  // block- and monitorReputation as "<v>|<bits>|<network hex>" -> list entry, plus the prefix lengths present per family.
+  private reputation = reputationIndex({}, {});
   policy: Policy = DEFAULT_POLICY;
 
   constructor(
@@ -86,26 +108,24 @@ export class Engine {
     private maxKeys = 10_000,
   ) {}
 
-  /** Mode in force: the platform policy once one arrived, else the configured default. */
-  get mode(): Mode {
-    return this.policy.version > 0 ? this.policy.mode : this.defaultMode;
-  }
-
-  /** Effective rule: built-in default < app override < platform policy. */
-  rule(name: LocalRule): RuleConfig {
-    return { ...DEFAULT_RULES[name], ...this.overrides[name], ...this.policy.rules[name] };
+  /** Effective rule: built-in default < app override < platform policy, with its action. */
+  rule(name: LocalRule): RuleConfig & { action: RuleAction } {
+    const c = { ...DEFAULT_RULES[name], ...this.overrides[name], ...this.policy.rules[name] };
+    const action = c.action ?? (c.enabled === false ? "off" : this.defaultMode === "enforce" ? "block" : "monitor");
+    return { ...c, action, enabled: action !== "off" };
   }
 
   /** Applies a new policy; each clear entry lifts its subject's local blocks once (by ID). */
   setPolicy(p: Policy) {
     const seen = new Set(this.policy.clear.map((c) => c.id));
     for (const c of p.clear) if (!seen.has(c.id)) this.clear({ kind: c.kind, id: c.value });
-    if (p.blockReputation !== this.policy.blockReputation) this.reputation = reputationIndex(p.blockReputation);
+    if (p.blockReputation !== this.policy.blockReputation || p.monitorReputation !== this.policy.monitorReputation)
+      this.reputation = reputationIndex(p.blockReputation, p.monitorReputation);
     this.policy = p;
   }
 
-  /** The reputation category whose blocked ranges contain the IP. */
-  private reputationOf(ip: string | undefined): string | undefined {
+  /** The reputation category (and its action) whose ranges contain the IP. */
+  private reputationOf(ip: string | undefined): ListEntry | undefined {
     const a = ip ? parseIp(ip) : null;
     if (!a) return undefined;
     for (const l of this.reputation.lens[a.v]) {
@@ -242,6 +262,8 @@ export class Engine {
   /** The decision for a request, from the policy lists and the active local blocks. */
   decide(input: CheckInput, now: number): Decision {
     const ip = input.ip || undefined;
+    // The self-test answers before the allowlist, so it works from an allowlisted office too.
+    if (input.test && this.policy.testToken && input.test === this.policy.testToken) return { allowed: false, reason: "test" };
     const accounts = (input.accounts ?? []).filter(Boolean);
     if (this.allowed(input.ipTrusted === false ? undefined : ip, accounts, now)) return { allowed: true };
     // Sign out: a blocked account, or a new sign-in asked for after this session started.
@@ -253,34 +275,40 @@ export class Engine {
     const listed = matches(blocklist, ip, accounts, now);
     const signOut = resign || matches(blocklist.filter((e) => e.kind === "account"), undefined, accounts, now) !== undefined || undefined;
     if (listed) {
-      // Manual blocks by an admin apply in every mode.
+      // Manual blocks by an admin always apply.
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
       return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(signOut && { signOut }) };
     }
-    const category = this.reputationOf(ip);
-    if (category) return { allowed: false, reason: "reputation", category, ...(signOut && { signOut }) };
+    // The policy's lists (reputation, countries, AI agents) refuse on block; on monitor they only say they would.
+    const list = (d: Decision, action: ListAction): Decision => (action === "block" ? d : { ...d, allowed: true, wouldBlock: true });
+    const rep = this.reputationOf(ip);
+    if (rep) return list({ allowed: false, reason: "reputation", category: rep.category, ...(signOut && { signOut }) }, rep.action);
     const country = input.country?.trim().toUpperCase();
     const allow = this.policy.allowCountries;
     // Unknown country passes the allowlist: without a country header every request would be refused.
-    if (country && (this.policy.blockCountries.includes(country) || (allow.length > 0 && !allow.includes(country)))) return { allowed: false, reason: "country", ...(signOut && { signOut }) };
-    let blockedUntil = 0;
-    let rule: LocalRule | undefined;
+    if (country && (this.policy.blockCountries.includes(country) || (allow.length > 0 && !allow.includes(country)))) return list({ allowed: false, reason: "country", ...(signOut && { signOut }) }, this.policy.countriesAction);
+    const agent = (this.policy.blockAgents.length || this.policy.monitorAgents.length) && input.userAgent ? agentOf(input.userAgent) : undefined;
+    const agentAction = !agent ? undefined : this.policy.blockAgents.includes(agent.category) ? "block" : this.policy.monitorAgents.includes(agent.category) ? "monitor" : undefined;
+    if (agent && agentAction) return list({ allowed: false, reason: "agent", category: agent.category, ...(signOut && { signOut }) }, agentAction);
+    // A rule on block wins over one on monitor; among each, the longest block.
+    const found = { block: { until: 0, rule: undefined as LocalRule | undefined }, monitor: { until: 0, rule: undefined as LocalRule | undefined } };
     const consider = (r: LocalRule, key: string) => {
       const until = this.blockedUntil(key, now);
       const applies = input.rules ? input.rules.includes(r) : !OPT_IN_RULES.has(r);
-      if (until && until > blockedUntil && applies) {
-        blockedUntil = until;
-        rule = r;
-      }
+      const action = this.rule(r).action;
+      if (!until || !applies || action === "off") return;
+      const f = found[action];
+      if (until > f.until) Object.assign(f, { until, rule: r });
     };
     for (const r of LOCAL_RULES) {
       if (ipKey) consider(r, `${r}|ip|${ipKey}`);
       for (const a of accounts) if (r !== "brute_force_account" || !known(a)) consider(r, `${r}|account|${a}`);
     }
-    if (!rule) return { allowed: true, ...(signOut && { signOut }) };
-    const retryAfterSeconds = Math.ceil((blockedUntil - now) / 1000);
-    if (this.mode !== "enforce") return { allowed: true, reason: "rule", rule, retryAfterSeconds, wouldBlock: true, ...(signOut && { signOut }) };
-    return { allowed: false, reason: "rule", rule, retryAfterSeconds, ...(signOut && { signOut }) };
+    const { block, monitor } = found;
+    if (block.rule) return { allowed: false, reason: "rule", rule: block.rule, retryAfterSeconds: Math.ceil((block.until - now) / 1000), ...(signOut && { signOut }) };
+    if (monitor.rule)
+      return { allowed: true, reason: "rule", rule: monitor.rule, retryAfterSeconds: Math.ceil((monitor.until - now) / 1000), wouldBlock: true, ...(signOut && { signOut }) };
+    return { allowed: true, ...(signOut && { signOut }) };
   }
 
   /** Lifts every local block and counter of a subject (e.g. after a false positive). */
@@ -342,23 +370,27 @@ function netKey(a: Addr, bits: number): string {
   return `${a.v}|${bits}|${(a.n >> BigInt((a.v === 4 ? 32 : 128) - bits)).toString(16)}`;
 }
 
-/** Indexes blockReputation for lookups in a few map probes (IPv6 ranges longer than /64 count as their /64). */
-function reputationIndex(lists: Record<string, string[]>) {
-  const nets = new Map<string, string>();
+type ListEntry = { category: string; action: ListAction };
+
+/** Indexes the reputation ranges for lookups in a few map probes (IPv6 ranges longer than /64 count as their /64); blocked ranges win. */
+function reputationIndex(block: Record<string, string[]>, monitor: Record<string, string[]>) {
+  const nets = new Map<string, ListEntry>();
   const lens = { 4: new Set<number>(), 6: new Set<number>() };
-  for (const [category, cidrs] of Object.entries(lists)) {
-    for (const c of cidrs) {
-      const [base, len] = c.split("/");
-      const a = base ? parseIp(base) : null;
-      if (!a) continue;
-      const max = a.v === 4 ? 32 : 128;
-      // Strict: Number("") is 0, and a /0 would refuse every request.
-      let bits = len === undefined ? max : /^\d{1,3}$/.test(len) ? Number(len) : NaN;
-      if (!Number.isInteger(bits) || bits < 0 || bits > max) continue;
-      if (a.v === 6) bits = Math.min(bits, 64);
-      const k = netKey(a, bits);
-      if (!nets.has(k)) nets.set(k, category);
-      lens[a.v].add(bits);
+  for (const [lists, action] of [[block, "block"], [monitor, "monitor"]] as const) {
+    for (const [category, cidrs] of Object.entries(lists)) {
+      for (const c of cidrs) {
+        const [base, len] = c.split("/");
+        const a = base ? parseIp(base) : null;
+        if (!a) continue;
+        const max = a.v === 4 ? 32 : 128;
+        // Strict: Number("") is 0, and a /0 would refuse every request.
+        let bits = len === undefined ? max : /^\d{1,3}$/.test(len) ? Number(len) : NaN;
+        if (!Number.isInteger(bits) || bits < 0 || bits > max) continue;
+        if (a.v === 6) bits = Math.min(bits, 64);
+        const k = netKey(a, bits);
+        if (!nets.has(k)) nets.set(k, { category, action });
+        lens[a.v].add(bits);
+      }
     }
   }
   return { nets, lens: { 4: [...lens[4]], 6: [...lens[6]] } };

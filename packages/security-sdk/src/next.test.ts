@@ -83,7 +83,7 @@ const withPolicy = (p: Record<string, unknown>, o: Parameters<typeof createSecur
     key: "k",
     logger: quiet,
     clientIp: { trustedProxies: 1 },
-    fetch: async (url) => new Response(JSON.stringify(String(url).endsWith("/v1/policy") ? { version: 1, mode: "monitor", ...p } : {})),
+    fetch: async (url) => new Response(JSON.stringify(String(url).endsWith("/v1/policy") ? { version: 1, ...p } : {})),
     ...o,
   });
 
@@ -118,13 +118,42 @@ describe("next adapter: scanners, countries, step-up", () => {
     expect(requestInfo(req("/a", { "cf-ipcountry": "t1" }), undefined, { header: "cf-ipcountry" })).toMatchObject({ country: "T1" });
     expect(requestInfo(req("/a", { "cf-ipcountry": "T1" }))).not.toHaveProperty("country");
     expect(requestInfo(req("/a", { "cf-ipcountry": "XX" }), undefined, { header: "cf-ipcountry" })).not.toHaveProperty("country");
-    const s = withPolicy({ blockCountries: ["T1"] }, { country: { header: "cf-ipcountry" } });
+    const s = withPolicy({ countriesAction: "block", blockCountries: ["T1"] }, { country: { header: "cf-ipcountry" } });
     await s.refreshPolicy();
     expect(await guard(s, req("/api/a", { "cf-ipcountry": "AT" }))).toMatchObject({ allowed: true });
     const g = await guard(s, req("/api/a", { "cf-ipcountry": "T1" }));
     expect(g).toMatchObject({ allowed: false, reason: "country" });
     expect(g.response!.status).toBe(403);
     await s.shutdown();
+  });
+
+  it("refuses a guarded request with the policy's test token, reports it, and counts guarded requests", async () => {
+    const got: WireEvent[] = [];
+    const sent: Record<string, string>[] = [];
+    const s = withPolicy(
+      { testToken: "t0k" },
+      {
+        sink: (e) => void got.push(...e),
+        fetch: async (url, init) => {
+          if (String(url).endsWith("/v1/policy")) {
+            sent.push(init?.headers as Record<string, string>);
+            return new Response(JSON.stringify({ version: 1, testToken: "t0k", allowlist: [{ kind: "ip", value: "4.4.4.4" }, { kind: "ip", value: "10.0.0.1" }] }));
+          }
+          return new Response("{}");
+        },
+      },
+    );
+    await s.refreshPolicy();
+    expect(sent[0]!["X-Pulseward-Guarded"]).toBe("0");
+    expect(await guard(s, req("/api/a", { "x-pulseward-test": "wrong" }))).toMatchObject({ allowed: true });
+    const g = await guard(s, req("/api/a", { "x-pulseward-test": "t0k" })); // from the allowlisted IP too
+    expect(g).toMatchObject({ allowed: false, reason: "test" });
+    expect(g.response!.status).toBe(403);
+    expect(g.response!.headers.get("x-pulseward-test")).toBe("blocked");
+    await s.refreshPolicy();
+    expect(sent[1]!["X-Pulseward-Guarded"]).toBe("2");
+    await s.shutdown();
+    expect(got.find((e) => e.type === "access.blocked")).toMatchObject({ status: 403, attributes: { reason: "test" } });
   });
 
   it("withSecurity and securityProxy sign out a blocked account or an old session", async () => {

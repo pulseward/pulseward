@@ -2,9 +2,16 @@
 
 /** Wire types of the Pulseward security API (POST /v1/events, GET /v1/policy) and the SDK's public types. */
 
+import type { AgentCategory } from "./agents.js";
+
 export type Outcome = "succeeded" | "failed" | "denied" | "blocked" | "detected";
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
+/** The default action of rules without one (local-only mode, or until the platform policy arrives): monitor or block. */
 export type Mode = "monitor" | "enforce";
+/** What a rule does when it trips: off (not evaluated), monitor (reports what it would block), block. */
+export type RuleAction = "off" | "monitor" | "block";
+/** What a policy list does with a request it matches: monitor (report it as would block) or block (refuse it). */
+export type ListAction = "monitor" | "block";
 
 /**
  * Known event types. Any string matching ^[a-z0-9_]+(\.[a-z0-9_]+)*$ is accepted (use `custom.<name>`
@@ -89,11 +96,19 @@ export type EventFields = {
   status?: number;
   outcome?: Outcome;
   severity?: Severity;
+  /**
+   * The browser loaded this URL as a subresource of another site (`requestFields` sets it from
+   * Sec-Fetch-Site/Mode). Reported as attributes.embedded and never counted by adaptive_probing or
+   * scanner, so a third-party page cannot get its visitors blocked.
+   */
+  embedded?: boolean;
   /** Small, non-sensitive details. Never passwords, tokens, request bodies or raw emails. Max 8 KB as JSON. */
   attributes?: Record<string, unknown>;
 };
 
 export type RuleConfig = {
+  /** Set per rule in the dashboard. Without one: off when `enabled` is false, else the client's `mode` (enforce: block). */
+  action?: RuleAction;
   enabled: boolean;
   limit: number;
   windowSeconds: number;
@@ -111,6 +126,7 @@ export type LocalRule =
   | "hammering"
   | "credential_stuffing"
   | "probing"
+  | "adaptive_probing"
   | "scanner"
   | "enumeration"
   | "signup_flood"
@@ -133,7 +149,6 @@ export type ClearEntry = { id: string; kind: "ip" | "account"; value: string };
 /** GET /v1/policy. */
 export type Policy = {
   version: number;
-  mode: Mode;
   refreshSeconds: number;
   rules: Record<string, RuleConfig>;
   blocklist: PolicyEntry[];
@@ -141,30 +156,39 @@ export type Policy = {
   /** "Require new sign-in": accounts whose sessions created before the entry's `since` are signed out. */
   stepUp: PolicyEntry[];
   clear: ClearEntry[];
-  /** Countries (ISO 3166-1 alpha-2, "T1" = Tor) refused on guarded requests, in every mode. */
+  /** Countries (ISO 3166-1 alpha-2, "T1" = Tor) whose guarded requests countriesAction applies to. */
   blockCountries: string[];
   /**
-   * When not empty: the only countries guarded requests may come from, in every mode. A request
-   * without a known country passes (no country header configured, or the edge did not know).
+   * When not empty: guarded requests from any other country get countriesAction. A request without
+   * a known country passes (no country header configured, or the edge did not know).
    */
   allowCountries: string[];
+  /** What the country lists do: monitor (report as would block) or block (refuse). */
+  countriesAction: ListAction;
   /**
-   * IP ranges per reputation category ("tor", "botnet", "spamhaus") the project blocks, refused on
-   * guarded requests in every mode. At most 20000 ranges in all; IPv6 ranges are at most /64.
+   * IP ranges per reputation category ("tor", "botnet", "spamhaus") refused on guarded requests, and
+   * those only reported. At most 20000 ranges in all; IPv6 ranges are at most /64.
    */
   blockReputation: Record<string, string[]>;
+  monitorReputation: Record<string, string[]>;
+  /** Declared AI agent categories (see agents.ts) refused on guarded requests, and those only reported. */
+  blockAgents: AgentCategory[];
+  monitorAgents: AgentCategory[];
+  /** A guarded request with this value in X-Pulseward-Test is refused (403), to prove blocking works. "" = none. */
+  testToken: string;
 };
 
 /** Result of `check` / `guard`. */
 export type Decision = {
   allowed: boolean;
   /** Why it was denied (or would have been, see wouldBlock). */
-  reason?: "blocklist" | "rule" | "country" | "reputation";
-  /** reason "reputation": the category whose list contains the IP. */
+  /** "test": the request carried the policy's test token (X-Pulseward-Test), the self-test on the Connect page. */
+  reason?: "blocklist" | "rule" | "country" | "reputation" | "agent" | "test";
+  /** reason "reputation": the category whose list contains the IP; reason "agent": the AI agent's category. */
   category?: string;
   rule?: string;
   retryAfterSeconds?: number;
-  /** Monitor mode: a local rule would have blocked this request. */
+  /** A local rule or a policy list (reputation, country, AI agent) on monitor would have blocked this request. */
   wouldBlock?: boolean;
   /**
    * Sign this user out (revoke their sessions): their account is on the blocklist, or Pulseward asks
@@ -181,7 +205,7 @@ export type Detection = {
   limit: number;
   windowSeconds: number;
   blockSeconds: number;
-  /** True when this detection starts a block (enforced in enforce mode, would-be in monitor mode). */
+  /** True when this detection starts a block (enforced when the rule is on block, would-be on monitor). */
   blocks: boolean;
 };
 

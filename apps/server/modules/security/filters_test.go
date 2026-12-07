@@ -89,12 +89,9 @@ func TestFindingContext(t *testing.T) {
 	}
 	d := get[struct {
 		Rule   struct{ Title, Description string }
-		Policy struct {
-			Mode      string
-			AutoBlock bool
-		}
+		Policy struct{ Action string }
 	}](e, p.api("/findings/"+list[0].ID), p.owner)
-	if d.Rule.Description == "" || d.Rule.Title == "" || d.Policy.Mode != "monitor" {
+	if d.Rule.Description == "" || d.Rule.Title == "" || d.Policy.Action != "monitor" {
 		t.Errorf("detail: %+v", d)
 	}
 	ov := get[struct {
@@ -104,7 +101,7 @@ func TestFindingContext(t *testing.T) {
 	if len(ov.Enforce) != 0 || ov.Projects != 1 {
 		t.Errorf("overview: %+v", ov)
 	}
-	if code, _, body := e.do("PUT", p.papi("/policy"), map[string]string{"X-Test-User": p.owner}, map[string]any{"mode": "enforce", "rules": map[string]any{}, "autoBlockMinutes": 60, "blockCountries": []string{}}); code != 200 {
+	if code, _, body := e.do("PUT", p.papi("/policy"), map[string]string{"X-Test-User": p.owner}, map[string]any{"rules": blockRules("scanner"), "autoBlockMinutes": 60, "blockCountries": []string{}}); code != 200 {
 		t.Fatalf("policy: %d %s", code, body)
 	}
 	if ov := get[struct{ Enforce []string }](e, p.api("/overview"), p.owner); len(ov.Enforce) != 1 || ov.Enforce[0] != p.slug {
