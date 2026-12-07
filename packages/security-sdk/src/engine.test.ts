@@ -331,4 +331,14 @@ describe("new rules", () => {
     expect(e.decide({ ip: "8.8.8.8", userAgent: "Mozilla/5.0 (compatible; GPTBot/1.2)" }, T)).toEqual({ allowed: true, reason: "agent", category: "training", wouldBlock: true });
     expect(e.decide({ ip: "9.9.9.9", country: "RU" }, T)).toMatchObject({ allowed: false, reason: "blocklist" });
   });
+
+  it("a list on monitor never lets through what a later list or local rule on block refuses", () => {
+    const e = new Engine({ brute_force_ip: { limit: 1, action: "block" } });
+    e.setPolicy(policy({ monitorReputation: { tor: ["203.0.113.66/32"] }, blockAgents: ["search"], blockCountries: ["RU"], countriesAction: "block" }));
+    expect(e.decide({ ip: "203.0.113.66", country: "RU" }, T)).toMatchObject({ allowed: false, reason: "country" });
+    expect(e.decide({ ip: "203.0.113.66", userAgent: "OAI-SearchBot/1.0" }, T)).toMatchObject({ allowed: false, reason: "agent", category: "search" });
+    expect(e.decide({ ip: "203.0.113.66" }, T)).toEqual({ allowed: true, reason: "reputation", category: "tor", wouldBlock: true });
+    e.hit("brute_force_ip", ip("203.0.113.66"), T);
+    expect(e.decide({ ip: "203.0.113.66" }, T)).toMatchObject({ allowed: false, reason: "rule", rule: "brute_force_ip" });
+  });
 });

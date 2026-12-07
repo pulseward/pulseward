@@ -198,6 +198,9 @@ func (m *Module) cutoff(now time.Time) time.Time {
 type policyDoc struct {
 	Version        int64 `json:"version"`
 	RefreshSeconds int   `json:"refreshSeconds"`
+	// Mode only for SDKs before 0.5.0, which read no per-rule action: "enforce" while some rule the
+	// SDK runs is on block (`legacyMode`), so they keep blocking until updated. 0.5.0 ignores it.
+	Mode string `json:"mode"`
 	// Rules: every rule with its action (off, monitor, block); the SDK applies its local ones.
 	Rules          map[string]ruleConfig `json:"rules"`
 	Blocklist      []policyEntry         `json:"blocklist"`
@@ -365,7 +368,8 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE((SELECT version FROM security.org_policies WHERE org_id = $1), 0)`, orgID).Scan(&orgVersion); err != nil {
 		return policyDoc{}, fmt.Errorf("load org policy: %w", err)
 	}
-	doc := policyDoc{Version: s.Version + orgVersion, RefreshSeconds: refresh, TestToken: m.testToken(projectID), Rules: s.effectiveRules(),
+	rules := s.effectiveRules()
+	doc := policyDoc{Version: s.Version + orgVersion, RefreshSeconds: refresh, Mode: legacyMode(rules), TestToken: m.testToken(projectID), Rules: rules,
 		Blocklist: []policyEntry{}, Allowlist: []policyEntry{}, StepUp: []policyEntry{}, Clear: []clearEntry{}, BlockCountries: s.BlockCountries,
 		AllowCountries: s.AllowCountries, CountriesAction: s.CountriesAction, BlockReputation: map[string][]string{}, MonitorReputation: map[string][]string{},
 		BlockAgents: s.BlockAgents, MonitorAgents: s.MonitorAgents}
@@ -428,4 +432,15 @@ func (m *Module) servePolicy(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
 	return nil
+}
+
+// legacyMode is the policy's mode for SDKs before 0.5.0: "enforce" when a rule the SDK runs is on
+// block. Such an SDK then blocks with all its enabled rules (its old enforce mode), as before 0.18.
+func legacyMode(rules map[string]ruleConfig) string {
+	for _, r := range sdkRules {
+		if rules[r.Name].Action == "block" {
+			return "enforce"
+		}
+	}
+	return "monitor"
 }
