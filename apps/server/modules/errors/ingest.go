@@ -256,6 +256,7 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	id := eventID(hdr["event_id"])
+	shot, _ := screenshot(items)
 	// Only a broken event item fails the envelope, and only while no event is stored; every other
 	// item failure (feedback, also before the event) is logged and the item dropped.
 	stored := false
@@ -267,7 +268,7 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 		}
 		switch it.typ {
 		case "user_report", "feedback":
-			err = m.envelopeFeedback(w, r, it)
+			err = m.envelopeFeedback(w, r, it, shot)
 		case "check_in":
 			err = m.checkIn(r, it.payload)
 		case "event":
@@ -300,19 +301,17 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// envelopeFeedback stores a user_report or feedback item.
-func (m *Module) envelopeFeedback(w http.ResponseWriter, r *http.Request, it item) error {
+// envelopeFeedback stores a user_report or feedback item, the latter with the envelope's screenshot.
+func (m *Module) envelopeFeedback(w http.ResponseWriter, r *http.Request, it item, shot []byte) error {
 	in, ok := userReport(it.payload)
 	if it.typ == "feedback" {
 		in, ok = feedbackEvent(it.payload)
+		in.screenshot = shot // the widget's, only on feedback items
 	}
 	if !ok {
 		return errBadEvent
 	}
-	if err := limitFeedback(w, kernel.ProjectFrom(r.Context()).ID); err != nil {
-		return err
-	}
-	return m.saveFeedback(r.Context(), in)
+	return m.acceptFeedback(r, in)
 }
 
 // store is the legacy endpoint: the body is one event.

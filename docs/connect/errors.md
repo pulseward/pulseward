@@ -50,6 +50,12 @@ Pulseward stores error events, user feedback (`feedbackIntegration`, `captureFee
 - Sentry Logs and metrics: send them to Observe.
 - Sentry Crons: check-ins (`Sentry.withMonitor`, `captureCheckIn`) ping the [Uptime heartbeat](uptime.md#heartbeats) monitor of the same project whose name matches the monitor slug ("Nightly backup" matches `nightly-backup`): `in_progress` starts a run, `ok` succeeds, `error` fails. Creating monitors from check-ins is off by default, because the DSN is public and anyone holding it could otherwise create monitors that then alert: create the heartbeat monitors in Uptime yourself, named like the monitor slugs. To let check-ins create them, switch on **Create Uptime monitors from Sentry Crons check-ins** under Errors > Inbound filters (per project); then a check-in with `monitor_config` creates the monitor when none matches, with its crontab or interval, time zone and `checkin_margin` as grace (default 1 minute), within the project's and organization's monitor limits and at most 10 new monitors per project and hour. A check-in without a matching monitor that creates none is dropped. `sentry-cli monitors run` is not supported.
 
+### User feedback
+
+The Sentry feedback widget, `Sentry.captureFeedback` and the crash report dialog (`Sentry.showReportDialog`, served by Pulseward) all land under **Errors > Feedback**, linked to the issue when they name an event. Set `feedbackIntegration({ showBranding: false })`, else the widget shows Sentry's logo; for a form in your own design, call `Sentry.captureFeedback({ message, name, email })` from it.
+
+The DSN is public, so anyone can send feedback. Pulseward drops it when the project's **localhost** or **web crawlers** inbound filter matches, keeps at most 10 reports per client IP and 300 per project and hour (with a Sentry `tunnel`, all reports share your server's IP), and drops the same text sent again within an hour. Feedback never uses up the error event rate limit. The widget's screenshot (`feedbackIntegration({ enableScreenshot: true })`, the default on desktop) is shown in the feedback's details: PNG, JPEG, WebP or GIF up to 2 MB, at most 30 per project and hour (later reports are kept without). Delete spam in the feedback's details (Errors settings permission, audited). To be told about new feedback, create an alert rule with the trigger **A user sends feedback**.
+
 If the app also runs OpenTelemetry, let Sentry run for errors only on top of it (Sentry's guide "Use Sentry for Error Monitoring Only"). Error events then carry the trace ID, and Pulseward links each error to its trace in Observe.
 
 ## Source maps and releases
@@ -91,4 +97,4 @@ The issue page names **suspect commits**: the commits of the event's release tha
 
 ## Alerts
 
-Alert rules trigger on a new issue, a regression, an escalating issue, a new release, frequency, users affected, volume and spikes, with filters for environment, level, release and tags. Before saving, a dry run shows what the rule would have sent over the last 24 hours. See [Alerts and channels](alerts.md).
+Alert rules trigger on a new issue, a regression, an escalating issue, a new release, frequency, users affected, volume, spikes and user feedback (in a rule of its own, without filters), with filters for environment, level, release and tags. Before saving, a dry run shows what the rule would have sent over the last 24 hours. See [Alerts and channels](alerts.md).

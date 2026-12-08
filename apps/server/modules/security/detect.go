@@ -37,9 +37,11 @@ type platformRule struct {
 	// automatic account blocks let through IPs the account signed in from (exceptKnownIps). Not for
 	// takeover or token reuse: the attacker already signed in, so their IP is known.
 	Victim bool
-	Unit   string // what Measure counts, for the evidence summary
-	Match  func(*event) bool
-	Where  string // SQL predicate on security.events
+	// ReportOnly: its findings never block (see ruleInfo.ReportOnly).
+	ReportOnly bool
+	Unit       string // what Measure counts, for the evidence summary
+	Match      func(*event) bool
+	Where      string // SQL predicate on security.events
 	// Measure is the SQL aggregate compared with the limit. It may use $4 (the event's country)
 	// and $5 (the event's id); {col} in Where and Measure is the subject's column.
 	Measure string
@@ -132,6 +134,20 @@ var platformRules = []*platformRule{
 			probingSQL + " OR " + scannerSQL + ")",
 		Measure: "count(DISTINCT route)",
 		Default: rc(true, 15, 120, 3600), // shared with the SDK: same defaults
+	},
+	{
+		Name: "cross_site_probing", Title: "Cross-site probing", Severity: "medium", Subject: "ip", Unit: "cross-site requests", ReportOnly: true,
+		Description: "Scanner paths and failing routes loaded as cross-site subresources (attributes.embedded) from one IP, which scanner and rapid probing leave out: a scanner faking the Sec-Fetch headers, or a third-party page making its visitors' browsers load them. Findings only, never an automatic block, since a stranger's page can cause these events: check the evidence and block the IP from the finding if it is a scanner.",
+		// The embedded twin of scanner and adaptive_probing; the adapters' automatic 401/403
+		// reports (a hotlinked protected image) and SDK reports do not count.
+		Match: func(e *event) bool {
+			return e.embedded() && e.Route != "" && !e.auto() && !strings.HasPrefix(e.Type, "detection.") &&
+				(probingEvent(e) || e.Type == "access.scanner" || scannerRoute.MatchString(e.Route))
+		},
+		Where: "attributes->'embedded' = 'true'::jsonb AND route <> '' AND attributes->'auto' IS DISTINCT FROM 'true'::jsonb AND type NOT LIKE 'detection.%' AND (" +
+			probingSQL + " OR type = 'access.scanner' OR route ~ '" + scannerRoutePattern + "')",
+		Measure: "count(*)",
+		Default: rc(true, 30, 600, 0), // ten times scanner's limit
 	},
 	{
 		Name: "enumeration", Title: "Account enumeration", Severity: "high", Subject: "ip", Unit: "unknown accounts",
@@ -271,8 +287,8 @@ func probingEvent(e *event) bool {
 }
 
 // scannerEvent: what counts toward scanner (SQL twin scannerSQL). Embedded hits (a cross-site page
-// loading scanner URLs as subresources) are kept as events but never counted: a third-party page
-// could otherwise open findings against its visitors.
+// loading scanner URLs as subresources) count only toward cross_site_probing, which never blocks: a
+// third-party page could otherwise get its visitors blocked.
 func scannerEvent(e *event) bool {
 	return (e.Type == "access.scanner" || scannerRoute.MatchString(e.Route)) && !e.embedded()
 }

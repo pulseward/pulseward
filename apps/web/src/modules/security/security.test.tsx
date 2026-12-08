@@ -179,9 +179,10 @@ describe("security UI", () => {
     const rule = { action: "monitor", enabled: true, limit: 1, windowSeconds: 600, blockSeconds: 0 };
     const policy = {
       settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: true, version: 1, updatedAt: null },
-      rules: { enumeration: rule, new_country: rule },
+      rules: { enumeration: rule, new_country: rule, cross_site_probing: rule },
       catalog: [
         { name: "enumeration", title: "Account enumeration", description: "", where: "both", severity: "high", default: rule, needs: ["unknown_user"] },
+        { name: "cross_site_probing", title: "Cross-site probing", description: "", where: "platform", severity: "medium", default: rule, reportOnly: true },
         { name: "new_country", title: "Sign-in from a new country", description: "", where: "platform", severity: "low", default: rule, needs: ["login_succeeded"] },
       ],
       document: {},
@@ -200,6 +201,9 @@ describe("security UI", () => {
     expect(within(row("new_country")).getByText("After analysis")).toBeTruthy();
     expect(within(row("enumeration")).getByText("Unknown accounts").title).toContain("Reported in the last 7 days.");
     expect(within(row("enumeration")).getByText("Instantly")).toBeTruthy();
+    // A report-only rule offers no Block: a third-party page can cause its events.
+    expect(within(screen.getByRole("group", { name: "cross_site_probing action" })).queryByRole("button", { name: "Block" })).toBeNull();
+    expect(within(screen.getByRole("group", { name: "enumeration action" })).getByRole("button", { name: "Block" })).toBeTruthy();
   });
 
   it("the block confirmation names what Monitor would have blocked; a platform rule on Block is saved", async () => {

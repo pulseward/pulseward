@@ -293,4 +293,6 @@ export type Feedback = {
   issueTitle: string | null;
   /** Project slug. */
   project: string;
+  /** The feedback widget's screenshot, at `GET /feedback/{id}/screenshot`. */
+  hasScreenshot: boolean;
 };

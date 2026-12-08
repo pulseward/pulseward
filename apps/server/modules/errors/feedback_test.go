@@ -4,8 +4,10 @@ package errors
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,4 +117,115 @@ func TestFeedback(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM errors.user_reports WHERE comments = 'Love the new design'`); n != 0 {
 		t.Fatal("old feedback kept")
 	}
+}
+
+// sendFeedback posts one widget feedback item with key and user agent.
+func (e *apiEnv) sendFeedback(key, ua, message string) {
+	e.t.Helper()
+	env := "{}\n{\"type\":\"feedback\"}\n{\"contexts\":{\"feedback\":{\"message\":" + strconv.Quote(message) +
+		",\"name\":\"Ann\",\"contact_email\":\"ann@example.com\",\"url\":\"https://shop.example/cart\",\"source\":\"widget\"}}}\n"
+	req := httptest.NewRequest("POST", envelopePath, strings.NewReader(env))
+	req.Header.Set("X-Sentry-Auth", "Sentry sentry_version=7, sentry_key="+key)
+	req.Header.Set("User-Agent", ua)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		e.t.Fatalf("feedback: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestFeedbackSpamAlertsAndDelete(t *testing.T) {
+	a := newAlertEnv(t)
+	const browser = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+	rows := func() int { return a.count(`SELECT count(*) FROM errors.user_reports WHERE project_id = $1`, a.webID) }
+
+	// The feedback trigger stands alone: no other triggers, filters or assignee.
+	a.want("POST", alertsBase(a.o)+"/rules", a.o.owner, rule("Mixed", a.ch, trig("feedback"), trig("new_issue")), 422)
+	withEnv := rule("Env", a.ch, trig("feedback"))
+	withEnv["filters"] = map[string]any{"environment": "production"}
+	a.want("POST", alertsBase(a.o)+"/rules", a.o.owner, withEnv, 422)
+	a.createRule(a.o, rule("Feedback", a.ch, trig("feedback")))
+
+	a.sendFeedback(a.key, browser, "Checkout broke\nsecond line")
+	a.expect(t, "feedback", "feedback.received")
+	n := a.ntf.last().n
+	fb := n.Data["feedback"].(map[string]any)
+	if n.Title != "User feedback from Ann: Checkout broke" || n.Severity != kernel.SeverityInfo || n.Project.Slug != "web" ||
+		!strings.HasPrefix(n.URL, "https://pw.example/"+a.o.slug+"/errors/feedback?project=web&feedback=") || fb["email"] != "ann@example.com" {
+		t.Fatalf("notification %+v", n)
+	}
+
+	// The same text within the hour, and crawlers (filter on by default), are dropped without alert.
+	a.sendFeedback(a.key, browser, "  CHECKOUT broke\nsecond line ")
+	a.sendFeedback(a.key, "Googlebot/2.1 (+http://www.google.com/bot.html)", "Buy cheap pills")
+	a.expect(t, "duplicate and crawler")
+	if rows() != 1 {
+		t.Fatalf("stored %d", rows())
+	}
+
+	// At most feedbackPerIP per client IP and hour (the duplicate counted, the crawler not).
+	for i := range feedbackPerIP + 5 {
+		a.sendFeedback(a.key, browser, "spam "+strconv.Itoa(i))
+	}
+	if got := rows(); got != feedbackPerIP-1 {
+		t.Fatalf("stored %d after the flood, want %d", got, feedbackPerIP-1)
+	}
+	// The flood did not spend the project's event rate limit.
+	a.ingest(a.key, ev("TypeError", "still accepted", nil))
+
+	// The dry run counts the reports.
+	a.seen = len(a.ntf.events(a.o.id))
+	var res struct{ Results []dryRunResult }
+	_ = json.Unmarshal(a.want("POST", alertsBase(a.o)+"/dry-run", a.o.owner, map[string]any{"triggers": []any{trig("feedback")}}, 200), &res)
+	if len(res.Results) != 1 || res.Results[0].Fires != int64(feedbackPerIP-1) {
+		t.Fatalf("dry run %+v", res.Results)
+	}
+
+	// Delete: errors.settings.manage only, audited, never another org's feedback.
+	var id string
+	_ = a.pool.QueryRow(t.Context(), `SELECT id::text FROM errors.user_reports WHERE project_id = $1 LIMIT 1`, a.webID).Scan(&id)
+	viewer, other := a.member(a.o, kernel.RoleViewer), a.org("web")
+	a.want("DELETE", "/api/v1/orgs/"+a.o.slug+"/errors/feedback/"+id, viewer, nil, 404)
+	a.want("DELETE", "/api/v1/orgs/"+other.slug+"/errors/feedback/"+id, other.owner, nil, 404)
+	a.want("DELETE", "/api/v1/orgs/"+a.o.slug+"/errors/feedback/not-a-uuid", a.o.owner, nil, 404)
+	a.want("DELETE", "/api/v1/orgs/"+a.o.slug+"/errors/feedback/"+id, a.o.owner, nil, 204)
+	if rows() != feedbackPerIP-2 || !strings.Contains(a.aud.json(), "errors.feedback.deleted") {
+		t.Fatal("not deleted or not audited")
+	}
+}
+
+// The widget's screenshot arrives as an attachment item next to the feedback item and is served
+// only to members who may see the project, with its sniffed image type.
+func TestFeedbackScreenshot(t *testing.T) {
+	e := newAPIEnv(t)
+	o := e.org("web")
+	viewer, outsider := e.member(o, kernel.RoleViewer), e.user()
+	key := e.ingestKey(o, "web")
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 64)...)
+	envelope := func(msg string, att []byte) string {
+		return `{"event_id":"` + newID() + `"}
+{"type":"feedback"}
+{"contexts":{"feedback":{"message":"` + msg + `","source":"widget"}}}
+{"type":"attachment","length":` + strconv.Itoa(len(att)) + `,"filename":"screenshot.png","content_type":"application/png"}
+` + string(att) + "\n"
+	}
+	for _, env := range []string{envelope("With screenshot", png), envelope("Not an image", []byte("<svg onload=alert(1)>"))} {
+		if code, body := e.raw("POST", envelopePath, key, "", []byte(env)); code != 200 {
+			t.Fatalf("envelope %d %s", code, body)
+		}
+	}
+	b := o.base("web")
+	list := apiGet[feedbackPage](e, b+"/feedback", viewer).Feedback
+	if len(list) != 2 || list[0].Screenshot || !list[1].Screenshot {
+		t.Fatalf("feedback %+v", list)
+	}
+	req := httptest.NewRequest("GET", orgWide(b+"/feedback/"+list[1].ID+"/screenshot"), nil)
+	req.Header.Set("X-Test-User", viewer)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("X-Content-Type-Options") != "nosniff" || !bytes.Equal(rec.Body.Bytes(), png) {
+		t.Fatalf("screenshot %d %v", rec.Code, rec.Header())
+	}
+	e.want("GET", b+"/feedback/"+list[1].ID+"/screenshot", outsider, nil, 404)
+	e.want("GET", b+"/feedback/"+list[0].ID+"/screenshot", viewer, nil, 404)
 }

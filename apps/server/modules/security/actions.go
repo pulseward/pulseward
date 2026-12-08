@@ -522,6 +522,8 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		}
 		if !slices.Contains(ruleActions, c.Action) {
 			bad[f+"action"] = "must be off, monitor or block"
+		} else if c.Action == "block" && known[name].ReportOnly {
+			bad[f+"action"] = "must be off or monitor: a third-party page can cause this rule's events, so it never blocks"
 		}
 		if c.Limit < 1 || c.Limit > 1_000_000 {
 			bad[f+"limit"] = "must be between 1 and 1000000"

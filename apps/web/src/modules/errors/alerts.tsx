@@ -31,7 +31,7 @@ import { capitalize, LEVELS, useApi, useErrors, useParam } from "./lib";
 import type { Level } from "./types";
 
 // Mirrors apps/server/modules/errors/alert_api.go.
-export type TriggerType = "new_issue" | "regression" | "escalating" | "new_release" | "frequency" | "users" | "volume" | "spike" | "reminder";
+export type TriggerType = "new_issue" | "regression" | "escalating" | "new_release" | "frequency" | "users" | "volume" | "spike" | "reminder" | "feedback";
 export type Trigger = { type: TriggerType; count?: number; minutes?: number; factor?: number; hours?: number };
 export type AlertFilters = {
   environment: string;
@@ -78,6 +78,7 @@ export const TRIGGERS: { type: TriggerType; label: string; params: ("count" | "m
   { type: "volume", label: "Total events of matching issues are high", params: ["count", "minutes"], defaults: { count: 1000, minutes: 60 } },
   { type: "spike", label: "Events spike compared to the previous window", params: ["factor", "minutes", "count"], defaults: { factor: 3, minutes: 60, count: 50 } },
   { type: "reminder", label: "An issue stays unresolved with ongoing events (reminder)", params: ["hours"], defaults: { hours: 24 } },
+  { type: "feedback", label: "A user sends feedback (only on its own, without filters)", params: [], defaults: {} },
 ];
 
 /** Starting points for a new rule: triggers plus the few settings that belong to them. */
@@ -106,6 +107,13 @@ export const TEMPLATES: { value: string; label: string; description: string; nam
     description: "An ignored or regressed issue gets more than 100 events in an hour.",
     name: "Escalating issues",
     triggers: [{ type: "escalating", count: 100, minutes: 60 }],
+  },
+  {
+    value: "feedback",
+    label: "User feedback",
+    description: "Each report from the feedback widget or crash report dialog.",
+    name: "User feedback",
+    triggers: [{ type: "feedback" }],
   },
   {
     value: "custom",
@@ -137,6 +145,8 @@ export function triggerText(t: Trigger) {
       return `Spike ${t.factor}x in ${t.minutes} min (min ${t.count})`;
     case "reminder":
       return `Unresolved > ${t.hours} h`;
+    case "feedback":
+      return "User feedback";
   }
 }
 
@@ -324,6 +334,8 @@ function triggerDraft(on: Trigger[]): TriggerDraft {
   return d;
 }
 
+const NO_FILTERS: AlertFilters = { environment: "", minLevel: "", release: "", tags: [], contains: "", issueType: "", assigned: "" };
+
 const ADVANCED_FIELDS = ["assignTo", "issueCooldownMinutes", "cooldownMinutes"];
 
 function RuleDrawer({
@@ -356,7 +368,7 @@ function RuleDrawer({
   const [picking, setPicking] = useState(!rule);
   const [sections, setSections] = useState<string[]>([]);
   const [filters, setFilters] = useState<AlertFilters>(
-    rule?.filters ?? { environment: e.environment ?? "", minLevel: "", release: "", tags: [], contains: "", issueType: "", assigned: "" },
+    rule?.filters ?? { ...NO_FILTERS, environment: e.environment ?? "" },
   );
   const [picked, setPicked] = useState<string[]>(rule?.channels ?? []);
   const [assignTo, setAssignTo] = useState(rule?.assignTo ?? "");
@@ -378,6 +390,8 @@ function RuleDrawer({
   const checkProjects = () => {
     if (!allProjects && scope.length === 0) throw new ApiError(422, "invalid", "Some fields are invalid.", { projects: "pick at least one project" });
   };
+  // Filters and "assign to" do not apply to user feedback, so they are not sent with it.
+  const feedback = triggers.feedback.on;
   const body = () => ({
     name,
     enabled,
@@ -387,9 +401,9 @@ function RuleDrawer({
       for (const p of t.params) out[p] = Number(triggers[t.type][p]);
       return out;
     }),
-    filters: { ...filters, tags: filters.tags.filter((t) => t.key.trim() || t.value.trim()) },
+    filters: feedback ? NO_FILTERS : { ...filters, tags: filters.tags.filter((t) => t.key.trim() || t.value.trim()) },
     channels: picked,
-    assignTo: assignTo || null,
+    assignTo: feedback ? null : assignTo || null,
     issueCooldownMinutes: Number(issueCooldown),
     cooldownMinutes: Number(ruleCooldown),
   });
@@ -566,95 +580,103 @@ function RuleDrawer({
             value={sections}
             onValueChange={setSections}
             items={[
+              ...(feedback
+                ? []
+                : [
+                  {
+                    value: "filters",
+                    title: activeFilters ? `Filters: ${activeFilters}` : "Filters: all events",
+                    content: (
+                      <div className="flex flex-col gap-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                          <Field label="Environment" hint="Empty: any." error={fields["filters.environment"]}>
+                            <Input value={filters.environment} onChange={(ev) => setFilter({ environment: ev.target.value })} placeholder="production" />
+                          </Field>
+                          <Field label="Level" error={fields["filters.minLevel"]}>
+                            <Select
+                              value={filters.minLevel}
+                              onValueChange={(v) => setFilter({ minLevel: v as Level })}
+                              items={[{ value: "", label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
+                            />
+                          </Field>
+                          <Field label="Release" hint={'A version, or "latest" for each project\'s newest.'} error={fields["filters.release"]}>
+                            <Input mono value={filters.release} onChange={(ev) => setFilter({ release: ev.target.value })} placeholder="latest" />
+                          </Field>
+                          <Field label="Issue type" hint="Exception type." error={fields["filters.issueType"]}>
+                            <Input mono value={filters.issueType} onChange={(ev) => setFilter({ issueType: ev.target.value })} placeholder="TypeError" />
+                          </Field>
+                          <Field label="Title or message contains" error={fields["filters.contains"]}>
+                            <Input value={filters.contains} onChange={(ev) => setFilter({ contains: ev.target.value })} placeholder="payment" />
+                          </Field>
+                          <Field label="Assignment" error={fields["filters.assigned"]}>
+                            <Select
+                              value={filters.assigned}
+                              onValueChange={(v) => setFilter({ assigned: v as AlertFilters["assigned"] })}
+                              items={[
+                                { value: "", label: "Assigned or not" },
+                                { value: "unassigned", label: "Unassigned" },
+                                { value: "assigned", label: "Assigned" },
+                              ]}
+                            />
+                          </Field>
+                        </div>
+                        <div className="flex flex-col gap-3">
+                          <span className="text-sm text-ink-2">Tags (incl. browser, os, country, url, user). An empty value matches any value.</span>
+                          {filters.tags.map((t, i) => (
+                            <div key={i} className="flex items-start gap-2">
+                              <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
+                              <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0">
+                                <Input mono placeholder="e.g. browser" value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
+                              </Field>
+                              <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0">
+                                <Input mono placeholder="e.g. Chrome" value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
+                              </Field>
+                              </div>
+                              <IconButton
+                                label={`Remove tag ${i + 1}`}
+                                icon={<Trash2 />}
+                                variant="ghost"
+                                className="mt-7"
+                                onClick={() => setFilter({ tags: filters.tags.filter((_, j) => j !== i) })}
+                              />
+                            </div>
+                          ))}
+                          {filters.tags.length < 10 && (
+                            <div>
+                              <Button size="sm" onClick={() => setFilter({ tags: [...filters.tags, { key: "", value: "" }] })}>
+                                <Plus aria-hidden /> Add tag
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ),
+                  },
+                  ]),
               {
-                value: "filters",
-                title: activeFilters ? `Filters: ${activeFilters}` : "Filters: all events",
+                value: "advanced",
+                title: feedback ? (rule ? "Advanced: limits, mute" : "Advanced: limits") : rule ? "Advanced: assignment, limits, mute" : "Advanced: assignment, limits",
                 content: (
                   <div className="flex flex-col gap-4">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <Field label="Environment" hint="Empty: any." error={fields["filters.environment"]}>
-                        <Input value={filters.environment} onChange={(ev) => setFilter({ environment: ev.target.value })} placeholder="production" />
-                      </Field>
-                      <Field label="Level" error={fields["filters.minLevel"]}>
+                    {!feedback && (
+                      <Field label="Also assign the issue to" hint="Only unassigned issues; issue triggers only." error={fields.assignTo}>
                         <Select
-                          value={filters.minLevel}
-                          onValueChange={(v) => setFilter({ minLevel: v as Level })}
-                          items={[{ value: "", label: "Any level" }, ...LEVELS.map((l) => ({ value: l, label: `${capitalize(l)} or worse` }))]}
-                        />
-                      </Field>
-                      <Field label="Release" hint={'A version, or "latest" for each project\'s newest.'} error={fields["filters.release"]}>
-                        <Input mono value={filters.release} onChange={(ev) => setFilter({ release: ev.target.value })} placeholder="latest" />
-                      </Field>
-                      <Field label="Issue type" hint="Exception type." error={fields["filters.issueType"]}>
-                        <Input mono value={filters.issueType} onChange={(ev) => setFilter({ issueType: ev.target.value })} placeholder="TypeError" />
-                      </Field>
-                      <Field label="Title or message contains" error={fields["filters.contains"]}>
-                        <Input value={filters.contains} onChange={(ev) => setFilter({ contains: ev.target.value })} placeholder="payment" />
-                      </Field>
-                      <Field label="Assignment" error={fields["filters.assigned"]}>
-                        <Select
-                          value={filters.assigned}
-                          onValueChange={(v) => setFilter({ assigned: v as AlertFilters["assigned"] })}
+                          value={assignTo}
+                          onValueChange={setAssignTo}
                           items={[
-                            { value: "", label: "Assigned or not" },
-                            { value: "unassigned", label: "Unassigned" },
-                            { value: "assigned", label: "Assigned" },
+                            { value: "", label: "Nobody" },
+                            ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
+                            ...(assignTo && !members.data?.members.some((m) => m.userId === assignTo) ? [{ value: assignTo, label: "Current assignee" }] : []),
                           ]}
                         />
                       </Field>
-                    </div>
-                    <div className="flex flex-col gap-3">
-                      <span className="text-sm text-ink-2">Tags (incl. browser, os, country, url, user). An empty value matches any value.</span>
-                      {filters.tags.map((t, i) => (
-                        <div key={i} className="flex items-start gap-2">
-                          <div className="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
-                          <Field label={`Tag ${i + 1} key`} error={fields[`filters.tags.${i}.key`]} className="min-w-0">
-                            <Input mono placeholder="e.g. browser" value={t.key} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)) })} />
-                          </Field>
-                          <Field label="Value" error={fields[`filters.tags.${i}.value`]} className="min-w-0">
-                            <Input mono placeholder="e.g. Chrome" value={t.value} onChange={(ev) => setFilter({ tags: filters.tags.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)) })} />
-                          </Field>
-                          </div>
-                          <IconButton
-                            label={`Remove tag ${i + 1}`}
-                            icon={<Trash2 />}
-                            variant="ghost"
-                            className="mt-7"
-                            onClick={() => setFilter({ tags: filters.tags.filter((_, j) => j !== i) })}
-                          />
-                        </div>
-                      ))}
-                      {filters.tags.length < 10 && (
-                        <div>
-                          <Button size="sm" onClick={() => setFilter({ tags: [...filters.tags, { key: "", value: "" }] })}>
-                            <Plus aria-hidden /> Add tag
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ),
-              },
-              {
-                value: "advanced",
-                title: rule ? "Advanced: assignment, limits, mute" : "Advanced: assignment, limits",
-                content: (
-                  <div className="flex flex-col gap-4">
-                    <Field label="Also assign the issue to" hint="Only unassigned issues; issue triggers only." error={fields.assignTo}>
-                      <Select
-                        value={assignTo}
-                        onValueChange={setAssignTo}
-                        items={[
-                          { value: "", label: "Nobody" },
-                          ...(members.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email })),
-                          ...(assignTo && !members.data?.members.some((m) => m.userId === assignTo) ? [{ value: assignTo, label: "Current assignee" }] : []),
-                        ]}
-                      />
-                    </Field>
+                    )}
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                      <Field label="Per issue at most every" hint="minutes" error={fields.issueCooldownMinutes}>
-                        {numberInput(issueCooldown, setIssueCooldown, { min: 1, max: 10080 })}
-                      </Field>
+                      {!feedback && (
+                        <Field label="Per issue at most every" hint="minutes" error={fields.issueCooldownMinutes}>
+                          {numberInput(issueCooldown, setIssueCooldown, { min: 1, max: 10080 })}
+                        </Field>
+                      )}
                       <Field label="Whole rule at most every" hint="minutes, 0 = no limit" error={fields.cooldownMinutes}>
                         {numberInput(ruleCooldown, setRuleCooldown, { min: 0, max: 10080 })}
                       </Field>

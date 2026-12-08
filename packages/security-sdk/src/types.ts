@@ -99,7 +99,8 @@ export type EventFields = {
   /**
    * The browser loaded this URL as a subresource of another site (`requestFields` sets it from
    * Sec-Fetch-Site/Mode). Reported as attributes.embedded and never counted by adaptive_probing or
-   * scanner, so a third-party page cannot get its visitors blocked.
+   * scanner, so a third-party page cannot get its visitors blocked; the platform counts such hits
+   * only toward cross_site_probing, which raises findings but never blocks.
    */
   embedded?: boolean;
   /** Small, non-sensitive details. Never passwords, tokens, request bodies or raw emails. Max 8 KB as JSON. */

@@ -162,15 +162,15 @@ export const ACTION_TEXT = {
 
 const ACTIONS = ["off", "monitor", "block"] as const;
 
-/** Off | Monitor | Block of one rule or list (`off={false}`: Monitor | Block only). */
-export function ActionControl({ label, value, onChange, disabled, off = true }: { label: string; value: RuleAction; onChange: (a: RuleAction) => void; disabled?: boolean; off?: boolean }) {
+/** Off | Monitor | Block of one rule or list (`off={false}`: Monitor | Block only; `block={false}`: Off | Monitor only). */
+export function ActionControl({ label, value, onChange, disabled, off = true, block = true }: { label: string; value: RuleAction; onChange: (a: RuleAction) => void; disabled?: boolean; off?: boolean; block?: boolean }) {
   return (
     <SegmentedControl
       label={label}
       value={value}
       onValueChange={onChange}
       disabled={disabled}
-      items={(off ? ACTIONS : ACTIONS.slice(1)).map((a) => ({ value: a, label: capitalize(a), title: ACTION_TEXT[a] }))}
+      items={ACTIONS.filter((a) => (off || a !== "off") && (block || a !== "block")).map((a) => ({ value: a, label: capitalize(a), title: ACTION_TEXT[a] }))}
     />
   );
 }

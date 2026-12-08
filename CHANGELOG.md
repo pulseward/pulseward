@@ -4,6 +4,20 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-08
+
+### Added
+
+- Errors: the alert trigger "A user sends feedback" (`feedback`) notifies the rule's channels of each stored user feedback, with its text, sender, page and linked issue. It stands in a rule of its own, without filters; the template "User feedback" creates one.
+- Errors: every feedback opens its details (text, sender, page, source, linked issue), also feedback without an event, and shows the screenshot the feedback widget attached (PNG, JPEG, WebP or GIF up to 2 MB, at most 30 per project and hour).
+- Errors: feedback can be deleted (spam) from its details, with the Errors settings permission; audited as `errors.feedback.deleted`.
+- Security: the detection rule `cross_site_probing` ("Cross-site probing", medium): scanner paths and failing routes loaded as cross-site subresources (`attributes.embedded`), which scanner and rapid probing leave out, 30 per IP within 10 minutes. A scanner faking the `Sec-Fetch-*` headers no longer stays invisible. The rule raises findings only and never blocks, since a third-party page can make its visitors' browsers cause these events; block the IP from the finding.
+
+### Changed
+
+- Errors: user feedback is protected against spam from the public DSN: the project's localhost and web crawler inbound filters apply, at most 10 reports per client IP and 300 per project and hour are kept, and the same text within an hour is dropped. Feedback no longer counts against the error event rate limit, so a flood of it cannot crowd out errors.
+- Errors: the Connect page's feedback snippet and the integration prompt set `showBranding: false`, so the widget shows no Sentry logo.
+
 ## [0.18.0] - 2026-12-08
 
 ### Added

@@ -247,6 +247,18 @@ func (m *Module) validateRule(ctx context.Context, s *alertScope, in *ruleInput,
 		}
 	}
 
+	if seen[trigFeedback] {
+		if len(r.Triggers) > 1 {
+			bad["triggers"] = "user feedback cannot be combined with other triggers: create a separate rule for it"
+		}
+		if f := in.Filters; f.Environment != "" || f.MinLevel != "" || f.Release != "" || len(f.Tags) > 0 || f.Contains != "" || f.IssueType != "" || f.Assigned != "" {
+			bad["filters"] = "filters do not apply to user feedback: clear them"
+		}
+		if in.AssignTo != nil && *in.AssignTo != "" {
+			bad["assignTo"] = "applies to issue triggers only"
+		}
+	}
+
 	fl := &r.Filters
 	fl.Environment, fl.Release, fl.Contains, fl.IssueType = strings.TrimSpace(fl.Environment), strings.TrimSpace(fl.Release),
 		strings.TrimSpace(fl.Contains), strings.TrimSpace(fl.IssueType)

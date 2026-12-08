@@ -268,23 +268,26 @@ type ruleInfo struct {
 	// Needs: the coverage checks (coverage.go) whose events the rule counts; empty = nothing to report
 	// beyond the SDK's middleware (or a call like recordAccess).
 	Needs []string `json:"needs"`
+	// ReportOnly: findings only, never a block (the action is off or monitor), because strangers can
+	// cause the rule's events (cross_site_probing).
+	ReportOnly bool `json:"reportOnly"`
 }
 
 // sdkRules are evaluated by the SDK in the app (packages/security-sdk/src/engine.ts has the same defaults).
 var sdkRules = []ruleInfo{
-	{"brute_force_ip", "Brute force from an IP", "Failed sign-ins and code checks from one IP; blocks the IP.", "sdk", "", rc(true, 20, 600, 3600), nil},
-	{"brute_force_account", "Brute force on an account", "Failed sign-ins for one account; blocks sign-ins to that account.", "sdk", "", rc(true, 10, 600, 900), nil},
-	{"authz_probe", "Permission probing", "Access denials for one signed-in user; blocks the user.", "sdk", "", rc(true, 30, 600, 3600), nil},
-	{"harvest", "Record harvesting", "Distinct records one user viewed (recordAccess); alerts at 60%, blocks at the limit.", "sdk", "", rc(true, 1000, 86400, 0), nil},
-	{"hammering", "Request hammering", "Guarded requests from one IP; blocks the IP briefly.", "sdk", "", rc(true, 300, 60, 300), nil},
+	{"brute_force_ip", "Brute force from an IP", "Failed sign-ins and code checks from one IP; blocks the IP.", "sdk", "", rc(true, 20, 600, 3600), nil, false},
+	{"brute_force_account", "Brute force on an account", "Failed sign-ins for one account; blocks sign-ins to that account.", "sdk", "", rc(true, 10, 600, 900), nil, false},
+	{"authz_probe", "Permission probing", "Access denials for one signed-in user; blocks the user.", "sdk", "", rc(true, 30, 600, 3600), nil, false},
+	{"harvest", "Record harvesting", "Distinct records one user viewed (recordAccess); alerts at 60%, blocks at the limit.", "sdk", "", rc(true, 1000, 86400, 0), nil, false},
+	{"hammering", "Request hammering", "Guarded requests from one IP; blocks the IP briefly.", "sdk", "", rc(true, 300, 60, 300), nil, false},
 	// Shared with platform rules of the same name (detect.go): keep the defaults equal.
-	{"credential_stuffing", "Credential stuffing", "Failed sign-ins for many different accounts from one IP; blocks the IP.", "sdk", "", rc(true, 5, 600, 3600), nil},
-	{"probing", "Unusual denials (probing)", "Denials, unauthenticated calls, rejected input and unknown routes from one IP; blocks the IP.", "sdk", "", rc(true, 30, 600, 900), nil},
-	{"scanner", "Vulnerability scanner", "Requests for files no app serves (/.env, /.git/, ...) from one IP; blocks the IP.", "sdk", "", rc(true, 3, 600, 3600), nil},
-	{"adaptive_probing", "Rapid probing of many endpoints", "Many different failing routes from one IP in a short time (not signed-in users' events or the adapters' automatic 401/403 reports); blocks the IP.", "sdk", "", rc(true, 15, 120, 3600), nil},
-	{"enumeration", "Account enumeration", "Auth requests for accounts that do not exist (reason unknown_user) from one IP; blocks the IP.", "sdk", "", rc(true, 10, 600, 3600), nil},
-	{"signup_flood", "Sign-up flood", "Sign-ups from one IP; blocks further sign-ups where the app checks this rule.", "sdk", "", rc(true, 10, 3600, 3600), nil},
-	{"reset_flood", "Reset and link flood", "Password reset and magic link requests per account and per IP (mail bombing); blocks further requests where the app checks this rule.", "sdk", "", rc(true, 5, 3600, 3600), nil},
+	{"credential_stuffing", "Credential stuffing", "Failed sign-ins for many different accounts from one IP; blocks the IP.", "sdk", "", rc(true, 5, 600, 3600), nil, false},
+	{"probing", "Unusual denials (probing)", "Denials, unauthenticated calls, rejected input and unknown routes from one IP; blocks the IP.", "sdk", "", rc(true, 30, 600, 900), nil, false},
+	{"scanner", "Vulnerability scanner", "Requests for files no app serves (/.env, /.git/, ...) from one IP; blocks the IP.", "sdk", "", rc(true, 3, 600, 3600), nil, false},
+	{"adaptive_probing", "Rapid probing of many endpoints", "Many different failing routes from one IP in a short time (not signed-in users' events or the adapters' automatic 401/403 reports); blocks the IP.", "sdk", "", rc(true, 15, 120, 3600), nil, false},
+	{"enumeration", "Account enumeration", "Auth requests for accounts that do not exist (reason unknown_user) from one IP; blocks the IP.", "sdk", "", rc(true, 10, 600, 3600), nil, false},
+	{"signup_flood", "Sign-up flood", "Sign-ups from one IP; blocks further sign-ups where the app checks this rule.", "sdk", "", rc(true, 10, 3600, 3600), nil, false},
+	{"reset_flood", "Reset and link flood", "Password reset and magic link requests per account and per IP (mail bombing); blocks further requests where the app checks this rule.", "sdk", "", rc(true, 5, 3600, 3600), nil, false},
 }
 
 func allRules() []ruleInfo {
@@ -294,7 +297,7 @@ func allRules() []ruleInfo {
 			out[i].Where = "both" // one config for both tiers
 			continue
 		}
-		out = append(out, ruleInfo{r.Name, r.Title, r.Description, "platform", "", r.Default, nil})
+		out = append(out, ruleInfo{r.Name, r.Title, r.Description, "platform", "", r.Default, nil, r.ReportOnly})
 	}
 	for i := range out {
 		out[i].Needs = ruleNeeds[out[i].Name]
@@ -355,6 +358,9 @@ func (s policySettings) effectiveRules() map[string]ruleConfig {
 		}
 		if c.Action == "" {
 			c.Action = legacyAction(s, r, c)
+		}
+		if r.ReportOnly && c.Action == "block" {
+			c.Action = "monitor"
 		}
 		c.Enabled, c.AutoBlock = c.Action != "off", nil
 		out[r.Name] = c

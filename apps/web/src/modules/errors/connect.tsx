@@ -127,7 +127,7 @@ const EXTRAS = [
 
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
-  integrations: [Sentry.feedbackIntegration({ colorScheme: "system" })],
+  integrations: [Sentry.feedbackIntegration({ colorScheme: "system", showBranding: false })],
 });
 
 // Or ask after an error: the crash report dialog.

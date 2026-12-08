@@ -7,15 +7,19 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -31,12 +35,38 @@ import (
 // late events are fine); feedback without an event only in the Feedback list. Feedback is kept for
 // the event retention period.
 //
-//	GET /feedback?cursor=&limit=          -> {feedback: Feedback[], nextCursor}   errors.overview.view
-//	GET /issues/{number}/feedback         -> {feedback: Feedback[]} (newest 100)  errors.overview.view
+// The DSN is public, so anyone can send feedback (acceptFeedback): the project's localhost and
+// web crawler inbound filters apply, then feedbackPerIP per client IP (an IPv6 /64) and
+// feedbackPerProject per project and hour (own windows: feedback never spends the event rate
+// limit), and the same text in the project within an hour is dropped. Stored feedback fires the
+// alert rules with the feedback trigger (notifyFeedback).
+//
+//	GET    /feedback?cursor=&limit=          -> {feedback: Feedback[], nextCursor}   errors.overview.view
+//	GET    /issues/{number}/feedback         -> {feedback: Feedback[]} (newest 100)  errors.overview.view
+//	GET    /feedback/{id}/screenshot         -> the widget's screenshot (image bytes)  errors.overview.view
+//	DELETE /feedback/{id}                    -> 204, audit errors.feedback.deleted    errors.settings.manage
+//
+// A feedback item's envelope may carry the widget's screenshot as an attachment item: the first
+// attachment that sniffs as PNG, JPEG, WebP or GIF and is at most maxScreenshot is stored with the
+// report, at most screenshotsPerProject per project and hour (beyond that the report is stored without).
 
 const (
-	maxFeedbackName     = 200
-	maxFeedbackComments = 4096
+	maxFeedbackName       = 200
+	maxFeedbackComments   = 4096
+	feedbackPerIP         = 10  // per hour, client IP and project
+	feedbackPerProject    = 300 // per hour and project
+	maxScreenshot         = 2 << 20
+	screenshotsPerProject = 30 // per hour and project: the DSN is public, so this bounds the storage
+)
+
+// ponytail: in memory per process, like the event rate limit (internal/ratelimit).
+var (
+	feedbackByIP      = ratelimit.NewWindow()
+	feedbackByProject = ratelimit.NewWindow()
+	screenshotsByProj = ratelimit.NewWindow()
+
+	errFeedbackLimited  = kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too much feedback, retry later.")
+	errFeedbackNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Feedback not found.")
 )
 
 type Feedback struct {
@@ -51,10 +81,27 @@ type Feedback struct {
 	IssueNumber *int64    `json:"issueNumber"` // the linked event's issue, if it was received
 	IssueTitle  *string   `json:"issueTitle"`
 	Project     string    `json:"project"` // slug (scanned as the project ID)
+	Screenshot  bool      `json:"hasScreenshot"`
 }
 
 type feedbackIn struct {
 	eventID, name, email, comments, url, source string
+	screenshot                                  []byte
+}
+
+var screenshotTypes = []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+// screenshot returns the envelope's first image attachment within maxScreenshot, and its sniffed type.
+func screenshot(items []item) ([]byte, string) {
+	for _, it := range items {
+		if it.typ != "attachment" || len(it.payload) == 0 || len(it.payload) > maxScreenshot {
+			continue
+		}
+		if t := http.DetectContentType(it.payload); slices.Contains(screenshotTypes, t) {
+			return it.payload, t
+		}
+	}
+	return nil, ""
 }
 
 func cutRunes(s string, n int) string {
@@ -90,37 +137,86 @@ func feedbackEvent(payload []byte) (feedbackIn, bool) {
 	return in, true
 }
 
-// saveFeedback stores one report of the key's project; empty comments are dropped.
-func (m *Module) saveFeedback(ctx context.Context, in feedbackIn) error {
+// acceptFeedback filters, rate-limits, deduplicates and stores one report of the key's project,
+// then notifies the feedback alert rules. Empty comments and filtered reports are dropped silently.
+func (m *Module) acceptFeedback(r *http.Request, in feedbackIn) error {
+	ctx := r.Context()
+	proj := kernel.ProjectFrom(ctx)
 	in.comments = cutRunes(in.comments, maxFeedbackComments)
 	if in.comments == "" {
 		return nil
+	}
+	f, err := m.projectFilters(ctx, proj.ID)
+	if err != nil {
+		return err
+	}
+	ip := kernel.MetaFrom(ctx).IP
+	if name := filterFeedback(f, in.url, ip, r.UserAgent()); name != "" {
+		countFiltered(proj.ID, name, time.Now())
+		return nil
+	}
+	if !feedbackByIP.Allow(proj.ID+" "+ipKey(ip), feedbackPerIP, time.Hour) || !feedbackByProject.Allow(proj.ID, feedbackPerProject, time.Hour) {
+		return errFeedbackLimited
 	}
 	var ev *string
 	if in.eventID != "" {
 		ev = &in.eventID
 	}
-	_, err := m.deps.Pool.Exec(ctx, `INSERT INTO errors.user_reports (project_id, event_id, name, email, comments, url, source)
-		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7)`, kernel.ProjectFrom(ctx).ID, ev, cutRunes(in.name, maxFeedbackName),
-		cutRunes(in.email, maxFeedbackName), in.comments, scrubURL(cutRunes(in.url, 2048)), cutRunes(in.source, 50))
+	shot, shotType := []byte(nil), ""
+	if len(in.screenshot) > 0 && screenshotsByProj.Allow(proj.ID, screenshotsPerProject, time.Hour) {
+		shot, shotType = in.screenshot, http.DetectContentType(in.screenshot)
+	}
+	var id string
+	err = m.deps.Pool.QueryRow(ctx, `INSERT INTO errors.user_reports (project_id, event_id, name, email, comments, url, source, screenshot, screenshot_type)
+		SELECT $1, $2::uuid, $3, $4, $5, $6, $7, $8, $9 WHERE NOT EXISTS (SELECT 1 FROM errors.user_reports
+			WHERE project_id = $1 AND created_at > now() - interval '1 hour' AND lower(comments) = lower($5))
+		RETURNING id::text`, proj.ID, ev, cutRunes(in.name, maxFeedbackName),
+		cutRunes(in.email, maxFeedbackName), in.comments, scrubURL(cutRunes(in.url, 2048)), cutRunes(in.source, 50), shot, shotType).Scan(&id)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return nil // the same text within the hour
+	}
 	if err != nil {
 		return fmt.Errorf("insert feedback: %w", err)
 	}
+	m.notifyFeedback(ctx, id)
 	return nil
 }
 
-// limitFeedback applies the project's event rate limit to a feedback submission.
-func limitFeedback(w http.ResponseWriter, projectID string) error {
-	if ok, wait := limits.Allow(projectID, 1, time.Now()); !ok {
-		w.Header().Set("Retry-After", ratelimit.RetryAfter(wait))
-		return errRateLimited
+// filterFeedback returns the project's enabled inbound filter the report matches ("" = none):
+// localhost (the request IP or the page's host) and web crawlers (the request's user agent).
+func filterFeedback(f *compiledFilters, pageURL, ip, ua string) string {
+	if f.Localhost {
+		if a, err := netip.ParseAddr(ip); err == nil && a.IsLoopback() {
+			return filterLocalhost
+		}
+		if u, err := url.Parse(pageURL); err == nil {
+			h := strings.ToLower(u.Hostname())
+			if a, err := netip.ParseAddr(h); h == "localhost" || strings.HasSuffix(h, ".localhost") || (err == nil && a.IsLoopback()) {
+				return filterLocalhost
+			}
+		}
 	}
-	return nil
+	if f.WebCrawlers && ua != "" && (clientinfo.Lookup(netip.Addr{}, ua).DeviceType == "bot" || crawlerRe.MatchString(ua)) {
+		return filterCrawlers
+	}
+	return ""
+}
+
+// ipKey groups IPv6 addresses by /64 (one host usually holds the whole prefix).
+func ipKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() || a.Is4In6() {
+		return ip
+	}
+	p, _ := a.Prefix(64)
+	return p.String()
 }
 
 func (m *Module) registerFeedback(r *kernel.Router) {
 	r.OrgWide("GET", "/feedback", "errors.overview.view", m.listFeedback)
 	r.OrgWide("GET", "/issues/{issue}/feedback", "errors.overview.view", inIssue(m.issueFeedback))
+	r.OrgWide("GET", "/feedback/{id}/screenshot", "errors.overview.view", m.feedbackScreenshot)
+	r.OrgWide("DELETE", "/feedback/{id}", "errors.settings.manage", m.deleteFeedback)
 	for _, p := range []string{"/api/embed/error-page", "/api/embed/error-page/"} {
 		r.IngestWith("GET", p, dsnKey, m.errorPage)
 		r.IngestWith("POST", p, dsnKey, m.errorPagePost)
@@ -148,7 +244,7 @@ func (m *Module) feedbackRows(ctx context.Context, sql string, a args) ([]Feedba
 }
 
 const feedbackSQL = `SELECT f.id::text, replace(f.event_id::text, '-', ''), f.name, f.email, f.comments, f.url, f.source, f.created_at,
-	i.number, i.title, f.project_id::text FROM errors.user_reports f
+	i.number, i.title, f.project_id::text, f.screenshot IS NOT NULL FROM errors.user_reports f
 	LEFT JOIN errors.events e ON e.project_id = f.project_id AND e.event_id = f.event_id
 	LEFT JOIN errors.issues i ON i.id = e.issue_id `
 
@@ -171,6 +267,57 @@ func (m *Module) listFeedback(w http.ResponseWriter, r *http.Request) error {
 		next = cursor(list[limit-1].CreatedAt, list[limit-1].ID)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"feedback": list, "nextCursor": next})
+	return nil
+}
+
+// feedbackScreenshot serves a report's screenshot. The type was sniffed at ingest and is one of
+// screenshotTypes; nosniff and a sandboxing CSP keep the bytes an image.
+func (m *Module) feedbackScreenshot(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if !uuidExactRe.MatchString(id) {
+		return errFeedbackNotFound
+	}
+	var a args
+	var img []byte
+	var typ string
+	err := m.deps.Pool.QueryRow(ctx, `SELECT f.screenshot, f.screenshot_type FROM errors.user_reports f WHERE f.id = `+a.add(id)+
+		` AND f.screenshot IS NOT NULL AND `+inScope(ctx, &a, "f.project_id"), a...).Scan(&img, &typ)
+	if stderrors.Is(err, pgx.ErrNoRows) || !slices.Contains(screenshotTypes, typ) {
+		return errFeedbackNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("feedback screenshot: %w", err)
+	}
+	h := w.Header()
+	h.Set("Content-Type", typ)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Cache-Control", "private, max-age=3600")
+	_, _ = w.Write(img)
+	return nil
+}
+
+// deleteFeedback deletes one report (spam) of a project the user may manage.
+func (m *Module) deleteFeedback(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if !uuidExactRe.MatchString(id) {
+		return errFeedbackNotFound
+	}
+	var a args
+	var projectID string
+	err := m.deps.Pool.QueryRow(ctx, `DELETE FROM errors.user_reports f WHERE f.id = `+a.add(id)+` AND `+inScope(ctx, &a, "f.project_id")+
+		` RETURNING f.project_id::text`, a...).Scan(&projectID)
+	if stderrors.Is(err, pgx.ErrNoRows) {
+		return errFeedbackNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("delete feedback: %w", err)
+	}
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "errors.feedback.deleted", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: projectID,
+		TargetType: "feedback", TargetID: id})
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -222,10 +369,7 @@ func (m *Module) errorPagePost(w http.ResponseWriter, r *http.Request) error {
 	if strings.TrimSpace(in.comments) == "" {
 		return kernel.Invalid(map[string]string{"comments": "is required"})
 	}
-	if err := limitFeedback(w, kernel.ProjectFrom(r.Context()).ID); err != nil {
-		return err
-	}
-	if err := m.saveFeedback(r.Context(), in); err != nil {
+	if err := m.acceptFeedback(r, in); err != nil {
 		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{})
