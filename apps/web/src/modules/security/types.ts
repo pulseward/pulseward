@@ -151,7 +151,7 @@ export type RuleConfig = {
   severity?: Exclude<Severity, "info">;
 };
 /** `severity`: the platform rule's default ("" for SDK-only rules and SDK detections). */
-export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; severity: Severity | ""; default: RuleConfig; needs?: string[] };
+export type RuleInfo = { name: string; title: string; description: string; where: "sdk" | "platform" | "both"; severity: Severity | ""; default: RuleConfig; needs?: string[]; reportOnly?: boolean };
 
 export type PolicyResponse = {
   settings: { rules: Record<string, RuleConfig>; autoBlockMinutes: number; userLink: string;

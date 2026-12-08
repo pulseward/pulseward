@@ -119,9 +119,10 @@ export function denial(d: Decision): { status: number; headers: Record<string, s
  *
  * A browser loading a subresource for another site (<img src="https://app/.env">): a page could
  * embed scanner URLs to get its visitors blocked, so such a hit is reported with
- * attributes.embedded (neither the SDK nor the platform counts it) but never blocks.
+ * attributes.embedded (the SDK does not count it; the platform only toward cross_site_probing,
+ * findings without a block) but never blocks.
  * ponytail: any local weight lets a page with enough embeds block its visitors; a scanner faking
- * these headers only skips the scanner rule, not the other rules.
+ * these headers skips the scanner rule but shows up as cross_site_probing.
  */
 export async function trackScanner(security: Security, info: RequestFields, headers: Headers, rules?: LocalRule[]): Promise<Decision | undefined> {
   if (!isScannerPath(info.route)) return undefined;

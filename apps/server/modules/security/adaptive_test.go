@@ -5,6 +5,7 @@ package security
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -141,5 +142,45 @@ func TestFindingEventCountOverlappingChecks(t *testing.T) {
 	}
 	if f := e.findings(p, "rule=adaptive_probing"); len(f) != 1 || f[0].EventCount != 20 {
 		t.Fatalf("findings: %+v", f)
+	}
+}
+
+// Embedded scanner and failing hits (Sec-Fetch headers a scanner can fake) count toward
+// cross_site_probing, which raises a finding but never blocks: a third-party page can cause them.
+func TestCrossSiteProbing(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	if code, b := e.putPolicy(p, map[string]any{"rules": blockRules("cross_site_probing")}); code != 422 || !strings.Contains(string(b), "rules.cross_site_probing.action") {
+		t.Fatalf("block accepted: %d %s", code, b)
+	}
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 15, "rules": blockRules("scanner", "adaptive_probing")}); code != 200 {
+		t.Fatalf("policy: %d %s", code, b)
+	}
+	const ip = "203.0.113.190"
+	var emb []map[string]any
+	for i := range 30 {
+		f := failing(ip, i)
+		f["attributes"] = map[string]any{"embedded": true}
+		emb = append(emb, f)
+	}
+	e.send(p, emb[:29]...)
+	if f := e.findings(p, "rule=cross_site_probing"); len(f) != 0 {
+		t.Fatalf("29 raised: %+v", f)
+	}
+	e.send(p, emb[29])
+	if f := e.findings(p, "rule=cross_site_probing"); len(f) != 1 || f[0].Severity != "medium" {
+		t.Fatalf("30 embedded hits: %+v", f)
+	}
+	if f := e.findings(p, "rule=scanner"); len(f) != 0 {
+		t.Fatalf("scanner counted embedded hits: %+v", f)
+	}
+	for _, a := range get[struct{ Actions []actionJSON }](e, p.api("/actions?active=true"), p.owner).Actions {
+		if a.Value == ip {
+			t.Fatalf("blocked: %+v", a)
+		}
+	}
+	rules := get[struct{ Rules map[string]ruleConfig }](e, p.papi("/policy"), p.owner).Rules
+	if rules["cross_site_probing"].Action != "monitor" {
+		t.Fatalf("action: %+v", rules["cross_site_probing"])
 	}
 }

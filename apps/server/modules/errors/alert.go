@@ -3,6 +3,7 @@
 package errors
 
 import (
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -40,6 +42,10 @@ import (
 // (and resolved ones an event did not reopen) only alert through the escalating trigger; an issue an
 // event reopens, or that comes back from ignored because its ignore condition held, alerts through
 // the regression trigger. Dashboard links use PULSEWARD_BASE_URL.
+//
+// The feedback trigger fires on each stored user feedback (notifyFeedback, after the insert); it
+// stands alone in its rule, without filters or "assign to" (validateRule), and only the rule
+// cooldown throttles it.
 
 type trigger struct {
 	Type    string  `json:"type"`
@@ -60,9 +66,10 @@ const (
 	trigVolume     = "volume"
 	trigSpike      = "spike"
 	trigReminder   = "reminder"
+	trigFeedback   = "feedback"
 )
 
-var triggerOrder = []string{trigNew, trigRegression, trigEscalating, trigNewRelease, trigFrequency, trigUsers, trigVolume, trigSpike, trigReminder}
+var triggerOrder = []string{trigNew, trigRegression, trigEscalating, trigNewRelease, trigFrequency, trigUsers, trigVolume, trigSpike, trigReminder, trigFeedback}
 
 func perEvent(t string) bool {
 	return t == trigNew || t == trigRegression || t == trigEscalating || t == trigNewRelease || t == trigFrequency || t == trigUsers
@@ -193,7 +200,8 @@ type ingestAlert struct {
 type firing struct {
 	rule  alertRule
 	trig  trigger
-	issue *issueInfo // nil for aggregate triggers
+	issue *issueInfo // nil for aggregate triggers and feedback
+	fb    *Feedback  // the feedback trigger's report
 	ev    *Event     // the triggering event (per-event triggers)
 	count int64      // the measured value (events, users) when the trigger counts
 	prev  int64      // spike: the previous window
@@ -414,7 +422,7 @@ func ruleMin(issueID string, minRule int) int {
 var triggerTitle = map[string]string{
 	trigNew: "New issue", trigRegression: "Regression", trigEscalating: "Escalating issue", trigNewRelease: "Issue in a new release",
 	trigFrequency: "Frequent issue", trigUsers: "Issue affecting users", trigVolume: "Error volume", trigSpike: "Error spike",
-	trigReminder: "Unresolved issue",
+	trigReminder: "Unresolved issue", trigFeedback: "User feedback",
 }
 
 // describe is one sentence about what a trigger watches.
@@ -438,6 +446,8 @@ func (t trigger) describe() string {
 		return fmt.Sprintf("Events in %d min reach %sx the previous %d min (at least %d)", t.Minutes, strconv.FormatFloat(t.Factor, 'f', -1, 64), t.Minutes, t.Count)
 	case trigReminder:
 		return fmt.Sprintf("An issue stays unresolved for more than %d h with ongoing events", t.Hours)
+	case trigFeedback:
+		return "A user sends feedback"
 	}
 	return t.Type
 }
@@ -466,6 +476,9 @@ func (m *Module) notification(f *firing) kernel.Notification {
 	r, t := &f.rule, f.trig
 	data := map[string]any{"rule": map[string]any{"id": r.ID, "name": r.Name}, "trigger": t}
 	n := kernel.Notification{Source: "errors", Event: "issue." + t.Type, Project: f.proj}
+	if f.fb != nil {
+		return m.feedbackNotification(f, n, data)
+	}
 	if f.issue == nil { // volume, spike
 		n.Event = "errors." + t.Type
 		n.Severity = kernel.SeverityWarning
@@ -525,6 +538,71 @@ func (m *Module) notification(f *firing) kernel.Notification {
 	n.Data = data
 	n.DedupKey = "errors:" + r.ID + ":" + i.ID
 	return n
+}
+
+// feedbackNotification renders the feedback trigger's notification.
+func (m *Module) feedbackNotification(f *firing, n kernel.Notification, data map[string]any) kernel.Notification {
+	fb := f.fb
+	n.Event, n.Severity = "feedback.received", kernel.SeverityInfo
+	n.Title = "User feedback from " + cmp.Or(fb.Name, fb.Email, "an anonymous user") + ": " + cut(firstLine(fb.Comments), 80)
+	n.Body = cut(fb.Comments, 500)
+	n.URL = m.dashURL("/" + f.org.Slug + "/errors/feedback?project=" + url.QueryEscape(f.proj.Slug) + "&feedback=" + fb.ID)
+	from := fb.Name
+	if fb.Email != "" {
+		from = strings.TrimSpace(from + " <" + fb.Email + ">")
+	}
+	n.Fields = [][2]string{{"Rule", f.rule.Name}, {"From", from}, {"Page", fb.URL}, {"Source", fb.Source}}
+	d := map[string]any{"id": fb.ID, "name": fb.Name, "email": fb.Email, "comments": fb.Comments, "url": fb.URL, "source": fb.Source, "eventId": fb.EventID}
+	if fb.IssueNumber != nil {
+		sid := shortID(f.proj.Slug, *fb.IssueNumber)
+		issueURL := m.dashURL("/" + f.org.Slug + "/errors/issues/" + sid)
+		n.Fields = append(n.Fields, [2]string{"Issue", sid + ": " + deref(fb.IssueTitle)})
+		d["issue"] = map[string]any{"shortId": sid, "title": deref(fb.IssueTitle), "url": issueURL}
+	}
+	data["feedback"] = d
+	n.Data = data
+	n.DedupKey = "errors:" + f.rule.ID + ":feedback:" + fb.ID
+	return n
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// notifyFeedback fires the org's active rules with the feedback trigger that cover the report's
+// project. Called after the insert; failures are logged, the report stays.
+func (m *Module) notifyFeedback(ctx context.Context, id string) {
+	org, proj := kernel.OrgFrom(ctx), kernel.ProjectFrom(ctx)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+ruleCols+` FROM errors.alert_rules WHERE org_id = $1 AND `+activeRules+`
+		AND triggers @> '[{"type":"feedback"}]' AND (cardinality(project_ids) = 0 OR $2::uuid = ANY(project_ids)) ORDER BY id`, org.ID, proj.ID)
+	rules, err := pgx.CollectRows(rows, pgx.RowToStructByPos[alertRule])
+	if err != nil || len(rules) == 0 {
+		if err != nil {
+			m.deps.Log.Error("feedback alerts", "project", proj.ID, "err", err)
+		}
+		return
+	}
+	var a args
+	list, err := m.feedbackRows(ctx, feedbackSQL+"WHERE f.id = "+a.add(id), a)
+	if err != nil || len(list) != 1 {
+		m.deps.Log.Error("feedback alerts: load feedback", "feedback", id, "err", err)
+		return
+	}
+	var fired []firing
+	for _, r := range rules {
+		ok, err := claim(ctx, m.deps.Pool, &r, "", 0)
+		if err != nil {
+			m.deps.Log.Error("feedback alerts", "rule", r.ID, "err", err)
+			continue
+		}
+		if ok {
+			fired = append(fired, firing{rule: r, trig: trigger{Type: trigFeedback}, fb: &list[0], org: org, proj: &proj})
+		}
+	}
+	m.deliver(ctx, fired)
 }
 
 // deliver notifies the channels of each firing and runs its actions. Called after the commit.

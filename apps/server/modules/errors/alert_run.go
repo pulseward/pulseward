@@ -311,6 +311,12 @@ func (m *Module) dryRun(ctx context.Context, r *alertRule, projs []string) ([]dr
 				FROM (SELECT floor(extract(epoch FROM e.timestamp) / ` + b + `) AS k, count(*) AS n FROM (` + matching + ` AND i.status <> 'ignored') e GROUP BY 1) w) x
 				WHERE n >= ` + a.add(t.Count) + ` AND n >= ` + a.add(t.Factor) + `::float8 * p`
 			res.Note = "compares fixed windows"
+		case trigFeedback:
+			a = args{projs, since}
+			sql = `SELECT count(*) FROM errors.user_reports WHERE project_id = ANY($1::uuid[]) AND created_at > $2`
+			if r.RuleCooldown > 0 {
+				res.Note = "counts every report; the rule cooldown sends fewer"
+			}
 		case trigReminder:
 			sql = `SELECT count(*) FROM errors.issues i WHERE i.project_id = ANY($1::uuid[]) AND $2::timestamptz IS NOT NULL AND i.status = 'unresolved'
 				AND coalesce(i.status_changed_at, i.first_seen) < now() - make_interval(hours => ` + a.add(t.Hours) + `)

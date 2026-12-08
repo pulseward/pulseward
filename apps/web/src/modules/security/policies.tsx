@@ -345,7 +345,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           {
             id: "action",
             header: "Action",
-            cell: (r) => <ActionControl label={`${r.name} action`} value={rules[r.name]?.action ?? "off"} disabled={!edit} onChange={(a) => setRule(r.name, { action: a, enabled: a !== "off" })} />,
+            cell: (r) => <ActionControl label={`${r.name} action`} value={rules[r.name]?.action ?? "off"} block={!r.reportOnly} disabled={!edit} onChange={(a) => setRule(r.name, { action: a, enabled: a !== "off" })} />,
             sortValue: (r) => ["off", "monitor", "block"].indexOf(rules[r.name]?.action ?? "off"),
             firstSort: "desc",
             hideable: true,

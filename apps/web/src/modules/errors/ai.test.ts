@@ -78,7 +78,7 @@ describe("errors Markdown", () => {
     const t = issueMarkdown("Web", "WEB-42", detail, ev, {
       url: "https://pw.example/acme/errors/issues/WEB-42",
       comments: [{ id: "c1", author: { id: "u1", name: "Ann" }, body: "Looks like the cart", createdAt: issue.lastSeen, updatedAt: issue.lastSeen, mine: false }],
-      feedback: [{ id: "f1", eventId: null, name: "", email: "", comments: "Checkout broke", url: "https://app.example/cart", source: "widget", createdAt: issue.lastSeen, issueNumber: 42, issueTitle: null, project: "web" }],
+      feedback: [{ id: "f1", eventId: null, name: "", email: "", comments: "Checkout broke", url: "https://app.example/cart", source: "widget", createdAt: issue.lastSeen, issueNumber: 42, issueTitle: null, project: "web", hasScreenshot: false }],
       commits: [{ project: "web", id: "abcdef1234567890", repository: "acme/web", message: "Fix cart\n\nlong", author: "Ann", timestamp: null }],
       commitsRelease: "web@1.1",
     });

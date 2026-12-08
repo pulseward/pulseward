@@ -2,7 +2,7 @@
 
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
@@ -218,16 +218,33 @@ describe("comments", () => {
 });
 
 describe("feedback", () => {
-  const fb = { id: "f1", eventId: "a".repeat(32), name: "Ann", email: "ann@example.com", comments: "Checkout broke", url: "", source: "widget", createdAt: "2026-11-22T10:00:00Z", issueNumber: 42, issueTitle: "TypeError: boom", project: "web" };
+  const fb = { id: "f1", eventId: "a".repeat(32), name: "Ann", email: "ann@example.com", comments: "Checkout broke", url: "", source: "widget", createdAt: "2026-11-22T10:00:00Z", issueNumber: 42, issueTitle: "TypeError: boom", project: "web", hasScreenshot: false };
 
-  it("lists feedback with its issue and opens the event", async () => {
+  it("lists feedback with its issue, every row opens its detail", async () => {
     mockApi({ [`${API}/feedback`]: { feedback: [fb, { ...fb, id: "f2", eventId: null, issueNumber: null, issueTitle: null, name: "", email: "", comments: "Nice" }], nextCursor: null } });
     openPage("/acme/errors/feedback");
     expect(await screen.findByText("Checkout broke")).toBeTruthy();
     expect(screen.getByText("Ann · ann@example.com")).toBeTruthy();
     expect(screen.getByText("WEB-42")).toBeTruthy();
     expect(screen.getByText("Anonymous")).toBeTruthy();
-    expect(screen.getByRole("link", { name: /Checkout broke/ }).getAttribute("href")).toBe(`/acme/errors/issues/WEB-42?project=web&event=${"a".repeat(32)}`);
+    expect(screen.getByRole("link", { name: /Checkout broke/ }).getAttribute("href")).toBe("?feedback=f1");
+    expect(screen.getByRole("link", { name: /Nice/ }).getAttribute("href")).toBe("?feedback=f2");
+  });
+
+  it("opens any feedback in a drawer, with its event when linked", async () => {
+    mockApi({ [`${API}/feedback`]: { feedback: [{ ...fb, url: "https://shop.example.com/checkout" }, { ...fb, id: "f2", eventId: null, issueNumber: null, issueTitle: null, comments: "Nice" }], nextCursor: null } });
+    openPage("/acme/errors/feedback?feedback=f1");
+    const drawer = await screen.findByRole("dialog");
+    expect(within(drawer).getByText("https://shop.example.com/checkout")).toBeTruthy();
+    expect(within(drawer).getByRole("link", { name: /WEB-42/ }).getAttribute("href")).toBe(`/acme/errors/issues/WEB-42?project=web&event=${"a".repeat(32)}`);
+     expect(within(drawer).queryByRole("img")).toBeNull();
+  });
+
+  it("shows the widget's screenshot in the drawer", async () => {
+    mockApi({ [`${API}/feedback`]: { feedback: [{ ...fb, hasScreenshot: true }], nextCursor: null } });
+    openPage("/acme/errors/feedback?feedback=f1");
+    const img = within(await screen.findByRole("dialog")).getByRole("img", { name: "Screenshot sent with the feedback" });
+    expect(img.getAttribute("src")).toMatch(new RegExp(`^${API}/feedback/f1/screenshot`));
   });
 
   it("shows feedback on the issue", async () => {
