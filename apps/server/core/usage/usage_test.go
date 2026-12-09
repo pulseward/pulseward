@@ -385,6 +385,11 @@ func TestProjectData(t *testing.T) {
 		t.Fatalf("purged on refused requests: %v", s.purged)
 	}
 
+	// A purge of the same data still running refuses a second one (409).
+	e.m.purging.Store(a.project+"/uptime/checks", struct{}{})
+	e.do("DELETE", base+"/uptime/checks", a.owner, false, nil, 409)
+	e.m.purging.Delete(a.project + "/uptime/checks")
+
 	e.do("DELETE", base+"/uptime/checks?before=2026-11-01", a.owner, false, nil, 200)
 	e.do("DELETE", base+"/uptime/checks", a.owner, false, nil, 200)
 	want := []string{a.project + " checks 2026-11-01", a.project + " checks 9999-01-01"}

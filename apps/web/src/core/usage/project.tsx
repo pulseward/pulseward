@@ -114,7 +114,7 @@ function PurgeDialog({ path, slug, target, onClose, onDone }: { path: string; sl
       <form id="purge-form" onSubmit={submit} className="flex flex-col gap-5">
         {act.message && <Alert tone="danger">{act.message}</Alert>}
         <p className="text-ink-2">
-          This deletes the data for good. {target.kind.note} Usage already counted this month stays counted.
+          This deletes the data for good. {target.kind.note} Usage already counted this month stays counted. Large deletes can take minutes and go on even if this page loses the connection.
         </p>
         <Field label="Older than" hint={before ? "Deletes what is dated before this day (UTC)." : "Leave empty to delete all of it."} error={act.field("before")}>
           <Input type="date" value={before} onChange={(e) => setBefore(e.target.value)} />

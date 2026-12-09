@@ -130,7 +130,7 @@ On the instance admin page (Account > Instance admin, table Organizations) an in
 
 Without monthly limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
 
-Clicking a project there lists the data it stores per product (error events, issues, releases, feedback, source maps, logs, spans, metric points, security events and findings, check results, pings, resolved incidents) with row counts. Admins can delete one kind, all of it or what is dated before a day (UTC), after typing the project slug. Deleting does not lower usage already counted; it is recorded in the audit log as `usage.data.deleted`.
+Clicking a project there lists the data it stores per product (error events, issues, releases, feedback, source maps, logs, spans, metric points, security events and findings, check results, pings, resolved incidents) with row counts. Admins can delete one kind, all of it or what is dated before a day (UTC), after typing the project slug. Error events count by the day they arrived. A large delete can take minutes and continues if the page loses the connection; a second delete of the same data is refused until the first is done. Deleting does not lower usage already counted; it is recorded in the audit log as `usage.data.deleted`.
 
 ## Instance admins and account recovery
 

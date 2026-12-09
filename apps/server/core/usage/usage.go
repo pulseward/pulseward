@@ -79,6 +79,8 @@ type Module struct {
 	limits  map[string]map[string]limit // org -> module
 	totals  map[string]map[string]int64 // org -> module -> this month, orgs with a quota only
 	month   time.Time                   // month of totals
+
+	purging sync.Map // "<project>/<module>/<kind>" of running purges, removed when they end: one at a time each
 }
 
 func New(deps kernel.Deps) *Module {

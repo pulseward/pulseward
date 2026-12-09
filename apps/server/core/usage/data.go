@@ -90,6 +90,12 @@ func (m *Module) purgeData(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Errorf(http.StatusNotFound, "not_found", "No such data.")
 	}
 	kind := r.PathValue("kind")
+	// A large purge can outlast a proxy's timeout; a retry then must not start a second one.
+	lock := p.ID + "/" + r.PathValue("module") + "/" + kind
+	if _, running := m.purging.LoadOrStore(lock, struct{}{}); running {
+		return kernel.Errorf(http.StatusConflict, "purge_running", "This data is already being deleted. Reload the page in a moment to see the progress.")
+	}
+	defer m.purging.Delete(lock)
 	n, err := s.Purge(ctx, p.ID, kind, before)
 	if errors.Is(err, kernel.ErrNotFound) {
 		return kernel.Errorf(http.StatusNotFound, "not_found", "No such data.")

@@ -21,7 +21,7 @@ func TestStoredAndPurge(t *testing.T) {
 		}
 	}
 	old := time.Now().AddDate(0, 0, -10)
-	if _, err := e.pool.Exec(ctx, `UPDATE errors.events SET timestamp = $2 WHERE id = (SELECT id FROM errors.events WHERE project_id = $1 LIMIT 1)`, webID, old); err != nil {
+	if _, err := e.pool.Exec(ctx, `UPDATE errors.events SET received_at = $2 WHERE id = (SELECT id FROM errors.events WHERE project_id = $1 LIMIT 1)`, webID, old); err != nil {
 		t.Fatal(err)
 	}
 	rows := func() map[string]int64 {
@@ -54,6 +54,16 @@ func TestStoredAndPurge(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM errors.events WHERE project_id <> $1 AND project_id IN (SELECT p.id FROM tenancy.projects p
 		JOIN tenancy.projects w ON w.org_id = p.org_id WHERE w.id = $1)`, webID); n != 1 {
 		t.Fatalf("other project's events = %d, want 1 kept", n)
+	}
+	// Source maps take the pending upload chunks along.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO errors.upload_chunks (project_id, checksum, data) VALUES ($1, 'c', 'x')`, webID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.mod.Purge(ctx, webID, "sourcemaps", time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT count(*) FROM errors.upload_chunks WHERE project_id = $1`, webID); n != 0 {
+		t.Fatalf("chunks after source map purge = %d", n)
 	}
 	for _, k := range stored { // every kind's SQL runs
 		if _, err := e.mod.Purge(ctx, webID, k.Kind, time.Now()); err != nil {
