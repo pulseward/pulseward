@@ -71,6 +71,35 @@ describe("source maps page", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.url === `${API}/sourcemaps/${bundle.id}`)).toBe(true));
     expect(await screen.findByText("No source maps yet")).toBeTruthy();
   });
+
+  it("deletes several selected bundles", async () => {
+    const other = { ...bundle, id: "0190a000-0000-7000-8000-000000000002", bundleId: "b2", release: "shop@1.1.0" };
+    const deleted: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        deleted.push(url);
+        return new Response(null, { status: 204 });
+      }
+      const bundles = [bundle, other].filter((b) => !deleted.includes(`${API}/sourcemaps/${b.id}`));
+      return new Response(JSON.stringify({ bundles, quota: 1024 ** 3, used: 0 }), { status: 200 });
+    });
+    const tenant: TenantContext = { org: { id: "o1", slug: "acme", name: "Acme", role: "admin" }, project: { id: "p1", slug: "web", name: "Web" }, environment: null, can: () => true, refresh: () => {} };
+    const router = createMemoryRouter([{ path: "/:org/errors", children: errors.routes }], { initialEntries: ["/acme/errors/sourcemaps"] });
+    render(
+      <ToastProvider>
+        <TenantCtx.Provider value={tenant}>
+          <RouterProvider router={router} />
+        </TenantCtx.Provider>
+      </ToastProvider>,
+    );
+    await screen.findByText("shop@1.1.0");
+    for (const cb of screen.getAllByRole("checkbox", { name: /^Select (?!all)/i })) await userEvent.click(cb);
+    expect(screen.getByText(/bundles selected/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete bundles" }));
+    expect(await screen.findByText("No source maps yet")).toBeTruthy();
+    expect(deleted.sort()).toEqual([bundle, other].map((b) => `${API}/sourcemaps/${b.id}`).sort());
+  });
 });
 
 describe("symbolicated frames", () => {

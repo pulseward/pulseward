@@ -79,11 +79,11 @@ Migrations run on every start and are forward-only: there is no downgrade.
 3. Update:
    - Published image (the default): set `PULSEWARD_VERSION` to the new release (for example `PULSEWARD_VERSION=0.2` in the `.env` next to `compose.yaml`) or keep a moving tag (`X.Y`, `latest`), then `docker compose pull pulseward && docker compose up -d --wait`.
    - Built from source: `git pull` (or check out the release tag), then `docker compose up -d --build --wait`.
-4. Check the version: `docker compose exec pulseward pulseward version` (signed-in users also get it from `GET /api/v1/version`; instance admins see it under Account > Instance users).
+4. Check the version: `docker compose exec pulseward pulseward version` (signed-in users also get it from `GET /api/v1/version`; instance admins see it under Account > Instance admin).
 
 ### Update check
 
-Pulseward has no telemetry. The one outbound request to the Pulseward project is the update check: once a day (first a few minutes after start) the server sends `GET https://api.github.com/repos/pulseward/pulseward/releases/latest` with the header `User-Agent: pulseward/<version>` and nothing else (no instance ID, no query, no cookies, no usage data). When a newer release exists, instance admins see "Update" next to the version in the sidebar and a notice under Account > Instance users. Development builds (no release version) never ask. Turn it off with `PULSEWARD_UPDATE_CHECK=false`; the startup log says whether it is on.
+Pulseward has no telemetry. The one outbound request to the Pulseward project is the update check: once a day (first a few minutes after start) the server sends `GET https://api.github.com/repos/pulseward/pulseward/releases/latest` with the header `User-Agent: pulseward/<version>` and nothing else (no instance ID, no query, no cookies, no usage data). When a newer release exists, instance admins see "Update" next to the version in the sidebar and a notice under Account > Instance admin. Development builds (no release version) never ask. Turn it off with `PULSEWARD_UPDATE_CHECK=false`; the startup log says whether it is on.
 
 ### Other outbound requests
 
@@ -122,16 +122,19 @@ Rough planning: disk is about daily ingest volume times retention days, plus roo
 
 ### Per organization: retention and monthly limits
 
-On the instance admin page (Account > Instance users, table Organizations) an instance admin can give each organization:
+On the instance admin page (Account > Instance admin, table Organizations) an instance admin can give each organization:
 
 - **A shorter retention** per product, in days. It applies as min(organization value, the variable above): a longer value has no effect. The hourly housekeeping deletes that organization's older rows from the partitions still kept for others (in batches), so the space is reused rather than returned to the OS until the partitions are dropped by the global retention.
 - **Monthly limits** (calendar month, UTC): error events, Observe bytes (logs, traces and metrics together, counted as the uncompressed request body) and security events, plus a maximum number of Uptime monitors. Once a monthly limit is reached, ingest answers `429` with the code `quota_exceeded` and `Retry-After` (the time to the next month, at most 15 minutes, so SDKs retry soon after a raised limit) and stores nothing; existing monitors keep running, new ones are refused with `409`. With several instances an organization can overshoot a limit by about 20 seconds of its traffic per instance, since instances share their counts every 10 seconds.
+- **Source map storage** per project (Errors), in MiB. Without it each project keeps up to 1024 MiB of uploaded source maps; uploads beyond the limit are refused (`413` with the code `quota_exceeded`) until bundles are deleted (Errors > Source maps) or unused ones expire.
 
-Without limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
+Without monthly limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
+
+Clicking a project there lists the data it stores per product (error events, issues, releases, feedback, source maps, logs, spans, metric points, security events and findings, check results, pings, resolved incidents) with row counts. Admins can delete one kind, all of it or what is dated before a day (UTC), after typing the project slug. Deleting does not lower usage already counted; it is recorded in the audit log as `usage.data.deleted`.
 
 ## Instance admins and account recovery
 
-The first account (created at `/setup`) is the instance admin. Under **Account > Instance users** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin can neither be demoted nor disabled, so keep a second admin.
+The first account (created at `/setup`) is the instance admin. Under **Account > Instance admin** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin can neither be demoted nor disabled, so keep a second admin.
 
 From the server's shell, without signing in (through the image's entrypoint, which loads the generated secret key and database password):
 

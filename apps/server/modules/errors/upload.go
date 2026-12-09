@@ -50,17 +50,22 @@ const (
 	maxMapFile       = 64 << 20  // one source map, uncompressed
 	maxBundleStored  = 256 << 20 // all source maps of one bundle, uncompressed
 	maxBundleFiles   = 10000     // manifest entries
-	projectQuota     = 1 << 30   // stored source maps and pending chunks per project
+	projectQuota     = 1 << 30   // stored source maps and pending chunks per project, unless the org has the usage limit below
 	chunkOrphanAge   = 24 * time.Hour
 )
 
 var (
 	sha1Re       = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	assembleSlot = make(chan struct{}, 1)
-
-	errQuota = kernel.Errorf(http.StatusRequestEntityTooLarge, "quota_exceeded",
-		"Source map storage for this project is full (%d MiB). Delete old bundles in Errors > Source maps.", projectQuota>>20)
 )
+
+// sourceMapsLimit is the core/usage limit key an instance admin sets per org: source map bytes per project.
+const sourceMapsLimit = "errors.sourcemaps"
+
+func errQuota(quota int64) error {
+	return kernel.Errorf(http.StatusRequestEntityTooLarge, "quota_exceeded",
+		"Source map storage for this project is full (%d MiB). Delete old bundles in Errors > Source maps.", quota>>20)
+}
 
 func (m *Module) registerUpload(r *kernel.Router) {
 	// Bundler plugins accept SENTRY_URL=<origin>/ingest/errors/sentry; standalone sentry-cli only
@@ -113,16 +118,23 @@ func (m *Module) chunkOptions(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// usage is the project's stored source map bytes plus pending chunks.
-func (m *Module) usage(ctx context.Context, projectID string) (int64, error) {
-	var n int64
-	err := m.deps.Pool.QueryRow(ctx, `SELECT
+// usage is the project's stored source map bytes plus pending chunks, and its quota: the org's
+// limit set by an instance admin, else projectQuota.
+func (m *Module) usage(ctx context.Context, p kernel.Project) (used, quota int64, err error) {
+	err = m.deps.Pool.QueryRow(ctx, `SELECT
 		(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.artifact_files WHERE project_id = $1) +
-		(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.upload_chunks WHERE project_id = $1)`, projectID).Scan(&n)
+		(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.upload_chunks WHERE project_id = $1)`, p.ID).Scan(&used)
 	if err != nil {
-		return 0, fmt.Errorf("source map usage: %w", err)
+		return 0, 0, fmt.Errorf("source map usage: %w", err)
 	}
-	return n, nil
+	quota, ok, err := m.deps.Usage.Limit(ctx, p.OrgID, sourceMapsLimit)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !ok {
+		quota = projectQuota
+	}
+	return used, quota, nil
 }
 
 func (m *Module) uploadChunks(w http.ResponseWriter, r *http.Request) error {
@@ -136,7 +148,7 @@ func (m *Module) uploadChunks(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return kernel.Errorf(http.StatusBadRequest, "bad_body", "Expected a multipart body.")
 	}
-	used, err := m.usage(ctx, proj.ID)
+	used, quota, err := m.usage(ctx, proj)
 	if err != nil {
 		return err
 	}
@@ -163,8 +175,8 @@ func (m *Module) uploadChunks(w http.ResponseWriter, r *http.Request) error {
 		if hex.EncodeToString(sum[:]) != part.FileName() {
 			return kernel.Errorf(http.StatusBadRequest, "bad_checksum", "Chunk content does not match its SHA-1 name.")
 		}
-		if used += int64(len(data)); used > projectQuota {
-			return errQuota
+		if used += int64(len(data)); used > quota {
+			return errQuota(quota)
 		}
 		if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO errors.upload_chunks (project_id, checksum, data) VALUES ($1, $2, $3)
 			ON CONFLICT DO NOTHING`, proj.ID, part.FileName(), data); err != nil {
@@ -300,12 +312,12 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 	if s := sha1.Sum(buf.Bytes()); hex.EncodeToString(s[:]) != in.Checksum { //nolint:gosec // protocol checksum
 		return assembled(w, "error", nil, "bundle checksum does not match its chunks")
 	}
-	used, err := m.usage(ctx, proj.ID)
+	used, quota, err := m.usage(ctx, proj)
 	if err != nil {
 		return err
 	}
 	// The chunks are replaced by the stored maps: the maps may use what the chunks free up.
-	b, err := readBundle(buf.Bytes(), min(maxBundleStored, projectQuota-used+int64(buf.Len())))
+	b, err := readBundle(buf.Bytes(), min(maxBundleStored, quota-used+int64(buf.Len())))
 	if err != nil {
 		return assembled(w, "error", nil, err.Error())
 	}

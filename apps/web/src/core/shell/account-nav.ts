@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Bell, BookOpen, KeyRound, KeySquare, MonitorSmartphone, ShieldCheck, UserRound } from "lucide-react";
+import { Bell, BookOpen, KeyRound, KeySquare, MonitorSmartphone, ServerCog, ShieldCheck, UserRound } from "lucide-react";
 
 export const accountNav = [
   { label: "Profile", path: "profile", icon: UserRound },
@@ -11,3 +11,6 @@ export const accountNav = [
   { label: "API tokens", path: "tokens", icon: KeySquare },
   { label: "API reference", path: "api", icon: BookOpen },
 ];
+
+/** The account pages a user sees: plus the instance admin page for instance admins. */
+export const accountPages = (instanceAdmin = false) => (instanceAdmin ? [...accountNav, { label: "Instance admin", path: "admin", icon: ServerCog }] : accountNav);

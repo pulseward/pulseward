@@ -3,6 +3,8 @@
 package errors
 
 import (
+	"github.com/pulseward/pulseward/apps/server/kernel"
+
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -387,5 +389,35 @@ func TestSourcemapAPI(t *testing.T) {
 	s.h.ServeHTTP(rec, req)
 	if rec.Code != 404 {
 		t.Errorf("delete twice: %d", rec.Code)
+	}
+}
+
+// sourceMapsLimit is an org's source map limit as core/usage hands it out.
+type sourceMapsLimitUsage struct {
+	kernel.NopUsage
+	org   string
+	limit int64
+}
+
+func (u sourceMapsLimitUsage) Limit(_ context.Context, org, key string) (int64, bool, error) {
+	return u.limit, org == u.org && key == sourceMapsLimit, nil
+}
+
+func TestSourcemapOrgLimit(t *testing.T) {
+	s := smSetup(t)
+	var orgID string
+	if err := s.pool.QueryRow(context.Background(), `SELECT org_id::text FROM tenancy.projects WHERE id = $1`, s.webID).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	s.mod.deps.Usage = sourceMapsLimitUsage{org: orgID, limit: 10}
+	if q := s.api("GET", "/api/v1/orgs/"+s.slug+"/projects/web/errors/sourcemaps", s.user, nil)["quota"]; q != float64(10) {
+		t.Fatalf("quota = %v, want the org's limit", q)
+	}
+	if r := s.chunks(s.upKey, false, []byte(strings.Repeat("x", 11))); r.code != 413 || !strings.Contains(r.body, "(0 MiB)") {
+		t.Fatalf("chunk over the org's limit: %d %s", r.code, r.body)
+	}
+	s.mod.deps.Usage = sourceMapsLimitUsage{} // no limit set: the default
+	if q := s.api("GET", "/api/v1/orgs/"+s.slug+"/projects/web/errors/sourcemaps", s.user, nil)["quota"]; q != float64(projectQuota) {
+		t.Fatalf("quota = %v, want the default", q)
 	}
 }

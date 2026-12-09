@@ -5,7 +5,14 @@
 export type Product = "errors" | "observe" | "security" | "uptime";
 
 export type Limit = { quota: number | null; retentionDays: number | null };
-export type Limits = Record<Product, Limit>;
+export type Limits = Record<Product, Limit> & { "errors.sourcemaps"?: Limit };
+
+/** Errors' source map storage per project (bytes, no retention); unset = Errors' default. */
+export const SOURCE_MAPS = "errors.sourcemaps";
+export const SOURCE_MAPS_DEFAULT_MIB = 1024;
+const MiB = 1024 ** 2;
+export const mibToBytes = (mib: number) => Math.round(mib * MiB);
+export const bytesToMib = (b: number) => b / MiB;
 
 /** The products with limits, in display order, with what their quota counts. */
 export const PRODUCTS: { id: Product; label: string; quota: string }[] = [
@@ -16,6 +23,13 @@ export const PRODUCTS: { id: Product; label: string; quota: string }[] = [
 ];
 
 export type UsageRow = { month: string; module: string; unit: string; projectId: string; value: number };
+
+/** One kind of a project's stored data (core/usage's GET /usage/projects/{project}). */
+export type StoredKind = { kind: string; label: string; note?: string; rows: number };
+export type ProjectData = {
+  project: { id: string; slug: string; name: string };
+  modules: { id: string; label: string; kinds: StoredKind[] }[];
+};
 
 export type OrgUsage = {
   month: string;

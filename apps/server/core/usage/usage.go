@@ -45,6 +45,13 @@ const (
 // logs, traces and metrics together, uptime the number of monitors.
 var quotaModules = []string{"errors", "observe", "security", "uptime"}
 
+// sourceMaps is Errors' source map storage per project in bytes (unset: Errors' default of 1 GiB),
+// read through Limit at upload time; not monthly, so it has no usage and no retention.
+const sourceMaps = "errors.sourcemaps"
+
+// limitKeys are the usage.limits rows an instance admin sets.
+var limitKeys = append(append([]string{}, quotaModules...), sourceMaps)
+
 // orgs is what usage needs of core/tenancy (wired in cmd/pulseward).
 type orgs interface {
 	OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.Project, error)
@@ -82,7 +89,7 @@ func New(deps kernel.Deps) *Module {
 // SetTenancy wires core/tenancy; called once at startup.
 func (m *Module) SetTenancy(o orgs) { m.orgs = o }
 
-// SetModules hands over the registered modules, for their gauges (kernel.Gauger).
+// SetModules hands over the registered modules, for their gauges (kernel.Gauger) and stored data (kernel.Storer).
 func (m *Module) SetModules(mods []kernel.Module) { m.modules = mods }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "usage", Label: "Usage", Core: true} }
@@ -95,11 +102,14 @@ func (*Module) Migrations() fs.FS {
 func (*Module) Permissions() []kernel.Permission {
 	return []kernel.Permission{
 		{Key: "usage.org.view", Label: "See the organization's usage, quotas and retention", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin},
+		{Key: "usage.data.delete", Label: "Delete a project's stored data on the usage page", Scope: kernel.ScopeOrg, MinRole: kernel.RoleAdmin},
 	}
 }
 
 func (m *Module) Register(r *kernel.Router) error {
 	r.Org("GET", "/usage", "usage.org.view", m.orgUsage)
+	r.Org("GET", "/usage/projects/{project}", "usage.org.view", m.projectData)
+	r.Org("DELETE", "/usage/projects/{project}/{module}/{kind}", "usage.data.delete", m.purgeData)
 	r.User("GET", "/usage/admin/orgs", m.adminOrgs)
 	r.User("PUT", "/usage/admin/orgs/{id}/limits", m.adminSaveLimits)
 	return nil

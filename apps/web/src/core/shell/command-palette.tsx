@@ -9,9 +9,9 @@ import { SearchInput } from "@a31labs/rax/search-input";
 import { api } from "@/kernel/api";
 import { useCopy } from "@/kernel/copy";
 import { entityHref } from "@/kernel/module";
-import { TenantCtx, type Tenant } from "@/kernel/context";
+import { TenantCtx, useSession, type Tenant } from "@/kernel/context";
 import { modules } from "@/modules";
-import { accountNav } from "./account-nav";
+import { accountPages } from "./account-nav";
 import { visibleModules, visibleNav, withFilters } from "./routing";
 import { setupPrompt } from "./setup-prompt";
 import { ScopeCtx } from "./scope";
@@ -81,6 +81,7 @@ export function filterEntries(entries: Entry[], q: string) {
 /** The quick menu with its top bar trigger; the shortcut works anywhere in the signed-in frame. */
 export function CommandPalette() {
   const tenant = useContext(TenantCtx);
+  const session = useSession();
   const scope = useContext(ScopeCtx);
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -289,7 +290,7 @@ export function CommandPalette() {
     icon: Plus,
     keywords: "add new org",
   });
-  for (const n of accountNav)
+  for (const n of accountPages(session.user?.instanceAdmin))
     entries.push({
       group: "Account",
       label: n.label,

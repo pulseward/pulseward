@@ -11,7 +11,7 @@ import { NumberInput } from "@a31labs/rax/number-input";
 import { api } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { numOrNull, numText } from "@/kernel/format";
-import { PRODUCTS, bytesToGb, fmtAmount, fmtMonth, gbToBytes, share, type Limits, type Product } from "./lib";
+import { PRODUCTS, SOURCE_MAPS, SOURCE_MAPS_DEFAULT_MIB, bytesToGb, bytesToMib, fmtAmount, fmtMonth, gbToBytes, mibToBytes, share, type Limits, type Product } from "./lib";
 
 type AdminOrg = { id: string; slug: string; name: string; used: Record<Product, number>; limits: Limits };
 
@@ -105,6 +105,10 @@ function LimitsDialog({ org, onClose, onSaved }: { org: AdminOrg; onClose: () =>
     }
     return d;
   });
+  const [maps, setMaps] = useState(() => {
+    const q = org.limits[SOURCE_MAPS]?.quota;
+    return q == null ? "" : String(bytesToMib(q));
+  });
   const act = useAction();
   const set = (p: Product, k: "quota" | "retentionDays", v: number | null) => setDraft((d) => ({ ...d, [p]: { ...d[p], [k]: numText(v) } }));
 
@@ -116,6 +120,8 @@ function LimitsDialog({ org, onClose, onSaved }: { org: AdminOrg; onClose: () =>
         const q = numOrNull(draft[p.id].quota);
         limits[p.id] = { quota: q === null ? null : p.id === "observe" ? gbToBytes(q) : q, retentionDays: numOrNull(draft[p.id].retentionDays) };
       }
+      const m = numOrNull(maps);
+      limits[SOURCE_MAPS] = { quota: m === null ? null : mibToBytes(m), retentionDays: null };
       await api(`/api/v1/usage/admin/orgs/${org.id}/limits`, { method: "PUT", body: { limits } });
       onSaved();
     });
@@ -149,6 +155,15 @@ function LimitsDialog({ org, onClose, onSaved }: { org: AdminOrg; onClose: () =>
             <Field label="Retention (days)" hint="Shorter than the instance's retention to take effect." error={act.field(`${p.id}.retentionDays`)}>
               <NumberInput min={1} max={3650} value={numOrNull(draft[p.id].retentionDays)} onValueChange={(v) => set(p.id, "retentionDays", v)} />
             </Field>
+            {p.id === "errors" && (
+              <Field
+                label="Source map storage per project (MiB)"
+                hint={`Uploads beyond it are refused. Empty: ${SOURCE_MAPS_DEFAULT_MIB.toLocaleString()} MiB.`}
+                error={act.field(`${SOURCE_MAPS}.quota`)}
+              >
+                <NumberInput min={0} value={numOrNull(maps)} onValueChange={(v) => setMaps(numText(v))} />
+              </Field>
+            )}
           </fieldset>
         ))}
       </form>

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -77,7 +78,7 @@ func (m *Module) used(ctx context.Context, orgID string, gauges []row) (map[stri
 
 func limitsJSON(ls map[string]limit) map[string]limit {
 	out := map[string]limit{}
-	for _, mod := range quotaModules {
+	for _, mod := range limitKeys {
 		out[mod] = ls[mod]
 	}
 	return out
@@ -185,7 +186,7 @@ func (m *Module) adminOrgs(w http.ResponseWriter, r *http.Request) error {
 // maxRetentionDays bounds the retention field; the global retention caps it anyway.
 const maxRetentionDays = 3650
 
-// adminSaveLimits: PUT /usage/admin/orgs/{id}/limits {limits: {<module>: {quota, retentionDays}}}
+// adminSaveLimits: PUT /usage/admin/orgs/{id}/limits {limits: {<module or errors.sourcemaps>: {quota, retentionDays}}}
 // replaces the org's limits (a module left out or with both null is unlimited). Audited
 // usage.limits.updated with the old and new values.
 func (m *Module) adminSaveLimits(w http.ResponseWriter, r *http.Request) error {
@@ -201,18 +202,16 @@ func (m *Module) adminSaveLimits(w http.ResponseWriter, r *http.Request) error {
 	}
 	fields := map[string]string{}
 	for mod, l := range in.Limits {
-		known := false
-		for _, q := range quotaModules {
-			known = known || q == mod
-		}
-		if !known {
+		if !slices.Contains(limitKeys, mod) {
 			fields[mod] = "is not a product with limits"
 			continue
 		}
 		if l.Quota != nil && *l.Quota < 0 {
 			fields[mod+".quota"] = "must be 0 or more (empty = unlimited)"
 		}
-		if l.RetentionDays != nil && (*l.RetentionDays < 1 || *l.RetentionDays > maxRetentionDays) {
+		if l.RetentionDays != nil && mod == sourceMaps {
+			fields[mod+".retentionDays"] = "source maps have no retention here"
+		} else if l.RetentionDays != nil && (*l.RetentionDays < 1 || *l.RetentionDays > maxRetentionDays) {
 			fields[mod+".retentionDays"] = fmt.Sprintf("must be from 1 to %d days (empty = the instance's retention)", maxRetentionDays)
 		}
 	}
@@ -234,7 +233,7 @@ func (m *Module) adminSaveLimits(w http.ResponseWriter, r *http.Request) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM usage.limits WHERE org_id = $1`, org.ID); err != nil {
 			return err
 		}
-		for _, mod := range quotaModules {
+		for _, mod := range limitKeys {
 			l := in.Limits[mod]
 			if l.Quota == nil && l.RetentionDays == nil {
 				continue

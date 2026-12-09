@@ -12,6 +12,7 @@ import { OrgLimitsTable } from "./admin";
 import { UsageBanner } from "./banner";
 import { fmtBytes, type OrgUsage } from "./lib";
 import { UsagePage } from "./page";
+import { UsageProjectPage } from "./project";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -30,8 +31,8 @@ function mockApi(replies: Record<string, [number, unknown]>) {
 
 const me = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: true, twoFactorEnabled: true };
 
-function renderWith(element: ReactNode, permissions: string[]) {
-  const router = createMemoryRouter([{ path: "*", element }], { initialEntries: ["/acme"] });
+function renderWith(element: ReactNode, permissions: string[], path = "*", entry = "/acme") {
+  const router = createMemoryRouter([{ path, element }], { initialEntries: [entry] });
   render(
     <ToastProvider>
       <SessionCtx value={{ user: me, needsSetup: false, refresh: async () => {} }}>
@@ -71,7 +72,7 @@ describe("usage", () => {
     expect(screen.getByText("Data kept 30 days")).toBeTruthy();
     expect(screen.getByText(/2.50 GB this month, no limit/)).toBeTruthy();
     const byProject = screen.getByRole("table", { name: "Usage by project this month" });
-    expect(within(byProject).getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/acme/web");
+    expect(within(byProject).getByRole("link", { name: "Web" }).getAttribute("href")).toBe("/acme/settings/usage/web");
     expect(within(byProject).getByText("40")).toBeTruthy();
     const byMonth = screen.getByRole("table", { name: "Usage by month" });
     expect(within(byMonth).getAllByRole("row")).toHaveLength(3); // header + two months
@@ -99,16 +100,61 @@ describe("usage", () => {
     const dialog = await screen.findByRole("dialog");
     const gb = within(dialog).getByLabelText("Logs, traces and metrics per month (GB)");
     await userEvent.type(gb, "5");
+    await userEvent.type(within(dialog).getByLabelText("Source map storage per project (MiB)"), "2048");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save limits" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     const put = calls.find((c) => c.method === "PUT")!.body as { limits: Record<string, { quota: number | null; retentionDays: number | null }> };
     expect(put.limits.observe?.quota).toBe(5_000_000_000);
     expect(put.limits.errors).toEqual({ quota: 1000, retentionDays: 30 });
+    expect(put.limits["errors.sourcemaps"]).toEqual({ quota: 2048 * 1024 ** 2, retentionDays: null });
   });
 
   it("formats bytes in decimal units", () => {
     expect(fmtBytes(999)).toBe("999 B");
     expect(fmtBytes(1_234_000)).toBe("1.23 MB");
     expect(fmtBytes(25_000_000_000)).toBe("25.0 GB");
+  });
+});
+
+describe("usage of a project", () => {
+  const data = {
+    project: { id: "p1", slug: "web", name: "Web" },
+    modules: [
+      {
+        id: "errors",
+        label: "Errors",
+        kinds: [
+          { kind: "events", label: "Events", rows: 1200 },
+          { kind: "sourcemaps", label: "Source map bundles", note: "With their files.", rows: 3 },
+          { kind: "feedback", label: "User feedback", rows: 0 },
+        ],
+      },
+    ],
+  };
+  const base = "/api/v1/orgs/acme/usage/projects/web";
+
+  it("lists stored data and deletes a kind before a date once the slug is typed", async () => {
+    const calls = mockApi({ [`GET ${base}`]: [200, data], [`DELETE ${base}/errors/sourcemaps`]: [200, { deleted: 2 }] });
+    renderWith(<UsageProjectPage />, ["usage.org.view", "usage.data.delete"], "/:org/settings/usage/:project", "/acme/settings/usage/web");
+    expect(await screen.findByText("1,200")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Delete…" })).toHaveLength(2); // none for empty kinds
+    const row = screen.getByText("Source map bundles").closest("tr")!;
+    await userEvent.click(within(row).getByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/With their files\./)).toBeTruthy();
+    const del = within(dialog).getByRole("button", { name: "Delete" });
+    expect(del.hasAttribute("disabled")).toBe(true);
+    await userEvent.type(within(dialog).getByLabelText("Older than"), "2026-11-01");
+    await userEvent.type(within(dialog).getByLabelText("Type web to confirm"), "web");
+    await userEvent.click(del);
+    expect(await screen.findByText("Deleted 2 source map bundles")).toBeTruthy();
+    expect(calls.find((c) => c.method === "DELETE")?.url).toBe(`${base}/errors/sourcemaps?before=2026-11-01`);
+  });
+
+  it("offers no delete without the permission", async () => {
+    mockApi({ [`GET ${base}`]: [200, data] });
+    renderWith(<UsageProjectPage />, ["usage.org.view"], "/:org/settings/usage/:project", "/acme/settings/usage/web");
+    expect(await screen.findByText("1,200")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull();
   });
 });

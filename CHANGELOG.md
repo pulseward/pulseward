@@ -4,6 +4,18 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Errors: source map bundles can be selected and deleted together on the Source maps page.
+- Organization settings > Usage: a project opens its stored data per product (including source maps) with row counts; admins can delete one kind, all of it or what is older than a date.
+- Instance admins can set each organization's source map storage per project (default 1024 MiB) in its limits dialog.
+- Organization settings > Projects shows each project's enabled products and links to its settings.
+
+### Changed
+
+- The instance admin page is named "Instance admin" and is listed in the sidebar's Account group and the quick menu.
+- Settings forms (organization and project General, Errors Repository, Observe Privacy, the admin page's Email and IP geolocation) no longer stretch across wide screens.
+
 ## [0.19.0] - 2026-12-08
 
 ### Added

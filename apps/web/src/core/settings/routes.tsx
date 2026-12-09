@@ -23,6 +23,7 @@ export const orgSettingsRoutes: RouteObject[] = [
       { path: "notifications", lazy: async () => ({ Component: (await import("./notifications")).NotificationsPage }) },
       { path: "audit", lazy: async () => ({ Component: (await import("./audit")).AuditPage }) },
       { path: "usage", lazy: async () => ({ Component: (await import("@/core/usage/page")).UsagePage }) },
+      { path: "usage/:project", lazy: async () => ({ Component: (await import("@/core/usage/project")).UsageProjectPage }) },
     ],
   },
 ];
