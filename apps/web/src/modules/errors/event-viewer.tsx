@@ -97,7 +97,8 @@ export function EventViewer({ issueId: number, shortId, title, event: res }: { i
               <div className="flex items-center gap-1">
                 <IconButton size="sm" variant="ghost" icon={<ChevronLeft aria-hidden size={16} />} label="Older event" title="Older event ([)" disabled={!d?.prevEventId} onClick={() => go(d!.prevEventId!)} />
                 <span className="text-sm text-ink-2 tabular-nums">
-                  {fmt(nav.position)} of {fmt(nav.eventCount)}
+                  {/* oldest = 1, so the number grows to the right like the arrows */}
+                  {fmt(nav.eventCount - nav.position + 1)} of {fmt(nav.eventCount)}
                 </span>
                 <IconButton size="sm" variant="ghost" icon={<ChevronRight aria-hidden size={16} />} label="Newer event" title="Newer event (])" disabled={!d?.nextEventId} onClick={() => go(d!.nextEventId!)} />
               </div>

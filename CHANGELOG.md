@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Errors: the event counter on the issue page counts from the oldest event, so the newer-event arrow on the right raises the number (the latest is "N of N").
+
 ## [0.20.1] - 2026-12-09
 
 ### Changed

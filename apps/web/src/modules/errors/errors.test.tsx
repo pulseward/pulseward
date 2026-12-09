@@ -249,7 +249,7 @@ describe("issue detail", () => {
     const at = open("/acme/errors/issues/WEB-42?env=prod");
     expect(await screen.findByText(`message ${id("c")}`)).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "Events" });
-    expect(within(nav).getByText("1 of 3")).toBeTruthy();
+    expect(within(nav).getByText("3 of 3")).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Newer event" })).toHaveProperty("disabled", true);
     expect(within(nav).queryByRole("button", { name: "Latest" })).toBeNull();
 
