@@ -14,20 +14,6 @@
     cursor: pointer;
   }
 }
-/* The visually hidden header of DataTable action columns (.rax-th-sr, absolute) escapes the table's
-   scroll box and widens the page on phones. Remove with rax > 0.8.1. */
-.rax-table-scroll { position: relative; }
-/* Header actions wrap on phones instead of overflowing or squeezing the title; long titles without spaces
-   (paths, SHAs, metric names) break; Tracker gaps shrink with many segments (600 checks overflowed).
-   Remove with rax > 0.8.1. */
-@layer rax {
-  .rax-page-head__title, .rax-panel__title { overflow-wrap: anywhere; }
-  .rax-page-head__actions { flex-wrap: wrap; }
-  .rax-panel__head { flex-wrap: wrap; }
-  .rax-panel__heading { flex: 1 1 16rem; }
-  .rax-panel__actions { flex-wrap: wrap; flex-shrink: 1; }
-  .rax-tracker { gap: min(2px, 100% / (3 * var(--rax-tracker-n, 1))); }
-}
 /* iOS zooms into inputs below 16px on focus; rax inputs use --rax-fs (15px) or --rax-fs-sm (mono).
    Remove with rax > 0.8.3. */
 @layer rax {

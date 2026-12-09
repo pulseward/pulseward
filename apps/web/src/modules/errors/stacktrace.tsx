@@ -179,10 +179,10 @@ function FrameTitle({ f, showRaw }: { f: Frame; showRaw: boolean }) {
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-left">
       <span className="font-mono break-all">{f.function || "<anonymous>"}</span>
-      {loc && <span className="font-mono text-sm font-normal break-all text-ink-2">{loc}</span>}
+      {loc && <span className="font-mono text-sm break-all text-ink-2">{loc}</span>}
       {f.inApp && <Badge tone="accent">In app</Badge>}
       {showRaw && f.rawFilename && (
-        <span className="w-full font-mono text-sm font-normal break-all text-ink-2">Minified: {frameLocation(f, true)}</span>
+        <span className="w-full font-mono text-sm break-all text-ink-2">Minified: {frameLocation(f, true)}</span>
       )}
     </span>
   );
@@ -245,7 +245,7 @@ function rowItem(r: FrameRow, view: StackView) {
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-left">
         <span>{plural(r.frames.length, "library frame")}</span>
         {r.packages.length > 0 && (
-          <span className="font-mono text-sm font-normal break-all text-ink-2">
+          <span className="font-mono text-sm break-all text-ink-2">
             {r.packages.slice(0, MAX_PACKAGES).join(", ")}
             {extra > 0 && ` and ${extra} more`}
           </span>
@@ -307,7 +307,7 @@ function ExceptionTitle({ ex, cause, open }: { ex: Exception; cause: boolean; op
       </span>
       {ex.value && <span className={`font-normal break-words ${open ? "whitespace-pre-wrap" : "line-clamp-2"}`}>{ex.value}</span>}
       {top && (
-        <span className="font-mono text-sm font-normal break-all text-ink-2">
+        <span className="font-mono text-sm break-all text-ink-2">
           {top.function || "<anonymous>"} {frameLocation(top)}
         </span>
       )}

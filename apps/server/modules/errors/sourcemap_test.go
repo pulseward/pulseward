@@ -88,8 +88,43 @@ func TestSourceMapFixture(t *testing.T) {
 	if sm.size() <= int64(len(data))/4 {
 		t.Errorf("size %d too small", sm.size())
 	}
-	if _, err := parseSourceMap([]byte(`{"version":3,"sections":[]}`), ""); err == nil {
-		t.Error("index map: want error")
+	nested := `{"version":3,"sections":[{"offset":{"line":0,"column":0},"map":{"version":3,"sections":[]}}]}`
+	if _, err := parseSourceMap([]byte(nested), ""); err == nil {
+		t.Error("nested index map: want error")
+	}
+}
+
+// Turbopack emits index maps: sections with an offset and an inline map each.
+func TestSourceMapSections(t *testing.T) {
+	data := `{"version":3,"sections":[
+		{"offset":{"line":0,"column":0},"map":{"version":3,"sources":["a.js"],"names":["f"],"mappings":"AAAAA;AACA"}},
+		{"offset":{"line":1,"column":10},"map":{"version":3,"sources":["b.js"],"names":[],"mappings":"AAAA;AAEA"}}]}`
+	sm, err := parseSourceMap([]byte(data), "https://x/out/c.js.map")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		line, col int
+		src       string
+		origLine  int32
+	}{
+		{0, 5, "https://x/out/a.js", 0},
+		{1, 5, "https://x/out/a.js", 1},
+		{1, 12, "https://x/out/b.js", 0}, // the second section starts at column 10 of line 1
+		{2, 3, "https://x/out/b.js", 2},
+	} {
+		seg, ok := sm.lookup(c.line, c.col)
+		if !ok || sm.sources[seg.src] != c.src || seg.line != c.origLine {
+			t.Errorf("%d:%d = %v %v", c.line, c.col, seg, ok)
+		}
+	}
+	if seg, _ := sm.lookup(0, 0); sm.names[seg.name] != "f" {
+		t.Errorf("name %v", seg)
+	}
+	backwards := `{"version":3,"sections":[{"offset":{"line":2,"column":0},"map":{"version":3,"sources":[],"mappings":""}},
+		{"offset":{"line":1,"column":0},"map":{"version":3,"sources":[],"mappings":""}}]}`
+	if _, err := parseSourceMap([]byte(backwards), ""); err == nil {
+		t.Error("unordered sections: want error")
 	}
 }
 

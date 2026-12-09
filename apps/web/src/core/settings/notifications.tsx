@@ -267,7 +267,7 @@ export function NotificationsPage() {
               {d.title}
             </span>
           )}
-          <span className="truncate font-mono text-sm font-normal text-ink-2" title={`${d.source} · ${d.event}`}>
+          <span className="truncate font-mono text-sm text-ink-2" title={`${d.source} · ${d.event}`}>
             {d.source} · {d.event}
           </span>
         </span>

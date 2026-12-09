@@ -123,7 +123,7 @@ export function RequestPanel({ r }: { r: Req }) {
                   <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-left">
                     <span>{s.label}</span>
                     <span className="text-sm font-normal text-ink-2 tabular-nums">{s.value === "body" ? `${s.count} ${s.count === 1 ? "line" : "lines"}` : s.count}</span>
-                    {!open.includes(s.value) && <span className="min-w-0 truncate font-mono text-sm font-normal text-ink-2">{clip(s.summary, 80)}</span>}
+                    {!open.includes(s.value) && <span className="min-w-0 truncate font-mono text-sm text-ink-2">{clip(s.summary, 80)}</span>}
                   </span>
                 ),
                 content: s.content,

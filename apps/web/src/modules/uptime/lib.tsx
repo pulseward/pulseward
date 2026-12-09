@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
 import { Combobox } from "@a31labs/rax/combobox";
 import { Field } from "@a31labs/rax/field";
@@ -181,8 +181,6 @@ export function HeartbeatBar({ beats, slots = 50, label, height = 24 }: { beats:
       label={`${label}: last ${shown.length} checks, ${down} down, ${degraded} degraded`}
       slots={slots}
       height={height}
-      // Gap shrink for many segments: remove with rax > 0.8.1 (it sets this itself).
-      style={{ "--rax-tracker-n": slots } as CSSProperties}
       items={shown.map((b) => ({
         key: b.t,
         tone: BEAT_TONE[b.s] ?? "idle",
