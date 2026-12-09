@@ -126,6 +126,13 @@ func TestSourceMapSections(t *testing.T) {
 	if _, err := parseSourceMap([]byte(backwards), ""); err == nil {
 		t.Error("unordered sections: want error")
 	}
+	// A few bytes must not make the parser allocate a line table for billions of lines or overflow.
+	for _, off := range []string{`"line":2000000000,"column":0`, `"line":0,"column":2147483647`} {
+		huge := `{"version":3,"sections":[{"offset":{` + off + `},"map":{"version":3,"sources":[],"mappings":"C"}}]}`
+		if _, err := parseSourceMap([]byte(huge), ""); err == nil {
+			t.Errorf("offset %s: want error", off)
+		}
+	}
 }
 
 func TestResolveAndFilename(t *testing.T) {
