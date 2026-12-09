@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useState } from "react";
-import { ButtonLink } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { FileCode, Terminal, Trash2 } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { CodeBlock } from "@a31labs/rax/code-block";
@@ -11,6 +11,7 @@ import { IconButton } from "@a31labs/rax/icon-button";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { Progress } from "@a31labs/rax/progress";
+import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { api } from "@/kernel/api";
@@ -89,13 +90,15 @@ export function SourceMapsPage() {
   const e = useProjectErrors();
   const res = useApi<SourceMaps>(`${e.projectApi}/sourcemaps`);
   const [tab, setTab] = useState(SETUPS[0]!.value);
-  const [deleting, setDeleting] = useState<ArtifactBundle | null>(null);
+  const [deleting, setDeleting] = useState<string[] | null>(null); // bundle IDs
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const origin = window.location.origin;
   const env = `SENTRY_URL=${origin}
 SENTRY_AUTH_TOKEN=<an Errors upload key of this project>
 SENTRY_ORG=${e.org.slug}
 SENTRY_PROJECT=${e.project.slug}`;
 
+  const files = (res.data?.bundles ?? []).filter((b) => deleting?.includes(b.id)).reduce((n, b) => n + b.files, 0);
   const columns: Column<ArtifactBundle>[] = [
     { id: "createdAt", header: "Uploaded", cell: (b) => <RelativeTime date={b.createdAt} />, sortValue: (b) => b.createdAt, firstSort: "desc" },
     { id: "release", header: "Release", cell: (b) => (b.release ? <ReleaseLink e={e} version={b.release} /> : null), sortValue: (b) => b.release || null, hideable: true },
@@ -109,7 +112,7 @@ SENTRY_PROJECT=${e.project.slug}`;
       id: "actions",
       header: "Actions",
       actions: true,
-      cell: (b) => <IconButton variant="ghost" size="sm" icon={<Trash2 aria-hidden />} label={`Delete bundle uploaded ${new Date(b.createdAt).toLocaleString()}`} onClick={() => setDeleting(b)} />,
+      cell: (b) => <IconButton variant="ghost" size="sm" icon={<Trash2 aria-hidden />} label={`Delete bundle uploaded ${new Date(b.createdAt).toLocaleString()}`} onClick={() => setDeleting([b.id])} />,
     },
   ];
 
@@ -128,11 +131,21 @@ SENTRY_PROJECT=${e.project.slug}`;
         rows={res.data?.bundles ?? []}
         columns={columns}
         getRowId={(b) => b.id}
+        selectable
+        selected={selected}
+        onSelectedChange={setSelected}
         state={res.state}
         error={res.error?.message}
         onRetry={res.reload}
         empty={{ title: "No source maps yet", description: "Upload them from your build with the Sentry bundler plugin or sentry-cli, see below." }}
       />
+      {selected.size > 0 && (
+        <SelectionBar count={selected.size} onClear={() => setSelected(new Set())} label={selected.size === 1 ? "bundle selected" : "bundles selected"} sticky>
+          <Button size="sm" variant="danger" onClick={() => setDeleting([...selected])}>
+            Delete
+          </Button>
+        </SelectionBar>
+      )}
       <Panel icon={<Terminal />} title="Upload from your build" description="Use the official Sentry tooling. Set these variables in your build or CI:">
         <div className="flex flex-col gap-5">
           <CodeBlock title=".env" code={env} />
@@ -160,16 +173,17 @@ SENTRY_PROJECT=${e.project.slug}`;
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
-        title="Delete this bundle?"
-        description={`Its ${deleting?.files ?? 0} files are deleted for good. Events received afterwards from builds that used it stay minified until you upload it again.`}
-        confirmLabel="Delete bundle"
+        title={deleting?.length === 1 ? "Delete this bundle?" : `Delete ${fmt(deleting?.length ?? 0)} bundles?`}
+        description={`Their ${fmt(files)} files are deleted for good. Events received afterwards from builds that used them stay minified until you upload them again.`}
+        confirmLabel={deleting?.length === 1 ? "Delete bundle" : "Delete bundles"}
         onConfirm={async () => {
-          await api(`${e.projectApi}/sourcemaps/${deleting!.id}`, { method: "DELETE" });
+          // ponytail: one DELETE per bundle (at most 100 listed, each audited); a bulk route if that ever gets slow
+          await Promise.all(deleting!.map((id) => api(`${e.projectApi}/sourcemaps/${id}`, { method: "DELETE" }))).finally(res.reload);
           setDeleting(null);
-          res.reload();
+          setSelected(new Set());
         }}
       />
-      {res.data && res.data.used > res.data.quota * 0.9 && <Alert tone="warn">Storage is almost full. Delete old bundles to make room for new uploads.</Alert>}
+      {res.data && res.data.used > res.data.quota * 0.9 && <Alert tone="warn">Storage is almost full. Delete old bundles to make room for new uploads, or ask the administrator of this Pulseward instance to raise the limit.</Alert>}
     </div>
   );
 }

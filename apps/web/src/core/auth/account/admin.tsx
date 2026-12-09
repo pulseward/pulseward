@@ -334,8 +334,10 @@ export function InstanceAdminPage() {
           before upgrading.
         </Alert>
       )}
-      <EmailPanel email={user.email} />
-      <GeoPanel />
+      <div className="flex max-w-3xl flex-col gap-4">
+        <EmailPanel email={user.email} />
+        <GeoPanel />
+      </div>
       <OrgLimitsTable />
       {data?.truncated && <Alert tone="warn">Showing the newest 1000 users.</Alert>}
       <DataTable

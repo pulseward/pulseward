@@ -20,7 +20,7 @@ export function AccountLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { user } = useSession();
-  const items = user?.instanceAdmin ? [...tabs, { value: "admin", label: "Instance users" }] : tabs;
+  const items = user?.instanceAdmin ? [...tabs, { value: "admin", label: "Instance admin" }] : tabs;
   // /account or /:org/settings/account: the pages are mounted at both.
   const base = useResolvedPath(".").pathname;
   const current = items.find((t) => pathname.startsWith(`${base}/${t.value}`))?.value ?? "profile";

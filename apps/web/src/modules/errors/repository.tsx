@@ -54,7 +54,7 @@ export function RepositoryPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex max-w-3xl flex-col gap-6">
       <PageHeader
         icon={<FolderGit2 />}
         title="Repository"

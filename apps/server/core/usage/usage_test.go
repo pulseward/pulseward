@@ -236,11 +236,15 @@ func TestAdminOnlyAndAudited(t *testing.T) {
 	a := e.org()
 	admin := e.user()
 	path := "/api/v1/usage/admin/orgs/" + a.ID + "/limits"
-	body := map[string]any{"limits": map[string]any{"uptime": map[string]any{"quota": 3, "retentionDays": 7}}}
+	body := map[string]any{"limits": map[string]any{"uptime": map[string]any{"quota": 3, "retentionDays": 7}, sourceMaps: map[string]any{"quota": 2 << 30}}}
 	e.do("GET", "/api/v1/usage/admin/orgs", a.owner, false, nil, 404) // an org owner is not an instance admin
 	e.do("PUT", path, a.owner, false, body, 404)
 	e.do("PUT", path, admin, true, map[string]any{"limits": map[string]any{"errors": map[string]any{"quota": -1}, "nope": map[string]any{}}}, 422)
+	e.do("PUT", path, admin, true, map[string]any{"limits": map[string]any{sourceMaps: map[string]any{"retentionDays": 7}}}, 422)
 	e.do("PUT", path, admin, true, body, 200)
+	if n, ok, err := e.m.Limit(context.Background(), a.ID, sourceMaps); err != nil || !ok || n != 2<<30 {
+		t.Fatalf("source maps Limit = %d %v %v", n, ok, err)
+	}
 
 	var list struct {
 		Orgs []struct {
@@ -322,5 +326,75 @@ func TestRetryAfterCap(t *testing.T) {
 	m.month = monthOf(time.Now())
 	if ok, retry := m.Admit("o", "errors"); ok || retry > maxRetryAfter || retry <= 0 {
 		t.Fatalf("quota 0: %v %v", ok, retry)
+	}
+}
+
+// storer is a stand-in product module with stored data; it records each purge.
+type storer struct {
+	gauger
+	purged []string // projectID kind before
+}
+
+func (s *storer) Stored(_ context.Context, projectID string) ([]kernel.Stored, error) {
+	return []kernel.Stored{{Kind: "checks", Label: "Check results", Rows: 9}}, nil
+}
+
+func (s *storer) Purge(_ context.Context, projectID, kind string, before time.Time) (int64, error) {
+	if kind != "checks" {
+		return 0, kernel.ErrNotFound
+	}
+	s.purged = append(s.purged, projectID+" "+kind+" "+before.Format(time.DateOnly))
+	return 9, nil
+}
+
+func TestProjectData(t *testing.T) {
+	e := setup(t)
+	a, b := e.org(), e.org()
+	s := &storer{}
+	e.m.SetModules([]kernel.Module{s})
+	base := "/api/v1/orgs/" + a.Slug + "/usage/projects/web"
+
+	var got struct {
+		Project projectJSON
+		Modules []struct {
+			ID    string
+			Kinds []kernel.Stored
+		}
+	}
+	if err := json.Unmarshal(e.do("GET", base, a.owner, false, nil, 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Project.ID != a.project || len(got.Modules) != 1 || got.Modules[0].ID != "uptime" || got.Modules[0].Kinds[0].Rows != 9 {
+		t.Fatalf("project data = %+v", got)
+	}
+
+	// Another org's owner, a member without the permission and unknown targets get 404; a bad date 422.
+	e.do("GET", base, b.owner, false, nil, 404)
+	e.do("DELETE", base+"/uptime/checks", b.owner, false, nil, 404)
+	member := e.user()
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO tenancy.memberships (org_id, user_id, role) VALUES ($1, $2, 'member')`, a.ID, member); err != nil {
+		t.Fatal(err)
+	}
+	e.do("GET", base, member, false, nil, 404)
+	e.do("DELETE", base+"/uptime/checks", member, false, nil, 404)
+	e.do("DELETE", "/api/v1/orgs/"+a.Slug+"/usage/projects/nope/uptime/checks", a.owner, false, nil, 404)
+	e.do("DELETE", base+"/errors/checks", a.owner, false, nil, 404)
+	e.do("DELETE", base+"/uptime/nope", a.owner, false, nil, 404)
+	e.do("DELETE", base+"/uptime/checks?before=yesterday", a.owner, false, nil, 422)
+	if len(s.purged) != 0 {
+		t.Fatalf("purged on refused requests: %v", s.purged)
+	}
+
+	e.do("DELETE", base+"/uptime/checks?before=2026-11-01", a.owner, false, nil, 200)
+	e.do("DELETE", base+"/uptime/checks", a.owner, false, nil, 200)
+	want := []string{a.project + " checks 2026-11-01", a.project + " checks 9999-01-01"}
+	if len(s.purged) != 2 || s.purged[0] != want[0] || s.purged[1] != want[1] {
+		t.Fatalf("purged = %v, want %v", s.purged, want)
+	}
+	e.aud.mu.Lock()
+	defer e.aud.mu.Unlock()
+	last := e.aud.events[len(e.aud.events)-1]
+	if last.Action != "usage.data.deleted" || last.ProjectID != a.project || last.Meta["kind"] != "checks" || last.Meta["deleted"] != int64(9) || last.Meta["before"] != nil {
+		t.Fatalf("audit = %+v", last)
 	}
 }

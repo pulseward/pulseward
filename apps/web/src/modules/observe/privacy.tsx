@@ -32,7 +32,7 @@ export function PrivacyPage() {
   const res = useApi<Redaction>(path);
   if (res.error) return <LoadError title="Could not load the privacy settings" error={res.error} retry={res.reload} />;
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex max-w-3xl flex-col gap-4">
       <PageHeader icon={<EyeOff />} title={`Privacy of ${project.name}`} description="Redaction runs at ingest: removed values never reach the database." />
       {!res.data ? <Skeleton width="100%" className="h-64" /> : <Form key={project.slug} path={path} initial={res.data} onSaved={res.reload} />}
     </div>

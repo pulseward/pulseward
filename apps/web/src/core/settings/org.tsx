@@ -5,7 +5,7 @@ import { Link, Outlet, useNavigate, useSearchParams } from "react-router";
 import { Check, Plus, Settings } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -19,6 +19,8 @@ import { useToast } from "@a31labs/rax/toast";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { api, orgPath } from "@/kernel/api";
 import { useSession, useTenant } from "@/kernel/context";
+import { modules } from "@/modules";
+import { moduleEnabled } from "@/core/shell/routing";
 import {
   ErrorAlert,
   NameSlugDialog,
@@ -82,7 +84,7 @@ export function OrgGeneralPage() {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex max-w-3xl flex-col gap-6">
       <form onSubmit={submit}>
         <Panel
           title="General"
@@ -290,6 +292,25 @@ export function OrgProjectsPage() {
 
   const columns: Column<Project>[] = [
     { id: "name", header: "Name", cell: (p) => p.name, sortValue: (p) => p.name, subtitle: (p) => p.slug },
+    {
+      id: "products",
+      header: "Products",
+      hideable: true,
+      hideBelow: "sm",
+      // The project's view of moduleEnabled: products the org or the project disables are left out.
+      cell: (p) => {
+        const on = modules.filter((m) => moduleEnabled(m.id, org, [p], p.slug));
+        return on.length ? (
+          <div className="flex flex-wrap gap-1">
+            {on.map((m) => (
+              <Badge key={m.id}>{m.label}</Badge>
+            ))}
+          </div>
+        ) : (
+          <span className="text-ink-3">None</span>
+        );
+      },
+    },
   ];
   if (canManage || canDelete)
     columns.push({
@@ -298,6 +319,11 @@ export function OrgProjectsPage() {
       actions: true,
       cell: (p) => (
         <div className="flex justify-end gap-2">
+          {canManage && (
+            <ButtonLink size="sm" variant="ghost" href={`/${org.slug}/${p.slug}/settings`}>
+              Settings
+            </ButtonLink>
+          )}
           {canManage && (
             <Button size="sm" variant="ghost" onClick={() => setRenaming(p)}>
               Rename

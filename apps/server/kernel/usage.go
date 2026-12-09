@@ -61,3 +61,21 @@ func (NopUsage) Limit(context.Context, string, string) (int64, bool, error) {
 type Gauger interface {
 	Gauges(ctx context.Context, orgID string) (map[string]map[string]int64, error)
 }
+
+// Storer is optionally implemented by a module that stores data per project. core/usage lists it
+// on a project's usage page and deletes it there (Organization settings > Usage > project).
+type Storer interface {
+	// Stored lists the kinds of data the module keeps for the project, with their row counts.
+	Stored(ctx context.Context, projectID string) ([]Stored, error)
+	// Purge deletes the project's data of kind dated before the given time (a UTC midnight; far in
+	// the future for all of it) in batches and returns the deleted count. Unknown kind: ErrNotFound.
+	Purge(ctx context.Context, projectID, kind string, before time.Time) (int64, error)
+}
+
+// Stored is one kind of a module's data for a project (Storer).
+type Stored struct {
+	Kind  string `json:"kind"`           // stable key, e.g. "events"
+	Label string `json:"label"`          // e.g. "Events"
+	Note  string `json:"note,omitempty"` // what deleting it also removes
+	Rows  int64  `json:"rows"`
+}

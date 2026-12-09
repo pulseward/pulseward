@@ -59,7 +59,7 @@ export function UsagePage() {
   type ProjectRow = (typeof projectRows)[number];
   type MonthRow = (typeof monthRows)[number];
   const projectColumns: Column<ProjectRow>[] = [
-    { id: "project", header: "Project", cell: (r) => (r.slug ? <Link to={`/${org.slug}/${r.slug}`} className={textLink}>{r.name}</Link> : r.name), sortValue: (r) => r.name },
+    { id: "project", header: "Project", cell: (r) => (r.slug ? <Link to={`/${org.slug}/settings/usage/${r.slug}`} className={textLink}>{r.name}</Link> : r.name), sortValue: (r) => r.name },
     ...amounts,
     num("uptime", "Monitors"),
     num("checks", "Checks run"),

@@ -12,7 +12,7 @@ import { AuditPage, auditEntryText, auditQuery } from "./audit";
 import type { AuditEvent, Member, Org } from "./lib";
 import { MembersPage, parseEmails } from "./members";
 import { InvitePage } from "./onboarding";
-import { OrgGeneralPage } from "./org";
+import { OrgGeneralPage, OrgProjectsPage } from "./org";
 import { ProjectGeneralPage } from "./project";
 
 type Reply = [number, unknown];
@@ -207,6 +207,33 @@ describe("org deletion", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Type acme to confirm" }), "acme");
     await userEvent.click(submit);
     await waitFor(() => expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ confirm: "acme" }));
+  });
+});
+
+describe("projects list", () => {
+  it("shows each project's enabled products, without those the org disables, and links its settings", async () => {
+    mockApi({ "/api/v1/orgs/acme/projects": [200, { projects: [{ id: "p1", slug: "web", name: "Web", disabledModules: ["uptime"] }] }] });
+    const router = createMemoryRouter([{ path: "*", element: <OrgProjectsPage /> }], { initialEntries: ["/acme/settings/projects"] });
+    render(
+      <ToastProvider>
+        <TenantCtx
+          value={{
+            org: { id: "o1", slug: "acme", name: "Acme", role: "admin", disabledModules: ["security"] },
+            project: null,
+            environment: null,
+            can: (p) => p === "tenancy.projects.manage",
+            refresh: () => {},
+          }}
+        >
+          <RouterProvider router={router} />
+        </TenantCtx>
+      </ToastProvider>,
+    );
+    expect(await screen.findByText("Errors")).toBeTruthy();
+    expect(screen.getByText("Observe")).toBeTruthy();
+    expect(screen.queryByText("Security")).toBeNull();
+    expect(screen.queryByText("Uptime")).toBeNull();
+    expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/acme/web/settings");
   });
 });
 

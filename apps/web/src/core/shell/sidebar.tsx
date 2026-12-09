@@ -13,7 +13,7 @@ import { useApi } from "@/kernel/data";
 import { usePhone } from "@/kernel/media";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
-import { accountNav } from "./account-nav";
+import { accountPages } from "./account-nav";
 import { CommandPalette } from "./command-palette";
 import { LogoMark } from "./logo";
 import { NotificationBell } from "./notifications";
@@ -26,7 +26,8 @@ type Nav = { rail: RailItem[]; railEnd: RailItem[]; subnav?: RailShellProps["sub
  * The rail (overview, inbox, connect, the products, settings) and the subnav of the current section:
  * a product's pages, the projects under the overview, or the account pages outside an org.
  */
-export function railNav(tenant: TenantContext | null, scope: Scope | null, pathname: string): Nav {
+export function railNav(tenant: TenantContext | null, scope: Scope | null, pathname: string, instanceAdmin = false): Nav {
+  const accountNav = accountPages(instanceAdmin);
   if (!tenant) {
     const account = pathname.startsWith("/account");
     return {
@@ -348,8 +349,8 @@ function UserMenu() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
   const { pathname } = useLocation();
-  const moved = phoneRail(railNav(tenant, scope, pathname), usePhone()).moved;
   const user = session.user;
+  const moved = phoneRail(railNav(tenant, scope, pathname, user?.instanceAdmin), usePhone()).moved;
   if (!user) return null;
   const signOut = async () => {
     await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {}); // signed out either way

@@ -46,7 +46,7 @@ export function Frame({ children }: { children?: ReactNode }) {
     ) : module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? (
       <ChooseProject module={module} />
     ) : undefined);
-  const nav = railNav(tenant, scope, pathname);
+  const nav = railNav(tenant, scope, pathname, user?.instanceAdmin);
   const { railEnd } = phoneRail(nav, phone);
   // The version line sits at the bottom of the section's pages.
   const subnav = nav.subnav && { ...nav.subnav, footer: <SidebarFooter />, collapsedFooter: <InterfaceSettings /> };

@@ -50,14 +50,14 @@ func (m *Module) listBundles(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("list bundles: %w", err)
 	}
-	used, err := m.usage(ctx, p.ID)
+	used, quota, err := m.usage(ctx, p)
 	if err != nil {
 		return err
 	}
 	if list == nil {
 		list = []ArtifactBundle{}
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"bundles": list, "quota": projectQuota, "used": used})
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"bundles": list, "quota": quota, "used": used})
 	return nil
 }
 
