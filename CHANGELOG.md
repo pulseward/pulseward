@@ -4,10 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-09
+
 ### Added
 
 - Errors: source map bundles can be selected and deleted together on the Source maps page.
-- Organization settings > Usage: a project opens its stored data per product (including source maps) with row counts; admins can delete one kind, all of it or what is older than a date.
+- Organization settings > Usage: a project opens its stored data per product (including source maps) with row counts; admins can delete one kind, all of it or what is older than a date. Large deletes run in batches and continue if the page loses the connection; a second delete of the same data is refused while one runs.
 - Instance admins can set each organization's source map storage per project (default 1024 MiB) in its limits dialog.
 - Organization settings > Projects shows each project's enabled products and links to its settings.
 

@@ -235,7 +235,8 @@ describe("feedback", () => {
     mockApi({ [`${API}/feedback`]: { feedback: [{ ...fb, url: "https://shop.example.com/checkout" }, { ...fb, id: "f2", eventId: null, issueNumber: null, issueTitle: null, comments: "Nice" }], nextCursor: null } });
     openPage("/acme/errors/feedback?feedback=f1");
     const drawer = await screen.findByRole("dialog");
-    expect(within(drawer).getByText("https://shop.example.com/checkout")).toBeTruthy();
+    // The drawer opens from the URL before the list has loaded: wait for its content.
+    expect(await within(drawer).findByText("https://shop.example.com/checkout")).toBeTruthy();
     expect(within(drawer).getByRole("link", { name: /WEB-42/ }).getAttribute("href")).toBe(`/acme/errors/issues/WEB-42?project=web&event=${"a".repeat(32)}`);
      expect(within(drawer).queryByRole("img")).toBeNull();
   });
@@ -243,7 +244,7 @@ describe("feedback", () => {
   it("shows the widget's screenshot in the drawer", async () => {
     mockApi({ [`${API}/feedback`]: { feedback: [{ ...fb, hasScreenshot: true }], nextCursor: null } });
     openPage("/acme/errors/feedback?feedback=f1");
-    const img = within(await screen.findByRole("dialog")).getByRole("img", { name: "Screenshot sent with the feedback" });
+    const img = await within(await screen.findByRole("dialog")).findByRole("img", { name: "Screenshot sent with the feedback" });
     expect(img.getAttribute("src")).toMatch(new RegExp(`^${API}/feedback/f1/screenshot`));
   });
 

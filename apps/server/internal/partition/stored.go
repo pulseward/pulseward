@@ -17,7 +17,7 @@ type Data struct {
 	kernel.Stored                        // Kind, Label, Note; Rows is filled by Stored
 	Table         string                 // schema-qualified, counted
 	Scope         string                 // SQL condition on Table whose $1 is the project ID
-	Time          string                 // column Purge compares with its cutoff; unused with Set
+	Time          string                 // column Purge compares with its cutoff ($2); empty: Scope uses $2 itself; unused with Set
 	Set           *Set                   // day-partitioned: Purge deletes through DeleteRows (Scope as its filter)
 	Batch         int                    // rows per DELETE, default 10000 (smaller when rows cascade)
 	After         func(projectID string) // after a purge, e.g. dropping a cache
@@ -51,8 +51,11 @@ func Purge(ctx context.Context, pool *pgxpool.Pool, kinds []Data, projectID, kin
 		if k.Set != nil {
 			total, err = k.Set.DeleteRows(ctx, pool, k.Scope, projectID, before, batch)
 		} else {
-			sql := "DELETE FROM " + k.Table + " WHERE ctid = ANY(ARRAY(SELECT ctid FROM " + k.Table +
-				" WHERE " + k.Scope + " AND " + k.Time + " < $2 LIMIT $3))"
+			where := k.Scope
+			if k.Time != "" {
+				where += " AND " + k.Time + " < $2"
+			}
+			sql := "DELETE FROM " + k.Table + " WHERE ctid = ANY(ARRAY(SELECT ctid FROM " + k.Table + " WHERE " + where + " LIMIT $3))"
 			for {
 				tag, e := pool.Exec(ctx, sql, projectID, before, batch)
 				if e != nil {
