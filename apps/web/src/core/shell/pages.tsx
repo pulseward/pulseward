@@ -294,7 +294,7 @@ export function OrgOverview() {
                     <span className="flex min-w-0 flex-col">
                       <span className="truncate">{p.name}</span>
                       {/* only when it tells something the name does not */}
-                      {p.slug !== p.name.toLowerCase() && <span aria-hidden className="truncate font-mono text-xs font-normal text-ink-2">{p.slug}</span>}
+                      {p.slug !== p.name.toLowerCase() && <span aria-hidden className="truncate font-mono text-xs text-ink-2">{p.slug}</span>}
                     </span>
                   </span>
                 }

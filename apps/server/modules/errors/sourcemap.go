@@ -15,8 +15,8 @@ import (
 
 // Source map v3 (https://tc39.es/ecma426/) parsing and position lookup. Own decoder rather than a
 // dependency: the format is small (base64 VLQ plus relative deltas) and the lookup we need is one
-// binary search. Index maps ("sections") are not supported; Vite, esbuild, Rollup and webpack emit
-// regular maps.
+// binary search. Index maps ("sections", Turbopack's output) are flattened into one regular map;
+// sections referring to a map by "url" are not supported.
 
 // segment is one decoded mapping. src and name are -1 when the segment has none.
 type segment struct {
@@ -33,6 +33,10 @@ type sourceMap struct {
 
 // parseSourceMap parses a source map found at mapURL (used to resolve relative sources).
 func parseSourceMap(data []byte, mapURL string) (*sourceMap, error) {
+	return parseMap(data, mapURL, true)
+}
+
+func parseMap(data []byte, mapURL string, index bool) (*sourceMap, error) {
 	if bytes.HasPrefix(data, []byte(")]}'")) { // XSSI guard prefix: skip its line
 		_, data, _ = bytes.Cut(data, []byte("\n"))
 	}
@@ -49,7 +53,10 @@ func parseSourceMap(data []byte, mapURL string) (*sourceMap, error) {
 		return nil, fmt.Errorf("source map: %w", err)
 	}
 	if raw.Sections != nil {
-		return nil, errors.New("source map: index maps are not supported")
+		if !index {
+			return nil, errors.New("source map: nested index maps are not supported")
+		}
+		return parseSections(raw.Sections, mapURL)
 	}
 	if raw.Version != 3 {
 		return nil, fmt.Errorf("source map: version %d", raw.Version)
@@ -67,6 +74,56 @@ func parseSourceMap(data []byte, mapURL string) (*sourceMap, error) {
 	if sm.lineStart, sm.segs, err = decodeMappings(raw.Mappings, len(sm.sources), len(sm.names)); err != nil {
 		return nil, err
 	}
+	return sm, nil
+}
+
+// parseSections flattens an index map: each section's map is parsed and its segments shifted by
+// the section's offset (the column only on its first line). Sections must be ordered.
+func parseSections(sections []json.RawMessage, mapURL string) (*sourceMap, error) {
+	sm := &sourceMap{lineStart: []int32{0}}
+	for _, rs := range sections {
+		var sec struct {
+			Offset struct {
+				Line, Column int32
+			} `json:"offset"`
+			Map json.RawMessage `json:"map"`
+		}
+		if err := json.Unmarshal(rs, &sec); err != nil {
+			return nil, fmt.Errorf("source map: section: %w", err)
+		}
+		if sec.Map == nil {
+			return nil, errors.New("source map: sections without an inline map are not supported")
+		}
+		if sec.Offset.Line < int32(len(sm.lineStart)-1) || sec.Offset.Column < 0 {
+			return nil, errors.New("source map: sections out of order")
+		}
+		sub, err := parseMap(sec.Map, mapURL, false)
+		if err != nil {
+			return nil, err
+		}
+		srcBase, nameBase := int32(len(sm.sources)), int32(len(sm.names))
+		sm.sources = append(sm.sources, sub.sources...)
+		sm.contents = append(sm.contents, sub.contents...)
+		sm.names = append(sm.names, sub.names...)
+		for l := 0; l+1 < len(sub.lineStart); l++ {
+			for int32(len(sm.lineStart)-1) < sec.Offset.Line+int32(l) { // close lines up to this one
+				sm.lineStart = append(sm.lineStart, int32(len(sm.segs)))
+			}
+			for _, sg := range sub.segs[sub.lineStart[l]:sub.lineStart[l+1]] {
+				if l == 0 {
+					sg.col += sec.Offset.Column
+				}
+				if sg.src >= 0 {
+					sg.src += srcBase
+				}
+				if sg.name >= 0 {
+					sg.name += nameBase
+				}
+				sm.segs = append(sm.segs, sg)
+			}
+		}
+	}
+	sm.lineStart = append(sm.lineStart, int32(len(sm.segs)))
 	return sm, nil
 }
 

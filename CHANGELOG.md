@@ -4,6 +4,16 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-09
+
+### Changed
+
+- Monospaced text (IDs, keys, paths, stack frames) is set in Red Hat Mono 500 instead of 400, so it reads evenly next to the body text.
+
+### Fixed
+
+- Errors: source maps in the index format ("sections"), which Turbopack (Next.js) emits, are applied. Before, they were skipped and stack traces of Turbopack builds stayed minified.
+
 ## [0.20.0] - 2026-12-09
 
 ### Added
