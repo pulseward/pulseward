@@ -31,6 +31,10 @@ type sourceMap struct {
 	segs      []segment
 }
 
+// maxIndexLines caps the generated lines of an index map (a line table of 64 MiB at most), which
+// section offsets could otherwise make arbitrarily long from a few bytes.
+const maxIndexLines = 1 << 24
+
 // parseSourceMap parses a source map found at mapURL (used to resolve relative sources).
 func parseSourceMap(data []byte, mapURL string) (*sourceMap, error) {
 	return parseMap(data, mapURL, true)
@@ -100,6 +104,16 @@ func parseSections(sections []json.RawMessage, mapURL string) (*sourceMap, error
 		sub, err := parseMap(sec.Map, mapURL, false)
 		if err != nil {
 			return nil, err
+		}
+		// The offsets are not paid for in bytes like a regular map's lines (one ";" each): cap the line
+		// table at maxIndexLines and keep shifted columns within int32.
+		if int64(sec.Offset.Line)+int64(len(sub.lineStart)) > maxIndexLines {
+			return nil, errors.New("source map: section offset too large")
+		}
+		for _, sg := range sub.segs[:sub.lineStart[min(1, len(sub.lineStart)-1)]] {
+			if int64(sg.col)+int64(sec.Offset.Column) > math.MaxInt32 {
+				return nil, errors.New("source map: section offset too large")
+			}
 		}
 		srcBase, nameBase := int32(len(sm.sources)), int32(len(sm.names))
 		sm.sources = append(sm.sources, sub.sources...)
