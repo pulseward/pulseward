@@ -778,11 +778,7 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		return kernel.Invalid(bad)
 	}
 	var a args
-	sql := `SELECT replace(e.event_id::text, '-', ''), e.timestamp, e.level, e.environment, e.release,
-		COALESCE(e.data->'exceptions'->-1->>'type', ''), COALESCE(e.data->'exceptions'->-1->>'value', ''), COALESCE(e.data->>'message', ''),
-		COALESCE(NULLIF(e.data->'user'->>'id', ''), NULLIF(e.data->'user'->>'email', ''), NULLIF(e.data->'user'->>'username', ''), NULLIF(e.data->'user'->>'ip_address', '')),
-		e.id::text, e.project_id::text, i.number, i.title
-		FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE ` + inScope(r.Context(), &a, "e.project_id")
+	sql := inScope(r.Context(), &a, "e.project_id")
 	if issueID != "" {
 		sql += " AND e.issue_id = " + a.add(issueID)
 	} else if s := qs.Get("issue"); s != "" {
@@ -820,7 +816,22 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		p := a.add(u)
 		sql += " AND (e.data->'user'->>'id' = " + p + " OR e.data->'user'->>'email' = " + p + " OR e.data->'user'->>'username' = " + p + ")"
 	}
-	sql += keyset(&a, "e.timestamp", "e.id", after) + fmt.Sprintf(" ORDER BY e.timestamp DESC, e.id DESC LIMIT %d", limit+1)
+	order := fmt.Sprintf(" ORDER BY e.timestamp DESC, e.id DESC LIMIT %d", limit+1)
+	page := "SELECT e.*, i.number, i.title FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE " + sql + keyset(&a, "e.timestamp", "e.id", after) + order
+	from := "(" + page + ") e"
+	if qs.Get("q") == "" && qs["tag"] == nil && qs.Get("ip") == "" && qs.Get("user") == "" {
+		// Each project in index order (events_project_idx), a page each, then merged: with
+		// project_id = ANY(...) alone Postgres sorted every event in scope (3 s for 3M). Not with
+		// the free text and jsonb filters: without an index or statistics for them the planner
+		// expects many matches and walks the index (and the issues) through every event when
+		// none match (20 s for 3M, the sort 2 s).
+		from = "unnest(" + a.add(kernel.ProjectIDs(r.Context())) + "::uuid[]) p(id), LATERAL (" +
+			strings.Replace(page, " WHERE ", " WHERE e.project_id = p.id AND ", 1) + ") e"
+	}
+	sql = `SELECT replace(e.event_id::text, '-', ''), e.timestamp, e.level, e.environment, e.release,
+		COALESCE(e.data->'exceptions'->-1->>'type', ''), COALESCE(e.data->'exceptions'->-1->>'value', ''), COALESCE(e.data->>'message', ''),
+		COALESCE(NULLIF(e.data->'user'->>'id', ''), NULLIF(e.data->'user'->>'email', ''), NULLIF(e.data->'user'->>'username', ''), NULLIF(e.data->'user'->>'ip_address', '')),
+		e.id::text, e.project_id::text, e.number, e.title FROM ` + from + order
 
 	rows, _ := m.deps.Pool.Query(r.Context(), sql, a...)
 	events := []ProjectEvent{}
@@ -960,6 +971,9 @@ func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
 	var a args
 	p := a.add(kernel.ProjectIDs(ctx))
 	v := a.add(version)
+	if err := m.flushReleaseCounts(ctx); err != nil {
+		m.deps.Log.Error("errors release counts", "err", err)
+	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count,
 			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version), r.date_released
 		FROM errors.releases r WHERE r.project_id = ANY(`+p+`) AND r.version = `+v+` ORDER BY r.last_seen DESC`, a...)
@@ -1006,6 +1020,9 @@ func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
 
 func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
 	ctx, env := r.Context(), r.URL.Query().Get("env")
+	if err := m.flushReleaseCounts(ctx); err != nil {
+		m.deps.Log.Error("errors release counts", "err", err)
+	}
 	var a args
 	p := a.add(kernel.ProjectIDs(ctx))
 	var sql string

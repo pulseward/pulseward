@@ -55,11 +55,12 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 		return fmt.Errorf("upsert issue environment: %w", err)
 	}
 	if ev.Release != "" {
+		// Only creates the row (first_seen); DO NOTHING locks no existing row. Every event of a
+		// deployed release updating one row serialized a project at ~100 events/s: the counts go
+		// through releaseCounts after the commit instead.
 		if _, err := tx.Exec(ctx, `INSERT INTO errors.releases (project_id, version, first_seen, last_seen, event_count)
-			VALUES ($1, $2, $3, $3, 1)
-			ON CONFLICT (project_id, version) DO UPDATE SET last_seen = GREATEST(errors.releases.last_seen, EXCLUDED.last_seen),
-				event_count = errors.releases.event_count + 1`, projectID, ev.Release, ev.ReceivedAt); err != nil {
-			return fmt.Errorf("upsert release: %w", err)
+			VALUES ($1, $2, $3, $3, 0) ON CONFLICT (project_id, version) DO NOTHING`, projectID, ev.Release, ev.ReceivedAt); err != nil {
+			return fmt.Errorf("insert release: %w", err)
 		}
 	}
 	if k := userKey(ev.User); k != nil {
@@ -97,6 +98,9 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit: %w", err)
+	}
+	if ev.Release != "" {
+		countRelease(projectID, ev.Release, ev.ReceivedAt)
 	}
 	m.deliver(ctx, fired)
 	return nil

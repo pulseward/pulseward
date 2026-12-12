@@ -3,6 +3,7 @@
 package errors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	stderrors "errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -288,6 +290,9 @@ func (m *Module) releaseInfo(ctx context.Context, p kernel.Project, version stri
 	var released, lastEvent *time.Time
 	var url, ref string
 	var newGroups, commits, deploys int64
+	if err := m.flushReleaseCounts(ctx); err != nil {
+		m.deps.Log.Error("errors release counts", "err", err)
+	}
 	err := m.deps.Pool.QueryRow(ctx, `SELECT r.first_seen, r.date_released, r.url, r.ref, CASE WHEN r.event_count > 0 THEN r.last_seen END,
 			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version),
 			(SELECT count(*) FROM errors.release_commits c WHERE c.project_id = r.project_id AND c.version = r.version),
@@ -412,4 +417,95 @@ func (m *Module) commits(ctx context.Context, projects []string, version string)
 		return nil, fmt.Errorf("query commits: %w", err)
 	}
 	return list, nil
+}
+
+// Release event counts and last event times, buffered per (project, version) after each event's
+// commit and flushed every second (runReleaseCounts) and before the release views read them. A crash
+// loses at most the last second's counts; the release row itself is created in the event's
+// transaction. ponytail: one map entry per release seen within a second, bounded by the ingest
+// rate limit.
+type releaseKey struct{ project, version string }
+
+type releaseCount struct {
+	n    int64
+	last time.Time
+}
+
+var releaseCounts = struct {
+	sync.Mutex
+	m map[releaseKey]releaseCount
+}{m: map[releaseKey]releaseCount{}}
+
+func countRelease(projectID, version string, at time.Time) {
+	releaseCounts.Lock()
+	k := releaseKey{projectID, version}
+	c := releaseCounts.m[k]
+	c.n++
+	if at.After(c.last) {
+		c.last = at
+	}
+	releaseCounts.m[k] = c
+	releaseCounts.Unlock()
+}
+
+// flushReleaseCounts writes the buffered counts; on failure they are put back.
+func (m *Module) flushReleaseCounts(ctx context.Context) error {
+	releaseCounts.Lock()
+	buf := releaseCounts.m
+	releaseCounts.m = map[releaseKey]releaseCount{}
+	releaseCounts.Unlock()
+	if len(buf) == 0 {
+		return nil
+	}
+	var projects, versions []string
+	var counts []int64
+	var lasts []time.Time
+	// Sorted, so concurrent flushes (the ticker, a release view) lock rows in the same order.
+	keys := make([]releaseKey, 0, len(buf))
+	for k := range buf {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b releaseKey) int {
+		return cmp.Or(strings.Compare(a.project, b.project), strings.Compare(a.version, b.version))
+	})
+	for _, k := range keys {
+		c := buf[k]
+		projects, versions, counts, lasts = append(projects, k.project), append(versions, k.version), append(counts, c.n), append(lasts, c.last)
+	}
+	_, err := m.deps.Pool.Exec(ctx, `UPDATE errors.releases r SET event_count = r.event_count + c.n,
+			last_seen = GREATEST(r.last_seen, c.last)
+		FROM unnest($1::uuid[], $2::text[], $3::bigint[], $4::timestamptz[]) AS c(project_id, version, n, last)
+		WHERE r.project_id = c.project_id AND r.version = c.version`, projects, versions, counts, lasts)
+	if err != nil {
+		releaseCounts.Lock()
+		for k, c := range buf {
+			o := releaseCounts.m[k]
+			o.n += c.n
+			if c.last.After(o.last) {
+				o.last = c.last
+			}
+			releaseCounts.m[k] = o
+		}
+		releaseCounts.Unlock()
+		return fmt.Errorf("flush release counts: %w", err)
+	}
+	return nil
+}
+
+func (m *Module) runReleaseCounts(ctx context.Context) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			if err := m.flushReleaseCounts(context.WithoutCancel(ctx)); err != nil {
+				m.deps.Log.Error("errors release counts", "err", err)
+			}
+			return
+		case <-t.C:
+		}
+		if err := m.flushReleaseCounts(ctx); err != nil && ctx.Err() == nil {
+			m.deps.Log.Error("errors release counts", "err", err)
+		}
+	}
 }

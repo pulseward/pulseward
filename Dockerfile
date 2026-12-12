@@ -11,7 +11,7 @@ COPY apps/web/ apps/web/
 COPY packages/security-sdk/ packages/security-sdk/
 RUN pnpm --filter web build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4 AS server
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS server
 ARG TARGETOS TARGETARCH
 # Shown by "pulseward version" and GET /api/v1/version; the release workflow passes the tag's version.
 ARG VERSION=dev

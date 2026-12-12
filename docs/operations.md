@@ -1,6 +1,6 @@
 # Operations
 
-Running a Pulseward installation: backups, restores, upgrades, disk usage, health checks and reverse proxies. Commands assume the Docker Compose setup from the README (`compose.yaml`, project name `pulseward-host`) and are run from the directory that holds `compose.yaml`.
+Running a Pulseward installation: backups, restores, upgrades, disk usage, PostgreSQL tuning, health checks and reverse proxies. Commands assume the Docker Compose setup from the README (`compose.yaml`, project name `pulseward-host`) and are run from the directory that holds `compose.yaml`.
 
 ## What holds state
 
@@ -131,6 +131,29 @@ On the instance admin page (Account > Instance admin, table Organizations) an in
 Without monthly limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
 
 Clicking a project there lists the data it stores per product (error events, issues, releases, feedback, source maps, logs, spans, metric points, security events and findings, check results, pings, resolved incidents) with row counts. Admins can delete one kind, all of it or what is dated before a day (UTC), after typing the project slug. Error events count by the day they arrived. A large delete can take minutes and continues if the page loses the connection; a second delete of the same data is refused until the first is done. Deleting does not lower usage already counted; it is recorded in the audit log as `usage.data.deleted`.
+
+## PostgreSQL tuning for large installations
+
+The bundled PostgreSQL runs with its default settings, which suit small hosts. Under heavy ingest (millions of logs or spans an hour) the defaults force a checkpoint every few seconds and make backends write WAL and data pages themselves, which shows as ingest latency spikes of several seconds. Measured with sustained OTLP load on one host: 14 forced checkpoints in 3 minutes with the defaults, 2 with the settings below, about 20 % more log throughput and p99 latency down from 1.6 s to 0.5 s.
+
+| Setting | Default | Suggested | Costs |
+| --- | --- | --- | --- |
+| `max_wal_size` | 1GB | 4GB-8GB | disk: WAL can grow to this size between checkpoints |
+| `checkpoint_timeout` | 5min | 15min | longer crash recovery |
+| `wal_compression` | off | lz4 | a little CPU, less WAL written |
+| `wal_buffers` | 4MB (1/32 of `shared_buffers`) | 16MB-64MB | memory, negligible |
+| `shared_buffers` | 128MB | about 25 % of RAM (1GB on a 4 GB host) | memory: leave enough for Pulseward and the OS page cache |
+
+The settings live in the data volume, so they survive upgrades. Set them once and restart PostgreSQL (`shared_buffers` and `wal_buffers` take effect only after the restart):
+
+```sh
+docker compose exec -T postgres psql -U pulseward -d pulseward -c "ALTER SYSTEM SET max_wal_size = '8GB'" \
+  -c "ALTER SYSTEM SET checkpoint_timeout = '15min'" -c "ALTER SYSTEM SET wal_compression = 'lz4'" \
+  -c "ALTER SYSTEM SET wal_buffers = '64MB'" -c "ALTER SYSTEM SET shared_buffers = '1GB'"
+docker compose restart postgres
+```
+
+`ALTER SYSTEM RESET <setting>` and a restart return to the default. Check how often checkpoints are forced with `SELECT num_timed, num_requested FROM pg_stat_checkpointer`: a growing `num_requested` means `max_wal_size` is too small for the write load. On a managed PostgreSQL set the same parameters in the provider's settings.
 
 ## Instance admins and account recovery
 

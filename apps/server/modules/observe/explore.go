@@ -51,7 +51,7 @@ func (m *Module) logFields(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	return m.fields(w, r, "SELECT t.attributes || t.resource AS a FROM observe.logs t WHERE "+cond+" ORDER BY t.timestamp DESC LIMIT "+a.add(fieldSample), a)
+	return m.fields(w, r, newestLogsSQL(q, &a, "SELECT t.attributes || t.resource AS a", cond, fieldSample), a)
 }
 
 func (m *Module) spanFields(w http.ResponseWriter, r *http.Request) error {
