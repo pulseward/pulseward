@@ -545,7 +545,7 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	logs, err := m.queryLogs(r.Context(), q.slugs, logSelectSQL+cond+" ORDER BY t.timestamp DESC, t.id DESC LIMIT "+a.add(limit+1), a)
+	logs, err := m.queryLogs(r.Context(), q.slugs, newestLogsSQL(q, &a, logColsSQL, cond, limit+1), a)
 	if err != nil {
 		return err
 	}
@@ -559,10 +559,24 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// logSelectSQL selects LogRecord columns (with client fields) of observe.logs t; the WHERE condition follows.
-const logSelectSQL = `SELECT t.project_id::text, t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
+// logColsSQL selects LogRecord columns (with client fields) of logs t; logSelectSQL reads them
+// from observe.logs, the WHERE condition follows.
+const (
+	logColsSQL = `SELECT t.project_id::text, t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
 		COALESCE(encode(t.trace_id, 'hex'), ''), COALESCE(encode(t.span_id, 'hex'), ''), t.service, t.environment, t.scope,
-		t.resource, t.attributes, ` + clientSQL + ` FROM observe.logs t WHERE `
+		t.resource, t.attributes, ` + clientSQL
+	logSelectSQL = logColsSQL + ` FROM observe.logs t WHERE `
+)
+
+// newestLogsSQL selects cols (on alias t) of the n newest logs matching cond (logFilter), newest
+// first: each project in index order (logs_time_idx), at most n each, then merged. With
+// project_id = ANY(...) alone Postgres cannot use the index order and sorted every log of the
+// range (1 s per million).
+func newestLogsSQL(q *query, a *args, cols, cond string, n int) string {
+	order := " ORDER BY t.timestamp DESC, t.id DESC LIMIT " + a.add(n)
+	return cols + " FROM unnest(" + a.add(q.projects) + "::uuid[]) p(id), LATERAL (SELECT * FROM observe.logs t WHERE t.project_id = p.id AND " +
+		cond + order + ") t" + order
+}
 
 // queryLogs runs a logSelectSQL query and fills each record's project slug and client info.
 func (m *Module) queryLogs(ctx context.Context, slugs map[string]string, sql string, a args) ([]LogRecord, error) {

@@ -4,13 +4,26 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-12
+
+### Added
+
+- Operations docs: PostgreSQL tuning for large installations (WAL, checkpoints, shared buffers), measured under sustained ingest.
+
 ### Changed
 
 - Errors: events beyond an issue's hourly cap are counted without waiting for the disk flush, so one issue firing in a loop is ingested about five times faster (a crash can lose the counters of the last second of such events; stored events are unaffected).
+- Errors: release event counts are written once a second instead of with every event, which had serialized all events of a deployed release: a project now ingests about 15 times more events per second (a crash can lose the release counts of the last second).
+- Observe: the log list, log export and field list read each project's newest logs from the index instead of sorting every log of the time range (1.5 s to 5 ms for a million logs).
+- Errors: the event list reads each project's newest events from the index instead of sorting every event (3 s to 5 ms for three million events); text, tag, IP and user filters still scan.
 
 ### Fixed
 
 - Errors: the event counter on the issue page counts from the oldest event, so the newer-event arrow on the right raises the number (the latest is "N of N").
+
+### Security
+
+- Go 1.27.5 (fixes in `net/http`, HTTP/2, `mime/multipart` and `encoding/json`) and go-jose 4.1.6 (denial of service when parsing JWKs, used by OIDC sign-in).
 
 ## [0.20.1] - 2026-12-09
 

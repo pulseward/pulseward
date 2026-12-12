@@ -349,3 +349,32 @@ func TestRetention(t *testing.T) {
 		t.Errorf("runRetention on cancelled ctx: %v", err)
 	}
 }
+
+// Release counts are buffered after the commit and flushed later (countRelease): the row exists
+// with the event, the counts follow the flush, a duplicate event counts nothing.
+func TestReleaseCountsBuffered(t *testing.T) {
+	e := setup(t)
+	key, _, webID, _ := e.tenant()
+	dup := ev("TypeError", "x", map[string]any{"release": "r1"})
+	for _, m := range []map[string]any{dup, dup, ev("TypeError", "x", map[string]any{"release": "r1"})} {
+		if r := e.send(envelopePath, key, envelopeOf(m)); r.code != 200 {
+			t.Fatalf("send: %d %s", r.code, r.body)
+		}
+	}
+	count := func() (n int64) {
+		t.Helper()
+		if err := e.pool.QueryRow(context.Background(), `SELECT event_count FROM errors.releases WHERE project_id = $1 AND version = 'r1'`,
+			webID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := count()
+	if err := e.mod.flushReleaseCounts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Another test's flush may have written them already; together they are the two events.
+	if after := count(); after != 2 || before != 0 && before != 2 {
+		t.Fatalf("event_count before flush %d, after %d, want 2", before, after)
+	}
+}

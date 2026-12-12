@@ -185,7 +185,7 @@ func (m *Module) exportLogs(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	logs, err := m.queryLogs(r.Context(), q.slugs, logSelectSQL+cond+" ORDER BY t.timestamp DESC, t.id DESC LIMIT "+a.add(maxExport), a)
+	logs, err := m.queryLogs(r.Context(), q.slugs, newestLogsSQL(q, &a, logColsSQL, cond, maxExport), a)
 	if err != nil {
 		return err
 	}

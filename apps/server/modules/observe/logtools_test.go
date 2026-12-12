@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,5 +213,47 @@ func TestTopField(t *testing.T) {
 	}
 	if code, _, _ := e.do("GET", other.api("/logs/top?field=route"), map[string]string{"X-Test-User": p.owner}, nil); code != 404 {
 		t.Errorf("other org: %d", code)
+	}
+}
+
+// The org-wide list reads each project in index order and merges them (newestLogsSQL): pages
+// across projects keep the global order, the cursor neither skips nor repeats a record.
+func TestLogListMergesProjects(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	q := proj{org: p.org, slug: "api", owner: p.owner}
+	e.post("/api/v1/orgs/"+p.org+"/projects", p.owner, map[string]string{"name": "API", "slug": q.slug})
+	base := time.Now().Add(-time.Minute)
+	var want []string
+	for i := range 7 {
+		k, at := p, base.Add(time.Duration(i)*time.Second)
+		if i%3 == 0 {
+			k = q
+		}
+		body := fmt.Sprintf("log %d", i)
+		e.export("/v1/logs", e.key(k, "observe"), logsOf("svc", "prod", logRecord(at, 9, body, nil)))
+		want = append([]string{body}, want...)
+	}
+	var got []string
+	path := "/api/v1/orgs/" + p.org + "/observe/logs?limit=2"
+	for page := 0; page < 10; page++ {
+		code, _, b := e.do("GET", path, map[string]string{"X-Test-User": p.owner}, nil)
+		if code != 200 {
+			t.Fatalf("page %d: %d %s", page, code, b)
+		}
+		var lp logPage
+		if err := json.Unmarshal(b, &lp); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lp.Logs {
+			got = append(got, l.Body)
+		}
+		if lp.NextCursor == nil {
+			break
+		}
+		path = "/api/v1/orgs/" + p.org + "/observe/logs?limit=2&cursor=" + *lp.NextCursor
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
