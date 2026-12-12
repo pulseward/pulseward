@@ -82,6 +82,14 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 			}
 		}
 	}
+	if capped && reopen == "" {
+		// A counted-only event stores nothing that must survive a crash, but holds the issue row
+		// lock until the WAL flush: at ~3 ms that caps a hot issue at ~200 events/s. Without the
+		// flush ~950/s; a crash loses at most the counters of the last ~0.6 s.
+		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit = off`); err != nil {
+			return fmt.Errorf("async commit: %w", err)
+		}
+	}
 	var fired []firing
 	if !capped {
 		// ponytail: a capped event that meets an ignore-until-users condition reopens without an alert.

@@ -33,6 +33,8 @@ gofmt -l .          # must print nothing
 
 Go tests that need PostgreSQL use a test database derived from `DATABASE_URL` (its name plus `_test`, created on first use) and share it, so run them one package at a time: `go test -p 1 ./...`.
 
+Ingest load test (against a running server, throwaway database, rate limits raised): `go run ./apps/server/cmd/loadtest -mode logs|spans|errors|errors-storm -key <ingest key> -workers 1,8,32`.
+
 ## How the code is organized
 
 Pulseward is one Go binary on one PostgreSQL database. Each product (Errors, Observe, Security, Uptime) is a self-contained module with its own Go package, database schema, migrations, permissions, routes and UI, and modules talk to each other only through the kernel (`apps/server/kernel`, `apps/web/src/kernel`).

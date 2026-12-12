@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Errors: events beyond an issue's hourly cap are counted without waiting for the disk flush, so one issue firing in a loop is ingested about five times faster (a crash can lose the counters of the last second of such events; stored events are unaffected).
+
 ### Fixed
 
 - Errors: the event counter on the issue page counts from the oldest event, so the newer-event arrow on the right raises the number (the latest is "N of N").
