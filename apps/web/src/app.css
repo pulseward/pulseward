@@ -20,4 +20,14 @@
   @media (pointer: coarse) {
     :is(.rax-input, .rax-input--mono, .rax-textarea, .rax-select, .rax-combobox__input, .rax-tags__input, .rax-tags--mono .rax-tags__input) { font-size: 16px; }
   }
+  /* Phones: the bottom tab bar's tabs share its width instead of a 64px minimum each, so six or seven
+     tabs fit a 360px screen without scrolling sideways. Remove with rax > 0.14.1. */
+  @media (max-width: 639px) {
+    .rax-rail { gap: 2px; }
+    .rax-rail__list { display: contents; }
+    .rax-rail__list > li { flex: 1 1 0; min-width: 0; }
+    .rax-rail__item--divider { margin: 0; padding-left: 2px; }
+    .rax-rail__link { min-width: 0; padding: 6px 0; font-size: 11px; }
+    .rax-rail__label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  }
 }
