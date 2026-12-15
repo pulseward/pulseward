@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Phones: the bottom tab bar fits the screen; its tabs share the width instead of scrolling sideways.
+
 ## [0.20.2] - 2026-12-12
 
 ### Added
