@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { EmptyState } from "@a31labs/rax/empty-state";
@@ -34,6 +34,35 @@ export function useApi<T>(path: string | null) {
     state: (current?.error ? "error" : current?.data ? "ready" : "loading") as "ready" | "loading" | "error",
     reload,
   };
+}
+
+/**
+ * Calls `reload` every `ms` while the tab is visible, and at once when it comes back after a missed
+ * tick (live status: monitors, overview figures). Pair it with `useApi().reload`, which keeps the data on a failed reload.
+ */
+export function usePoll(reload: () => void, ms = 15000) {
+  const latest = useRef(reload);
+  useEffect(() => {
+    latest.current = reload;
+  });
+  useEffect(() => {
+    let missed = false;
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") latest.current();
+      else missed = true;
+    }, ms);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && missed) {
+        missed = false;
+        latest.current();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [ms]);
 }
 
 /**

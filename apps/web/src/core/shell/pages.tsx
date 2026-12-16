@@ -19,7 +19,7 @@ import { api } from "@/kernel/api";
 import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { useSession, useTenant } from "@/kernel/context";
-import { LoadError } from "@/kernel/data";
+import { LoadError, usePoll } from "@/kernel/data";
 import { SetupOverlay } from "@/kernel/setup-guide";
 import type { ModuleDef, Summary, SummaryItem } from "@/kernel/module";
 import { modules } from "@/modules";
@@ -78,16 +78,20 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
   const key = `${org}|${project ?? ""}|${attempt}`;
   const [failed, setFailed] = useState<{ key: string; error: Error } | null>(null);
   const error = failed?.key === key ? failed.error : null;
+  // Live figures: reloaded every 30 s while the tab is visible; the count restarts with the scope.
+  const [poll, setPoll] = useState({ key, n: 0 });
+  const tick = poll.key === key ? poll.n : 0;
+  usePoll(() => setPoll((p) => ({ key, n: (p.key === key ? p.n : 0) + 1 })), 30000);
   useEffect(() => {
     if (!module.summary) return;
     const ac = new AbortController();
     loadSummary(module, org, ac.signal, project ?? undefined).then(setSummary, (e: Error) => {
-      if (ac.signal.aborted) return;
+      if (ac.signal.aborted || tick > 0) return; // a failed refresh keeps the last figures, the next tick retries
       setSummary(null);
       setFailed({ key, error: e });
     });
     return () => ac.abort();
-  }, [module, org, project, key]);
+  }, [module, org, project, key, tick]);
   const items = summary?.items ?? null;
   const hasData = !!summary?.setUp; // data ever arrived, not just in the figures' period
   useEffect(() => {
