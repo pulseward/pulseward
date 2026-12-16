@@ -27,8 +27,8 @@ func TestIncidentAssignedNotification(t *testing.T) {
 	p := e.project()
 	mon := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"project": "web", "name": "Cron", "type": "heartbeat", "interval": 60})["monitor"].(map[string]any)
 	var id string
-	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, kind, cause, started_at)
-		VALUES ($1, $2, 'down', 'No heartbeat', now()) RETURNING id::text`, p.id, mon["id"]).Scan(&id); err != nil {
+	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, number, kind, cause, started_at)
+		VALUES ($1, $2, 1, 'down', 'No heartbeat', now()) RETURNING id::text`, p.id, mon["id"]).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	member := e.member(p, "member")
@@ -37,7 +37,7 @@ func TestIncidentAssignedNotification(t *testing.T) {
 	e.must(200, "PATCH", path, p.owner, map[string]any{"assignee": member}) // unchanged: no second one
 	e.must(200, "PATCH", path, p.owner, map[string]any{"assignee": ""})
 	if len(rec.calls) != 1 || rec.calls[0].Fields[0][1] != member || rec.calls[0].Event != "incident.assigned" ||
-		rec.calls[0].Project == nil || rec.calls[0].Project.ID != p.id || rec.calls[0].Title != "Incident on Cron was assigned to you" {
+		rec.calls[0].Project == nil || rec.calls[0].Project.ID != p.id || rec.calls[0].Title != "WEB-INC-1 on Cron was assigned to you" {
 		t.Fatalf("notifications: %+v", rec.calls)
 	}
 }

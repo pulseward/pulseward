@@ -26,8 +26,8 @@ func TestIncidentComments(t *testing.T) {
 	p, other := e.project(), e.project()
 	mon := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"project": "web", "name": "Cron", "type": "heartbeat", "interval": 60})["monitor"].(map[string]any)
 	var id string
-	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, kind, cause, started_at, assignee_id)
-		VALUES ($1, $2, 'down', 'No heartbeat', now(), $3) RETURNING id::text`, p.id, mon["id"], p.owner).Scan(&id); err != nil {
+	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, number, kind, cause, started_at, assignee_id)
+		VALUES ($1, $2, 1, 'down', 'No heartbeat', now(), $3) RETURNING id::text`, p.id, mon["id"], p.owner).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	viewer, member := e.member(p, "viewer"), e.member(p, "member")

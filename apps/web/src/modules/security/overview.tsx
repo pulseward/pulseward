@@ -86,7 +86,7 @@ export function OverviewPage() {
           getRowId={(f) => f.id}
           state={res.state}
           pageSize={1000}
-          rowHref={(f) => s.href(`/findings/${f.id}`)}
+          rowHref={(f) => s.href(`/findings/${f.shortId}`)}
           onRowNavigate={(h) => navigate(h)}
           empty={{ title: "No open findings", description: "Detections across your apps appear here." }}
         />

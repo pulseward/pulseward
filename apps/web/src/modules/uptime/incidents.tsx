@@ -21,7 +21,7 @@ import { CommentsPanel, type Comment } from "@/kernel/comments";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { AiActions } from "@/kernel/ai-actions";
 import { incidentMarkdown, incidentsMarkdown } from "./ai";
-import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime, validId } from "./lib";
+import { fmtDuration, StatusBadge, textLink, useApi, usePoll, useUptime } from "./lib";
 import { api, ApiError } from "@/kernel/api";
 import { personName } from "@/kernel/format";
 import { DetailFallback, LoadMore, useCursorList } from "@/kernel/data";
@@ -144,7 +144,7 @@ export function IncidentsPage() {
         error={res.error?.message}
         onRetry={res.reload}
         pageSize={50}
-        rowHref={(i) => u.href(`/incidents/${i.id}`)}
+        rowHref={(i) => u.href(`/incidents/${i.shortId}`)}
         onRowNavigate={(h) => navigate(h)}
         empty={{
           title: status === "open" ? "No open incidents" : "No incidents",
@@ -162,13 +162,13 @@ export function IncidentPage() {
   const u = useUptime();
   const toast = useToast();
   const [busy, setBusy] = useState("");
-  const id = validId(useParams().id);
-  const res = useApi<{ incident: Incident; timeline: TimelineEntry[] }>(id && u.api(`/incidents/${id}`));
+  const id = useParams().id || null; // UUID or short ID (WEB-INC-7): the server resolves both
+  const res = useApi<{ incident: Incident; timeline: TimelineEntry[] }>(id && u.api(`/incidents/${encodeURIComponent(id)}`));
   // Assigning is display only ("I'm on it"); acknowledging stops the reminders until it is resolved.
   const update = async (key: string, body: { assignee: string } | { acknowledged: boolean }) => {
     setBusy(key);
     try {
-      await api(`${u.apiBase}/incidents/${id}`, { method: "PATCH", body });
+      await api(`${u.apiBase}/incidents/${res.data!.incident.id}`, { method: "PATCH", body });
       res.reload();
     } catch (e) {
       toast.show({ title: "Could not update the incident", description: (e as Error).message, tone: "danger" });
@@ -193,7 +193,7 @@ export function IncidentPage() {
       <PageHeader
         icon={<Siren />}
         title={i ? `${i.monitorName} ${i.kind}` : "Incident"}
-        breadcrumbs={[{ label: "Incidents", href: u.href("/incidents") }, { label: i?.monitorName ?? "…" }]}
+        breadcrumbs={[{ label: "Incidents", href: u.href("/incidents") }, { label: i?.shortId ?? "…" }]}
         actions={
           i && (
             <div className="flex flex-wrap gap-2">
@@ -263,7 +263,7 @@ export function IncidentPage() {
                     "No"
                   ),
                 },
-                { key: "Incident ID", value: <Copyable value={i.id} what="incident ID" mono /> },
+                { key: "Incident ID", value: <Copyable value={i.shortId} what="incident ID" mono /> },
               ]}
             />
           </Panel>
@@ -299,8 +299,8 @@ export const incidentColumns: Column<Incident>[] = [
     cell: (i) => (
       <span className="flex max-w-64 min-w-0 flex-col sm:max-w-md">
         <span className="truncate">{i.kind === "down" ? "Down" : "Degraded"}</span>
-        <span className="truncate text-sm font-normal text-ink-2" title={i.cause}>
-          {i.cause}
+        <span className="truncate text-sm font-normal text-ink-2" title={`${i.shortId} · ${i.cause}`}>
+          <span className="font-mono">{i.shortId}</span> · {i.cause}
         </span>
       </span>
     ),

@@ -316,7 +316,7 @@ func (m *Module) remind(ctx context.Context) error {
 			AND coalesce((SELECT r.remind_minutes FROM uptime.alert_rules r WHERE r.project_id = i.project_id),
 				(SELECT o.remind_minutes FROM uptime.org_alert_rules o WHERE o.org_id = m.org_id), 0) > 0
 			AND NOT `+inMaintenance+`
-		RETURNING `+monitorCols+`, i.id::text, i.cause, i.started_at`)
+		RETURNING `+monitorCols+`, i.id::text, i.number, i.cause, i.started_at`)
 	type due struct {
 		mon monitor
 		inc incidentInfo
@@ -324,7 +324,7 @@ func (m *Module) remind(ctx context.Context) error {
 	var list []due
 	for rows.Next() {
 		var d due
-		if err := rows.Scan(append(monitorPtrs(&d.mon), &d.inc.ID, &d.inc.Cause, &d.inc.StartedAt)...); err != nil {
+		if err := rows.Scan(append(monitorPtrs(&d.mon), &d.inc.ID, &d.inc.Number, &d.inc.Cause, &d.inc.StartedAt)...); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan reminder: %w", err)
 		}
@@ -360,11 +360,17 @@ func (m *Module) monitorURL(mon monitor) string {
 
 // notification builds the channel-independent notification of an alert event.
 func (m *Module) notification(mon monitor, event string, inc incidentInfo) kernel.Notification {
+	if inc.Number > 0 {
+		inc.ShortID = kernel.ShortID(mon.ProjectSlug, shortTag, inc.Number)
+	}
 	n := kernel.Notification{Source: "uptime", Title: mon.Name, URL: m.monitorURL(mon), DedupKey: "uptime:monitor:" + mon.ID,
 		Project: &kernel.Project{ID: mon.ProjectID, OrgID: mon.OrgID, Slug: mon.ProjectSlug},
 		Fields:  [][2]string{{"Type", mon.Type}, {"Target", cut(target(mon), 200)}},
 		Data: map[string]any{"monitor": map[string]any{"id": mon.ID, "name": mon.Name, "type": mon.Type, "target": target(mon)},
 			"incident": inc, "project": mon.ProjectSlug}}
+	if inc.ShortID != "" {
+		n.Fields = append(n.Fields, [2]string{"Incident", inc.ShortID})
+	}
 	since := [2]string{"Since", inc.StartedAt.UTC().Format("2006-01-02 15:04 UTC")}
 	switch event {
 	case "down", "reminder":

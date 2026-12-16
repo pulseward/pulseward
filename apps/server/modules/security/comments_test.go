@@ -5,6 +5,7 @@ package security
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/pulseward/pulseward/apps/server/internal/comments"
@@ -48,6 +49,16 @@ func TestFindingComments(t *testing.T) {
 	}
 	if code, _, _ := e.do("GET", other.api("/findings/"+f.ID+"/comments"), as(other.owner), nil); code != 404 {
 		t.Fatalf("other org read: %d", code)
+	}
+	// The short ID addresses it like the UUID (case-insensitive), never in another org.
+	if f.ShortID != strings.ToUpper(p.slug)+"-SEC-1" {
+		t.Fatalf("short ID: %q", f.ShortID)
+	}
+	if got := get[struct{ Finding findingJSON }](e, p.api("/findings/"+strings.ToLower(f.ShortID)), p.owner).Finding; got.ID != f.ID {
+		t.Fatalf("by short ID: %+v", got)
+	}
+	if code, _, _ := e.do("GET", other.api("/findings/"+f.ShortID), as(other.owner), nil); code != 404 {
+		t.Fatalf("other org by short ID: %d", code)
 	}
 	var r struct{ Comment comments.Comment }
 	code, _, body := e.do("POST", b, as(member), map[string]string{"body": "**Blocked** at the proxy.\n\n- checked logs"})

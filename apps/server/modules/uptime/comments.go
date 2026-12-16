@@ -39,12 +39,18 @@ func (m *Module) registerComments(r *kernel.Router) {
 
 var errIncidentNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
 
-// incident returns incident id among the request's projects.
+// shortTag marks an incident's short ID (kernel.ShortID): WEB-INC-7.
+const shortTag = "INC"
+
+// incident returns incident id (UUID or short ID) among the request's projects.
 func (m *Module) incident(ctx context.Context, id string) (incidentJSON, error) {
-	if !uuidRe.MatchString(id) {
+	where, args := " AND i.id = $2", []any{id}
+	if p, n, ok := kernel.ResolveShortID(id, shortTag, kernel.ProjectsFrom(ctx)); ok {
+		where, args = " AND i.project_id = $2 AND i.number = $3", []any{p.ID, n}
+	} else if !uuidRe.MatchString(id) {
 		return incidentJSON{}, errIncidentNotFound
 	}
-	list, err := m.queryIncidents(ctx, " AND i.id = $2", id)
+	list, err := m.queryIncidents(ctx, where, args...)
 	if err != nil {
 		return incidentJSON{}, err
 	}

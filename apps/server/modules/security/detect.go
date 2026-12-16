@@ -533,9 +533,20 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 				return fmt.Errorf("new events: %w", err)
 			}
 		}
+		// A number only for a new finding: an open one is locked above, so its upsert updates (0 is never
+		// stored) and the counter row stays untouched for the many checks of an ongoing attack. A finding
+		// opened concurrently by another project's check makes this one update it: that number is skipped.
+		var number int64
+		if prevSev == "" {
+			if err := tx.QueryRow(ctx, `INSERT INTO security.finding_counters (project_id, last_number) VALUES ($1, 1)
+				ON CONFLICT (project_id) DO UPDATE SET last_number = security.finding_counters.last_number + 1
+				RETURNING last_number`, proj.ID).Scan(&number); err != nil {
+				return fmt.Errorf("allocate finding number: %w", err)
+			}
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO security.findings AS f (org_id, project_id, rule, severity, title, subject_kind, subject, ip,
-				country, projects, details, event_count, first_seen, last_seen)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid[], $11, $12, $13, $14)
+				country, projects, details, event_count, first_seen, last_seen, number)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid[], $11, $12, $13, $14, $17)
 			ON CONFLICT (org_id, rule, subject_kind, subject) WHERE status IN ('open', 'acknowledged') DO UPDATE SET
 				last_seen = GREATEST(f.last_seen, EXCLUDED.last_seen),
 				severity = CASE WHEN array_position($15::text[], EXCLUDED.severity) > array_position($15::text[], f.severity)
@@ -547,8 +558,11 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 				event_count = f.event_count + $16
 			RETURNING id::text, xmax = 0`,
 			org.ID, proj.ID, c.rule.Name, sev, title, c.kind, c.subject, ip, c.ev.Country, projects, details, count,
-			first, last, severities, added).Scan(&findingID, &inserted); err != nil {
+			first, last, severities, added, number).Scan(&findingID, &inserted); err != nil {
 			return fmt.Errorf("upsert finding: %w", err)
+		}
+		if inserted && number == 0 {
+			return errors.New("upsert finding: inserted without a number")
 		}
 		// Evidence: the newest matching events, up to 200 per finding ($4: the filter never uses the measure's extra args).
 		if _, err := tx.Exec(ctx, `INSERT INTO security.finding_events (finding_id, event_id, project_id, timestamp, event)

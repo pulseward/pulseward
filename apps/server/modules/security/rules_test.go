@@ -187,6 +187,11 @@ func TestWouldBlock(t *testing.T) {
 	if f := e.findings(p, "wouldBlock=true"); len(f) != 1 || !strings.Contains(string(f[0].Details), "wouldBlock") || !strings.Contains(string(f[0].Details), `"measured":4`) {
 		t.Errorf("updated finding: %+v", f)
 	}
+	// Updating the open finding takes no number: the counter only moves for new findings.
+	var last int64
+	if err := e.pool.QueryRow(t.Context(), `SELECT last_number FROM security.finding_counters WHERE project_id = $1`, p.id).Scan(&last); err != nil || last != 1 {
+		t.Errorf("counter after update: %d %v", last, err)
+	}
 	// The SDKs' would-be blocks count by their count attribute; the same IP is one subject.
 	wb := func(ip string, n any) map[string]any {
 		return ev(wouldBlockType, map[string]any{"ip": ip, "attributes": map[string]any{"rule": "scanner", "subjectKind": "ip", "count": n}})

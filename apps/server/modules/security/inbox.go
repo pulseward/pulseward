@@ -22,8 +22,8 @@ func (m *Module) notifyAssigned(ctx context.Context, f findingJSON, to *string) 
 	org := kernel.OrgFrom(ctx)
 	p := kernel.Project{ID: f.ProjectID, OrgID: org.ID, Slug: f.Project}
 	n := kernel.Notification{Source: "security", Event: "finding.assigned", Severity: kernel.SeverityInfo,
-		Title: "Finding " + f.Title + " was assigned to you", Body: "Severity " + f.Severity + ", " + f.Status + ".", Project: &p, DedupKey: f.ID,
-		URL: config.BaseURL() + "/" + org.Slug + "/security/findings/" + f.ID + "?project=" + f.Project}
+		Title: f.ShortID + " was assigned to you", Body: f.Title + ". Severity " + f.Severity + ", " + f.Status + ".", Project: &p, DedupKey: f.ID,
+		URL: config.BaseURL() + "/" + org.Slug + "/security/findings/" + f.ShortID + "?project=" + f.Project}
 	if err := m.deps.UserNotify.NotifyUsers(ctx, &org, []string{*to}, kernel.CategoryAssigned, n); err != nil {
 		m.deps.Log.Error("user notification", "event", n.Event, "err", err)
 	}
@@ -68,7 +68,7 @@ func (m *Module) notifyComment(ctx context.Context, f findingJSON, body string) 
 	org := kernel.OrgFrom(ctx)
 	p := kernel.Project{ID: f.ProjectID, OrgID: org.ID, Slug: f.Project}
 	n := kernel.Notification{Source: "security", Severity: kernel.SeverityInfo, Body: body, Project: &p, DedupKey: f.ID,
-		URL: config.BaseURL() + "/" + org.Slug + "/security/findings/" + f.ID + "?project=" + f.Project}
+		URL: config.BaseURL() + "/" + org.Slug + "/security/findings/" + f.ShortID + "?project=" + f.Project}
 	mentioned, err := m.deps.UserNotify.Mentioned(ctx, org, body)
 	if err != nil {
 		m.deps.Log.Error("comment mentions", "finding_id", f.ID, "err", err)
@@ -79,11 +79,11 @@ func (m *Module) notifyComment(ctx context.Context, f findingJSON, body string) 
 		}
 	}
 	if len(mentioned) > 0 {
-		n.Event, n.Title = "finding.mention", "You were mentioned on finding "+f.Title
+		n.Event, n.Title = "finding.mention", "You were mentioned on "+f.ShortID+": "+f.Title
 		notify(mentioned, kernel.CategoryMentions)
 	}
 	if f.AssigneeID != nil && !slices.Contains(mentioned, *f.AssigneeID) {
-		n.Event, n.Title = "finding.comment", "New comment on finding "+f.Title
+		n.Event, n.Title = "finding.comment", "New comment on "+f.ShortID+": "+f.Title
 		notify([]string{*f.AssigneeID}, kernel.CategoryComments)
 	}
 }
