@@ -7,6 +7,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Fixed
 
 - Phones: the bottom tab bar fits the screen; its tabs share the width instead of scrolling sideways.
+- Org and project overviews refresh on their own while the tab is visible (product figures every 30 s, the Uptime monitors every 15 s), and at once when you return to the tab, so a monitor that recovered turns green without reloading the page.
 
 ## [0.20.2] - 2026-12-12
 

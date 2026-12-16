@@ -4,7 +4,7 @@ import { useContext } from "react";
 import { Link } from "react-router";
 import { orgPath } from "@/kernel/api";
 import { TenantCtx } from "@/kernel/context";
-import { useApi } from "@/kernel/data";
+import { useApi, usePoll } from "@/kernel/data";
 import { HeartbeatBar, shownStatus } from "./lib";
 import type { Monitor } from "./types";
 
@@ -42,6 +42,7 @@ export function summarySections(all: Monitor[], filtered: boolean, projectName: 
 export function MonitorsSummary({ org, project }: { org: string; project: string | null }) {
   const projects = useContext(TenantCtx)?.projects;
   const res = useApi<{ monitors: Monitor[] }>(`${orgPath(org)}/uptime/monitors${project ? `?project=${encodeURIComponent(project)}` : ""}`);
+  usePoll(res.reload);
   const monitors = (res.data?.monitors ?? [])
     .filter((m) => m.type !== "group")
     .sort((a, b) => ORDER.indexOf(shownStatus(a)) - ORDER.indexOf(shownStatus(b)) || a.name.localeCompare(b.name));

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Badge } from "@a31labs/rax/badge";
 import { Combobox } from "@a31labs/rax/combobox";
 import { Field } from "@a31labs/rax/field";
@@ -9,7 +9,7 @@ import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 export { ProjectField, useDefaultProject } from "@/kernel/project-field";
 import type { Beat, Day, Monitor, MonitorType, PublicStatus, Tag } from "./types";
-export { LoadError, useApi } from "@/kernel/data";
+export { LoadError, useApi, usePoll } from "@/kernel/data";
 export { useParam } from "@/kernel/url-state";
 
 type Params = Record<string, string | number | null | undefined | false>;
@@ -34,20 +34,6 @@ export function useUptime() {
     projectApi: project ? `${projectPath(org.slug, project.slug)}/uptime` : null,
     href: (path: string, params: Params = {}) => withQuery(`/${org.slug}/uptime${path}`, { ...params, project: project?.slug }),
   };
-}
-
-/** Reloads every `ms` while the page is visible (live monitor status). */
-export function usePoll(reload: () => void, ms = 15000) {
-  const latest = useRef(reload);
-  useEffect(() => {
-    latest.current = reload;
-  });
-  useEffect(() => {
-    const t = setInterval(() => {
-      if (document.visibilityState === "visible") latest.current();
-    }, ms);
-    return () => clearInterval(t);
-  }, [ms]);
 }
 
 export const TYPE_LABEL: Record<MonitorType, string> = {
