@@ -378,3 +378,17 @@ func TestRouteCatalog(t *testing.T) {
 		t.Errorf("Routes() = %+v", got)
 	}
 }
+
+func TestShortID(t *testing.T) {
+	ps := []Project{{ID: "1", Slug: "web"}, {ID: "2", Slug: "my-app"}}
+	if got := ShortID("my-app", "SEC", 12); got != "MY-APP-SEC-12" {
+		t.Fatalf("ShortID = %q", got)
+	}
+	for s, want := range map[string]string{"MY-APP-SEC-12": "2", "web-sec-1": "1", "WEB-SEC-0": "", "WEB-12": "", "WEB-INC-3": "",
+		"API-SEC-3": "", "-SEC-3": "", "WEB-SEC-+3": "", "WEB-SEC-": "", "0193f2a1-7c4e-7000-8000-000000000001": ""} {
+		p, _, ok := ResolveShortID(s, "SEC", ps)
+		if ok != (want != "") || p.ID != want {
+			t.Errorf("ResolveShortID(%q) = %q, %v; want %q", s, p.ID, ok, want)
+		}
+	}
+}

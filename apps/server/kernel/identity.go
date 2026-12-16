@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -227,6 +228,35 @@ func ProjectSlugs(ctx context.Context) map[string]string {
 		out[p.ID] = p.Slug
 	}
 	return out
+}
+
+// ShortID is how a numbered entity is shown and addressed: the upper-case project slug, a tag naming
+// the kind and the entity's number in its project, e.g. WEB-SEC-12 (a security finding). The project
+// in the ID lets an OrgWide route find it among ProjectsFrom, so hidden projects answer 404.
+func ShortID(projectSlug, tag string, n int64) string {
+	return strings.ToUpper(projectSlug) + "-" + tag + "-" + strconv.FormatInt(n, 10)
+}
+
+// ResolveShortID finds the project and number of a ShortID with tag (case-insensitive) among
+// projects; ok is false for anything else, e.g. a UUID or a project not among them.
+func ResolveShortID(s, tag string, projects []Project) (Project, int64, bool) {
+	i := strings.LastIndexByte(s, '-')
+	if i < 1 || len(s)-i-1 > 18 || strings.Trim(s[i+1:], "0123456789") != "" {
+		return Project{}, 0, false
+	}
+	n, err := strconv.ParseInt(s[i+1:], 10, 64)
+	suffix := "-" + tag
+	head := s[:i]
+	if err != nil || n < 1 || len(head) <= len(suffix) || !strings.EqualFold(head[len(head)-len(suffix):], suffix) {
+		return Project{}, 0, false
+	}
+	slug := strings.ToLower(head[:len(head)-len(suffix)])
+	for _, p := range projects {
+		if p.Slug == slug {
+			return p, n, true
+		}
+	}
+	return Project{}, 0, false
 }
 
 func MetaFrom(ctx context.Context) RequestMeta { m, _ := ctx.Value(keyMeta).(RequestMeta); return m }

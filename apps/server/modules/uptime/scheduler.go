@@ -261,19 +261,22 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			}
 			if openID != "" && newStatus != openKn {
 				var started time.Time
-				if err := tx.QueryRow(ctx, `UPDATE uptime.incidents SET resolved_at = $2 WHERE id = $1 RETURNING started_at`, openID, now).Scan(&started); err != nil {
+				var number int64
+				if err := tx.QueryRow(ctx, `UPDATE uptime.incidents SET resolved_at = $2 WHERE id = $1 RETURNING started_at, number`, openID, now).Scan(&started, &number); err != nil {
 					return fmt.Errorf("resolve incident: %w", err)
 				}
 				if newStatus == "up" && !maint {
-					inc := incidentInfo{ID: openID, Kind: openKn, StartedAt: started, ResolvedAt: &now}
+					inc := incidentInfo{ID: openID, Number: number, Kind: openKn, StartedAt: started, ResolvedAt: &now}
 					alerts = append(alerts, pendingAlert{"up", inc})
 				}
 				openID = ""
 			}
 			if (newStatus == "down" || newStatus == "degraded") && openID == "" {
 				inc := incidentInfo{Kind: newStatus, Cause: r.Msg, StartedAt: now}
-				if err := tx.QueryRow(ctx, `INSERT INTO uptime.incidents (project_id, monitor_id, kind, cause, started_at)
-					VALUES ($1, $2, $3, $4, $5) RETURNING id::text`, mon.ProjectID, mon.ID, newStatus, r.Msg, now).Scan(&inc.ID); err != nil {
+				if err := tx.QueryRow(ctx, `WITH n AS (INSERT INTO uptime.incident_counters (project_id, last_number) VALUES ($1, 1)
+						ON CONFLICT (project_id) DO UPDATE SET last_number = uptime.incident_counters.last_number + 1 RETURNING last_number)
+					INSERT INTO uptime.incidents (project_id, monitor_id, kind, cause, started_at, number)
+					SELECT $1, $2, $3, $4, $5, last_number FROM n RETURNING id::text, number`, mon.ProjectID, mon.ID, newStatus, r.Msg, now).Scan(&inc.ID, &inc.Number); err != nil {
 					return fmt.Errorf("open incident: %w", err)
 				}
 				if !maint {
@@ -285,9 +288,9 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			// nobody acknowledged it).
 			inc := incidentInfo{Kind: "down"}
 			var notified bool
-			err := tx.QueryRow(ctx, `SELECT id::text, cause, started_at, notified_at IS NOT NULL AND acknowledged_at IS NULL FROM uptime.incidents
+			err := tx.QueryRow(ctx, `SELECT id::text, number, cause, started_at, notified_at IS NOT NULL AND acknowledged_at IS NULL FROM uptime.incidents
 				WHERE monitor_id = $1 AND resolved_at IS NULL`,
-				mon.ID).Scan(&inc.ID, &inc.Cause, &inc.StartedAt, &notified)
+				mon.ID).Scan(&inc.ID, &inc.Number, &inc.Cause, &inc.StartedAt, &notified)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("open incident: %w", err)
 			}
@@ -357,6 +360,8 @@ func b2i(b bool) int {
 
 type incidentInfo struct {
 	ID         string     `json:"id"`
+	ShortID    string     `json:"shortId,omitempty"` // set by notification from Number
+	Number     int64      `json:"-"`
 	Kind       string     `json:"kind"`
 	Cause      string     `json:"cause"`
 	StartedAt  time.Time  `json:"startedAt"`

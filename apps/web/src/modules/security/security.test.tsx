@@ -75,6 +75,7 @@ const event: SecurityEvent = {
 
 const finding: Finding = {
   id: "0193f0d4-0000-7000-8000-0000000000f1",
+  shortId: "WEB-SEC-1",
   project: "web",
   projects: ["web", "hub"],
   rule: "brute_force_ip",
@@ -476,4 +477,10 @@ describe("alert rules", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(JSON.parse(calls.find((c) => c.method === "PUT")!.body!).events).toEqual(["finding.opened", "finding.escalated", "finding.resolved"]);
   });
+});
+
+it("opens a finding's short ID from the quick menu, only in visible projects", () => {
+  expect(security.lookup!("web-sec-3", ["web"])).toEqual([{ label: "WEB-SEC-3", hint: "Finding", path: "findings/WEB-SEC-3" }]);
+  expect(security.lookup!("API-SEC-3", ["web"])).toEqual([]);
+  expect(security.lookup!("WEB-3", ["web"])).toEqual([]);
 });

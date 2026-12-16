@@ -41,8 +41,10 @@ export function findingColumns(s: Sec): Column<Finding>[] {
           <span className="truncate" title={f.title}>
             {f.title}
           </span>
-          <span className="truncate text-sm font-normal text-ink-2" title={`${f.projects.join(", ") || f.project} · ${f.rule}`}>
-            {f.projects.join(", ") || f.project} · {f.rule}
+          {/* The short ID names the raising project; more projects follow it. */}
+          <span className="truncate text-sm font-normal text-ink-2" title={`${f.shortId} · ${f.projects.join(", ") || f.project} · ${f.rule}`}>
+            <span className="font-mono">{f.shortId}</span>
+            {f.projects.length > 1 && ` · ${f.projects.join(", ")}`} · {f.rule}
           </span>
           {/* The Subject column is hidden below md: name the attacked IP or account here instead, as
               text: this cell is the row's link (rowHref), and a link inside it is invalid HTML. */}
@@ -147,7 +149,7 @@ export function FindingsPage() {
         error={list.error?.message}
         onRetry={list.reload}
         pageSize={1000}
-        rowHref={(f) => s.href(`/findings/${f.id}`)}
+        rowHref={(f) => s.href(`/findings/${f.shortId}`)}
         onRowNavigate={(h) => navigate(h)}
         empty={{ title: "No findings", description: "Nothing matches. Detections across your apps appear here." }}
       />
@@ -221,7 +223,7 @@ export function FindingPage() {
   const res = useApi<FindingDetail>(s.entityApi(`/findings/${encodeURIComponent(id)}`));
   const [busy, setBusy] = useState("");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  const crumbs = [{ label: "Findings", href: s.href("/findings") }, { label: res.data?.finding.title ?? "Finding" }];
+  const crumbs = [{ label: "Findings", href: s.href("/findings") }, { label: res.data?.finding.shortId ?? "Finding" }];
   const d = res.data;
   if (!d)
     return (
@@ -319,7 +321,7 @@ export function FindingPage() {
               { key: "First seen", value: <RelativeTime date={f.firstSeen} /> },
               { key: "Last seen", value: <RelativeTime date={f.lastSeen} /> },
               { key: "Assignee", value: personName(f.assignee) },
-              { key: "Finding ID", value: <Copyable value={f.id} what="finding ID" mono /> },
+              { key: "Finding ID", value: <Copyable value={f.shortId} what="finding ID" mono /> },
             ]}
           />
         </Panel>

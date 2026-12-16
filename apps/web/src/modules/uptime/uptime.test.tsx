@@ -347,6 +347,7 @@ describe("uptime", () => {
     const id = "0195f000-0000-7000-8000-0000000000a1";
     const incident = {
       id,
+      shortId: "WEB-INC-1",
       project: "web",
       monitorId: monitor.id,
       monitorName: "API health",
@@ -362,11 +363,11 @@ describe("uptime", () => {
     };
     const acked = { ...incident, acknowledgedAt: "2026-11-27T10:02:00Z", acknowledgedBy: { id: "u1", name: "Ada" } };
     const calls = mockApi({
-      [`GET ${API}/incidents/${id}`]: { body: { incident, timeline: [] } },
+      [`GET ${API}/incidents/WEB-INC-1`]: { body: { incident, timeline: [] } },
       [`PATCH ${API}/incidents/${id}`]: { body: { incident: acked } },
       [`GET ${API}/incidents`]: { body: { incidents: [], open: 0, nextCursor: null } },
     });
-    open(`/acme/uptime/incidents/${id}`, ["uptime.monitors.view", "uptime.incidents.manage"], null, () => true);
+    open("/acme/uptime/incidents/WEB-INC-1", ["uptime.monitors.view", "uptime.incidents.manage"], null, () => true); // loads by short ID, PATCHes the UUID
     await userEvent.click(await screen.findByRole("button", { name: "Acknowledge" }));
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ acknowledged: true }));
     expect(incidentMarkdown(acked, [])).toContain("by Ada (reminders stopped)");
@@ -537,10 +538,16 @@ describe("uptime", () => {
 
   it("drafts a status post from the page's open incidents only, by display name", () => {
     const page = { title: "Acme status", monitors: [{ monitorId: "m1", displayName: "Website", group: "" }] };
-    const incident = { id: "i1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null, acknowledgedAt: null, acknowledgedBy: null };
+    const incident = { id: "i1", shortId: "WEB-INC-1", project: "web", monitorId: "m1", monitorName: "web-prod-01 http", monitorType: "http" as const, kind: "down" as const, cause: "dial tcp 10.0.0.5:443: refused", startedAt: "2026-11-27T10:00:00Z", resolvedAt: null, durationSeconds: 60, assignee: null, acknowledgedAt: null, acknowledgedBy: null };
     const text = statusPostMarkdown(page, [incident, { ...incident, id: "i2", monitorId: "other" }, { ...incident, id: "i3", resolvedAt: "2026-11-27T10:05:00Z" }], []);
     expect(text).toContain("| Website | down | 2026-11-27T10:00:00Z |");
     expect(text).not.toContain("web-prod-01");
     expect(text.match(/\| Website \| down/g)).toHaveLength(1);
   });
+});
+
+it("opens an incident's short ID from the quick menu, only in visible projects", () => {
+  expect(uptime.lookup!("my-app-inc-7", ["my-app"])).toEqual([{ label: "MY-APP-INC-7", hint: "Incident", path: "incidents/MY-APP-INC-7" }]);
+  expect(uptime.lookup!("WEB-INC-7", ["api"])).toEqual([]);
+  expect(uptime.lookup!("WEB-SEC-7", ["web"])).toEqual([]);
 });

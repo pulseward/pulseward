@@ -33,6 +33,11 @@ export const uptime: ModuleDef = {
       ],
     };
   },
+  // Short IDs (<PROJECT>-INC-<n>) of visible projects open the incident.
+  lookup: (q, projects) => {
+    const m = /^([a-z0-9][a-z0-9-]*)-inc-([1-9]\d*)$/i.exec(q);
+    return m && projects.includes(m[1]!.toLowerCase()) ? [{ label: q.toUpperCase(), hint: "Incident", path: `incidents/${q.toUpperCase()}` }] : [];
+  },
   inbox: async (org, signal, { mine, project }) => {
     const assignee = mine ? "me" : null;
     // Acknowledged incidents are taken care of: not open work.
@@ -49,7 +54,7 @@ export const uptime: ModuleDef = {
         label: i.kind === "down" ? "Down" : "Degraded",
         tone: i.kind === "down" ? "danger" : "warn",
         since: i.startedAt,
-        path: `incidents/${i.id}`,
+        path: `incidents/${i.shortId}`,
         assignee: i.assignee,
       })),
       links: [

@@ -487,6 +487,8 @@ func fill[T any](pts []T, from, to time.Time, step time.Duration, zero func(time
 
 type findingJSON struct {
 	ID          string          `json:"id"`
+	ShortID     string          `json:"shortId"` // <PROJECT>-SEC-<n>, addresses the finding like its id
+	Number      int64           `json:"-"`
 	ProjectID   string          `json:"-"`
 	Project     string          `json:"project"`
 	Projects    []string        `json:"projects"`
@@ -509,12 +511,12 @@ type findingJSON struct {
 }
 
 const findingCols = `id::text, project_id::text, projects::text[], rule, severity, title, subject_kind, subject, ip, country, details,
-	status, assignee_id::text, event_count, first_seen, last_seen, status_changed_at, created_at`
+	status, assignee_id::text, event_count, first_seen, last_seen, status_changed_at, created_at, number`
 
 func scanFinding(row pgx.CollectableRow) (findingJSON, error) {
 	var f findingJSON
 	err := row.Scan(&f.ID, &f.ProjectID, &f.Projects, &f.Rule, &f.Severity, &f.Title, &f.SubjectKind, &f.Subject, &f.IP, &f.Country,
-		&f.Details, &f.Status, &f.AssigneeID, &f.EventCount, &f.FirstSeen, &f.LastSeen, &f.StatusAt, &f.CreatedAt)
+		&f.Details, &f.Status, &f.AssigneeID, &f.EventCount, &f.FirstSeen, &f.LastSeen, &f.StatusAt, &f.CreatedAt, &f.Number)
 	return f, err
 }
 
@@ -542,6 +544,7 @@ func (m *Module) decorate(ctx context.Context, list []findingJSON) error {
 	for i := range list {
 		f := &list[i]
 		f.Project = slug[f.ProjectID]
+		f.ShortID = kernel.ShortID(f.Project, shortTag, f.Number)
 		var vis []string
 		for _, p := range f.Projects {
 			if s, ok := slug[p]; ok {
@@ -679,11 +682,18 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 
 var errFindingNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Finding not found.")
 
+// shortTag marks a finding's short ID (kernel.ShortID): WEB-SEC-12.
+const shortTag = "SEC"
+
+// finding returns the finding with id (UUID or short ID) among the request's projects.
 func (m *Module) finding(ctx context.Context, id string) (findingJSON, error) {
-	if !uuidRe.MatchString(id) {
+	where, arg := `id = $2`, []any{id}
+	if p, n, ok := kernel.ResolveShortID(id, shortTag, kernel.ProjectsFrom(ctx)); ok {
+		where, arg = `project_id = $2 AND number = $3`, []any{p.ID, n}
+	} else if !uuidRe.MatchString(id) {
 		return findingJSON{}, errFindingNotFound
 	}
-	list, _, err := m.findings(ctx, `id = $2`, []any{id}, 1)
+	list, _, err := m.findings(ctx, where, arg, 1)
 	if err != nil {
 		return findingJSON{}, err
 	}

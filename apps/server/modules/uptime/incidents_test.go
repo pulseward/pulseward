@@ -12,8 +12,8 @@ func TestIncidentAssignee(t *testing.T) {
 	p := e.project()
 	mon := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"project": "web", "name": "Cron", "type": "heartbeat", "interval": 60})["monitor"].(map[string]any)
 	var id string
-	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, kind, cause, started_at)
-		VALUES ($1, $2, 'down', 'No heartbeat', now()) RETURNING id::text`, p.id, mon["id"]).Scan(&id); err != nil {
+	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, number, kind, cause, started_at)
+		VALUES ($1, $2, 1, 'down', 'No heartbeat', now()) RETURNING id::text`, p.id, mon["id"]).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	path := p.api("/incidents/" + id)
@@ -47,10 +47,18 @@ func TestIncidentAssignee(t *testing.T) {
 		t.Fatalf("unassigned: %v", inc)
 	}
 
-	// Another org cannot reach it.
+	// The short ID addresses it like the UUID.
+	if got := e.must(200, "GET", p.api("/incidents/web-inc-1"), p.owner, nil)["incident"].(map[string]any); got["id"] != id || got["shortId"] != "WEB-INC-1" {
+		t.Fatalf("by short ID: %v", got)
+	}
+
+	// Another org cannot reach it, also not by the short ID (its project has the same slug).
 	other := e.project()
 	if code, _ := e.do("PATCH", other.api("/incidents/"+id), other.owner, map[string]any{"assignee": "me"}); code != 404 {
 		t.Fatalf("other org: %d", code)
+	}
+	if code, _ := e.do("GET", other.api("/incidents/WEB-INC-1"), other.owner, nil); code != 404 {
+		t.Fatalf("other org by short ID: %d", code)
 	}
 }
 
@@ -60,8 +68,8 @@ func TestIncidentAcknowledge(t *testing.T) {
 	e.must(200, "PUT", p.projectAPI("/alerts"), p.owner, map[string]any{"channelIds": []string{"c1"}, "onRecovery": true, "remindMinutes": 5})
 	mon := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"project": "web", "name": "Cron", "type": "heartbeat", "interval": 60})["monitor"].(map[string]any)
 	var id string
-	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, kind, cause, started_at, notified_at, last_notified_at)
-		VALUES ($1, $2, 'down', 'No heartbeat', now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour') RETURNING id::text`,
+	if err := e.pool.QueryRow(t.Context(), `INSERT INTO uptime.incidents (project_id, monitor_id, number, kind, cause, started_at, notified_at, last_notified_at)
+		VALUES ($1, $2, 1, 'down', 'No heartbeat', now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour') RETURNING id::text`,
 		p.id, mon["id"]).Scan(&id); err != nil {
 		t.Fatal(err)
 	}

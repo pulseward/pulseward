@@ -40,6 +40,7 @@ func (m *Module) registerMoreAPI(r *kernel.Router) {
 
 type incidentJSON struct {
 	ID          string         `json:"id"`
+	ShortID     string         `json:"shortId" db:"-"` // <PROJECT>-INC-<n>, addresses the incident like its id
 	Project     string         `json:"project"`
 	MonitorID   string         `json:"monitorId"`
 	MonitorName string         `json:"monitorName"`
@@ -55,11 +56,12 @@ type incidentJSON struct {
 	AcknowledgedAt   *time.Time     `json:"acknowledgedAt"`
 	AcknowledgedByID *string        `json:"-"`
 	AcknowledgedBy   *kernel.Person `json:"acknowledgedBy" db:"-"` // null when that user was deleted
+	Number           int64          `json:"-"`
 	projectID        string
 }
 
 const incidentCols = `i.id::text, i.project_id::text, i.monitor_id::text, m.name, m.type, i.kind, i.cause, i.started_at, i.resolved_at,
-	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int, i.assignee_id::text, i.acknowledged_at, i.acknowledged_by::text`
+	extract(epoch FROM coalesce(i.resolved_at, now()) - i.started_at)::int, i.assignee_id::text, i.acknowledged_at, i.acknowledged_by::text, i.number`
 
 const incidentPage = 200
 
@@ -74,6 +76,7 @@ func (m *Module) queryIncidents(ctx context.Context, where string, args ...any) 
 	for i := range list {
 		list[i].projectID = list[i].Project
 		list[i].Project = slugs[list[i].Project]
+		list[i].ShortID = kernel.ShortID(list[i].Project, shortTag, list[i].Number)
 	}
 	return list, m.decorateAssignees(ctx, list)
 }
@@ -144,10 +147,11 @@ func (m *Module) decorateAssignees(ctx context.Context, list []incidentJSON) err
 // resume, the next one when the remind interval since the last alert has passed).
 func (m *Module) updateIncident(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	id := r.PathValue("id")
-	if !uuidRe.MatchString(id) {
-		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
+	inc, err := m.incident(ctx, r.PathValue("id"))
+	if err != nil {
+		return err
 	}
+	id := inc.ID
 	var in struct {
 		Assignee     *string `json:"assignee"`
 		Acknowledged *bool   `json:"acknowledged"`
@@ -158,13 +162,7 @@ func (m *Module) updateIncident(w http.ResponseWriter, r *http.Request) error {
 	if in.Assignee == nil && in.Acknowledged == nil {
 		return kernel.Invalid(map[string]string{"assignee": "send assignee (a user ID, \"me\" or \"\" to unassign) or acknowledged (true or false)"})
 	}
-	list, err := m.queryIncidents(ctx, " AND i.id = $2", id)
-	if err != nil {
-		return err
-	}
-	if len(list) == 0 {
-		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
-	}
+	list := []incidentJSON{inc}
 	pr, _ := kernel.PrincipalFrom(ctx)
 	var a string
 	if in.Assignee != nil {
@@ -307,18 +305,10 @@ type timelineEntry struct {
 
 func (m *Module) getIncident(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	id := r.PathValue("id")
-	if !uuidRe.MatchString(id) {
-		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
-	}
-	list, err := m.queryIncidents(ctx, " AND i.id = $2", id)
+	inc, err := m.incident(ctx, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	if len(list) == 0 {
-		return kernel.Errorf(http.StatusNotFound, "not_found", "Incident not found.")
-	}
-	inc := list[0]
 	tl := []timelineEntry{{Time: inc.StartedAt, Type: "started", Status: inc.Kind, Title: "Monitor " + inc.Kind, Message: inc.Cause}}
 	end := time.Now()
 	if inc.ResolvedAt != nil {

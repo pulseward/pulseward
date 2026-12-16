@@ -119,6 +119,7 @@ export function incidentMarkdown(i: Incident, timeline: TimelineEntry[], comment
     md.heading(1, `Uptime incident: ${i.monitorName} ${i.kind}`),
     `An incident of a ${TYPE_LABEL[i.monitorType]} monitor in Pulseward (project ${i.project}). Please explain the likely cause and suggest next steps.`,
     md.kv([
+      ["ID", i.shortId],
       ["Monitor", i.monitorName],
       ["Kind", i.kind],
       ["Cause", multiline ? "see below" : i.cause],

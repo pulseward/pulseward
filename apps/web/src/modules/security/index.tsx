@@ -39,6 +39,11 @@ export const security: ModuleDef = {
     };
   },
   // Open = open high and critical findings; mine = active (open or acknowledged) and assigned to me.
+  // Short IDs (<PROJECT>-SEC-<n>) of visible projects open the finding.
+  lookup: (q, projects) => {
+    const m = /^([a-z0-9][a-z0-9-]*)-sec-([1-9]\d*)$/i.exec(q);
+    return m && projects.includes(m[1]!.toLowerCase()) ? [{ label: q.toUpperCase(), hint: "Finding", path: `findings/${q.toUpperCase()}` }] : [];
+  },
   inbox: async (org, signal, { mine, project }) => {
     const list = (q: Record<string, string>) =>
       api<{ findings: Finding[]; nextCursor?: string | null }>(withQuery(`${orgPath(org)}/security/findings`, { ...q, limit: "10", project }), { signal });
@@ -50,7 +55,7 @@ export const security: ModuleDef = {
       label: capitalize(f.severity),
       tone: f.severity === "critical" ? "danger" : f.severity === "high" ? "warn" : "info",
       since: f.lastSeen,
-      path: `findings/${f.id}`,
+      path: `findings/${f.shortId}`,
       assignee: f.assignee,
     });
     if (mine) {

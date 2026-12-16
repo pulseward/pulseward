@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security findings and Uptime incidents get short IDs like Errors issues: `WEB-SEC-12` and `WEB-INC-7` (project and number). Lists, detail pages, alerts, notifications and Copy for AI show them, links use them, the quick menu opens them, and the API accepts them wherever it took the UUID (the UUID keeps working). Existing findings and incidents are numbered in the order they were created.
+
 ### Fixed
 
 - Phones: the bottom tab bar fits the screen; its tabs share the width instead of scrolling sideways.

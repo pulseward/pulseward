@@ -63,7 +63,7 @@ A write route answering 404 while its read works usually means the token lacks t
 
 ## Fix one problem (`fix` prompt)
 
-The target is an Errors short ID (`WEB-42`), `trace:<id>`, `finding:<id>`, `event:<id>` (a security event), `monitor:<id>`, `incident:<id>`, or a dashboard URL (`{{ORIGIN}}/{org}/...`: read the org and the ID from it).
+The target is an Errors short ID (`WEB-42`), `trace:<id>`, `finding:<id>` (a short ID like `WEB-SEC-12` or a UUID), `event:<id>` (a security event), `monitor:<id>`, `incident:<id>` (`WEB-INC-7` or a UUID), or a dashboard URL (`{{ORIGIN}}/{org}/...`: read the org and the ID from it).
 
 1. Read it: for an issue the issue, the latest event (`compact=true` when the full one is too large) and, when the event has `contexts.trace.trace_id`, that trace and its logs; compare with one or two other events when the cause is unclear. For a trace the spans with errors and their logs, plus `GET /errors/issues?q=trace:<id>`. For a finding its evidence; for a security event `GET /security/events?id=<id>` (searches the whole retention), then the other events of its IP and account around it and their findings (`GET /findings?ip=` or `?account=`): explain what happened and whether the app handled it right (a missing check, a leaking error, a route that should be guarded); for a monitor or incident the failing results and the chart around the start; for a heartbeat monitor its pings (the last `fail` message or exit code, or when the pushes stopped).
 2. Find the code: map frames (`filename`, `function`, `lineno`, in-app frames first) and span names to files in this repository. Check the release of the event against the repository (`git log`): the code may have changed since.

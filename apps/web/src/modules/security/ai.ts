@@ -57,6 +57,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
   return md.join(
     md.heading(1, `Security finding: ${f.title}`),
     md.kv([
+      ["ID", f.shortId],
       ["Rule", f.rule],
       ["Rule description", ctx.rule?.description],
       ["Rule action in the raising project", ctx.policy && (`${ctx.policy.action} (${ACTION_TEXT[ctx.policy.action as keyof typeof ACTION_TEXT] ?? ""})`)],

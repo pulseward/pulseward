@@ -276,7 +276,7 @@ export function Related({ s, p, navigate, reload }: { s: Sec; p: IpProfile | Acc
         columns={findingColumns(s)}
         getRowId={(f) => f.id}
         pageSize={1000}
-        rowHref={(f) => s.href(`/findings/${f.id}`)}
+        rowHref={(f) => s.href(`/findings/${f.shortId}`)}
         onRowNavigate={(h) => navigate(h)}
         empty={{ title: "No findings", description: "No rule has fired for it." }}
       />

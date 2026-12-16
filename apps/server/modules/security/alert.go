@@ -48,14 +48,22 @@ func findingURL(org, project, id string) string {
 // event (after commit). proj is the finding's project (the one that raised it). Failures are logged.
 func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.Project, findingID, event string, autoBlocked bool) {
 	var f struct {
-		Title, Rule, Severity, SubjectKind, Country string
-		EventCount                                  int
-		Projects                                    []string
+		Title, Rule, Severity, SubjectKind, Country, ProjectID string
+		EventCount                                             int
+		Number                                                 int64
+		Projects                                               []string
 	}
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, rule, severity, subject_kind, country, event_count, projects::text[] FROM security.findings
-		WHERE id = $1 AND org_id = $2`, findingID, org.ID).Scan(&f.Title, &f.Rule, &f.Severity, &f.SubjectKind, &f.Country, &f.EventCount, &f.Projects); err != nil {
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, rule, severity, subject_kind, country, project_id::text, event_count, number, projects::text[]
+		FROM security.findings WHERE id = $1 AND org_id = $2`, findingID, org.ID).Scan(&f.Title, &f.Rule, &f.Severity, &f.SubjectKind, &f.Country,
+		&f.ProjectID, &f.EventCount, &f.Number, &f.Projects); err != nil {
 		m.deps.Log.Error("security notify: load finding", "finding", findingID, "err", err)
 		return
+	}
+	// The short ID names the raising project; another project's check escalating it (proj) has another slug.
+	// ponytail: such an escalation goes out with the UUID only, which is resolved like the short ID.
+	ref := findingID
+	if f.ProjectID == proj.ID {
+		ref = kernel.ShortID(proj.Slug, shortTag, f.Number)
 	}
 	if !slices.Contains(f.Projects, proj.ID) {
 		f.Projects = append(f.Projects, proj.ID)
@@ -89,7 +97,7 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 	if autoBlocked {
 		body += " The subject was blocked automatically (temporary, revocable)."
 	}
-	fields := [][2]string{{"Severity", f.Severity}, {"Rule", f.Rule}, {"Subject", f.SubjectKind}, {"Events", strconv.Itoa(f.EventCount)}}
+	fields := [][2]string{{"Finding", ref}, {"Severity", f.Severity}, {"Rule", f.Rule}, {"Subject", f.SubjectKind}, {"Events", strconv.Itoa(f.EventCount)}}
 	if len(f.Projects) > 1 {
 		fields = append(fields, [2]string{"Projects", strconv.Itoa(len(f.Projects))})
 	}
@@ -97,8 +105,8 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 		fields = append(fields, [2]string{"Country", f.Country})
 	}
 	n := kernel.Notification{Source: "security", Event: event, Severity: sev,
-		Title: title, Body: body, URL: findingURL(org.Slug, proj.Slug, findingID), Fields: fields, Project: &proj,
-		Data: map[string]any{"finding": map[string]any{"id": findingID, "title": f.Title, "rule": f.Rule, "severity": f.Severity,
+		Title: title, Body: body, URL: findingURL(org.Slug, proj.Slug, ref), Fields: fields, Project: &proj,
+		Data: map[string]any{"finding": map[string]any{"id": findingID, "shortId": ref, "title": f.Title, "rule": f.Rule, "severity": f.Severity,
 			"subjectKind": f.SubjectKind, "country": f.Country, "eventCount": f.EventCount, "projects": len(f.Projects), "autoBlocked": autoBlocked}},
 		DedupKey: "security:finding:" + findingID}
 	if err := m.deps.Notify.Notify(ctx, org, channels, n); err != nil {

@@ -222,6 +222,8 @@ export type Ping = {
 
 export type Incident = {
   id: string;
+  /** <PROJECT>-INC-<n>: shown, linked and accepted by the API like id. */
+  shortId: string;
   project: string;
   monitorId: string;
   monitorName: string;

@@ -18,8 +18,8 @@ func (m *Module) notifyAssigned(ctx context.Context, inc incidentJSON, to string
 	org := kernel.OrgFrom(ctx)
 	p := kernel.Project{ID: inc.projectID, OrgID: org.ID, Slug: inc.Project}
 	n := kernel.Notification{Source: "uptime", Event: "incident.assigned", Severity: kernel.SeverityInfo,
-		Title: "Incident on " + inc.MonitorName + " was assigned to you", Body: inc.Cause, Project: &p, DedupKey: inc.ID,
-		URL: m.baseURL + "/" + org.Slug + "/uptime/incidents/" + inc.ID + "?project=" + inc.Project}
+		Title: inc.ShortID + " on " + inc.MonitorName + " was assigned to you", Body: inc.Cause, Project: &p, DedupKey: inc.ID,
+		URL: m.baseURL + "/" + org.Slug + "/uptime/incidents/" + inc.ShortID + "?project=" + inc.Project}
 	if err := m.deps.UserNotify.NotifyUsers(ctx, &org, []string{to}, kernel.CategoryAssigned, n); err != nil {
 		m.deps.Log.Error("user notification", "event", n.Event, "err", err)
 	}
@@ -33,7 +33,7 @@ func (m *Module) notifyComment(ctx context.Context, inc incidentJSON, body strin
 	org := kernel.OrgFrom(ctx)
 	p := kernel.Project{ID: inc.projectID, OrgID: org.ID, Slug: inc.Project}
 	n := kernel.Notification{Source: "uptime", Severity: kernel.SeverityInfo, Body: body, Project: &p, DedupKey: inc.ID,
-		URL: m.baseURL + "/" + org.Slug + "/uptime/incidents/" + inc.ID + "?project=" + inc.Project}
+		URL: m.baseURL + "/" + org.Slug + "/uptime/incidents/" + inc.ShortID + "?project=" + inc.Project}
 	mentioned, err := m.deps.UserNotify.Mentioned(ctx, org, body)
 	if err != nil {
 		m.deps.Log.Error("comment mentions", "incident_id", inc.ID, "err", err)
@@ -44,11 +44,11 @@ func (m *Module) notifyComment(ctx context.Context, inc incidentJSON, body strin
 		}
 	}
 	if len(mentioned) > 0 {
-		n.Event, n.Title = "incident.mention", "You were mentioned on the incident of "+inc.MonitorName
+		n.Event, n.Title = "incident.mention", "You were mentioned on "+inc.ShortID+" ("+inc.MonitorName+")"
 		notify(mentioned, kernel.CategoryMentions)
 	}
 	if inc.AssigneeID != nil && !slices.Contains(mentioned, *inc.AssigneeID) {
-		n.Event, n.Title = "incident.comment", "New comment on the incident of "+inc.MonitorName
+		n.Event, n.Title = "incident.comment", "New comment on "+inc.ShortID+" ("+inc.MonitorName+")"
 		notify([]string{*inc.AssigneeID}, kernel.CategoryComments)
 	}
 }

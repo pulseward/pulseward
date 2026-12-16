@@ -46,6 +46,8 @@ import type { Person } from "@/kernel/format";
 
 export type Finding = {
   id: string;
+  /** <PROJECT>-SEC-<n>: shown, linked and accepted by the API like id. */
+  shortId: string;
   project: string;
   projects: string[];
   rule: string;

@@ -423,7 +423,7 @@ export function MonitorPage() {
             getRowId={(i) => i.id}
             state={incidents.state}
             pageSize={10}
-            rowHref={(i) => u.href(`/incidents/${i.id}`)}
+            rowHref={(i) => u.href(`/incidents/${i.shortId}`)}
             onRowNavigate={(h) => navigate(h)}
             columns={incidentColumns}
             empty={{
