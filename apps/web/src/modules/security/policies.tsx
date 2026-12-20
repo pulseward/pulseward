@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useBlocker, useNavigate } from "react-router";
 import { Building2, FileLock, ShieldBan, SlidersHorizontal } from "lucide-react";
 import { Accordion } from "@a31labs/rax/accordion";
 import { Alert } from "@a31labs/rax/alert";
@@ -10,6 +11,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable } from "@a31labs/rax/data-table";
+import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
@@ -47,6 +49,7 @@ export function PoliciesPage() {
   const res = useApi<PolicyResponse>(s.projectApi(project.slug, "/policy"));
   const entries = useCursorList<Action>(s.api("/actions", { active: "true" }), "actions");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
+  const [discards, setDiscards] = useState(0); // Discard remounts Settings with the saved values
   if (res.error) return <LoadError title="Could not load the policy" error={res.error} retry={res.reload} />;
   if (!res.data) return <Skeleton width="100%" className="h-64" />;
   return (
@@ -62,7 +65,14 @@ export function PoliciesPage() {
           )
         }
       />
-      <Settings key={res.data.settings.version} s={s} slug={project.slug} data={res.data} onSaved={res.reload} />
+      <Settings
+        key={`${res.data.settings.version}.${discards}`}
+        s={s}
+        slug={project.slug}
+        data={res.data}
+        onSaved={res.reload}
+        onDiscard={() => setDiscards((n) => n + 1)}
+      />
       <DataTable
         label="Active lists"
         icon={<ShieldBan />}
@@ -109,7 +119,7 @@ export function PoliciesPage() {
   );
 }
 
-function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity>; slug: string; data: PolicyResponse; onSaved: () => void }) {
+function Settings({ s, slug, data, onSaved, onDiscard }: { s: ReturnType<typeof useSecurity>; slug: string; data: PolicyResponse; onSaved: () => void; onDiscard: () => void }) {
   const toast = useToast();
   const edit = s.can("security.settings.manage");
   const [minutes, setMinutes] = useState(String(data.settings.autoBlockMinutes));
@@ -126,6 +136,21 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const [confirmIp, setConfirmIp] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState("");
+  // Unsaved changes: the form differs from what it loaded. The bar at the bottom says so, leaving asks.
+  const form = JSON.stringify({ minutes, userLink, countries, storeIp, allowCountries, countriesAction, reputation, repBlock, repMonitor, blockAgents, monitorAgents, rules });
+  const [loaded] = useState(form);
+  const dirty = form !== loaded;
+  const saved = useRef(false); // saved, Settings remounts once the policy reloads: leaving no longer asks
+  const blocker = useBlocker(() => dirty && !saved.current);
+  const navigate = useNavigate();
+  // What runs after a save started from the leave dialog (go on to where the user was headed).
+  const [after, setAfter] = useState<(() => void) | undefined>();
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [dirty]);
   // What the settings on Monitor would have blocked lately, for the confirmation before blocking starts.
   const [since] = useState(() => new Date(Date.now() - WOULD_BLOCK_DAYS * 86400e3).toISOString());
   const wouldBlock = useApi<Overview>(s.api("/overview", { from: since, project: slug, env: null })).data?.wouldBlock;
@@ -138,7 +163,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
   const ruleErrors = Object.entries(act.fields).filter(([k]) => k.startsWith("rules."));
   const setRule = (name: string, patch: Partial<RuleConfig>) => setRules((r) => ({ ...r, [name]: { ...r[name]!, ...patch } }));
   const codes = (t: string) => t.split(/[\s,]+/).filter(Boolean);
-  const save = () =>
+  const save = (then?: () => void) =>
     act.run(async () => {
       await api(s.projectApi(slug, "/policy"), {
         method: "PUT",
@@ -157,16 +182,19 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           monitorAgents,
         },
       });
+      saved.current = true;
       toast.show({ title: "Policy saved", description: "The SDKs pick it up within a minute.", tone: "ok" });
       onSaved();
+      then?.();
     });
   // Turning IP storage off deletes the stored IPs for good, starting to block changes what users of
   // the apps see: confirm both first.
-  const submit = () => {
+  const submit = (then?: () => void) => {
     const e = effects();
+    setAfter(() => then);
     if (data.settings.storeIp && !storeIp && data.instanceStoreIp) setConfirmIp(true);
     else if (e) setConfirmBlock(e);
-    else void save();
+    else void save(then);
   };
   const num = (name: string, key: "limit" | "windowSeconds" | "blockSeconds", label: string) => (
     <Input
@@ -184,13 +212,6 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         icon={<SlidersHorizontal />}
         title="Settings"
         description="Every rule and list has its own action. New ones start on Monitor; switch one to Block once its reports look right."
-        footer={
-          edit && (
-            <Button variant="primary" loading={busy} onClick={submit}>
-              Save policy
-            </Button>
-          )
-        }
       >
         <div className="flex flex-col gap-6">
           <dl className="m-0 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
@@ -203,11 +224,6 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
             <dt className="font-semibold">Manual blocks</dt>
             <dd className="m-0 text-ink-2">Always apply (Active lists below).</dd>
           </dl>
-          {(act.message || ruleErrors.length > 0) && (
-            <Alert tone="danger" title="Could not save">
-              {act.message ?? ruleErrors.map(([k, v]) => `${k.replace(/^rules\./, "")}: ${v}`).join("; ")}
-            </Alert>
-          )}
           <Group title="Who gets in" description="Lists applied to guarded requests, each with its action.">
             <div className="grid gap-6 lg:grid-cols-2">
               <Field
@@ -308,7 +324,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
           setConfirmIp(false);
           const e = effects();
           if (e) setConfirmBlock(e);
-          else void save();
+          else void save(after);
         }}
       />
       <ConfirmDialog
@@ -319,7 +335,7 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
         confirmLabel="Save and block"
         onConfirm={() => {
           setConfirmBlock("");
-          void save();
+          void save(after);
         }}
       />
       <DataTable
@@ -399,6 +415,55 @@ function Settings({ s, slug, data, onSaved }: { s: ReturnType<typeof useSecurity
             hideable: true,
           },
         ]}
+      />
+      {dirty && (
+        <div className="sticky bottom-0 z-1 flex flex-col gap-2 rounded-panel border border-line bg-surface-2 px-4 py-2">
+          {(act.message || ruleErrors.length > 0) && (
+            <Alert tone="danger" title="Could not save">
+              {act.message ?? ruleErrors.map(([k, v]) => `${k.replace(/^rules\./, "")}: ${v}`).join("; ")}
+            </Alert>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span role="status" className="font-semibold">
+              Unsaved changes
+            </span>
+            <span className="text-sm text-ink-2">They apply once the policy is saved.</span>
+            <span className="ml-auto flex gap-2">
+              <Button variant="ghost" disabled={busy} onClick={onDiscard}>
+                Discard
+              </Button>
+              <Button variant="primary" loading={busy} onClick={() => submit()}>
+                Save policy
+              </Button>
+            </span>
+          </div>
+        </div>
+      )}
+      <Dialog
+        open={blocker.state === "blocked"}
+        onOpenChange={(o) => !o && blocker.reset?.()}
+        title="Save the policy changes?"
+        description="You changed the policy without saving it."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => blocker.reset?.()}>
+              Stay
+            </Button>
+            <Button variant="danger" onClick={() => blocker.proceed?.()}>
+              Discard and leave
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                const to = blocker.location!;
+                blocker.reset?.();
+                submit(() => void navigate(to));
+              }}
+            >
+              Save and leave
+            </Button>
+          </>
+        }
       />
     </>
   );

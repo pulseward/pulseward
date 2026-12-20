@@ -223,12 +223,14 @@ export function TopBar() {
     );
   }
   // Below 768px one picker stays: the scope where there is one, else the innermost; the rail covers the rest.
+  // The organization stays too, as its icon alone when another picker stands next to it.
   const mobileCrumb = scopeCrumb >= 0 ? scopeCrumb : crumbs.length - 1;
+  crumbs[0] = <OrgPicker key="org" current={org ?? null} short={mobileCrumb !== 0} />;
 
   return (
     <>
       {crumbs.map((c, i) => (
-        <span key={i} className={i === mobileCrumb ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 md:flex"}>
+        <span key={i} className={i === 0 || i === mobileCrumb ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 md:flex"}>
           {i > 0 && (
             <span aria-hidden className="hidden text-ink-3 md:inline">
               /
@@ -307,12 +309,13 @@ function EnvironmentPicker({ environments, current, pathname, search }: { enviro
   );
 }
 
-function OrgPicker({ current }: { current: Tenant | null }) {
+function OrgPicker({ current, short }: { current: Tenant | null; short?: boolean }) {
   // ponytail: the picker just stays empty on errors; the page itself reports load errors
   const orgs = useApi<{ orgs: Tenant[] }>("/api/v1/orgs").data?.orgs ?? [];
   return (
     <Picker
       name="Organization"
+      short={short}
       icon={<Building2 aria-hidden />}
       value={current?.name ?? "Organizations"}
       items={[
@@ -325,8 +328,8 @@ function OrgPicker({ current }: { current: Tenant | null }) {
 
 type PickerItem = { label: string; to: string; icon?: ReactNode; description?: string; current?: boolean };
 
-/** A ghost button showing the current choice; the menu switches to another one. */
-function Picker({ name, icon, value, items, selected }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean }) {
+/** A ghost button showing the current choice; the menu switches to another one. `short`: its icon alone below 768px. */
+function Picker({ name, icon, value, items, selected, short }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean; short?: boolean }) {
   return (
     <Menu
       className="min-w-64 max-w-80"
@@ -334,8 +337,10 @@ function Picker({ name, icon, value, items, selected }: { name: string; icon: Re
       trigger={
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
           {/* The icon gives way on phones, so "All projects" fits next to the other top bar buttons. */}
-          <span className="contents max-sm:hidden">{icon}</span>
-          <span className="max-w-48 truncate" title={value}>{value}</span>
+          <span className={short ? "contents" : "contents max-sm:hidden"}>{icon}</span>
+          <span className={short ? "max-w-48 truncate max-md:hidden" : "max-w-48 truncate"} title={value}>
+            {value}
+          </span>
           <ChevronDown aria-hidden />
         </Button>
       }

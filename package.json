@@ -3,7 +3,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "packageManager": "pnpm@12.28.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "dev": "pnpm --filter web dev",
     "dev:all": "set -a; . ./.env; set +a; go run ./apps/server/cmd/pulseward & pnpm --filter web dev",
