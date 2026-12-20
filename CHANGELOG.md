@@ -4,6 +4,14 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Security policy: unsaved changes are marked in a bar pinned to the bottom of the page with Save and Discard, so saving no longer means scrolling back above the rule table. Leaving the page with unsaved changes asks whether to save or discard them.
+
+### Fixed
+
+- Phones and narrow windows: the organization switcher stays in the top bar (its icon, next to the project picker) instead of disappearing.
+
 ## [0.21.0] - 2026-12-16
 
 ### Added

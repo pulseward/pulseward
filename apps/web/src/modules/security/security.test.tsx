@@ -44,6 +44,7 @@ function open(path: string, opts: { project?: boolean; can?: boolean; canIn?: (p
       </TenantCtx.Provider>
     </ToastProvider>,
   );
+  return router;
 }
 
 afterEach(() => {
@@ -146,6 +147,34 @@ describe("security UI", () => {
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"storeIp":false'));
   });
 
+  it("marks unsaved policy changes, discards them, and asks before leaving with them", async () => {
+    const PROJECT = "/api/v1/orgs/acme/projects/web/security";
+    const policy = {
+      settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], storeIp: false, version: 1, updatedAt: null },
+      rules: {},
+      catalog: [],
+      document: {},
+      orgAutoBlock: false,
+      instanceStoreIp: true,
+    };
+    const calls = mockApi({ [`GET ${PROJECT}/policy`]: policy, [`PUT ${PROJECT}/policy`]: {}, [`GET ${ORG}/actions`]: { actions: [], nextCursor: null }, [`GET ${ORG}/findings`]: { findings: [], nextCursor: null } });
+    const router = open("/acme/security/policies");
+    const user = userEvent.setup();
+    const ip = await screen.findByRole("checkbox", { name: "Store IP addresses in plain text" });
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    await user.click(ip);
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+    expect((screen.getByRole("checkbox", { name: "Store IP addresses in plain text" }) as HTMLInputElement).getAttribute("aria-checked")).toBe("false");
+    await user.click(screen.getByRole("checkbox", { name: "Store IP addresses in plain text" }));
+    void router.navigate("/acme/security/findings");
+    expect(await screen.findByText("Save the policy changes?")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Save and leave" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toContain('"storeIp":true'));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/acme/security/findings"));
+  });
+
   it("sends the project filter when one is selected", async () => {
     const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [], nextCursor: null } });
     open("/acme/security/findings?status=resolved");
@@ -198,9 +227,9 @@ describe("security UI", () => {
     });
     open("/acme/security/policies");
     const row = (name: string) => screen.getByRole("group", { name: `${name} action` }).closest("tr")!;
-    await waitFor(() => expect(within(row("new_country")).getByText("Successful sign-in").title).toContain("Not reported in 7 days."));
+    await waitFor(() => expect(within(row("new_country")).getByText("Successful sign-in").closest(".rax-badge")!.getAttribute("title")).toContain("Not reported in 7 days."));
     expect(within(row("new_country")).getByText("After analysis")).toBeTruthy();
-    expect(within(row("enumeration")).getByText("Unknown accounts").title).toContain("Reported in the last 7 days.");
+    expect(within(row("enumeration")).getByText("Unknown accounts").closest(".rax-badge")!.getAttribute("title")).toContain("Reported in the last 7 days.");
     expect(within(row("enumeration")).getByText("Instantly")).toBeTruthy();
     // A report-only rule offers no Block: a third-party page can cause its events.
     expect(within(screen.getByRole("group", { name: "cross_site_probing action" })).queryByRole("button", { name: "Block" })).toBeNull();
