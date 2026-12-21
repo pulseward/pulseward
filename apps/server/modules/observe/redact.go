@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/redact"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -47,12 +46,9 @@ var ipKeys = []string{"client.address", "client.socket.address", "source.address
 	"http.client_ip", "http.request.header.x-forwarded-for", "http.request.header.x-real-ip", "http.request.header.forwarded",
 	"http.request.header.cf-connecting-ip", "http.request.header.true-client-ip"}
 
-var maskKinds = []string{"email", "card", "iban", "token", "ip"}
-
 const (
 	redactTTL      = 30 * time.Second
 	maxRedactCache = 10000
-	maxDropKeys    = 50
 )
 
 // Redaction is a project's rules as the API returns them.
@@ -95,8 +91,6 @@ func (m *Module) getRedaction(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-var dropKeyRe = regexp.MustCompile(`^[^\s*]*(\*[^\s*]*)*$`)
-
 func (m *Module) putRedaction(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	proj := kernel.ProjectFrom(ctx)
@@ -107,31 +101,7 @@ func (m *Module) putRedaction(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	bad := map[string]string{}
-	keys := []string{}
-	for _, k := range in.DropKeys {
-		if k = strings.TrimSpace(k); k == "" {
-			continue
-		}
-		if len(k) > 256 || !dropKeyRe.MatchString(k) || strings.Trim(k, "*") == "" {
-			bad["dropKeys"] = fmt.Sprintf("%q is not a key: no spaces, * matches any characters, not only *", clean(k, 60))
-		}
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	if len(keys) > maxDropKeys {
-		bad["dropKeys"] = fmt.Sprintf("at most %d keys", maxDropKeys)
-	}
-	mask := []string{}
-	for _, k := range in.Mask {
-		if !slices.Contains(maskKinds, k) {
-			bad["mask"] = "must be among " + strings.Join(maskKinds, ", ")
-		}
-		mask = append(mask, k)
-	}
-	slices.Sort(mask)
-	mask = slices.Compact(mask)
+	keys, mask, bad := redact.Validate(in.DropKeys, in.Mask)
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
@@ -178,51 +148,16 @@ func (m *Module) redactorFor(ctx context.Context, projectID string) (*redactor, 
 }
 
 // redactor is the compiled form of a project's rules; read-only, shared by requests.
-type redactor struct {
-	exact map[string]bool
-	glob  *regexp.Regexp // nil without globs
-	masks []func(string) string
-}
+type redactor struct{ *redact.Rules }
 
 func newRedactor(dropIP bool, dropKeys, mask []string) *redactor {
 	if !dropIP && len(dropKeys) == 0 && len(mask) == 0 {
 		return nil
 	}
-	r := &redactor{exact: map[string]bool{}}
 	if dropIP {
-		for _, k := range ipKeys {
-			r.exact[k] = true
-		}
+		dropKeys = append(slices.Clone(dropKeys), ipKeys...)
 	}
-	var globs []string
-	for _, k := range dropKeys {
-		if strings.Contains(k, "*") {
-			globs = append(globs, strings.ReplaceAll(regexp.QuoteMeta(k), `\*`, `.*`))
-		} else {
-			r.exact[k] = true
-		}
-	}
-	if len(globs) > 0 {
-		r.glob = regexp.MustCompile(`^(?:` + strings.Join(globs, "|") + `)$`)
-	}
-	// Tokens first: a JWT or URL secret must not be half-masked as an email or IP.
-	for _, k := range []string{"token", "email", "iban", "card", "ip"} {
-		if slices.Contains(mask, k) {
-			r.masks = append(r.masks, maskFuncs[k]...)
-		}
-	}
-	return r
-}
-
-func (r *redactor) drops(k string) bool {
-	return r.exact[k] || (r.glob != nil && r.glob.MatchString(k))
-}
-
-func (r *redactor) mask(s string) string {
-	for _, f := range r.masks {
-		s = f(s)
-	}
-	return s
+	return &redactor{redact.New(dropKeys, mask)}
 }
 
 // batch redacts the rows of one export request in place (column order as in store.go).
@@ -244,10 +179,10 @@ func (r *redactor) batch(kind sigKind, b *batch) {
 				}
 			} else if s, _ := row[4].(string); s != "" {
 				// JSON log lines without a body field keep the whole object as body text: redact its keys too.
-				row[4] = clean(r.mask(r.jsonLine(s)), maxBodyLen)
+				row[4] = clean(r.Mask(r.jsonLine(s)), maxBodyLen)
 			}
 		case sigSpans:
-			row[9] = r.mask(row[9].(string))
+			row[9] = r.Mask(row[9].(string))
 			w.attrs(row[13])
 			w.attrs(row[14])
 			for i := range row[15].([]spanEvent) {
@@ -267,7 +202,7 @@ func (r *redactor) batch(kind sigKind, b *batch) {
 	}
 	for _, info := range b.metrics {
 		for k := range info.keys {
-			if r.drops(k) {
+			if r.Drops(k) {
 				delete(info.keys, k)
 			}
 		}
@@ -277,7 +212,7 @@ func (r *redactor) batch(kind sigKind, b *batch) {
 // jsonLine drops keys from a log body that is a JSON object as text. A line cut at maxBodyLen no
 // longer parses: it is read field by field up to the cut. Text that is no JSON object, or without a key to drop, comes back as it is.
 func (r *redactor) jsonLine(s string) string {
-	if (len(r.exact) == 0 && r.glob == nil) || !strings.HasPrefix(strings.TrimSpace(s), "{") {
+	if !r.HasKeys() || !strings.HasPrefix(strings.TrimSpace(s), "{") {
 		return s
 	}
 	o := map[string]any{}
@@ -298,7 +233,7 @@ func (r *redactor) jsonLine(s string) string {
 			rest := strings.TrimLeft(s[dec.InputOffset():], ": \t")
 			var v any
 			if dec.Decode(&v) != nil { // the cut field: a string stays as far as it came, a map or array could hide a dropped key
-				if str, ok := strings.CutPrefix(rest, `"`); ok && !r.drops(key) {
+				if str, ok := strings.CutPrefix(rest, `"`); ok && !r.Drops(key) {
 					o[key] = str
 				} else {
 					cut = true
@@ -336,10 +271,10 @@ func (w *walker) attrs(v any) {
 func (w *walker) value(v any) any {
 	switch x := v.(type) {
 	case string:
-		if len(w.r.masks) == 0 {
+		if !w.r.HasMasks() {
 			return x
 		}
-		y := w.r.mask(x)
+		y := w.r.Mask(x)
 		if y != x {
 			w.changed = true
 		}
@@ -355,7 +290,7 @@ func (w *walker) value(v any) any {
 		}
 		w.seen[p] = true
 		for k, e := range x {
-			if w.r.drops(k) {
+			if w.r.Drops(k) {
 				delete(x, k)
 				w.changed, w.dropped = true, true
 				continue
@@ -364,116 +299,6 @@ func (w *walker) value(v any) any {
 		}
 	}
 	return v
-}
-
-// Built-in masks. Each pattern is linear (RE2); validators keep false positives down.
-var (
-	emailRe   = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}`)
-	cardRe    = regexp.MustCompile(`\b[2-6]\d(?:[ -]?\d){13,17}\b`) // 15-19 digits of the card networks' ranges (not timestamps)
-	ibanRe    = regexp.MustCompile(`\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b`)
-	authRe    = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]{16,}=*`)
-	jwtRe     = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+`)
-	secretRe  = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:api[_-]?key|apikey|token|secret|password|passwd|pwd))=[^\s&"',;]+`)
-	ipv4Re    = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	ipv6Re    = regexp.MustCompile(`(?:[0-9A-Fa-f]{0,4}:){2,7}(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{1,4})?`)
-	maskFuncs = map[string][]func(string) string{
-		"token": {
-			func(s string) string { return authRe.ReplaceAllString(s, "$1 [token]") },
-			func(s string) string { return replaceIf(s, "eyJ", jwtRe, "[token]") },
-			func(s string) string { return replaceIf(s, "=", secretRe, "$1=[token]") },
-		},
-		"email": {func(s string) string { return replaceIf(s, "@", emailRe, "[email]") }},
-		"iban":  {func(s string) string { return replaceValid(s, ibanRe, validIBAN, "[iban]") }},
-		"card":  {func(s string) string { return replaceValid(s, cardRe, luhn, "[card]") }},
-		"ip": {
-			func(s string) string {
-				if !strings.Contains(s, ":") {
-					return s
-				}
-				return replaceValid(s, ipv6Re, func(c string) bool { a, err := netip.ParseAddr(c); return err == nil && a.Is6() }, "[ip]")
-			},
-			func(s string) string {
-				if !strings.Contains(s, ".") {
-					return s
-				}
-				return replaceValid(s, ipv4Re, func(c string) bool { _, err := netip.ParseAddr(c); return err == nil }, "[ip]")
-			},
-		},
-	}
-)
-
-func replaceIf(s, hint string, re *regexp.Regexp, repl string) string {
-	if !strings.Contains(s, hint) {
-		return s
-	}
-	return re.ReplaceAllString(s, repl)
-}
-
-// replaceValid replaces the matches of re that valid accepts and that stand alone (no letter,
-// digit or colon right before or after: "std::vector" is no IPv6 address).
-func replaceValid(s string, re *regexp.Regexp, valid func(string) bool, repl string) string {
-	idx := re.FindAllStringIndex(s, -1)
-	if idx == nil {
-		return s
-	}
-	var sb strings.Builder
-	last := 0
-	for _, ix := range idx {
-		if (ix[0] > 0 && wordish(s[ix[0]-1])) || (ix[1] < len(s) && wordish(s[ix[1]])) || !valid(s[ix[0]:ix[1]]) {
-			continue
-		}
-		sb.WriteString(s[last:ix[0]])
-		sb.WriteString(repl)
-		last = ix[1]
-	}
-	if last == 0 {
-		return s
-	}
-	sb.WriteString(s[last:])
-	return sb.String()
-}
-
-func wordish(c byte) bool {
-	return c == ':' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func luhn(s string) bool {
-	sum, n := 0, 0
-	for i := len(s) - 1; i >= 0; i-- {
-		c := s[i]
-		if c < '0' || c > '9' {
-			continue
-		}
-		d := int(c - '0')
-		if n%2 == 1 {
-			if d *= 2; d > 9 {
-				d -= 9
-			}
-		}
-		sum += d
-		n++
-	}
-	return n >= 15 && sum%10 == 0
-}
-
-// validIBAN checks the ISO 13616 mod-97 checksum.
-func validIBAN(s string) bool {
-	s = strings.ReplaceAll(s, " ", "")
-	if len(s) < 15 || len(s) > 34 {
-		return false
-	}
-	n := 0
-	for _, c := range s[4:] + s[:4] {
-		switch {
-		case c >= '0' && c <= '9':
-			n = (n*10 + int(c-'0')) % 97
-		case c >= 'A' && c <= 'Z':
-			n = (n*100 + int(c-'A'+10)) % 97
-		default:
-			return false
-		}
-	}
-	return n == 1
 }
 
 // redactCache is Module's per-project redactor cache (embedded, keeps the privacy code in one file).

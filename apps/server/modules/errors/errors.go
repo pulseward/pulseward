@@ -86,6 +86,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerUpload(r)
 	m.registerSourcemapAPI(r)
 	m.registerFilters(r)
+	m.registerRedaction(r)
 	m.registerRepos(r)
 	m.registerCrons(r)
 	m.registerLinks(r)

@@ -31,6 +31,7 @@ const (
 type normalized struct {
 	Event
 	template string // logentry.message before formatting, for grouping
+	hash     []byte // fingerprint, set before scrubbing
 }
 
 func normalize(raw map[string]any, fallbackID string, now time.Time) normalized {

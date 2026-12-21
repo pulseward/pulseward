@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { RedactionRules } from "@/kernel/redaction-form";
+
 // Mirrors the contract in apps/server/modules/observe/api.go. Keep both in sync.
 // Times are RFC 3339 strings, ids lowercase hex, durations milliseconds. The API is org-wide
 // (?project=<slug> narrows it); rows carry their project's slug.
@@ -275,11 +277,7 @@ export type DashPanel = {
 export type DashDetail = { id: string; title: string; description: string; instance: string; setup: string; panels: DashPanel[] };
 
 /** A project's redaction at ingest (GET/PUT /projects/{project}/observe/redaction). */
-export type Redaction = {
-  /** Attribute keys dropped before storage: exact, or globs with `*`. */
-  dropKeys: string[];
-  /** Built-in masks for log bodies and string attribute values. */
-  mask: ("email" | "card" | "iban" | "token" | "ip")[];
+export type Redaction = RedactionRules & {
   /** Instance setting PULSEWARD_OBSERVE_STORE_IP; when false, `ipKeys` are dropped everywhere. */
   storeIp: boolean;
   ipKeys: string[];

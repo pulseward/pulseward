@@ -22,8 +22,9 @@ const autoIP = "{{auto}}"
 var storeIP = os.Getenv("PULSEWARD_ERRORS_STORE_IP") != "false"
 
 // enrich completes ev. raw is the event payload as sent (for request.env, which ev does not keep);
-// requestIP and requestUA come from the ingest request.
-func enrich(ev *Event, raw map[string]any, requestIP, requestUA string) {
+// requestIP and requestUA come from the ingest request;
+// storeIP is the instance setting unless the project's privacy rules hide the IP.
+func enrich(ev *Event, raw map[string]any, requestIP, requestUA string, storeIP bool) {
 	browser := isBrowser(ev)
 	ip := clientIP(ev, raw, requestIP, browser)
 	ua := header(ev.Request, "User-Agent")

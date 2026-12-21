@@ -13,10 +13,12 @@ import (
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+
+	"github.com/pulseward/pulseward/apps/server/internal/redact"
 )
 
 func TestMasks(t *testing.T) {
-	r := newRedactor(false, nil, maskKinds)
+	r := newRedactor(false, nil, redact.Kinds)
 	for in, want := range map[string]string{
 		"mail ada@example.com now":                      "mail [email] now",
 		"card 4111 1111 1111 1111 ok":                   "card [card] ok",
@@ -34,7 +36,7 @@ func TestMasks(t *testing.T) {
 		"std::vector at 12:30:45 mac aa:bb:cc:dd:ee:ff": "std::vector at 12:30:45 mac aa:bb:cc:dd:ee:ff",
 		"version 1.2.3":                                 "version 1.2.3",
 	} {
-		if got := r.mask(in); got != want {
+		if got := r.Mask(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
@@ -43,7 +45,7 @@ func TestMasks(t *testing.T) {
 	}
 	g := newRedactor(false, []string{"http.request.header.*", "password"}, nil)
 	for k, want := range map[string]bool{"password": true, "http.request.header.cookie": true, "http.request.headers": false, "passwords": false} {
-		if g.drops(k) != want {
+		if g.Drops(k) != want {
 			t.Errorf("drops %s: %v", k, !want)
 		}
 	}

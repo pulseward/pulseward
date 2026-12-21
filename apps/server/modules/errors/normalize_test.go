@@ -29,7 +29,7 @@ func fixture(t *testing.T, name string) map[string]any {
 func process(t *testing.T, raw map[string]any) normalized {
 	t.Helper()
 	n := normalize(raw, "", testNow)
-	scrub(&n.Event)
+	noRules.event(&n.Event)
 	return n
 }
 
