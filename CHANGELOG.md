@@ -23,7 +23,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 - Audit log: entries are no longer lost when a request carries invalid characters in its user agent or request ID.
 - Discord notifications: text from monitored apps can no longer add formatting or disguised links.
 - Security: one malformed event no longer rejects the events sent with it, a resent event with a future date is no longer counted twice, sign-up and reset floods never block automatically, and requests another website embeds no longer count towards the probing rule.
-- Security SDK (next release): `match` and guarded paths can no longer be bypassed with other letter case or percent-encoding, and long values sent by an attacker no longer stay in memory.
+- Security SDK 0.6.1: `match` and guarded paths can no longer be bypassed with other letter case or percent-encoding, and long values sent by an attacker no longer stay in memory. Requests another website embeds no longer count towards the local `probing` rule, client addresses sent as `ip:port` are read without the port, and long allowlists and blocklists no longer slow down requests. Update the SDK in your apps to get this.
 - Observe: dropped attribute keys are also removed from JSON log lines that are longer than 32 KB, start with a space or have very many fields, and from JSON objects sent as log text.
 - Errors: Sentry Crons check-ins are rate limited per project, separately from error events.
 - Uptime: headers configured on a monitor are no longer sent on when a redirect leads to another host.
