@@ -2,7 +2,7 @@
 
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -101,6 +101,17 @@ describe("audit log", () => {
     await userEvent.click(screen.getByRole("button", { name: "Action" }));
     await waitFor(() => expect(at()).toBe("/acme/settings/audit?order=asc&sort=action"));
     await waitFor(() => expect(calls.at(-1)!.url).toContain("sort=action&order=asc"));
+  });
+
+  it("keeps a filter changed while the action box still waits", async () => {
+    mockApi({ "/api/v1/orgs/acme/audit": [200, { events: [entry], next: null }] });
+    const at = renderPage(<AuditPage />, "/acme/settings/audit", ["audit.log.view"]);
+    await screen.findByText("tenancy.member.role_changed");
+    fireEvent.change(screen.getByPlaceholderText(/Filter by action/), { target: { value: "auth." } });
+    await new Promise((r) => setTimeout(r, 300)); // the box passes its text on after 200 ms, the URL follows 300 ms later
+    fireEvent.click(screen.getByRole("button", { name: "Time" }));
+    await waitFor(() => expect(at()).toContain("action=auth."));
+    expect(at()).toContain("order=asc");
   });
 
   it("finds a linked entry on the loaded page without loading it again", async () => {

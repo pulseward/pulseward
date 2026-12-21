@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { md } from "@/kernel/copy-for-ai";
+import { md, oneLine } from "@/kernel/copy-for-ai";
 import { clientFields } from "./client";
 import type { AlertHistoryEntry, AlertRule, Attributes, ClientInfo, DashDetail, DashPanel, LogRecord, MetricSeries, Overview, ServiceDetail, ServiceSummary, Span, TraceSummary } from "./types";
 
@@ -12,7 +12,7 @@ export type Context = { project: string; from: string; to: string; environment?:
 
 function header(title: string, ask: string, c: Context) {
   return md.join(
-    `${title} from Pulseward Observe (OpenTelemetry data). ${ask}`,
+    `${oneLine(title)} from Pulseward Observe (OpenTelemetry data). ${ask}`,
     md.kv([
       ["Project", c.project],
       ["Time range (UTC)", `${c.from} to ${c.to}`],
@@ -25,7 +25,6 @@ function header(title: string, ask: string, c: Context) {
 const json = (v: unknown) => JSON.stringify(v, null, 2);
 const severity = (l: LogRecord) => l.severityText || `severity ${l.severityNumber}`;
 const ms = (n: number) => `${n.toFixed(2)} ms`;
-const line = (s: string) => s.replace(/\s*\n\s*/g, " ");
 
 const attrsBlock = (title: string, a: Attributes) => (Object.keys(a ?? {}).length ? md.join(`**${title}:**`, md.code(json(a), "json")) : "");
 
@@ -34,7 +33,7 @@ function clientBlock(a: Attributes, r: Attributes, info?: ClientInfo) {
   return f.length ? md.join("**Client / request:**", md.kv(f.map((x) => [x.label, x.value]))) : "";
 }
 
-const logLine = (l: LogRecord) => `${l.timestamp} [${severity(l)}] ${l.service}: ${line(l.body)}${l.traceId ? ` (trace ${l.traceId})` : ""}`;
+const logLine = (l: LogRecord) => `${l.timestamp} [${severity(l)}] ${l.service}: ${oneLine(l.body)}${l.traceId ? ` (trace ${l.traceId})` : ""}`;
 
 /** `permalink`: the dashboard link of the record (logs page `?log=&at=`). */
 export function logMarkdown(l: LogRecord, c: Context, permalink?: string) {
@@ -107,12 +106,12 @@ export function traceMarkdown(traceId: string, spans: Span[], logs: LogRecord[],
   return md.join(
     header(`A distributed trace (${traceId})`, "Please analyze where the time goes and why it failed or was slow.", c),
     root &&
-      `Root: **${root.name}** in \`${root.service}\`, ${ms(root.durationMs)}, started ${root.start}. ${total} spans${total > spans.length ? ` (${spans.length} loaded)` : ""}, ${errors.length} with errors.`,
+      `Root: **${oneLine(root.name)}** in \`${oneLine(root.service)}\`, ${ms(root.durationMs)}, started ${root.start}. ${total} spans${total > spans.length ? ` (${spans.length} loaded)` : ""}, ${errors.length} with errors.`,
     errors.length > 0 && md.join(md.heading(2, `Spans with errors${errors.length > 10 ? ` (first 10 of ${errors.length})` : ""}`), ...errors.slice(0, 10).map(detail)),
     logs.length > 0 && md.join(md.heading(2, "Correlated logs (oldest first)"), md.code(logs.map(logLine).join("\n"))),
     slowest.length > 0 && md.join(md.heading(2, "Slowest spans"), ...slowest.map(detail)),
     md.heading(2, shown.length < tree.length ? `Waterfall (first ${shown.length} of ${tree.length} spans)` : "Waterfall"),
-    md.code(shown.map(({ span: s, depth }) => `${"  ".repeat(depth)}${s.name} [${s.service}] ${ms(s.durationMs)}${s.statusCode === 2 ? " ERROR" : ""}`).join("\n")),
+    md.code(shown.map(({ span: s, depth }) => `${"  ".repeat(depth)}${oneLine(s.name)} [${oneLine(s.service)}] ${ms(s.durationMs)}${s.statusCode === 2 ? " ERROR" : ""}`).join("\n")),
   );
 }
 
@@ -145,7 +144,7 @@ export function metricMarkdown(m: MetricSeries, c: Context) {
   const what = `${m.metric.type}${m.metric.unit ? `, unit ${m.metric.unit}` : ""}${m.metric.temporality ? `, ${m.metric.temporality}` : ""}`;
   return md.join(
     header(`Metric \`${m.metric.name}\` (${what}), ${m.agg} per ${m.interval}s${m.groupBy ? ` grouped by ${m.groupBy}` : ""},`, "Please describe the trend and any anomalies.", c),
-    m.metric.description && `Description: ${m.metric.description}`,
+    m.metric.description && `Description: ${oneLine(m.metric.description)}`,
     md.table(["Time", ...groups], rows),
   );
 }

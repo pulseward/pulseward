@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ToastProvider } from "@a31labs/rax/toast";
-import { CopyForAI, MAX_AI_TEXT, md, TRUNCATED, truncate, UNTRUSTED_NOTE } from "./copy-for-ai";
+import { CopyForAI, MAX_AI_TEXT, md, oneLine, TRUNCATED, truncate, UNTRUSTED_NOTE } from "./copy-for-ai";
 import { Copyable } from "./copy";
 
 afterEach(() => {
@@ -84,4 +84,10 @@ describe("md", () => {
     expect(t.length).toBe(50);
     expect(t.endsWith(TRUNCATED)).toBe(true);
   });
+});
+
+it("keeps untrusted values on one line and inside their table cell", () => {
+  expect(oneLine("a\r## b\u2028## c\u2029## d\r\n\n## e")).toBe("a ## b ## c ## d ## e");
+  expect(md.kv([["k\n## key", "v\r## value"]])).toBe("- **k ## key**: v ## value");
+  expect(md.table(["A"], [["x\\|y"], ["C:\\dir"]]).split("\n").slice(2)).toEqual(["| x\\\\\\|y |", "| C:\\dir |"]);
 });

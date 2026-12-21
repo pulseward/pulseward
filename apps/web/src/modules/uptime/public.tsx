@@ -301,8 +301,9 @@ export function PublicStatusPage() {
   return (
     <PublicFrame>
       <SubscriptionLink />
-      {page ? (
+      {page && !isNotFound(error) ? (
         <>
+          {error && <Alert tone="warn">Could not refresh this page, retrying every minute. The status below may be out of date.</Alert>}
           <StatusPageView page={page} historyHref="history" />
           {page.subscribe && <Subscribe slug={slug} />}
           <a href={`${publicApi}/status-pages/${slug}/feed.atom`} className="inline-flex items-center gap-1 self-start text-sm text-ink-2 hover:underline pointer-coarse:py-2">

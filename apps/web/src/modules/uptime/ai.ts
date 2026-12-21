@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { commentsMarkdown, type Comment } from "@/kernel/comments";
-import { md } from "@/kernel/copy-for-ai";
+import { md, oneLine } from "@/kernel/copy-for-ai";
 import { personName } from "@/kernel/format";
 import { fmtDuration, fmtInterval, fmtMs, fmtPct, shownStatus, TYPE_LABEL } from "./lib";
 import type { CheckResult, ContentChange, Incident, Monitor, Ping, Post, Stats, StatusPage, TimelineEntry } from "./types";
@@ -59,7 +59,7 @@ export function monitorMarkdown(m: Monitor, stats: Stats | undefined, results: C
         ]),
       ),
     !!m.tlsFindings?.length &&
-      md.join(md.heading(2, "TLS findings"), m.tlsFindings.map((f) => `- [${f.level}] ${f.message}`).join("\n")),
+      md.join(md.heading(2, "TLS findings"), m.tlsFindings.map((f) => `- [${f.level}] ${oneLine(f.message)}`).join("\n")),
     incidents.length > 0 &&
       md.join(
         md.heading(2, "Recent incidents"),

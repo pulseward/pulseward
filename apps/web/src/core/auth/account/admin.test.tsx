@@ -61,6 +61,30 @@ describe("instance users", () => {
     await waitFor(() => expect(calls).toContain("POST /api/v1/auth/admin/users/u2/disable"));
   });
 
+  it("confirms the sign-in before it creates a reset link", async () => {
+    let confirmed = false;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/account/reauth")) {
+        confirmed = true;
+        return new Response(null, { status: 204 });
+      }
+      if (input.endsWith("/users/u2/reset-link"))
+        return confirmed
+          ? new Response(JSON.stringify({ url: "https://pw.example/reset?token=t" }), { status: 200 })
+          : new Response(JSON.stringify({ error: { code: "reauth_required", message: "Confirm it is you." } }), { status: 403 });
+      if (input.endsWith("/admin/mail")) return new Response(JSON.stringify(noMail), { status: 200 });
+      if (input.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
+      return new Response(JSON.stringify({ users: [u("u2", "Bob")], truncated: false, providers: [] }), { status: init?.method === "POST" ? 404 : 200 });
+    });
+    renderAs(me);
+    const row = (await screen.findByText("Bob")).closest("tr")!;
+    await userEvent.click(within(row).getByRole("button", { name: /reset link/i }));
+    await userEvent.type(await screen.findByLabelText(/code/i), "123456");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: /^(Confirm|Continue)/ }));
+    expect(await screen.findByDisplayValue("https://pw.example/reset?token=t")).toBeTruthy();
+  });
+
   it("is closed to everyone else", () => {
     vi.stubGlobal("fetch", vi.fn());
     renderAs({ ...me, instanceAdmin: false });

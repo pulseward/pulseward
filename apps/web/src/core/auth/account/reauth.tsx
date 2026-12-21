@@ -47,6 +47,14 @@ export function useReauth() {
   return { guard, ask, dialog };
 }
 
+/** Where a new sign-in returns to: this page without its `error`, which would ask to confirm again. */
+export function returnPath({ pathname, search }: { pathname: string; search: string }) {
+  const q = new URLSearchParams(search);
+  q.delete("error");
+  const s = q.toString();
+  return s ? `${pathname}?${s}` : pathname;
+}
+
 function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
   const { user } = useSession();
   const [value, setValue] = useState("");
@@ -54,7 +62,6 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
   const byCode = user?.twoFactorEnabled ?? false;
   const byPassword = !byCode && (user?.hasPassword ?? false);
   const providers = useApi<{ providers: Provider[] }>(open && !byCode && !byPassword ? "/api/v1/auth/providers" : null);
-  const here = window.location.pathname + window.location.search;
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -104,7 +111,7 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
       ) : (
         <div className="flex flex-wrap gap-2">
           {(providers.data?.providers ?? []).map((p) => (
-            <Button key={p.id} onClick={() => window.location.assign(oauthStart(p.id, { redirect: here }))}>
+            <Button key={p.id} onClick={() => window.location.assign(oauthStart(p.id, { redirect: returnPath(window.location) }))}>
               Sign in with {p.label}
             </Button>
           ))}

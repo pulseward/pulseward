@@ -4,6 +4,68 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Security
+
+- Ingest: small compressed or densely packed requests can no longer make the server use gigabytes of memory. Errors has a memory budget, a 30 second limit for receiving a request, and limits of 2 MB per event and 2000 items per envelope; Observe refuses OTLP requests made of huge numbers of tiny messages (413) before decoding them.
+- Creating a password reset link for a user on the instance admin page asks for a recent sign-in, like other sensitive actions (403 `reauth_required`).
+- Removing a permission or demoting a member also removes the grants that depended on it, however many people they were passed on through.
+- Audit log: entries are no longer lost when a request carries invalid characters in its user agent or request ID.
+- Discord notifications: text from monitored apps can no longer add formatting or disguised links.
+- Security: one malformed event no longer rejects the events sent with it, a resent event with a future date is no longer counted twice, sign-up and reset floods never block automatically, and requests another website embeds no longer count towards the probing rule.
+- Security SDK (next release): `match` and guarded paths can no longer be bypassed with other letter case or percent-encoding, and long values sent by an attacker no longer stay in memory.
+- Observe: dropped attribute keys are also removed from JSON log lines that are longer than 32 KB, start with a space or have very many fields, and from JSON objects sent as log text.
+- Errors: Sentry Crons check-ins are rate limited per project, separately from error events.
+- Uptime: headers configured on a monitor are no longer sent on when a redirect leads to another host.
+- Uptime: cloud metadata addresses of AWS, Google Cloud and Alibaba Cloud stay blocked with `PULSEWARD_UPTIME_ALLOW_PRIVATE=true`.
+- Uptime: a cron schedule falling into a daylight saving change could keep the server busy forever.
+- Uptime: SMTP and Redis checks stop reading after 256 KiB, so a misbehaving server cannot use up memory.
+- Status pages: a custom domain can no longer be the address the dashboard is used on, and needs a public `PULSEWARD_BASE_URL`.
+- Security: blocking or allowing an IPv6 address from a finding, or blocking one from an IP profile, now covers its /64 network by default.
+- Copy for AI: line breaks in reported values can no longer start headings of their own in the copied text.
+
+### Changed
+
+- Security: a finding that is still open blocks again when its block has expired and the attack goes on, or when its rule is switched to Block, unless someone revoked a block since it opened.
+- Uptime: monitors that are down are checked at their normal interval, so uptime percentages no longer understate outages. "Resend alert every N down checks" repeats sooner as a result.
+- Uptime: up to 64 checks run at once (was 32), and waiting checks start as soon as another finishes.
+- Uptime: the monitor list and the metrics endpoint are much faster with many monitors; 24-hour uptime there can be up to a minute old.
+- Observe: the Traces page loads its field list up to 14 times faster on large installations. Filtering traces by service across all projects takes somewhat longer, because spans in every project are now considered.
+- Observe: alert rules are evaluated four at a time, so slow rules no longer delay the others.
+- Errors: the Merged panel loads several times faster on issues with many merged fingerprints, and events with very long exception chains or many scripts no longer slow down ingest.
+
+### Fixed
+
+- Organizations requiring two-factor authentication or a sign-in method: comments, assignees and mentions work again for members whose own session does not meet the policy (they were shown as former members or could not be assigned).
+- Accepting many invitations at the same time no longer blocks the server.
+- Email: a sender name with a comma or other special characters no longer switches email off.
+- Notifications: disabling a channel also stops the messages still waiting for it.
+- Ingest: when the database is unavailable, API key checks and Observe answer 503 with `Retry-After`, so exporters retry instead of dropping the data.
+- Errors: an event arriving while its issue is being merged no longer creates a duplicate issue.
+- Errors: source maps in constant use are no longer deleted by retention, and very large ones are applied to all frames of an event instead of only some.
+- Errors: events with a very long release or environment or an invalid trace ID are stored instead of failing with an error.
+- Errors: alerts are sent even when the reporting app disconnects right after sending the event.
+- Errors: an event sent more than once counts only once towards usage.
+- Errors: inbound filter statistics are saved again after a project was deleted.
+- Observe alerts: a failed evaluation no longer loses the resolved notification or repeats the firing one; a rule edited or disabled while it is being evaluated no longer fires afterwards; metric rules grouped by an attribute with very long values work.
+- Observe: a trace across several projects is listed once, with the figures of all its spans; filters match its spans in every project shown.
+- Observe: rates are correct when chart buckets are shorter than the export interval (they showed 2 to 6 times the value).
+- Observe: percentiles grouped by an attribute with hundreds of values are complete, and those of growing exponential histograms are no longer distorted; exemplars follow the chart's attribute filter.
+- Observe: JSON and Elasticsearch bulk requests with more than 100,000 lines answer 413 instead of being cut silently.
+- Observe: a very long service name no longer rejects the whole batch; filters with invalid characters answer 422 instead of 500.
+- Uptime: an outage that starts during maintenance and is still open afterwards now sends its alert.
+- Uptime: the recovery notice was missing when an outage first turned into "degraded" with degraded alerts off.
+- Uptime: maintenance windows and pausing on a group now cover nested groups, and public status pages show maintenance planned for a group.
+- Uptime: editing a change monitor no longer reports a content change, and a check running while its monitor is edited no longer overwrites the new settings' status.
+- Uptime: saving a resumed heartbeat, or the repeated hour in autumn, no longer reports a missed ping.
+- Uptime: the monitor's timeout also applies to connecting and the TLS handshake (was at most 5 seconds).
+- Uptime: charts are no longer empty beyond an organization's shorter retention.
+- Uptime: maintenance windows and heartbeat schedules that run several times a day (e.g. `0 */6 * * *`) are no longer turned into a daily 02:00 schedule when edited, and a new recurring window no longer ends one hour after it was created.
+- Uptime: changing the project of a new monitor, maintenance window or status page clears the monitors or group picked from the previous project; saving a status page no longer discards an incident post being written.
+- Uptime: monitor pages refresh their incidents, groups show load errors instead of "No monitors yet", and public status pages say when they could not refresh.
+- Observe: live tail no longer misses log records in bursts or when they arrive late.
+- Dashboard: when a session expires, it leads to sign-in and back to the same page; confirming your identity through a sign-in provider no longer asks again in a loop.
+- Dashboard: search boxes no longer undo a filter changed while typing, unreadable server answers show an error instead of loading forever, and overview panels drop their error once a refresh succeeds.
+
 ## [0.22.0] - 2026-12-21
 
 ### Added

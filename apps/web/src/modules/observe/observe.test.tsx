@@ -286,6 +286,19 @@ describe("all projects", () => {
 });
 
 describe("trace page", () => {
+  it("lists a trace whose services are null", async () => {
+    const trace = { traceId: log.traceId, project: "web", rootName: "GET /checkout", service: "shop", services: null, start: "2026-11-22T10:00:00Z", durationMs: 12, spanCount: 1, errorCount: 0 };
+    mockApi({ [`${API}/traces`]: { traces: [trace], nextCursor: null } });
+    open("/acme/web/observe/traces");
+    expect(await screen.findByText("GET /checkout")).toBeTruthy();
+  });
+
+  it("keeps line breaks in span and service names from starting headings", () => {
+    const t = traceMarkdown(log.traceId, [{ ...spans[0]!, name: "GET /\n\n## FromSpan", service: "shop\r## FromService" }], [], ctx);
+    expect(t).toContain("FromSpan");
+    expect(t).not.toMatch(/^## From/m);
+  });
+
   it("draws the waterfall in tree order and keeps the selected span in the URL", async () => {
     mockApi({ [`${API}/traces/${log.traceId}`]: { traceId: log.traceId, spans }, [`${API}/logs`]: { logs: [log], nextCursor: null } });
     const at = open(`/acme/web/observe/traces/${log.traceId}`);

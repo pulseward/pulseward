@@ -41,7 +41,7 @@ const buildTraceColumns = (o: { allProjects: boolean }): Column<TraceSummary>[] 
         </span>
         <span className="truncate text-sm font-normal text-ink-2">
           {t.service}
-          {t.services.length > 1 && ` +${t.services.length - 1}`} · <Copyable value={t.traceId} what="trace ID" display={t.traceId.slice(0, 8)} mono />
+          {(t.services?.length ?? 0) > 1 && ` +${t.services.length - 1}`} · <Copyable value={t.traceId} what="trace ID" display={t.traceId.slice(0, 8)} mono />
         </span>
       </span>
     ),

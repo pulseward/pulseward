@@ -2,13 +2,16 @@
 
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { routes } from "@/app";
+import { api } from "@/kernel/api";
 import { MAINTAIN_SCOPES, SETUP_SCOPES } from "@/core/auth/account/scopes";
 import { lastOrgKey } from "./routing";
+
+configure({ asyncUtilTimeout: 5000 });
 
 const user = { id: "u1", email: "ada@example.com", name: "Ada", avatarUrl: null, instanceAdmin: false, twoFactorEnabled: false };
 type Reply = [number, unknown];
@@ -458,3 +461,33 @@ describe("quick menu", () => {
   });
 });
 
+
+it("leads to sign-in and back when the session ends while a page is open", async () => {
+  const replies = acme(["errors.overview.view"]);
+  mockApi(replies);
+  const at = open("/beta/errors?project=web");
+  await screen.findByRole("button", { name: "Project: Web" });
+  replies["/api/v1/auth/session"] = [200, { user: null, needsSetup: false }];
+  replies["/api/v1/orgs/beta/errors/issues"] = [401, { error: { code: "unauthenticated", message: "Sign in to continue." } }];
+  await expect(api("/api/v1/orgs/beta/errors/issues")).rejects.toMatchObject({ status: 401 });
+  await waitFor(() => expect(at()).toBe("/login?redirect=%2Fbeta%2Ferrors%3Fproject%3Dweb"));
+});
+
+it("drops a product panel's load error once a later refresh succeeds", async () => {
+  const poll: (() => void)[] = [];
+  const every = window.setInterval;
+  vi.spyOn(window, "setInterval").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+    if (ms === 30000) poll.push(fn);
+    return every(fn, ms, ...rest);
+  }) as typeof window.setInterval);
+  const replies = acme(["errors.overview.view"]);
+  const ok = replies["/api/v1/orgs/beta/errors/overview"]!;
+  replies["/api/v1/orgs/beta/errors/overview"] = [503, { error: { code: "unavailable", message: "Database is starting" } }];
+  mockApi(replies);
+  open("/beta");
+  expect(await screen.findByText(/Database is starting/)).toBeTruthy();
+  replies["/api/v1/orgs/beta/errors/overview"] = ok;
+  act(() => poll.forEach((fn) => fn()));
+  await waitFor(() => expect(screen.queryByText(/Database is starting/)).toBeNull());
+  vi.restoreAllMocks();
+});

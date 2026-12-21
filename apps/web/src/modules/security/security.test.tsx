@@ -10,6 +10,7 @@ import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { findingMarkdown } from "./ai";
 import { integrationPrompt } from "./connect";
 import { security } from "./index";
+import { ipTarget } from "./lib";
 import type { Finding, SecurityEvent } from "./types";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -327,6 +328,23 @@ describe("security UI", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/projects/web/security/actions"))).toBe(true));
     const body = JSON.parse(calls.find((c) => c.method === "POST")!.body!);
     expect(body).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", findingId: finding.id, minutes: 60 });
+  });
+
+  it("blocks an IPv6 address by its /64, an IPv4 one alone", async () => {
+    for (const ip of ["2001:db8::1", "2001:0DB8:0:0:1:2:3:4", "2001:db8::5:6:7:8"]) expect(ipTarget(ip)).toEqual({ kind: "cidr", value: "2001:db8::/64" });
+    expect(ipTarget("2001:db8:1:2:3:4:5:6")).toEqual({ kind: "cidr", value: "2001:db8:1:2::/64" });
+    expect(ipTarget("fe80::1%eth0")).toEqual({ kind: "cidr", value: "fe80::/64" });
+    expect(ipTarget("::1")).toEqual({ kind: "cidr", value: "::/64" });
+    for (const ip of ["203.0.113.7", "::ffff:203.0.113.7", "::ffff:cb00:7107"]) expect(ipTarget(ip)).toEqual({ kind: "ip", value: "203.0.113.7" });
+    const calls = mockApi({
+      [`GET ${ORG}/findings/${finding.id}`]: { finding: { ...finding, ip: "2001:db8::1" }, evidence: [], actions: [] },
+      ["POST /api/v1/orgs/acme/projects/web/security/actions"]: { action: { id: "a1", project: "web", type: "block", kind: "cidr", value: "2001:db8::/64", active: true } },
+    });
+    open(`/acme/security/findings/${finding.id}`);
+    await userEvent.click(await screen.findByRole("button", { name: "Block IP" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save action" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "POST")!.body!)).toMatchObject({ type: "block", kind: "cidr", value: "2001:db8::/64" });
   });
 
   it("finding detail: rule description and its action; no Allow for an IP known only by its hash", async () => {

@@ -2,7 +2,7 @@
 
 // "Copy for AI" texts of the Errors module (kernel/copy-for-ai.tsx caps and copies them).
 import { commentsMarkdown } from "@/kernel/comments";
-import { md, truncate } from "@/kernel/copy-for-ai";
+import { md, oneLine, truncate } from "@/kernel/copy-for-ai";
 import { fmt, personName } from "@/kernel/format";
 import type { Comment, Commit, ErrorEvent, Feedback, Frame, Issue, IssueDetail, Overview, ProjectEvent, Release, ReleaseDetail, Stacktrace, StatusDetails, SuspectCommits } from "./types";
 
@@ -26,7 +26,7 @@ const pretty = (v: unknown) => truncate(typeof v === "string" ? v : JSON.stringi
 function frameLine(f: Frame) {
   const file = f.filename || f.absPath || f.module || "?";
   const pos = [f.lineno, f.colno].filter((n) => n !== undefined).join(":");
-  return `- \`${f.function || "<anonymous>"}\` at ${file}${pos ? `:${pos}` : ""}${f.inApp ? " (in app)" : ""}`;
+  return oneLine(`- \`${f.function || "<anonymous>"}\` at ${file}${pos ? `:${pos}` : ""}${f.inApp ? " (in app)" : ""}`);
 }
 
 /** Context lines of a frame, numbered, the frame's own line marked with ">". */
@@ -75,7 +75,7 @@ export function eventMarkdown(ev: ErrorEvent, level = 2): string {
       ["Server", ev.serverName],
       ["Logger", ev.logger],
     ]),
-    !!ev.processingNotes?.length && md.join(h(1, "Processing notes"), ev.processingNotes.map((n) => `- ${n}`).join("\n")),
+    !!ev.processingNotes?.length && md.join(h(1, "Processing notes"), ev.processingNotes.map((n) => `- ${oneLine(n)}`).join("\n")),
     ev.message && md.join(h(1, "Message"), md.code(truncate(ev.message, MAX_BLOCK))),
     chain.length > 0 &&
       md.join(
@@ -130,7 +130,7 @@ export function eventMarkdown(ev: ErrorEvent, level = 2): string {
       ),
     !!ev.tags?.length && md.join(h(1, "Tags"), md.kv(ev.tags.map(([k, v]) => [k, v]))),
     ev.extra && md.join(h(1, "Additional data"), md.code(pretty(ev.extra), "json")),
-    ev.sdk && md.join(h(1, "SDK"), `${ev.sdk.name} ${ev.sdk.version}`),
+    ev.sdk && md.join(h(1, "SDK"), oneLine(`${ev.sdk.name} ${ev.sdk.version}`)),
   );
 }
 

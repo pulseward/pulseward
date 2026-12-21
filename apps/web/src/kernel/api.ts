@@ -13,9 +13,19 @@ export class ApiError extends Error {
   }
 }
 
+let signedOut = () => {};
+/** The shell's handler for a session that ended (expired, revoked) while the page is open; returns the cleanup. */
+export function onSignedOut(fn: () => void) {
+  signedOut = fn;
+  return () => {
+    signedOut = () => {};
+  };
+}
+
 /**
  * The only way the dashboard calls the API. Sends JSON, the CSRF header the server requires on
- * unsafe methods, and turns error responses into ApiError. Returns undefined for 204.
+ * unsafe methods, and turns error responses into ApiError. Returns undefined for an empty body
+ * (204, 202); a success whose body cannot be read is an error too, never empty data.
  */
 export async function api<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const res = await fetch(path, {
@@ -28,13 +38,18 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   });
-  if (res.status === 204) return undefined as T;
-  const data = await res.json().catch(() => null);
   if (!res.ok) {
-    const e = data?.error;
+    const e = (await res.json().catch(() => null))?.error;
+    if (res.status === 401 && e?.code === "unauthenticated") signedOut();
     throw new ApiError(res.status, e?.code ?? "http_error", e?.message ?? res.statusText, e?.fields);
   }
-  return data as T;
+  const text = await res.text(); // rejects when the connection is cut
+  if (!text) return undefined as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiError(res.status, "bad_response", "The server's answer could not be read. Try again.");
+  }
 }
 
 /** API paths for the current tenant. */

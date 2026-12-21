@@ -334,6 +334,24 @@ describe("uptime", () => {
     expect(summarySections(all.slice(0, 3), true, names).map((s) => s.title)).toEqual(["", "Edge"]);
   });
 
+  it("refreshes the incidents with the monitor, and shows a group's load error", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const replies: Record<string, Reply> = {
+      [`GET ${API}/monitors/${monitor.id}`]: { body: { monitor: { ...monitor, type: "group" }, stats: null } },
+      [`GET ${API}/monitors`]: { status: 503, body: { error: { code: "unavailable", message: "Service unavailable" } } },
+      [`GET ${API}/incidents`]: { body: { incidents: [], nextCursor: null } },
+    };
+    const calls = mockApi(replies);
+    open(`/acme/uptime/monitors/${monitor.id}`);
+    expect(await screen.findByText("Could not load the monitors")).toBeTruthy();
+    expect(screen.queryByText(/No monitors yet/)).toBeNull();
+    const asked = () => calls.filter((c) => c.url.startsWith(`${API}/incidents`)).length;
+    const before = asked();
+    await vi.advanceTimersByTimeAsync(16_000);
+    await waitFor(() => expect(asked()).toBeGreaterThan(before));
+    vi.useRealTimers();
+  });
+
   it("offers monitor actions only where the monitor's project allows them", async () => {
     mockApi({ [`GET ${API}/monitors/${monitor.id}`]: { body: { monitor, stats: null } } });
     // Held in project "api" only: the unfiltered view's can() says yes, the monitor of "web" says no.
