@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +36,9 @@ const (
 	maxCompressedBody = 20 << 20
 	maxBody           = 50 << 20 // decompressed
 	maxDSNScan        = 64 << 10 // decompressed bytes read before auth, looking for the envelope header's dsn
+	maxEventItem      = 2 << 20  // one event as sent, before it is cut to maxEventBytes (Sentry itself takes 1 MB)
+	maxItems          = 2000     // per envelope; the SDKs send at most 1000 spans plus a few others
+	maxItemHeader     = 16 << 10
 )
 
 var (
@@ -158,16 +162,26 @@ func decoder(r *http.Request) (io.Reader, bool, error) {
 	return dec, true, nil
 }
 
-// readBody reads and decompresses the request body within the size limits.
-func readBody(r *http.Request) ([]byte, error) {
+// readBody reads and decompresses the request body within the size limits, charging mem (nil: no
+// charge) for every byte.
+func readBody(r *http.Request, limit int64, mem *charge) ([]byte, error) {
 	dec, compressed, err := decoder(r)
 	if err != nil {
 		return nil, err
 	}
-	b, err := readMax(dec, maxBody)
+	if mem != nil {
+		dec = &charged{r: dec, c: mem}
+	}
+	b, err := readMax(dec, limit)
 	switch {
 	case err == nil:
 		return b, nil
+	case errors.Is(err, errBusy):
+		return nil, errBusy
+	case errors.Is(err, errProjectBusy):
+		return nil, errProjectBusy
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return nil, errReadTimeout
 	case errors.Is(err, errTooLarge):
 		return nil, errTooLarge
 	case compressed:
@@ -194,9 +208,13 @@ type item struct {
 }
 
 // parseEnvelope splits an envelope into its header and items. An item's payload is exactly
-// `length` bytes if its header has one, else everything up to the next newline.
+// `length` bytes if its header has one, else everything up to the next newline. More than maxItems
+// items are refused before the rest is parsed.
 func parseEnvelope(b []byte) (map[string]any, []item, error) {
 	line, rest, _ := bytes.Cut(b, []byte("\n"))
+	if len(line) > maxDSNScan {
+		return nil, nil, errBadEnvelope
+	}
 	var hdr map[string]any
 	if err := json.Unmarshal(line, &hdr); err != nil || hdr == nil {
 		return nil, nil, errBadEnvelope
@@ -207,7 +225,13 @@ func parseEnvelope(b []byte) (map[string]any, []item, error) {
 		if len(rest) == 0 {
 			return hdr, items, nil
 		}
+		if len(items) == maxItems {
+			return nil, nil, errTooLarge
+		}
 		line, rest, _ = bytes.Cut(rest, []byte("\n"))
+		if len(line) > maxItemHeader {
+			return nil, nil, errBadEnvelope
+		}
 		var ih map[string]any
 		if err := json.Unmarshal(line, &ih); err != nil || ih == nil {
 			return nil, nil, errBadEnvelope
@@ -247,7 +271,9 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	if !validProjectID(r) {
 		return errNoProject
 	}
-	body, err := readBody(r)
+	mem := m.charge(r.Context(), w, kernel.ProjectFrom(r.Context()).ID)
+	defer mem.release()
+	body, err := mem.readBody(r, maxBody)
 	if err != nil {
 		return err
 	}
@@ -262,26 +288,33 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 	stored := false
 	var dropped []string // rate-limit categories of dropped items
 	for _, it := range items {
-		var err error
 		if c := droppedCategory[it.typ]; c != "" && !slices.Contains(dropped, c) {
 			dropped = append(dropped, c)
 		}
 		switch it.typ {
-		case "user_report", "feedback":
-			err = m.envelopeFeedback(w, r, it, shot)
-		case "check_in":
-			err = m.checkIn(r, it.payload)
-		case "event":
-			var got string
-			if got, err = m.ingestEvent(w, r, it.payload, str(hdr["event_id"])); err == nil {
-				id, stored = got, true
-			} else if !stored {
-				return err
-			}
+		case "user_report", "feedback", "check_in", "event":
 		default:
 			continue // transactions, sessions, attachments, client reports, ...: accepted and dropped
 		}
+		done, err := mem.decode(it.payload)
+		if err == nil {
+			switch it.typ {
+			case "check_in":
+				err = m.checkIn(w, r, it.payload)
+			case "event":
+				var got string
+				if got, err = m.ingestEvent(w, r, it.payload, str(hdr["event_id"])); err == nil {
+					id, stored = got, true
+				}
+			default:
+				err = m.envelopeFeedback(w, r, it, shot)
+			}
+			done()
+		}
 		if err != nil {
+			if it.typ == "event" && !stored {
+				return err
+			}
 			m.deps.Log.Warn("envelope item dropped", "project", kernel.ProjectFrom(r.Context()).ID, "item", it.typ, "err", err)
 		}
 	}
@@ -319,8 +352,13 @@ func (m *Module) store(w http.ResponseWriter, r *http.Request) error {
 	if !validProjectID(r) {
 		return errNoProject
 	}
-	body, err := readBody(r)
+	mem := m.charge(r.Context(), w, kernel.ProjectFrom(r.Context()).ID)
+	defer mem.release()
+	body, err := mem.readBody(r, maxEventItem)
 	if err != nil {
+		return err
+	}
+	if _, err := mem.decode(body); err != nil { // held until the request is done
 		return err
 	}
 	id, err := m.ingestEvent(w, r, body, "")
@@ -377,9 +415,12 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 	if err != nil {
 		return "", err
 	}
-	if err := m.save(r.Context(), proj.ID, &n, data); err != nil {
+	counted, err := m.save(r.Context(), proj.ID, &n, data)
+	if err != nil {
 		return "", err
 	}
-	m.deps.Usage.Record(proj.OrgID, proj.ID, "errors", kernel.UnitEvents, 1) // stored or sampled (issue hourly cap)
+	if counted { // stored or sampled (issue hourly cap), not a duplicate
+		m.deps.Usage.Record(proj.OrgID, proj.ID, "errors", kernel.UnitEvents, 1)
+	}
 	return n.EventID, nil
 }

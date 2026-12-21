@@ -96,26 +96,26 @@ func TestReadBody(t *testing.T) {
 		}
 		r := httptest.NewRequest("POST", "/", bytes.NewReader(body))
 		r.Header.Set("Content-Encoding", header)
-		got, err := readBody(r)
+		got, err := readBody(r, maxBody, nil)
 		if err != nil || !bytes.Equal(got, plain) {
 			t.Errorf("%s: %v %q", enc, err, got)
 		}
 	}
 	r := httptest.NewRequest("POST", "/", strings.NewReader("x"))
 	r.Header.Set("Content-Encoding", "zstd")
-	if _, err := readBody(r); err != errBadEncoding {
+	if _, err := readBody(r, maxBody, nil); err != errBadEncoding {
 		t.Errorf("zstd: %v", err)
 	}
 	r = httptest.NewRequest("POST", "/", strings.NewReader("not gzip"))
 	r.Header.Set("Content-Encoding", "gzip")
-	if _, err := readBody(r); err != errBadBody {
+	if _, err := readBody(r, maxBody, nil); err != errBadBody {
 		t.Errorf("broken gzip: %v", err)
 	}
 	// A zip bomb stops at the decompressed limit.
 	bomb := compress(t, "gzip", make([]byte, maxBody+1))
 	r = httptest.NewRequest("POST", "/", bytes.NewReader(bomb))
 	r.Header.Set("Content-Encoding", "gzip")
-	if _, err := readBody(r); err != errTooLarge {
+	if _, err := readBody(r, maxBody, nil); err != errTooLarge {
 		t.Errorf("bomb: %v", err)
 	}
 	if _, err := readMax(bytes.NewReader(make([]byte, 11)), 10); err != errTooLarge {
@@ -155,7 +155,7 @@ func TestSentryKey(t *testing.T) {
 			t.Errorf("%s: got %q", c.name, got)
 		}
 		if c.name == "envelope dsn, gzip" {
-			if body, err := readBody(r); err != nil || string(body) != envelope {
+			if body, err := readBody(r, maxBody, nil); err != nil || string(body) != envelope {
 				t.Errorf("body not replayed: %q %v", body, err)
 			}
 		}
@@ -205,7 +205,7 @@ func TestSentryKeyPreAuthBound(t *testing.T) {
 	if got := sentryKey(r); got != "pwk_0123456789abcdefghijABCDEFGHIJ01" || cr.n > maxDSNScan {
 		t.Errorf("key %q after reading %d bytes", got, cr.n)
 	}
-	if b, err := readBody(r); err != nil || !bytes.Equal(b, envelope) {
+	if b, err := readBody(r, maxBody, nil); err != nil || !bytes.Equal(b, envelope) {
 		t.Errorf("replayed body: %d bytes, %v", len(b), err)
 	}
 }

@@ -230,8 +230,8 @@ func (m *Module) canSeeIn(ctx context.Context, org kernel.Org, p kernel.Project,
 	if m.tenancy == nil || !uuidExactRe.MatchString(id) {
 		return false, nil
 	}
-	ok, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}, "errors.overview.view", org, &p)
-	if err != nil && !stderrors.Is(err, kernel.ErrTwoFactorRequired) {
+	ok, err := m.tenancy.UserCan(ctx, id, "errors.overview.view", org, &p)
+	if err != nil {
 		return false, fmt.Errorf("check access: %w", err)
 	}
 	return ok, nil

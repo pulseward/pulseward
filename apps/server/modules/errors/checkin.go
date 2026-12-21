@@ -10,11 +10,13 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -90,10 +92,17 @@ func parseCheckIn(payload []byte) (kernel.CheckIn, error) {
 	return in, nil
 }
 
-// checkIn hands one check_in item to Uptime.
-func (m *Module) checkIn(r *http.Request, payload []byte) error {
+// checkIn hands one check_in item to Uptime. Check-ins have their own rate limit bucket (same rate as
+// events), so a flood of errors never drops the heartbeat of a healthy job.
+func (m *Module) checkIn(w http.ResponseWriter, r *http.Request, payload []byte) error {
 	if m.heartbeats == nil {
 		return nil
+	}
+	if ok, wait := limits.Allow(kernel.ProjectFrom(r.Context()).ID+" check_in", 1, time.Now()); !ok {
+		if w.Header().Get("X-Sentry-Rate-Limits") == "" {
+			w.Header().Set("X-Sentry-Rate-Limits", ratelimit.RetryAfter(wait)+":monitor:organization")
+		}
+		return errRateLimited
 	}
 	in, err := parseCheckIn(payload)
 	if err != nil {

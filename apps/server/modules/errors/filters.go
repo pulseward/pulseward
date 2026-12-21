@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -259,7 +260,8 @@ func countFiltered(projectID, filter string, now time.Time) {
 	filterStats.Unlock()
 }
 
-// flushFilterStats writes the buffered counts; on failure they are put back.
+// flushFilterStats writes the buffered counts; on failure they are put back, except those of a
+// project deleted meanwhile.
 func (m *Module) flushFilterStats(ctx context.Context) error {
 	filterStats.Lock()
 	buf := filterStats.m
@@ -268,14 +270,18 @@ func (m *Module) flushFilterStats(ctx context.Context) error {
 	if len(buf) == 0 {
 		return nil
 	}
-	var projects, days, filters []string
-	var counts []int64
-	for k, n := range buf {
-		projects, days, filters, counts = append(projects, k.project), append(days, k.day), append(filters, k.filter), append(counts, n)
+	err := m.writeFilterStats(ctx, buf)
+	if isForeignKey(err) { // one deleted project fails the whole statement: write each row alone
+		err = nil
+		for k, n := range buf {
+			e := m.writeFilterStats(ctx, map[statKey]int64{k: n})
+			if e == nil || isForeignKey(e) {
+				delete(buf, k)
+			} else {
+				err = e
+			}
+		}
 	}
-	_, err := m.deps.Pool.Exec(ctx, `INSERT INTO errors.filter_stats AS s (project_id, day, filter, count)
-		SELECT * FROM unnest($1::uuid[], $2::date[], $3::text[], $4::bigint[])
-		ON CONFLICT (project_id, day, filter) DO UPDATE SET count = s.count + EXCLUDED.count`, projects, days, filters, counts)
 	if err != nil {
 		filterStats.Lock()
 		for k, n := range buf {
@@ -285,6 +291,23 @@ func (m *Module) flushFilterStats(ctx context.Context) error {
 		return fmt.Errorf("flush filter stats: %w", err)
 	}
 	return nil
+}
+
+func (m *Module) writeFilterStats(ctx context.Context, buf map[statKey]int64) error {
+	var projects, days, filters []string
+	var counts []int64
+	for k, n := range buf {
+		projects, days, filters, counts = append(projects, k.project), append(days, k.day), append(filters, k.filter), append(counts, n)
+	}
+	_, err := m.deps.Pool.Exec(ctx, `INSERT INTO errors.filter_stats AS s (project_id, day, filter, count)
+		SELECT * FROM unnest($1::uuid[], $2::date[], $3::text[], $4::bigint[])
+		ON CONFLICT (project_id, day, filter) DO UPDATE SET count = s.count + EXCLUDED.count`, projects, days, filters, counts)
+	return err
+}
+
+func isForeignKey(err error) bool {
+	pe, ok := stderrors.AsType[*pgconn.PgError](err)
+	return ok && pe.Code == "23503"
 }
 
 func (m *Module) runFilterStats(ctx context.Context) {

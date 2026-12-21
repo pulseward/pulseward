@@ -51,9 +51,9 @@ func normalize(raw map[string]any, fallbackID string, now time.Time) normalized 
 	ev.Logger = str(raw["logger"])
 	ev.Transaction = str(raw["transaction"])
 	ev.ServerName = str(raw["server_name"])
-	ev.Release = str(raw["release"])
+	ev.Release = cutRunes(str(raw["release"]), maxNameRunes)
 	ev.Dist = str(raw["dist"])
-	ev.Environment = str(raw["environment"])
+	ev.Environment = cutRunes(str(raw["environment"]), maxNameRunes)
 	if ev.Environment == "" {
 		ev.Environment = "production"
 	}
@@ -70,6 +70,9 @@ func normalize(raw map[string]any, fallbackID string, now time.Time) normalized 
 	ev.User = obj(raw["user"])
 	ev.Tags = pairs(raw["tags"], true)
 	ev.Contexts = obj(raw["contexts"])
+	if tr, ok := ev.Contexts["trace"].(map[string]any); ok && eventID(tr["trace_id"]) == "" {
+		delete(tr, "trace_id") // indexed (events_trace_idx): a long one fails the insert
+	}
 	ev.Extra = obj(raw["extra"])
 	if sdk, ok := raw["sdk"].(map[string]any); ok {
 		ev.SDK = &SDK{Name: str(sdk["name"]), Version: str(sdk["version"])}
@@ -168,8 +171,12 @@ func message(raw map[string]any) (msg, template string) {
 }
 
 func exceptions(v any) []Exception {
+	arr := values(v)
+	if len(arr) > maxExceptions {
+		arr = arr[len(arr)-maxExceptions:] // the last one is the raised one
+	}
 	var out []Exception
-	for _, x := range values(v) {
+	for _, x := range arr {
 		e, ok := x.(map[string]any)
 		if !ok {
 			continue
@@ -191,6 +198,7 @@ func exceptions(v any) []Exception {
 
 func threads(v any) []Thread {
 	var out []Thread
+	main := false // out has the crashed or current thread
 	for _, x := range values(v) {
 		t, ok := x.(map[string]any)
 		if !ok {
@@ -202,6 +210,13 @@ func threads(v any) []Thread {
 		}
 		crashed, _ := t["crashed"].(bool)
 		current, _ := t["current"].(bool)
+		if len(out) == maxThreads {
+			if main || !crashed && !current {
+				continue
+			}
+			out = out[:maxThreads-1] // its place goes to the crashed or current thread
+		}
+		main = main || crashed || current
 		out = append(out, Thread{ID: prim(t["id"]), Name: str(t["name"]), Crashed: crashed, Current: current, Stacktrace: st})
 	}
 	return out

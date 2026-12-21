@@ -100,8 +100,13 @@ func (m *Module) security(w http.ResponseWriter, r *http.Request) error {
 	if !validProjectID(r) {
 		return errNoProject
 	}
-	body, err := readBody(r)
+	mem := m.charge(r.Context(), w, kernel.ProjectFrom(r.Context()).ID)
+	defer mem.release()
+	body, err := mem.readBody(r, maxEventItem)
 	if err != nil {
+		return err
+	}
+	if _, err := mem.decode(body); err != nil { // held until the request is done
 		return err
 	}
 	reports := cspReports(body)
