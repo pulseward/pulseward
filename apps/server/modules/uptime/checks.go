@@ -114,6 +114,10 @@ type monitor struct {
 	ParentID                                               *string
 	ChannelIDs                                             []string // the monitor's own channels (notify mode add/only)
 	NotifyMode                                             string   // default | add | only | none
+
+	// When the scheduler claimed it: next_check_at and updated_at, so record notices a "Check now" or
+	// an edit made during the check. Zero for pings.
+	claimedDue, claimedSaved time.Time
 }
 
 // monitorCols selects a monitor; queries alias uptime.monitors as m.
@@ -251,7 +255,7 @@ func (c *checker) failed(ctx context.Context, m monitor, err error) result {
 	switch {
 	case errors.Is(err, safehttp.ErrBlocked):
 		if c.allowPrivate {
-			return down("Destination not allowed (link-local, multicast or reserved address)")
+			return down("Destination not allowed (link-local, cloud metadata, multicast or reserved address)")
 		}
 		return down("Destination not allowed: private or local address (an admin can set PULSEWARD_UPTIME_ALLOW_PRIVATE=true)")
 	case errors.As(err, &certErr):
@@ -398,6 +402,24 @@ func withDeadline(ctx context.Context, conn net.Conn) {
 	}
 }
 
+// lineMax is all a text protocol check (SMTP, Redis) reads from a server, TLS handshakes included.
+const lineMax = 256 << 10
+
+// boundedConn refuses to read more than left bytes: line readers buffer a line that never ends.
+type boundedConn struct {
+	net.Conn
+	left int
+}
+
+func (c *boundedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, fmt.Errorf("the server sent more than %d KiB", lineMax>>10)
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.left)])
+	c.left -= n
+	return n, err
+}
+
 func (c *checker) tcp(ctx context.Context, m monitor) result {
 	conn, err := c.dialFor(m.Config)(ctx, "tcp", net.JoinHostPort(m.Config.Host, strconv.Itoa(m.Config.Port)))
 	if err != nil {
@@ -407,7 +429,8 @@ func (c *checker) tcp(ctx context.Context, m monitor) result {
 	return result{Status: resUp}
 }
 
-func (c *checker) httpClient(cfg config) (*http.Client, error) {
+func (c *checker) httpClient(m monitor) (*http.Client, error) {
+	cfg := m.Config
 	tc, err := c.tlsConfig(cfg, "") // server name per request (redirects may change the host)
 	if err != nil {
 		return nil, err
@@ -416,8 +439,12 @@ func (c *checker) httpClient(cfg config) (*http.Client, error) {
 	if cfg.FollowRedirects {
 		redirects = cmpInt(cfg.MaxRedirects, 10)
 	}
-	return safehttp.New(safehttp.Options{AllowPrivate: c.allowPrivate, Timeout: maxTimeout, MaxRedirects: redirects, TLS: tc,
-		DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily), MaxBody: httpMaxBody}), nil
+	var names []string // write-only values: not for the hosts a redirect leads to
+	for _, h := range cfg.Headers {
+		names = append(names, h.Name)
+	}
+	return safehttp.New(safehttp.Options{AllowPrivate: c.allowPrivate, Timeout: time.Duration(m.Timeout) * time.Second, MaxRedirects: redirects,
+		OriginHeaders: names, TLS: tc, DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily), MaxBody: httpMaxBody}), nil
 }
 
 func (c *checker) http(ctx context.Context, m monitor) result {
@@ -460,7 +487,7 @@ func (c *checker) http(ctx context.Context, m monitor) result {
 			req.Header.Set(h.Name, v)
 		}
 	}
-	client, err := c.httpClient(cfg)
+	client, err := c.httpClient(m)
 	if err != nil {
 		return down("%v", err)
 	}

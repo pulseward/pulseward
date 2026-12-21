@@ -133,6 +133,27 @@ func (m *Module) checkDomain(d *string) string {
 	return ""
 }
 
+// newDomain returns a field message when a page must not take domain: a claimed host serves nothing
+// but its page, so never the host the dashboard is used on, which without a public
+// PULSEWARD_BASE_URL is not even known. Domains saved earlier stay.
+func (m *Module) newDomain(r *http.Request, domain string) string {
+	ip := net.ParseIP(m.ownHost)
+	if m.ownHost == "" || m.ownHost == "localhost" || strings.HasSuffix(m.ownHost, ".localhost") || ip != nil && ip.IsLoopback() {
+		return "needs PULSEWARD_BASE_URL to be this instance's public address first"
+	}
+	// The forwarded host may come from the client, but can only refuse the client's own request.
+	for _, h := range append([]string{r.Host}, strings.Split(strings.Join(r.Header.Values("X-Forwarded-Host"), ","), ",")...) {
+		h = strings.TrimSpace(h)
+		if host, _, err := net.SplitHostPort(h); err == nil {
+			h = host
+		}
+		if strings.EqualFold(strings.TrimSuffix(h, "."), domain) {
+			return "is an address of this instance; use a separate hostname for the page"
+		}
+	}
+	return ""
+}
+
 // marker identifies this instance (all instances sharing PULSEWARD_SECRET_KEY) to "Check domain".
 func newMarker(s sealer) string {
 	key := s.key

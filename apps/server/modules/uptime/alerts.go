@@ -247,7 +247,7 @@ func (m *Module) testRule(w http.ResponseWriter, r *http.Request) error {
 
 // pendingAlert is an alert decided inside record's transaction, sent after the commit.
 type pendingAlert struct {
-	event string // down | degraded | up | reminder | cert_changed | content_changed
+	event string // down | degraded | up | eased (down became degraded) | reminder | cert_changed | content_changed
 	inc   incidentInfo
 }
 
@@ -269,6 +269,12 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 		return
 	}
 	for _, a := range alerts {
+		if a.event == "eased" {
+			if rule.OnDegraded {
+				continue // the degraded alert says it
+			}
+			a.event = "up" // degraded is muted: the down alert still gets its recovery notice
+		}
 		switch {
 		case a.event == "degraded" && !rule.OnDegraded:
 			continue
@@ -282,8 +288,25 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 				continue
 			}
 		}
+		opening := a.event == "down" || a.event == "degraded"
+		if opening {
+			// Claimed first, so pings failing at the same time alert once; given back when sending fails.
+			tag, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET notified_at = now(), last_notified_at = now() WHERE id = $1 AND notified_at IS NULL`, a.inc.ID)
+			if err != nil {
+				m.deps.Log.Error("claim alert", "incident", a.inc.ID, "err", err)
+				continue
+			}
+			if tag.RowsAffected() == 0 {
+				continue
+			}
+		}
 		if err := m.deps.Notify.Notify(ctx, kernel.Org{ID: mon.OrgID, Slug: mon.OrgSlug}, channels, m.notification(mon, a.event, a.inc)); err != nil {
 			m.deps.Log.Error("notify", "monitor", mon.ID, "err", err)
+			if opening {
+				if _, err := m.deps.Pool.Exec(ctx, `UPDATE uptime.incidents SET notified_at = NULL, last_notified_at = NULL WHERE id = $1`, a.inc.ID); err != nil {
+					m.deps.Log.Error("release alert", "incident", a.inc.ID, "err", err)
+				}
+			}
 			continue
 		}
 		var q string
@@ -292,8 +315,6 @@ func (m *Module) alert(ctx context.Context, mon monitor, alerts []pendingAlert) 
 			q = `UPDATE uptime.incidents SET recovery_notified = true WHERE id = $1`
 		case "reminder":
 			q = `UPDATE uptime.incidents SET last_notified_at = now(), reminders = reminders + 1 WHERE id = $1`
-		case "down", "degraded":
-			q = `UPDATE uptime.incidents SET notified_at = coalesce(notified_at, now()), last_notified_at = now() WHERE id = $1`
 		default:
 			continue
 		}

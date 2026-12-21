@@ -49,6 +49,9 @@ type Module struct {
 	slots       chan struct{}
 	wg          sync.WaitGroup // running checks and subscriber mails
 	lateWarn    atomic.Int64   // unix time of the last "checks run late" warning
+	freed       chan struct{}  // signalled when a check's slot is free again
+	backlog     atomic.Bool    // the last claim filled every free slot: more monitors may be due
+	counts      countCache     // 24 h check counts (counts.go)
 
 	ownHost string    // host of PULSEWARD_BASE_URL, never a page domain
 	marker  string    // identifies this instance to "Check domain"
@@ -87,6 +90,7 @@ func New(deps kernel.Deps) *Module {
 		sealer:         s,
 		checks:         newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
 		slots:          make(chan struct{}, maxConcurrent),
+		freed:          make(chan struct{}, 1),
 	}
 }
 

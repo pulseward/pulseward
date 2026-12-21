@@ -327,8 +327,7 @@ func (m *Module) bulkEdit(ctx context.Context, cur monitor, s bulkSettings) (boo
 	if applied.Interval != nil {
 		next.Interval = *applied.Interval
 	}
-	// A heartbeat's deadline follows its interval from the last ping.
-	due, err := m.heartbeatDue(ctx, next)
+	due, err := m.heartbeatDue(ctx, cur, next) // a heartbeat's deadline follows a new interval
 	if err != nil {
 		return false, err
 	}
@@ -356,7 +355,7 @@ func (m *Module) bulkEdit(ctx context.Context, cur monitor, s bulkSettings) (boo
 				retries = coalesce($4::int, retries), retry_interval_s = coalesce($5::int, retry_interval_s),
 				resend_every = coalesce($6::int, resend_every), tags = coalesce($8::text[], tags), updated_at = now(),
 				next_check_at = CASE WHEN $2::int IS NULL OR $2::int = interval_s THEN next_check_at
-					WHEN type = 'heartbeat' THEN $7
+					WHEN type = 'heartbeat' THEN coalesce($7, next_check_at)
 					WHEN $2::int > interval_s THEN next_check_at
 					ELSE LEAST(next_check_at, now() + make_interval(secs => $2::int)) END
 			WHERE id = $1

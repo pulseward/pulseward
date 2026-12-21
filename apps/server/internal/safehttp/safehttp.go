@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -112,10 +113,14 @@ type Options struct {
 	// for monitoring internal services of a self-hosted install. Link-local addresses (cloud
 	// metadata at 169.254.169.254), unspecified, multicast and reserved ranges stay blocked.
 	AllowPrivate bool
-	Timeout      time.Duration // whole request and response headers; 0 = 10s
+	Timeout      time.Duration // whole request, connect, TLS handshake and response headers; 0 = 10s (connect, handshake 5s)
 	// MaxRedirects > 0 follows up to that many redirects; every hop goes through the same scheme
 	// and address checks. 0 never follows.
 	MaxRedirects int
+	// OriginHeaders names request headers with secrets: dropped for good once a redirect leaves the
+	// original scheme, host and port (http to https on the same host with default ports stays).
+	// net/http only drops Authorization, Cookie and the like.
+	OriginHeaders []string
 	// TLS replaces the transport's TLS client config (custom roots, client certificates, skipping
 	// verification on request); nil = defaults.
 	TLS *tls.Config
@@ -138,13 +143,20 @@ func New(o Options) *http.Client {
 	}
 	if o.Timeout > 0 {
 		c.Timeout = o.Timeout
-		tr.ResponseHeaderTimeout = o.Timeout
+		tr.ResponseHeaderTimeout, tr.TLSHandshakeTimeout = o.Timeout, o.Timeout
+		tr.DialContext = dialer(o.Lookup, blockedFunc(o.AllowPrivate), o.Timeout)
 	}
 	tr.TLSClientConfig, tr.DisableKeepAlives = o.TLS, o.DisableKeepAlives
 	if o.MaxRedirects > 0 {
-		c.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+		c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 			if len(via) > o.MaxRedirects {
 				return fmt.Errorf("stopped after %d redirects", o.MaxRedirects)
+			}
+			// Every hop: net/http copies the first request's headers each time.
+			if first := via[0].URL; !sameOrigin(first, r.URL) || slices.ContainsFunc(via, func(v *http.Request) bool { return !sameOrigin(first, v.URL) }) {
+				for _, h := range o.OriginHeaders {
+					r.Header.Del(h)
+				}
 			}
 			return nil
 		}
@@ -152,10 +164,20 @@ func New(o Options) *http.Client {
 	return c
 }
 
+// sameOrigin reports whether b is on a's scheme, host and port, or its plain upgrade to https.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		return cmp.Or(u.Port(), map[string]string{"http": "80", "https": "443"}[u.Scheme])
+	}
+	return strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		(a.Scheme == b.Scheme && port(a) == port(b) || a.Scheme == "http" && port(a) == "80" && b.Scheme == "https" && port(b) == "443")
+}
+
 // Dialer returns the guarded dial function for non-HTTP connections (uptime TCP and TLS checks):
-// it resolves with lookup (nil = system resolver) and dials only addresses the guard allows.
+// it resolves with lookup (nil = system resolver) and dials only addresses the guard allows, until
+// ctx's deadline (at most dialMax).
 func Dialer(lookup Lookup, allowPrivate bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	return dialer(lookup, blockedFunc(allowPrivate))
+	return dialer(lookup, blockedFunc(allowPrivate), dialMax)
 }
 
 func blockedFunc(allowPrivate bool) func(netip.Addr) bool {
@@ -164,6 +186,9 @@ func blockedFunc(allowPrivate bool) func(netip.Addr) bool {
 	}
 	return func(ip netip.Addr) bool {
 		u := ip.Unmap()
+		if slices.ContainsFunc(metadata, func(p netip.Prefix) bool { return p.Contains(u) }) {
+			return true
+		}
 		if u.IsLoopback() || u.IsPrivate() || (u.Is4() && cgnat.Contains(u)) {
 			return false
 		}
@@ -171,14 +196,28 @@ func blockedFunc(allowPrivate bool) func(netip.Addr) bool {
 	}
 }
 
+// metadata are the cloud metadata services outside the link-local ranges.
+var metadata = []netip.Prefix{
+	netip.MustParsePrefix("fd00:ec2::/32"),      // AWS (IMDS, EKS pod identity)
+	netip.MustParsePrefix("fd20:ce::254/128"),   // Google Cloud
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud
+}
+
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
-func dialer(lookup Lookup, blocked func(netip.Addr) bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+const (
+	dialTimeout = 5 * time.Second  // per address
+	dialMax     = 30 * time.Second // all addresses, for callers bounding the dial with their context
+)
+
+// dialer dials each address for dialTimeout or, with a total, its share of what is left of that if
+// longer (one dead address must not use up the time of the next).
+func dialer(lookup Lookup, blocked func(netip.Addr) bool, total time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if lookup == nil {
 		lookup = defaultLookup
 	}
-	d := &net.Dialer{
-		Timeout: 5 * time.Second,
+	d := net.Dialer{
+		Timeout: dialTimeout,
 		// Checks the address of every socket right before connect, whatever resolved it.
 		Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
@@ -193,6 +232,10 @@ func dialer(lookup Lookup, blocked func(netip.Addr) bool) func(ctx context.Conte
 		if err != nil {
 			return nil, err
 		}
+		end := time.Now().Add(total)
+		if dl, ok := ctx.Deadline(); ok && dl.Before(end) {
+			end = dl
+		}
 		var ips []netip.Addr
 		if ip, err := netip.ParseAddr(host); err == nil {
 			ips = []netip.Addr{ip}
@@ -201,9 +244,11 @@ func dialer(lookup Lookup, blocked func(netip.Addr) bool) func(ctx context.Conte
 		}
 		// Dial the checked IP itself, so nothing resolves the name a second time.
 		var last error = ErrBlocked
-		for _, ip := range ips {
-			if blocked(ip) {
-				continue
+		ips = slices.DeleteFunc(ips, blocked)
+		for i, ip := range ips {
+			d := d
+			if total > 0 {
+				d.Timeout = max(dialTimeout, time.Until(end)/time.Duration(len(ips)-i))
 			}
 			c, err := d.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 			if err == nil {
@@ -221,8 +266,8 @@ func newClient(lookup Lookup, blocked func(netip.Addr) bool) *http.Client {
 		Timeout: timeout,
 		Transport: guard{next: &http.Transport{
 			Proxy:                 nil, // a proxy from the environment would dial on our behalf, unchecked
-			DialContext:           dialer(lookup, blocked),
-			TLSHandshakeTimeout:   5 * time.Second,
+			DialContext:           dialer(lookup, blocked, 0),
+			TLSHandshakeTimeout:   dialTimeout,
 			ResponseHeaderTimeout: timeout,
 			MaxIdleConns:          10,
 			IdleConnTimeout:       30 * time.Second,

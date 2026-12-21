@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -53,6 +54,15 @@ func (c *checker) change(ctx context.Context, m monitor) result {
 	}
 	r.Content = compareContent(b, m.Config.Ignore)
 	return r
+}
+
+// contentKey identifies what a change monitor compares: its config without the settings that only
+// judge the response.
+func contentKey(c config) string {
+	c.StatusCodes, c.Keyword, c.KeywordAbsent, c.KeywordIgnoreCase, c.JSONOp, c.JSONExpected = nil, "", false, false, "", ""
+	c.MaxResponseMs, c.WarnDays, c.IgnoreTLS = 0, 0, false
+	b, _ := json.Marshal(c)
+	return string(b)
 }
 
 // compareContent removes the ignored matches and hashes the rest.

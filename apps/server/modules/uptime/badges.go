@@ -229,21 +229,19 @@ func (m *Module) metrics(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("metrics token: %w", err)
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+monitorCols+`, m.status, m.last_response_ms, m.tls_expires_at, coalesce((m.tls_info->>'valid')::boolean, true),
-			`+inMaintenance+`,
-			(SELECT CASE WHEN count(*) > 0 THEN count(*) FILTER (WHERE status <> 0)::float8 / count(*) END FROM uptime.check_results
-				WHERE monitor_id = m.id AND checked_at > now() - interval '24 hours')
+			`+inMaintenance+`
 		FROM uptime.monitors m WHERE m.project_id = $1 AND NOT m.paused ORDER BY m.name, m.id`, p.ID)
 	var b strings.Builder
 	b.WriteString("# HELP monitor_status Monitor status: 0 down, 1 up, 2 pending, 3 maintenance, 4 degraded.\n# TYPE monitor_status gauge\n")
 	var rt, cert, valid, up strings.Builder
+	var ids, idLabels []string
 	for rows.Next() {
 		var mon monitor
 		var status string
 		var ms *int
 		var exp *time.Time
 		var certValid, maint bool
-		var ratio *float64
-		if err := rows.Scan(append(monitorPtrs(&mon), &status, &ms, &exp, &certValid, &maint, &ratio)...); err != nil {
+		if err := rows.Scan(append(monitorPtrs(&mon), &status, &ms, &exp, &certValid, &maint)...); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan metrics: %w", err)
 		}
@@ -265,12 +263,19 @@ func (m *Module) metrics(w http.ResponseWriter, r *http.Request) error {
 			fmt.Fprintf(&cert, "monitor_cert_days_remaining{%s} %d\n", labels, int(time.Until(*exp).Hours()/24))
 			fmt.Fprintf(&valid, "monitor_cert_is_valid{%s} %d\n", labels, b2i(certValid && time.Now().Before(*exp)))
 		}
-		if ratio != nil {
-			fmt.Fprintf(&up, "monitor_uptime_ratio{%s,window=\"24h\"} %g\n", labels, *ratio)
-		}
+		ids, idLabels = append(ids, mon.ID), append(idLabels, labels)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("metrics: %w", err)
+	}
+	counts, err := m.counts24h(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i, id := range ids {
+		if n := counts[id]; n.total > 0 {
+			fmt.Fprintf(&up, "monitor_uptime_ratio{%s,window=\"24h\"} %g\n", idLabels[i], float64(n.ok)/float64(n.total))
+		}
 	}
 	b.WriteString("# HELP monitor_response_time Response time of the last check in ms.\n# TYPE monitor_response_time gauge\n" + rt.String())
 	b.WriteString("# HELP monitor_cert_days_remaining Days until the certificate expires.\n# TYPE monitor_cert_days_remaining gauge\n" + cert.String())

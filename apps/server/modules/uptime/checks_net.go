@@ -129,7 +129,10 @@ func (c *checker) grpc(ctx context.Context, m monitor) result {
 	scheme := "http"
 	var p http.Protocols
 	p.SetUnencryptedHTTP2(true)
-	tr := &http.Transport{DialContext: c.dialFor(cfg), DisableKeepAlives: true, Proxy: nil}
+	dial := c.dialFor(cfg)
+	tr := &http.Transport{DisableKeepAlives: true, Proxy: nil, DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+		return dial(ctx, network, addr) // the check's own context: the transport's has no deadline
+	}}
 	if cfg.UseTLS {
 		scheme = "https"
 		tc, err := c.tlsConfig(cfg, cfg.Host)
@@ -247,7 +250,7 @@ func (c *checker) websocket(ctx context.Context, m monitor) result {
 	if err != nil {
 		return down("%v", err)
 	}
-	client := safehttp.New(safehttp.Options{AllowPrivate: c.allowPrivate, Timeout: maxTimeout, TLS: tc, DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily)})
+	client := safehttp.New(safehttp.Options{AllowPrivate: c.allowPrivate, Timeout: time.Duration(m.Timeout) * time.Second, TLS: tc, DisableKeepAlives: true, Lookup: lookupFor(cfg.IPFamily)})
 	start := time.Now()
 	res, err := client.Do(req)
 	if err != nil {
@@ -278,6 +281,7 @@ func (c *checker) smtp(ctx context.Context, m monitor) result {
 		return c.failed(ctx, m, err)
 	}
 	defer conn.Close()
+	conn = &boundedConn{conn, lineMax}
 	withDeadline(ctx, conn)
 	security := cmp(cfg.Security, "starttls")
 	tc, err := c.tlsConfig(cfg, cfg.Host)
