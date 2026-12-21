@@ -32,7 +32,8 @@ import (
 // incident (one open per monitor) with the check message as cause; leaving it resolves the
 // incident. Opening sends a down/degraded alert, resolving into up a recovery alert (alerts.go), unless
 // the monitor is in a maintenance window (the incident is still recorded; if it is still open when
-// the window ends, the next check sends its alert).
+// the window ends, the next check sends its alert; the recovery of an incident alerted before the
+// window is sent).
 
 const (
 	maxConcurrent = 64
@@ -288,9 +289,12 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 					return fmt.Errorf("resolve incident: %w", err)
 				}
 				inc := incidentInfo{ID: openID, Number: number, Kind: openKn, StartedAt: started, ResolvedAt: &now}
-				if newStatus == "up" && !maint {
+				// The recovery is sent in a maintenance window too, for an incident alerted before it (alert
+				// checks that): whoever got the alert must not go on believing it. Nothing announces a
+				// degraded state there, so easing into it counts as recovery.
+				if newStatus == "up" || openKn == "down" && maint {
 					alerts = append(alerts, pendingAlert{"up", inc})
-				} else if openKn == "down" && !maint {
+				} else if openKn == "down" {
 					alerts = append(alerts, pendingAlert{"eased", inc})
 				}
 				openID = ""
