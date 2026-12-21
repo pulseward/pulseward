@@ -161,18 +161,21 @@ func (m *Module) listFingerprints(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	ctx := r.Context()
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT encode(f.fp, 'hex'), f.fp = i.fingerprint,
-			(SELECT count(*) FROM errors.events e WHERE e.issue_id = $1 AND e.fingerprint = f.fp),
-			l.received_at, l.data
+	// One pass over the issue's events, whatever the number of fingerprints.
+	rows, _ := m.deps.Pool.Query(ctx, `WITH e AS (SELECT fingerprint AS fp, count(*) AS n, (array_agg(id ORDER BY timestamp DESC))[1] AS last
+			FROM errors.events WHERE issue_id = $1 GROUP BY fingerprint)
+		SELECT encode(f.fp, 'hex'), f.fp = i.fingerprint, COALESCE(e.n, 0), l.received_at, l.data,
+			COALESCE((SELECT n FROM e WHERE fp IS NULL), 0)
 		FROM errors.issues i,
 			LATERAL (SELECT i.fingerprint AS fp UNION SELECT fingerprint FROM errors.issue_aliases WHERE issue_id = $1) f
-			LEFT JOIN LATERAL (SELECT received_at, data FROM errors.events e WHERE e.issue_id = $1 AND e.fingerprint = f.fp
-				ORDER BY e.timestamp DESC LIMIT 1) l ON true
+			LEFT JOIN e ON e.fp = f.fp
+			LEFT JOIN errors.events l ON l.id = e.last
 		WHERE i.id = $1 ORDER BY 2 DESC, 3 DESC, 1`, iss.ID)
 	out := []Fingerprint{}
 	var f Fingerprint
 	var data []byte
-	if _, err := pgx.ForEachRow(rows, []any{&f.ID, &f.Primary, &f.Events, &f.LastSeen, &data}, func() error {
+	var unattributed int64
+	if _, err := pgx.ForEachRow(rows, []any{&f.ID, &f.Primary, &f.Events, &f.LastSeen, &data, &unattributed}, func() error {
 		f.Title = ""
 		if data != nil {
 			var ev normalized
@@ -184,11 +187,6 @@ func (m *Module) listFingerprints(w http.ResponseWriter, r *http.Request) error 
 		return nil
 	}); err != nil {
 		return fmt.Errorf("query fingerprints: %w", err)
-	}
-	var unattributed int64
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT count(*) FROM errors.events WHERE issue_id = $1 AND fingerprint IS NULL`,
-		iss.ID).Scan(&unattributed); err != nil {
-		return fmt.Errorf("count unattributed events: %w", err)
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"fingerprints": out, "unattributed": unattributed})
 	return nil

@@ -332,6 +332,8 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 
 var errBundleBudget = stderrors.New("source maps exceed the space left in this project's quota (or 256 MiB per bundle)")
 
+const maxFileURL = 2048 // indexed (artifact_files_url_idx)
+
 type bundleFile struct {
 	url, typ, debugID, sourcemap string
 	data                         []byte // source maps only
@@ -399,6 +401,9 @@ func readBundle(raw []byte, budget int64) (*bundle, error) {
 		mf := man.Files[p]
 		if mf.URL == "" || mf.Type == "" {
 			continue
+		}
+		if len(mf.URL) > maxFileURL {
+			return nil, fmt.Errorf("bundle: the URL of %s is longer than %d bytes", cutRunes(p, 200), maxFileURL)
 		}
 		f := bundleFile{url: clip(mf.URL), typ: clip(mf.Type)}
 		for k, v := range mf.Headers {

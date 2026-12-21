@@ -12,6 +12,9 @@ import (
 	"context"
 	"embed"
 	"io/fs"
+	"sync"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/kernel"
@@ -28,6 +31,11 @@ type Module struct {
 	projects projectLookup    // background alerts: tenants by ID
 	// heartbeats takes Sentry Crons check-ins (Uptime, checkin.go); nil drops them.
 	heartbeats kernel.Heartbeats
+
+	// Memory budget of the ingest requests in flight (admission.go).
+	mem        *semaphore.Weighted
+	memMu      sync.Mutex
+	projectMem map[string]*projectBudget
 }
 
 // projectLookup is implemented by core/tenancy (wired in cmd/pulseward): background work that only
@@ -47,7 +55,7 @@ func New(deps kernel.Deps) *Module {
 	if deps.Usage == nil {
 		deps.Usage = kernel.NopUsage{} // tests and unwired setups
 	}
-	return &Module{deps: deps, baseURL: config.BaseURL()}
+	return &Module{deps: deps, baseURL: config.BaseURL(), mem: semaphore.NewWeighted(memBudget), projectMem: map[string]*projectBudget{}}
 }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }

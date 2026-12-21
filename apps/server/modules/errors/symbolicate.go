@@ -28,8 +28,13 @@ import (
 // the name mapped at the caller's call site (the frame before it), as Sentry's legacy processor did.
 
 const (
-	mapCacheBytes     = 256 << 20
-	mapMissTTL        = time.Minute // until a lookup without a map is retried
+	mapCacheBytes = 256 << 20
+	mapMissTTL    = time.Minute // until a lookup without a map is retried
+	// A cached map is loaded again after mapTTL, which bumps its bundle's last_used_at (at most
+	// daily, hence the extra hour): retention deletes bundles not used for long.
+	mapTTL = 25 * time.Hour
+	// maxEventMaps are the script locations looked up per event.
+	maxEventMaps      = 100
 	mapParsers        = 2
 	symbolicateBudget = 3 * time.Second
 )
@@ -43,7 +48,7 @@ type cacheEntry struct {
 	key, project string
 	sm           *sourceMap // nil: no map
 	size         int64
-	expires      time.Time // zero: until invalidated
+	expires      time.Time
 }
 
 // mapCache is an LRU of parsed source maps keyed by project and lookup.
@@ -67,7 +72,7 @@ func (c *mapCache) get(key string) (*sourceMap, bool) {
 		return nil, false
 	}
 	e := el.Value.(*cacheEntry)
-	if !e.expires.IsZero() && time.Now().After(e.expires) {
+	if time.Now().After(e.expires) {
 		c.remove(el)
 		return nil, false
 	}
@@ -75,15 +80,15 @@ func (c *mapCache) get(key string) (*sourceMap, bool) {
 	return e.sm, true
 }
 
-// put caches sm (nil for a miss, kept for mapMissTTL). A map larger than a quarter of the cap is not cached.
+// put caches sm for mapTTL (nil, a miss, for mapMissTTL). A map larger than half the cap is not cached.
 func (c *mapCache) put(key, project string, sm *sourceMap) {
-	e := &cacheEntry{key: key, project: project, sm: sm, size: int64(len(key)) + 64}
+	e := &cacheEntry{key: key, project: project, sm: sm, size: int64(len(key)) + 64, expires: time.Now().Add(mapTTL)}
 	if sm == nil {
 		e.expires = time.Now().Add(mapMissTTL)
 	} else {
 		e.size += sm.size()
 	}
-	if e.size > c.cap/4 {
+	if e.size > c.cap/2 {
 		return
 	}
 	c.mu.Lock()
@@ -151,6 +156,20 @@ func (m *Module) symbolicate(ctx context.Context, projectID string, raw map[stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, symbolicateBudget)
 	defer cancel()
+	// Each location is looked up once per event: a map too large for the cache is parsed once, not per frame.
+	seen := map[string]*sourceMap{}
+	mapOf := func(loc string) *sourceMap {
+		sm, ok := seen[loc]
+		if ok || len(seen) >= maxEventMaps || ctx.Err() != nil {
+			return sm
+		}
+		sm, err := m.mapFor(ctx, projectID, images[loc], n.Release, n.Dist, loc)
+		if err != nil && ctx.Err() == nil {
+			m.deps.Log.Warn("symbolicate", "project", projectID, "err", err)
+		}
+		seen[loc] = sm
+		return sm
+	}
 	visit := func(st *Stacktrace) {
 		if st == nil {
 			return
@@ -163,16 +182,10 @@ func (m *Module) symbolicate(ctx context.Context, projectID string, raw map[stri
 		for i := range st.Frames {
 			f := &st.Frames[i]
 			loc := cmp.Or(f.AbsPath, f.Filename)
-			if f.Lineno == 0 || f.Colno == 0 || loc == "" || ctx.Err() != nil {
+			if f.Lineno == 0 || f.Colno == 0 || loc == "" {
 				continue
 			}
-			sm, err := m.mapFor(ctx, projectID, images[loc], n.Release, n.Dist, loc)
-			if err != nil {
-				if ctx.Err() == nil {
-					m.deps.Log.Warn("symbolicate", "project", projectID, "err", err)
-				}
-				continue
-			}
+			sm := mapOf(loc)
 			if sm == nil {
 				continue
 			}

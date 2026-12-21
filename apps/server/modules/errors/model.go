@@ -171,6 +171,9 @@ const (
 	maxEventBytes   = 1 << 20 // normalized JSON
 	maxBreadcrumbs  = 100     // the most recent ones
 	maxFrames       = 250     // keeps the oldest and newest frames
+	maxExceptions   = 50      // of a chain, the ones closest to the raised one
+	maxThreads      = 100     // always with the crashed or current one
+	maxNameRunes    = 200     // release and environment: indexed, and Sentry's limit for releases
 	maxStringBytes  = 16 << 10
 	maxContextLines = 5 // per side of the context line
 )

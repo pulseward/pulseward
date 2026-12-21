@@ -20,13 +20,13 @@ import (
 var issueHourlyCap = config.Int("PULSEWARD_ERRORS_ISSUE_HOURLY_CAP", 1000, 0)
 
 // save stores one event and updates its issue, in one transaction. A duplicate event_id rolls
-// everything back, so nothing is counted twice; the caller still answers 200. An event over its
+// everything back and is not counted; the caller still answers 200. An event over its
 // issue's hourly cap is counted but not stored (no duplicate check, no per-event alerts).
 // first_seen/last_seen use the receive time, not the SDK clock.
-func (m *Module) save(ctx context.Context, projectID string, n *normalized, data []byte) error {
+func (m *Module) save(ctx context.Context, projectID string, n *normalized, data []byte) (counted bool, err error) {
 	tx, err := m.deps.Pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // no-op after commit
 
@@ -34,7 +34,7 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 	fp := fingerprint(n)
 	issueID, prev, prevRelease, reopen, capped, err := m.upsertIssue(ctx, tx, projectID, fp, n)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var eventRowID string
 	if !capped {
@@ -42,17 +42,17 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (project_id, event_id) DO NOTHING RETURNING id::text`,
 			projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data, fp).Scan(&eventRowID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // duplicate: deferred rollback
+			return false, nil // duplicate: deferred rollback
 		}
 		if err != nil {
-			return fmt.Errorf("insert event: %w", err)
+			return false, fmt.Errorf("insert event: %w", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO errors.issue_environments (issue_id, environment, first_seen, last_seen, event_count)
 		VALUES ($1, $2, $3, $3, 1)
 		ON CONFLICT (issue_id, environment) DO UPDATE SET last_seen = GREATEST(errors.issue_environments.last_seen, EXCLUDED.last_seen),
 			event_count = errors.issue_environments.event_count + 1`, issueID, ev.Environment, ev.ReceivedAt); err != nil {
-		return fmt.Errorf("upsert issue environment: %w", err)
+		return false, fmt.Errorf("upsert issue environment: %w", err)
 	}
 	if ev.Release != "" {
 		// Only creates the row (first_seen); DO NOTHING locks no existing row. Every event of a
@@ -60,24 +60,24 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 		// through releaseCounts after the commit instead.
 		if _, err := tx.Exec(ctx, `INSERT INTO errors.releases (project_id, version, first_seen, last_seen, event_count)
 			VALUES ($1, $2, $3, $3, 0) ON CONFLICT (project_id, version) DO NOTHING`, projectID, ev.Release, ev.ReceivedAt); err != nil {
-			return fmt.Errorf("insert release: %w", err)
+			return false, fmt.Errorf("insert release: %w", err)
 		}
 	}
 	if k := userKey(ev.User); k != nil {
 		if _, err := tx.Exec(ctx, `WITH u AS (INSERT INTO errors.issue_users (issue_id, user_key) VALUES ($1, $2)
 				ON CONFLICT DO NOTHING RETURNING 1)
 			UPDATE errors.issues SET user_count = user_count + 1 WHERE id = $1 AND EXISTS (SELECT 1 FROM u)`, issueID, k); err != nil {
-			return fmt.Errorf("count user: %w", err)
+			return false, fmt.Errorf("count user: %w", err)
 		}
 		if prev == "ignored" && reopen == "" {
 			var met bool
 			if err := tx.QueryRow(ctx, `SELECT status = 'ignored' AND COALESCE(user_count >= ignore_users, false) FROM errors.issues WHERE id = $1`,
 				issueID).Scan(&met); err != nil {
-				return fmt.Errorf("check ignored users: %w", err)
+				return false, fmt.Errorf("check ignored users: %w", err)
 			}
 			if met {
 				if err := reopenIssue(ctx, tx, issueID, reopenUsers, ev.Release); err != nil {
-					return err
+					return false, err
 				}
 				reopen = reopenUsers
 			}
@@ -88,7 +88,7 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 		// lock until the WAL flush: at ~3 ms that caps a hot issue at ~200 events/s. Without the
 		// flush ~950/s; a crash loses at most the counters of the last ~0.6 s.
 		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit = off`); err != nil {
-			return fmt.Errorf("async commit: %w", err)
+			return false, fmt.Errorf("async commit: %w", err)
 		}
 	}
 	var fired []firing
@@ -97,13 +97,13 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 		fired = m.evalAlerts(ctx, tx, ingestAlert{issueID: issueID, eventRowID: eventRowID, prev: prev, prevRelease: prevRelease, reopen: reopen, ev: ev})
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w", err)
+		return false, fmt.Errorf("commit: %w", err)
 	}
 	if ev.Release != "" {
 		countRelease(projectID, ev.Release, ev.ReceivedAt)
 	}
-	m.deliver(ctx, fired)
-	return nil
+	m.deliver(context.WithoutCancel(ctx), fired) // the event is stored: a client gone now must not lose its alert
+	return true, nil
 }
 
 // upsertIssue counts the event on the issue with fingerprint fp, creating the issue if needed.
@@ -169,7 +169,8 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO errors.issues (project_id, number, fingerprint, title, culprit, type, level, platform,
 				first_seen, last_seen, event_count, first_release, last_release, hour_start, hour_events)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 1, $10, $10, $11, 1)
+			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $9, 1, $10, $10, $11, 1
+			WHERE NOT EXISTS (SELECT 1 FROM errors.issue_aliases WHERE project_id = $1 AND fingerprint = $3)
 			ON CONFLICT (project_id, fingerprint) DO NOTHING RETURNING id::text`,
 			projectID, number, fp, title(n), culprit(n), issueType(n), ev.Level, ev.Platform, ev.ReceivedAt, ev.Release, hour).Scan(&id)
 		if err == nil {
@@ -178,7 +179,7 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return "", "", "", "", false, fmt.Errorf("insert issue: %w", err)
 		}
-		// Another event created it meanwhile: count this one on it.
+		// Another event created it meanwhile, or a merge made it an alias: count this one on it.
 	}
 	return "", "", "", "", false, fmt.Errorf("update issue after race: %w", err)
 }

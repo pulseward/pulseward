@@ -35,6 +35,12 @@ type sourceMap struct {
 // section offsets could otherwise make arbitrarily long from a few bytes.
 const maxIndexLines = 1 << 24
 
+// maxSegments caps the decoded mappings (20 bytes each, 120 MiB): two characters of a map make one.
+// It keeps a parsed map small enough for the cache.
+const maxSegments = 6 << 20
+
+var errSegments = errors.New("source map: too many mappings")
+
 // parseSourceMap parses a source map found at mapURL (used to resolve relative sources).
 func parseSourceMap(data []byte, mapURL string) (*sourceMap, error) {
 	return parseMap(data, mapURL, true)
@@ -114,6 +120,9 @@ func parseSections(sections []json.RawMessage, mapURL string) (*sourceMap, error
 			if int64(sg.col)+int64(sec.Offset.Column) > math.MaxInt32 {
 				return nil, errors.New("source map: section offset too large")
 			}
+		}
+		if len(sm.segs)+len(sub.segs) > maxSegments {
+			return nil, errSegments
 		}
 		srcBase, nameBase := int32(len(sm.sources)), int32(len(sm.names))
 		sm.sources = append(sm.sources, sub.sources...)
@@ -255,6 +264,9 @@ func decodeMappings(s string, nSources, nNames int) ([]int32, []segment, error) 
 		}
 		if col < 0 {
 			return nil, nil, errMappings
+		}
+		if len(segs) == maxSegments {
+			return nil, nil, errSegments
 		}
 		segs = append(segs, sg)
 	}

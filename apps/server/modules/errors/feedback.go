@@ -178,7 +178,7 @@ func (m *Module) acceptFeedback(r *http.Request, in feedbackIn) error {
 	if err != nil {
 		return fmt.Errorf("insert feedback: %w", err)
 	}
-	m.notifyFeedback(ctx, id)
+	m.notifyFeedback(context.WithoutCancel(ctx), id)
 	return nil
 }
 
