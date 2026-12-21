@@ -31,6 +31,12 @@ import type { Incident, Monitor, PageMonitor, Post, PublicPage, StatusPage, Subs
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { statusPostMarkdown } from "./ai";
 
+const ACCESS: { value: StatusPage["access"]; label: string; hint: string }[] = [
+  { value: "public", label: "Everyone with the link", hint: "No sign-in and no password." },
+  { value: "password", label: "Visitors with the password", hint: "One password for everyone; share it with the link." },
+  { value: "members", label: "Members only", hint: "Signed-in users who may see Uptime in this project. Not available on a custom domain or with email updates." },
+];
+
 export const MANAGE_PAGES = "uptime.statuspages.manage";
 /** A slug suggested from a page title: lowercase letters, digits and dashes (the server's rule). */
 const slugify = (t: string) =>
@@ -61,7 +67,7 @@ export function StatusPagesPage() {
         </span>
       ),
     },
-    { id: "published", header: "Visibility", cell: (p) => (p.published ? <Badge tone="ok">Published</Badge> : <Badge tone="idle">Draft</Badge>), sortValue: (p) => (p.published ? "Published" : "Draft"), hideable: true },
+    { id: "published", header: "Visibility", cell: (p) => (p.published ? <Badge tone="ok">{p.access === "password" ? "Password" : p.access === "members" ? "Members" : "Published"}</Badge> : <Badge tone="idle">Draft</Badge>), sortValue: (p) => (p.published ? p.access : "draft"), hideable: true },
     { id: "monitors", header: "Monitors", numeric: true, cell: (p) => p.monitors.length, sortValue: (p) => p.monitors.length, firstSort: "desc", hideable: true },
     { id: "subscribers", header: "Subscribers", numeric: true, cell: (p) => p.subscribers, sortValue: (p) => p.subscribers, firstSort: "desc", hideable: true },
     {
@@ -97,7 +103,7 @@ export function StatusPagesPage() {
         }
       />
       <DataTable
-        description="Public pages at /status/<slug> showing the monitors you choose, under the names you choose. A page can also have its own domain, and visitors can subscribe by email."
+        description="Pages at /status/<slug> showing the monitors you choose, under the names you choose: for everyone, with a password, or for members only. A page can also have its own domain, and visitors can subscribe by email."
         label="Status pages"
         rows={res.data?.pages ?? []}
         columns={columns}
@@ -150,6 +156,8 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
   const [published, setPublished] = useState(page?.published ?? false);
   const [domain, setDomain] = useState(page?.domain ?? "");
   const [subscriptions, setSubscriptions] = useState(page?.subscriptions ?? true);
+  const [access, setAccess] = useState<StatusPage["access"]>(page?.access ?? "public");
+  const [password, setPassword] = useState("");
   const [picked, setPicked] = useState<PageMonitor[]>(page?.monitors ?? []);
   const act = useAction();
   const { busy } = act;
@@ -166,8 +174,9 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
   const save = async (ev: FormEvent) => {
     ev.preventDefault();
     await act.run(async () => {
-        const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, domain, subscriptions, monitors: picked };
+        const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, domain, access, ...(access === "password" && password && { password }), subscriptions: access !== "members" && subscriptions, monitors: picked };
         const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
+        setPassword("");
         toast.show({ title: page ? "Status page saved" : "Status page created", tone: "ok", duration: 4000 });
         if (page) reload();
         else navigate(u.href(`/status-pages/${r.page.id}`));
@@ -236,9 +245,21 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
                 <Textarea value={footer} onChange={(e) => setFooter(e.target.value)} rows={2} maxLength={1000} />
               </Field>
               <Checkbox label="Show certificate expiry (days) next to monitors that use TLS" checked={showCert} onCheckedChange={(v) => setShowCert(v)} />
-              <Checkbox label="Published: anyone with the link can see the page" checked={published} onCheckedChange={(v) => setPublished(v)} />
-              <Checkbox label="Visitors can subscribe to email updates (incident posts and status changes)" checked={subscriptions} onCheckedChange={(v) => setSubscriptions(v)} />
-              {subscriptions && !mailEnabled && (
+              <Checkbox label="Published: the page opens at its public URL" checked={published} onCheckedChange={(v) => setPublished(v)} />
+              <Field label="Who can see it" hint={ACCESS.find((a) => a.value === access)?.hint} error={f.access}>
+                <Select value={access} onValueChange={(v) => setAccess(v as StatusPage["access"])} items={ACCESS.map(({ value, label }) => ({ value, label }))} />
+              </Field>
+              {access === "password" && (
+                <Field
+                  label="Page password"
+                  hint={page?.access === "password" ? "Leave empty to keep the current one. A new password locks out everyone who entered the old one." : "At least 8 characters. It is stored hashed and cannot be shown again."}
+                  error={f.password}
+                >
+                  <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} maxLength={200} />
+                </Field>
+              )}
+              {access !== "members" && <Checkbox label="Visitors can subscribe to email updates (incident posts and status changes)" checked={subscriptions} onCheckedChange={(v) => setSubscriptions(v)} />}
+              {access !== "members" && subscriptions && !mailEnabled && (
                 <p className="m-0 text-sm text-ink-2">Email is not set up on this instance yet, so the page shows no subscribe form until an admin configures SMTP.</p>
               )}
             </div>

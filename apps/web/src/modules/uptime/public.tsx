@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { Rss } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
-import { Button } from "@a31labs/rax/button";
+import { Button, ButtonLink } from "@a31labs/rax/button";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Timeline } from "@a31labs/rax/timeline";
@@ -227,11 +227,53 @@ const notFound = (
 // Only a 404 means the page does not exist: during an outage a visitor must not read "not found".
 const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
 
+// What a visitor of a page that is not public must do first (the server's access.go).
+const LOCKED = ["password_required", "sign_in_required", "two_factor_required", "sign_in_method_required"];
+const lockOf = (e: unknown) => (e instanceof ApiError && LOCKED.includes(e.code) ? e : null);
+
+/** In place of a page the visitor may not see yet: its password form, or the way to sign in. */
+function Locked({ slug, reason, onUnlocked }: { slug: string; reason: ApiError; onUnlocked: () => void }) {
+  const { pathname } = useLocation();
+  const [password, setPassword] = useState("");
+  const act = useAction();
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault();
+    await act.run(async () => {
+      await api(`${publicApi}/status-pages/${slug}/unlock`, { method: "POST", body: { password } });
+      onUnlocked();
+    });
+  };
+  if (reason.code !== "password_required")
+    return (
+      <Panel title="Members only">
+        <div className="flex flex-col items-start gap-4">
+          <p className="m-0">{reason.message}</p>
+          <ButtonLink href={`/login?redirect=${encodeURIComponent(pathname)}`} variant="primary">
+            Sign in
+          </ButtonLink>
+        </div>
+      </Panel>
+    );
+  return (
+    <Panel title="Password required" description="Enter the password of this status page. This browser remembers it for 30 days.">
+      <form onSubmit={(ev) => void submit(ev)} noValidate className="flex flex-col gap-3 sm:flex-row sm:items-end">
+        <Field label="Password" error={act.field("password") ?? act.message} className="flex-1">
+          <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </Field>
+        <Button type="submit" variant="primary" loading={act.busy}>
+          Show page
+        </Button>
+      </form>
+    </Panel>
+  );
+}
+
 /** Public incident history (archive) of a status page: /status/:slug/history, or /history on its custom domain. */
 export function PublicHistoryPage() {
   const { slug, valid } = usePublicSlug();
   const list = useCursorList<Post>(valid ? `${publicApi}/status-pages/${slug}/history` : null, "posts", { next: "nextCursor", param: "before" });
   const head = list.data as PostPage | undefined;
+  const locked = lockOf(list.error);
   useEffect(() => {
     if (head?.title) document.title = `Incident history - ${head.title}`;
   }, [head?.title]);
@@ -239,6 +281,8 @@ export function PublicHistoryPage() {
     <PublicFrame>
       {!valid || isNotFound(list.error) ? (
         notFound
+      ) : locked ? (
+        <Locked slug={slug} reason={locked} onUnlocked={list.reload} />
       ) : list.error && !head ? (
         <LoadError title="Could not load the incident history" error={list.error} retry={list.reload} />
       ) : !head ? (
@@ -298,17 +342,22 @@ export function PublicStatusPage() {
       clearTimeout(t);
     };
   }, [slug, valid, n]);
+  const locked = lockOf(error);
   return (
     <PublicFrame>
       <SubscriptionLink />
-      {page && !isNotFound(error) ? (
+      {locked ? (
+        <Locked slug={slug} reason={locked} onUnlocked={() => setN((x) => x + 1)} />
+      ) : page && !isNotFound(error) ? (
         <>
           {error && <Alert tone="warn">Could not refresh this page, retrying every minute. The status below may be out of date.</Alert>}
           <StatusPageView page={page} historyHref="history" />
           {page.subscribe && <Subscribe slug={slug} />}
-          <a href={`${publicApi}/status-pages/${slug}/feed.atom`} className="inline-flex items-center gap-1 self-start text-sm text-ink-2 hover:underline pointer-coarse:py-2">
-            <Rss aria-hidden size={14} /> Atom feed of incidents
-          </a>
+          {!page.private && (
+            <a href={`${publicApi}/status-pages/${slug}/feed.atom`} className="inline-flex items-center gap-1 self-start text-sm text-ink-2 hover:underline pointer-coarse:py-2">
+              <Rss aria-hidden size={14} /> Atom feed of incidents
+            </a>
+          )}
         </>
       ) : !valid || isNotFound(error) ? (
         notFound

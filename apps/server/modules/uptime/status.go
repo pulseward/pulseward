@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/pulseward/pulseward/apps/server/internal/password"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -24,6 +25,7 @@ import (
 // GET /api/v1/uptime/public/status-pages/{slug} for the SPA page /status/{slug}. The public shape
 // carries only what was chosen for the page: display names, groups, statuses, daily uptime and
 // the posts written for it. Never monitor targets, causes, messages, IDs or project names.
+// Pages can be restricted to a password or to members (access.go).
 // PageInput also sets the page's custom domain (domains.go) and whether visitors may subscribe
 // by email (subscribers.go).
 //
@@ -54,8 +56,9 @@ func (m *Module) registerStatusAPI(r *kernel.Router) {
 	r.OrgWide("PUT", "/status-pages/{id}/posts/{post}", manage, m.editPost)
 	r.OrgWide("PUT", "/status-pages/{id}/posts/{post}/updates/{update}", manage, m.editPostUpdate)
 	r.OrgWide("DELETE", "/status-pages/{id}/posts/{post}", manage, m.deletePost)
-	r.Public("GET", "/public/status-pages/{slug}", m.publicPage)
-	r.Public("GET", "/public/status-pages/{slug}/history", m.publicHistory)
+	r.PublicOrUser("/public/status-pages/{slug}", m.publicPage)
+	r.PublicOrUser("/public/status-pages/{slug}/history", m.publicHistory)
+	r.Public("POST", "/public/status-pages/{slug}/unlock", m.unlockPage)
 	m.registerDomainAPI(r)
 	m.registerSubscriberAPI(r)
 }
@@ -95,6 +98,7 @@ type pageJSON struct {
 	Domain      string            `json:"domain"`        // "" = none; served at its root (domains.go)
 	Subscribe   bool              `json:"subscriptions"` // visitors may subscribe by email
 	Subscribers int               `json:"subscribers"`   // confirmed
+	Access      string            `json:"access"`        // public | password | members (access.go)
 	CreatedAt   time.Time         `json:"createdAt"`
 	UpdatedAt   time.Time         `json:"updatedAt"`
 	Monitors    []pageMonitorJSON `json:"monitors"`
@@ -105,7 +109,7 @@ var errPageMissing = kernel.Errorf(http.StatusNotFound, "not_found", "Status pag
 
 func (m *Module) loadPages(ctx context.Context, where string, args ...any) ([]pageJSON, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.project_id::text, p.slug, p.title, p.description, p.logo_url, p.footer, p.show_cert_expiry, p.published,
-			coalesce(p.domain, ''), p.subscriptions, (SELECT count(*)::int FROM uptime.status_subscribers u WHERE u.page_id = p.id AND u.confirmed_at IS NOT NULL),
+			coalesce(p.domain, ''), p.subscriptions, (SELECT count(*)::int FROM uptime.status_subscribers u WHERE u.page_id = p.id AND u.confirmed_at IS NOT NULL), p.access,
 			p.created_at, p.updated_at, coalesce((SELECT json_agg(json_build_object('monitorId', s.monitor_id, 'displayName', s.display_name,
 				'group', s.group_name) ORDER BY s.position) FROM uptime.status_page_monitors s WHERE s.page_id = p.id), '[]')
 		FROM uptime.status_pages p WHERE p.project_id = ANY($1)`+where+` ORDER BY lower(p.title), p.id`, append([]any{kernel.ProjectIDs(ctx)}, args...)...)
@@ -201,20 +205,19 @@ func (m *Module) listPosts(w http.ResponseWriter, r *http.Request) error {
 // publicHistory is the public incident history (archive) of a published page: every post, newest first.
 func (m *Module) publicHistory(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	var id, title, logo string
-	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, title, logo_url FROM uptime.status_pages WHERE slug = $1 AND published`,
-		r.PathValue("slug")).Scan(&id, &title, &logo)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errPageMissing
-	}
-	if err != nil {
-		return fmt.Errorf("find page: %w", err)
-	}
-	list, next, err := m.postPage(ctx, id, r.URL.Query().Get("before"))
+	v, err := m.visiblePage(w, r)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Cache-Control", "public, max-age=60")
+	var title, logo string
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, logo_url FROM uptime.status_pages WHERE id = $1`, v.id).Scan(&title, &logo); err != nil {
+		return fmt.Errorf("load page: %w", err)
+	}
+	list, next, err := m.postPage(ctx, v.id, r.URL.Query().Get("before"))
+	if err != nil {
+		return err
+	}
+	v.cache(w, 60)
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"title": title, "logoUrl": logo, "posts": list, "nextCursor": next})
 	return nil
 }
@@ -243,6 +246,8 @@ type pageInput struct {
 	Published   bool              `json:"published"`
 	Domain      string            `json:"domain"`
 	Subscribe   *bool             `json:"subscriptions"` // nil: unchanged (new pages: on)
+	Access      string            `json:"access"`        // "": unchanged (new pages: public)
+	Password    string            `json:"password"`      // access password; "": unchanged
 	Monitors    []pageMonitorJSON `json:"monitors"`
 }
 
@@ -290,6 +295,7 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	if in.Subscribe == nil && cur != nil {
 		subscribe = cur.Subscribe
 	}
+	m.checkAccess(&in, cur, &subscribe, bad)
 	var projectID string
 	if cur == nil {
 		projectID = pickProject(ctx, in.Project, bad).ID
@@ -328,18 +334,22 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	if len(bad) > 0 {
 		return kernel.Invalid(bad)
 	}
-	var id string
+	var id, hash string
+	if in.Password != "" {
+		hash = password.Hash(in.Password)
+	}
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var err error
 		if cur == nil {
 			err = tx.QueryRow(ctx, `INSERT INTO uptime.status_pages (project_id, slug, title, description, logo_url, published, footer, show_cert_expiry,
-				domain, subscriptions) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''), $10) RETURNING id::text`, projectID, in.Slug, in.Title,
-				in.Description, in.LogoURL, in.Published, in.Footer, in.ShowCert, in.Domain, subscribe).Scan(&id)
+				domain, subscriptions, access, password_hash, org_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, ''), $10, $11, $12, $13) RETURNING id::text`, projectID, in.Slug, in.Title,
+				in.Description, in.LogoURL, in.Published, in.Footer, in.ShowCert, in.Domain, subscribe, in.Access, hash, kernel.OrgFrom(ctx).ID).Scan(&id)
 		} else {
 			id = cur.ID
 			_, err = tx.Exec(ctx, `UPDATE uptime.status_pages SET slug = $2, title = $3, description = $4, logo_url = $5, published = $6,
-				footer = $7, show_cert_expiry = $8, domain = nullif($9, ''), subscriptions = $10, updated_at = now() WHERE id = $1`, id, in.Slug, in.Title,
-				in.Description, in.LogoURL, in.Published, in.Footer, in.ShowCert, in.Domain, subscribe)
+				footer = $7, show_cert_expiry = $8, domain = nullif($9, ''), subscriptions = $10,
+				access = $11, password_hash = CASE WHEN $11 <> 'password' THEN '' WHEN $12 <> '' THEN $12 ELSE password_hash END, updated_at = now() WHERE id = $1`, id, in.Slug, in.Title,
+				in.Description, in.LogoURL, in.Published, in.Footer, in.ShowCert, in.Domain, subscribe, in.Access, hash)
 		}
 		if err != nil {
 			return err
@@ -371,7 +381,7 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: kernel.OrgFrom(ctx).ID, ProjectID: projectID, TargetType: "uptime_status_page",
 		TargetID: id, Meta: map[string]any{"slug": in.Slug, "title": in.Title, "published": in.Published, "monitors": len(in.Monitors),
-			"domain": in.Domain, "subscriptions": subscribe}})
+			"domain": in.Domain, "subscriptions": subscribe, "access": in.Access, "passwordChanged": hash != ""}})
 	p, err := m.loadPage(ctx, id)
 	if err != nil {
 		return err
@@ -661,6 +671,7 @@ type publicPageJSON struct {
 	Posts       []postJSON          `json:"posts"` // open ones and those resolved in the last 14 days
 	Maintenance []publicMaintenance `json:"maintenance"`
 	Subscribe   bool                `json:"subscribe"` // the page offers email subscriptions
+	Private     bool                `json:"private"`   // needs a password or membership, so feed readers cannot follow it
 	GeneratedAt time.Time           `json:"generatedAt"`
 }
 
@@ -669,8 +680,8 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 	out := publicPageJSON{Groups: []publicGroup{}, Maintenance: []publicMaintenance{}, GeneratedAt: time.Now()}
 	var showCert, subscribe bool
 	var slug, domain string
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, description, logo_url, footer, show_cert_expiry, subscriptions, slug, coalesce(domain, '')
-		FROM uptime.status_pages WHERE id = $1`, id).Scan(&out.Title, &out.Description, &out.LogoURL, &out.Footer, &showCert, &subscribe, &slug, &domain); err != nil {
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, description, logo_url, footer, show_cert_expiry, subscriptions, slug, coalesce(domain, ''), access <> 'public'
+		FROM uptime.status_pages WHERE id = $1`, id).Scan(&out.Title, &out.Description, &out.LogoURL, &out.Footer, &showCert, &subscribe, &slug, &domain, &out.Private); err != nil {
 		return out, fmt.Errorf("load page: %w", err)
 	}
 	out.Subscribe = subscribe && m.mailOn() && m.pageURL(slug, domain) != ""
@@ -771,19 +782,15 @@ func (m *Module) previewPage(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (m *Module) publicPage(w http.ResponseWriter, r *http.Request) error {
-	var id string
-	err := m.deps.Pool.QueryRow(r.Context(), `SELECT id::text FROM uptime.status_pages WHERE slug = $1 AND published`, r.PathValue("slug")).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errPageMissing
-	}
-	if err != nil {
-		return fmt.Errorf("find page: %w", err)
-	}
-	out, err := m.buildPublic(r.Context(), id)
+	v, err := m.visiblePage(w, r)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Cache-Control", "public, max-age=30")
+	out, err := m.buildPublic(r.Context(), v.id)
+	if err != nil {
+		return err
+	}
+	v.cache(w, 30)
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
 }

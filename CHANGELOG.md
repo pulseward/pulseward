@@ -8,6 +8,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 - Observe alert rules: **For (minutes)** fires a rule only once its condition has held that long, so short spikes stay quiet. The rules list shows since when a condition holds (`forMinutes`, `pendingSince` in the API).
 - Errors > Privacy: rules per project that filter fields by name and mask emails, card numbers, IBANs, credentials and IP addresses in messages, breadcrumbs, URLs and field values before an event is stored. Issues are not split by it.
+- Status pages can be restricted: to visitors with a password, or to signed-in members who may see Uptime in the page's project. The restriction covers the page, its incident history, its feed and email sign-ups.
 
 ### Security
 

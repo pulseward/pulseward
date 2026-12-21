@@ -125,6 +125,7 @@ func (p *Platform) Run(ctx context.Context) error {
 // Router mounts one module's routes. Paths start with "/" or are empty.
 //
 //	Public   /api/v1[/<id>]<path>                                   no authentication
+//	PublicOrUser (GET) same path as Public                          the signed-in user, if any
 //	User     /api/v1[/<id>]<path>                                   signed-in user
 //	Org      /api/v1/orgs/{org}[/<id>]<path>                        perm checked org-wide
 //	Project  /api/v1/orgs/{org}/projects/{project}[/<id>]<path>     perm checked in the project
@@ -167,6 +168,27 @@ func (r *Router) mustPerm(perm string) {
 
 func (r *Router) Public(method, path string, h HandlerFunc) {
 	r.handle(method, "/api/v1"+r.base(), path, r.run(h))
+}
+
+// PublicOrUser is Public that also knows who is signed in: PrincipalFrom(ctx) holds the user when
+// the request carries a valid session or API token, and nothing otherwise. The handler decides what
+// either may see (Tenancy.Can). Reads only: it checks no CSRF header.
+func (r *Router) PublicOrUser(path string, h HandlerFunc) {
+	next := r.run(h)
+	r.handle("GET", "/api/v1"+r.base(), path, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		pr, err := r.p.authn.Authenticate(req)
+		switch {
+		case err == nil:
+			req = req.WithContext(WithPrincipal(req.Context(), pr))
+		case !errors.Is(err, ErrUnauthenticated):
+			if !clientGone(err) {
+				r.p.Deps.Log.Error("authenticate", "err", err)
+			}
+			WriteError(w, err)
+			return
+		}
+		next.ServeHTTP(w, req)
+	}))
 }
 
 // User mounts a route for a signed-in dashboard session. API tokens get 403 (see UserOrToken).
