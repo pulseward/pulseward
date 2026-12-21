@@ -347,6 +347,48 @@ func TestRateShortBuckets(t *testing.T) {
 	}
 }
 
+// Apps may send one metric with different temporalities; the catalog keeps only the last sender's.
+func TestMixedTemporality(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	now := time.Now().UTC().Truncate(time.Minute)
+	send := func(service string, tmp metricspb.AggregationTemporality, v func(int) int64) {
+		e.export("/v1/metrics", e.key(p, "observe"), metricsOf(service, &metricspb.Metric{Name: "reqs", Data: &metricspb.Metric_Sum{
+			Sum: &metricspb.Sum{AggregationTemporality: tmp, IsMonotonic: true, DataPoints: points30(now, v)}}}))
+	}
+	check := func(last string) {
+		t.Helper()
+		s := get[MetricSeries](e, p, "/metrics/query?name=reqs&agg=increase&groupBy=service.name"+rangeQS(now.Add(-20*time.Minute), now))
+		if len(s.Series) != 2 {
+			t.Fatalf("%d series, want 2", len(s.Series))
+		}
+		for _, x := range s.Series {
+			for _, pt := range x.Points {
+				if pt.Value != nil && math.Abs(*pt.Value-60) > 1e-9 {
+					t.Errorf("catalog says %s, %s at %v: %v a minute, want 60", last, *x.Group, pt.T, *pt.Value)
+				}
+			}
+		}
+	}
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := e.pool.Exec(t.Context(), sql, p.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("total", cumulative, func(i int) int64 { return int64(60 * i) })
+	send("steps", delta, func(int) int64 { return 60 })
+	check("delta")
+	exec(`UPDATE observe.metrics SET temporality = 'cumulative' WHERE project_id = $1`)
+	check("cumulative")
+	// Points stored before they had their own temporality use the catalog's.
+	exec(`DELETE FROM observe.metric_points WHERE project_id = $1 AND service = 'steps'`)
+	exec(`UPDATE observe.metric_points SET cumulative = NULL WHERE project_id = $1`)
+	send("steps", delta, func(int) int64 { return 60 })
+	exec(`UPDATE observe.metrics SET temporality = 'cumulative' WHERE project_id = $1`)
+	check("cumulative, old points")
+}
+
 // An exponential histogram that grows moves its bounds: buckets are never subtracted from other
 // buckets' previous counts.
 func TestExponentialHistogramGrows(t *testing.T) {
