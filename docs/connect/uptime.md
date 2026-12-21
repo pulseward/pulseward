@@ -11,7 +11,7 @@ Uptime needs nothing in your app. Monitors live in Pulseward and check from outs
 
 HTTP, TCP, ping, DNS, TLS, gRPC (health check), WebSocket, SMTP, PostgreSQL, MySQL, Redis, content change and heartbeat, plus groups. Every HTTPS check also watches the certificate (validity, host name, expiry). It also flags TLS setups that are no longer current (RSA keys under 3072 bits, versions below TLS 1.3, a key exchange that is not post-quantum) on the monitor's certificate panel; the monitor list filters by them.
 
-Checks run from the Pulseward server, so from one location, and reach only public addresses. To monitor private, loopback and CGNAT addresses of a self-hosted network, set `PULSEWARD_UPTIME_ALLOW_PRIVATE=true` (anyone who may create monitors can then probe your internal network; link-local addresses stay blocked).
+Checks run from the Pulseward server, so from one location, and reach only public addresses. To monitor private, loopback and CGNAT addresses of a self-hosted network, set `PULSEWARD_UPTIME_ALLOW_PRIVATE=true` (anyone who may create monitors can then probe your internal network; link-local and cloud metadata addresses stay blocked).
 
 Create monitors under **Uptime > Monitors**. Incidents, maintenance windows, badges and public status pages (on your own domain, with the [Caddy profile](../getting-started/public-install.md#option-1-the-bundled-caddy) for automatic certificates) build on them.
 

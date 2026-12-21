@@ -84,8 +84,8 @@ func (m *Module) queryIncidents(ctx context.Context, where string, args ...any) 
 // canSee reports whether user may see incidents of the project (assignees must).
 func (m *Module) canSee(ctx context.Context, user, projectID string) (bool, error) {
 	org := kernel.OrgFrom(ctx)
-	ok, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: user}, "uptime.monitors.view", org, &kernel.Project{ID: projectID, OrgID: org.ID})
-	if err != nil && !errors.Is(err, kernel.ErrTwoFactorRequired) {
+	ok, err := m.tenancy.UserCan(ctx, user, "uptime.monitors.view", org, &kernel.Project{ID: projectID, OrgID: org.ID})
+	if err != nil {
 		return false, fmt.Errorf("assignee access: %w", err)
 	}
 	return ok, nil

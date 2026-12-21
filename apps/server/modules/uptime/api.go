@@ -372,23 +372,15 @@ func (m *Module) addListExtras(ctx context.Context, list []monitorJSON) error {
 		ok, total int
 		beats     []beatJSON
 	}
+	counts, err := m.counts24h(ctx, ids)
+	if err != nil {
+		return err
+	}
 	stats := map[string]*agg{}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT x.id::text, s.ok, s.total FROM unnest($1::uuid[]) AS x(id)
-		CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE status <> 0)::int AS ok, count(*)::int AS total FROM uptime.check_results
-			WHERE monitor_id = x.id AND checked_at > now() - interval '24 hours') s`, ids)
-	for rows.Next() {
-		var id string
-		a := &agg{}
-		if err := rows.Scan(&id, &a.ok, &a.total); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan list stats: %w", err)
-		}
-		stats[id] = a
+	for id, n := range counts {
+		stats[id] = &agg{ok: n.ok, total: n.total}
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("list stats: %w", err)
-	}
-	rows, _ = m.deps.Pool.Query(ctx, `SELECT x.id::text, b.checked_at, b.status, b.response_ms, left(coalesce(b.message, ''), 160)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT x.id::text, b.checked_at, b.status, b.response_ms, left(coalesce(b.message, ''), 160)
 		FROM unnest($1::uuid[]) AS x(id)
 		CROSS JOIN LATERAL (SELECT checked_at, status, response_ms, message FROM uptime.check_results
 			WHERE monitor_id = x.id AND checked_at > now() - make_interval(days => $2) ORDER BY checked_at DESC LIMIT `+strconv.Itoa(beatsInList)+`) b
@@ -1128,22 +1120,25 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 	if err := m.saveTagColors(ctx, tags); err != nil {
 		return err
 	}
-	// Checks run again right away; a heartbeat's deadline follows its new schedule from the last ping.
-	due, err := m.heartbeatDue(ctx, mon)
+	// Checks run again right away; a heartbeat's deadline follows a changed schedule.
+	due, err := m.heartbeatDue(ctx, cur, mon)
 	if err != nil {
 		return err
 	}
 	// A new target drops the old certificate (panel, badges, TLS findings, certificate.changed) until its first check.
 	newTarget := originOf(cur.Type, cur.Config) != originOf(mon.Type, mon.Config)
+	// Other content to compare starts a new baseline: the edit is no change of the page.
+	newContent := cur.Type == "change" && contentKey(cur.Config) != contentKey(mon.Config)
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE uptime.monitors SET name = $3, config = $4, interval_s = $5, timeout_s = $6, retries = $7,
 				org_slug = $8, project_slug = $9, updated_at = now(), description = $11, parent_id = $12, tags = $13, retry_interval_s = $14,
 				resend_every = $15, upside_down = $16, channel_ids = $17, notify_mode = $18,
 				tls_info = CASE WHEN $19 THEN NULL ELSE tls_info END, tls_expires_at = CASE WHEN $19 THEN NULL ELSE tls_expires_at END,
-				next_check_at = CASE WHEN type = 'heartbeat' THEN $10 WHEN type = 'group' THEN '9999-12-31' ELSE now() END
+				content_hash = CASE WHEN $20 THEN NULL ELSE content_hash END, content = CASE WHEN $20 THEN NULL ELSE content END,
+				next_check_at = CASE WHEN type = 'heartbeat' THEN coalesce($10, next_check_at) WHEN type = 'group' THEN '9999-12-31' ELSE now() END
 			WHERE id = $1 AND project_id = $2`, cur.ID, cur.ProjectID, mon.Name, mon.Config, mon.Interval, mon.Timeout, mon.Retries,
 			kernel.OrgFrom(ctx).Slug, kernel.ProjectSlugs(ctx)[cur.ProjectID], due, strings.TrimSpace(in.Description), mon.ParentID,
-			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode, newTarget); err != nil {
+			tagNames(tags), mon.RetryInterval, mon.ResendEvery, mon.UpsideDown, mon.ChannelIDs, mon.NotifyMode, newTarget, newContent); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
 		}
 		for _, g := range []*string{cur.ParentID, mon.ParentID} {
@@ -1167,19 +1162,28 @@ func (m *Module) updateMonitor(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// heartbeatDue is a heartbeat's deadline counted from its last ping (or now, without one).
-func (m *Module) heartbeatDue(ctx context.Context, mon monitor) (time.Time, error) {
-	from := time.Now()
-	if mon.Type == "heartbeat" {
-		var last *time.Time
-		if err := m.deps.Pool.QueryRow(ctx, `SELECT last_ping_at FROM uptime.monitors WHERE id = $1`, mon.ID).Scan(&last); err != nil {
-			return time.Time{}, fmt.Errorf("heartbeat last ping: %w", err)
-		}
-		if last != nil {
-			from = *last
+// heartbeatDue is the deadline of heartbeat mon after its schedule changed from cur's: counted from
+// its last ping, or from now without one and where that would make a heartbeat overdue that is not
+// (resumed after its last ping, or a shorter period). nil = the schedule did not change (or not a
+// heartbeat): keep the stored deadline.
+func (m *Module) heartbeatDue(ctx context.Context, cur, mon monitor) (*time.Time, error) {
+	a, b := cur.Config, mon.Config
+	if mon.Type != "heartbeat" || cur.Interval == mon.Interval && a.Cron == b.Cron && a.Timezone == b.Timezone && a.GraceS == b.GraceS {
+		return nil, nil
+	}
+	now := time.Now()
+	var last *time.Time
+	var stored time.Time
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT last_ping_at, next_check_at FROM uptime.monitors WHERE id = $1`, mon.ID).Scan(&last, &stored); err != nil {
+		return nil, fmt.Errorf("heartbeat last ping: %w", err)
+	}
+	due := heartbeatDeadline(mon, now)
+	if last != nil {
+		if d := heartbeatDeadline(mon, *last); d.After(now) || !stored.After(now) {
+			due = d
 		}
 	}
-	return heartbeatDeadline(mon, from), nil
+	return &due, nil
 }
 
 func (m *Module) deleteMonitor(w http.ResponseWriter, r *http.Request) error {
@@ -1226,13 +1230,14 @@ func (m *Module) pauseMonitor(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// setPaused pauses or resumes a monitor (a group with its children). Resuming checks right away;
+// setPaused pauses or resumes a monitor (a group with everything in it, nested groups too). Resuming checks right away;
 // a heartbeat gets a full period from now.
 func (m *Module) setPaused(ctx context.Context, cur monitor, pause bool) error {
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		rows, _ := tx.Query(ctx, `UPDATE uptime.monitors m SET paused = $2, updated_at = now(),
 				next_check_at = CASE WHEN $2 OR type = 'group' THEN next_check_at WHEN type = 'heartbeat' THEN $3 ELSE now() END
-			WHERE (id = $1 OR parent_id = $1) AND project_id = $4 RETURNING `+monitorCols, cur.ID, pause, heartbeatDeadline(cur, time.Now()), cur.ProjectID)
+			WHERE id IN (WITH RECURSIVE sub (id) AS (SELECT $1::uuid UNION SELECT c.id FROM uptime.monitors c JOIN sub ON c.parent_id = sub.id)
+				SELECT id FROM sub) AND project_id = $4 RETURNING `+monitorCols, cur.ID, pause, heartbeatDeadline(cur, time.Now()), cur.ProjectID)
 		changed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[monitor])
 		if err != nil {
 			return fmt.Errorf("pause monitor: %w", err)
@@ -1245,10 +1250,14 @@ func (m *Module) setPaused(ctx context.Context, cur monitor, pause bool) error {
 				}
 			}
 		}
-		if cur.Type == "group" {
-			return rollup(ctx, tx, cur.ID)
+		for _, c := range changed { // each updates the groups above it too, so any order ends right
+			if c.Type == "group" {
+				if err := rollup(ctx, tx, c.ID); err != nil {
+					return err
+				}
+			}
 		}
-		if cur.ParentID != nil {
+		if cur.Type != "group" && cur.ParentID != nil {
 			return rollup(ctx, tx, *cur.ParentID)
 		}
 		return nil
@@ -1450,7 +1459,11 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 	const worst = `CASE WHEN bool_or(status = 0) THEN 'down' WHEN bool_or(status = 2) THEN 'degraded' ELSE 'up' END`
 	var points []pointJSON
 	bucket := time.Duration(0)
-	if from.Before(time.Now().AddDate(0, 0, -m.retention)) { // raw results are gone: daily rollups
+	rawSince, err := m.rawSince(ctx, projectIDOf(ctx, mo.Project))
+	if err != nil {
+		return err
+	}
+	if from.Before(rawSince) { // raw results are gone: daily rollups
 		bucket = 24 * time.Hour
 		rows, _ := m.deps.Pool.Query(ctx, `SELECT day::timestamptz, CASE WHEN timed > 0 THEN (sum_ms / timed)::int END, min_ms, max_ms, up, down, degraded,
 				CASE WHEN down > 0 THEN 'down' WHEN degraded > 0 THEN 'degraded' ELSE 'up' END, ''
@@ -1486,6 +1499,22 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"from": from, "to": to, "bucketSeconds": int(bucket.Seconds()), "points": nonNil(points)})
 	return nil
+}
+
+// rawSince is the time from which every raw result of a project is still there: the instance's
+// retention, or its org's shorter one (orgRetention deletes whole UTC days).
+func (m *Module) rawSince(ctx context.Context, projectID string) (time.Time, error) {
+	now := time.Now()
+	rules, err := m.deps.Usage.Retention(ctx, "uptime", m.retention)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("retention: %w", err)
+	}
+	for _, r := range rules {
+		if slices.Contains(r.ProjectIDs, projectID) {
+			return day(now).AddDate(0, 0, -r.Days), nil
+		}
+	}
+	return now.AddDate(0, 0, -m.retention), nil
 }
 
 // originOf is where a monitor's secrets go: scheme, host and port of a URL, or host and port.

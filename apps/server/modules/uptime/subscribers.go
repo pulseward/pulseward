@@ -352,7 +352,7 @@ func (m *Module) mailPost(ctx context.Context, p pageJSON, title, status, body s
 
 // mailMaintenance announces a new scheduled maintenance window (its first occurrence) to the
 // subscribers of the project's published pages that show an affected monitor (as inMaintenance
-// covers them: every monitor, the listed ones, children of a listed group). Only title and times:
+// covers them: every monitor, the listed ones, everything in a listed group). Only title and times:
 // a window's description is internal. A window already over mails nothing.
 func (m *Module) mailMaintenance(ctx context.Context, projectID, title string, monitorIDs []string, start, end *time.Time) {
 	if start == nil || end == nil || !end.After(time.Now()) || !m.mailOn() {
@@ -361,7 +361,7 @@ func (m *Module) mailMaintenance(ctx context.Context, projectID, title string, m
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT p.id::text, p.title, p.slug, coalesce(p.domain, '') FROM uptime.status_pages p
 		WHERE p.project_id = $1 AND p.published AND p.subscriptions AND EXISTS (SELECT 1 FROM uptime.status_page_monitors s
 			JOIN uptime.monitors m ON m.id = s.monitor_id
-			WHERE s.page_id = p.id AND (cardinality($2::uuid[]) = 0 OR m.id = ANY ($2::uuid[]) OR m.parent_id = ANY ($2::uuid[])))`, projectID, monitorIDs)
+			WHERE s.page_id = p.id AND (cardinality($2::uuid[]) = 0 OR $2::uuid[] && `+selfAndGroups+`))`, projectID, monitorIDs)
 	pages, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (mailPage, error) {
 		var p mailPage
 		return p, r.Scan(&p.id, &p.title, &p.slug, &p.domain)

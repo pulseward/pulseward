@@ -109,24 +109,35 @@ func (c cronSpec) dayMatches(t time.Time) bool {
 	return dom || dow
 }
 
-// next returns the first matching minute strictly after t, in t's location; zero if none within 5 years.
+const everyHour = 1<<24 - 1
+
+// next returns the first matching minute strictly after t, in t's location; zero if none within 5
+// years. It only ever adds to t: time.Date may answer an earlier instant for a local time a DST
+// change skips, which would never get past that day. A local time that occurs twice when the clock
+// goes back matches once (the first), like cron runs a daily job, unless the spec runs every hour.
 func (c cronSpec) next(t time.Time) time.Time {
-	loc := t.Location()
 	t = t.Truncate(time.Minute).Add(time.Minute)
 	end := t.AddDate(5, 0, 0)
 	for t.Before(end) {
 		switch {
-		case c.month&(1<<int(t.Month())) == 0:
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
-		case !c.dayMatches(t):
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
-		case c.hour&(1<<t.Hour()) == 0:
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc) // not Truncate: offsets like +05:30
-		case c.min&(1<<t.Minute()) == 0:
+		case c.month&(1<<int(t.Month())) == 0 || !c.dayMatches(t) || c.hour&(1<<t.Hour()) == 0:
+			t = t.Add(time.Duration(60-t.Minute()) * time.Minute) // the next full hour; not Truncate: offsets like +05:30
+		case c.min&(1<<t.Minute()) == 0 || c.hour != everyHour && repeated(t):
 			t = t.Add(time.Minute)
 		default:
 			return t
 		}
 	}
 	return time.Time{}
+}
+
+// repeated reports whether t's local time already occurred once, before the clock went back.
+func repeated(t time.Time) bool {
+	_, now := t.Zone()
+	_, before := t.Add(-3 * time.Hour).Zone()
+	if before <= now {
+		return false
+	}
+	_, first := t.Add(time.Duration(now-before) * time.Second).Zone()
+	return first == before
 }

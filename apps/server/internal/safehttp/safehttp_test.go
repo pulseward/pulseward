@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 func lookupMap(m map[string]string) Lookup {
@@ -157,4 +158,66 @@ func TestTLSOption(t *testing.T) {
 	if res.TLS == nil || res.StatusCode != 200 {
 		t.Fatalf("unexpected response %+v", res)
 	}
+}
+
+func TestMetadataStaysBlocked(t *testing.T) {
+	blocked := blockedFunc(true) // the private opt-in
+	for ip, want := range map[string]bool{"fd00:ec2::254": true, "fd00:ec2::23": true, "fd20:ce::254": true, "100.100.100.200": true, "::ffff:100.100.100.200": true,
+		"169.254.169.254": true, "fd00::1": false, "100.100.100.201": false, "10.0.0.1": false} {
+		if got := blocked(netip.MustParseAddr(ip)); got != want {
+			t.Errorf("%s: %v, want %v", ip, got, want)
+		}
+	}
+}
+
+// OriginHeaders are gone after the first hop to another origin, also when a later hop leads back.
+func TestOriginHeaders(t *testing.T) {
+	var log []string
+	var a, b *httptest.Server
+	note := func(name string, r *http.Request) {
+		log = append(log, name+r.URL.Path+"="+r.Header.Get("X-Key")+"/"+r.Header.Get("X-Other"))
+	}
+	a = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		note("a", r)
+		switch r.URL.Path {
+		case "/1":
+			http.Redirect(w, r, "/2", http.StatusFound)
+		case "/2":
+			http.Redirect(w, r, b.URL+"/3", http.StatusFound)
+		}
+	}))
+	defer a.Close()
+	b = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		note("b", r)
+		http.Redirect(w, r, a.URL+"/4", http.StatusFound)
+	}))
+	defer b.Close()
+	req, _ := http.NewRequest("GET", a.URL+"/1", nil)
+	req.Header.Set("X-Key", "k")
+	req.Header.Set("X-Other", "o")
+	res, err := New(Options{AllowPrivate: true, MaxRedirects: 5, OriginHeaders: []string{"x-key"}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if got := strings.Join(log, " "); got != "a/1=k/o a/2=k/o b/3=/o a/4=/o" {
+		t.Fatal(got)
+	}
+}
+
+// Options.Timeout also covers a TLS handshake slower than the default 5 s.
+func TestTimeoutCoversHandshake(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	srv.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		time.Sleep(5500 * time.Millisecond)
+		return nil, nil
+	}}
+	srv.StartTLS()
+	defer srv.Close()
+	res, err := New(Options{AllowPrivate: true, Timeout: 20 * time.Second, TLS: &tls.Config{InsecureSkipVerify: true}}).Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
 }

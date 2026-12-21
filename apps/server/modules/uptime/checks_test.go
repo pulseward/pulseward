@@ -218,7 +218,7 @@ func TestCron(t *testing.T) {
 	}
 }
 
-func TestTransitionAndBackoff(t *testing.T) {
+func TestTransitionAndDelay(t *testing.T) {
 	steps := []struct {
 		res          int
 		status       string
@@ -244,8 +244,7 @@ func TestTransitionAndBackoff(t *testing.T) {
 		streak int
 		want   time.Duration
 	}{
-		{"up", 0, time.Minute}, {"up", 1, 20 * time.Second}, {"down", 2, time.Minute}, {"down", 3, 2 * time.Minute},
-		{"down", 4, 4 * time.Minute}, {"down", 9, 5 * time.Minute},
+		{"up", 0, time.Minute}, {"up", 1, 20 * time.Second}, {"down", 2, time.Minute}, {"down", 9, time.Minute},
 	} {
 		if d := nextDelay(mon, tc.status, tc.streak); !near(d, tc.want) {
 			t.Errorf("%s/%d: %s, want ~%s", tc.status, tc.streak, d, tc.want)

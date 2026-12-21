@@ -281,6 +281,10 @@ func (m *Module) savePage(w http.ResponseWriter, r *http.Request) error {
 	}
 	if msg := m.checkDomain(&in.Domain); msg != "" {
 		bad["domain"] = msg
+	} else if in.Domain != "" && (cur == nil || cur.Domain != in.Domain) {
+		if msg := m.newDomain(r, in.Domain); msg != "" {
+			bad["domain"] = msg
+		}
 	}
 	subscribe := in.Subscribe == nil || *in.Subscribe
 	if in.Subscribe == nil && cur != nil {
@@ -671,24 +675,25 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 	}
 	out.Subscribe = subscribe && m.mailOn() && m.pageURL(slug, domain) != ""
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT s.monitor_id::text, s.display_name, s.group_name,
-			CASE WHEN m.paused THEN 'paused' WHEN `+inMaintenance+` THEN 'maintenance' ELSE m.status END, m.tls_expires_at
+			CASE WHEN m.paused THEN 'paused' WHEN `+inMaintenance+` THEN 'maintenance' ELSE m.status END, m.tls_expires_at, `+selfAndGroups+`::text[]
 		FROM uptime.status_page_monitors s JOIN uptime.monitors m ON m.id = s.monitor_id WHERE s.page_id = $1 ORDER BY s.position`, id)
 	type row struct {
 		id, name, group, status string
 		expires                 *time.Time
+		scope                   []string // itself and the groups above it, as maintenance windows name them
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var x row
-		return x, r.Scan(&x.id, &x.name, &x.group, &x.status, &x.expires)
+		return x, r.Scan(&x.id, &x.name, &x.group, &x.status, &x.expires, &x.scope)
 	})
 	if err != nil {
 		return out, fmt.Errorf("page monitors: %w", err)
 	}
 	ids := make([]string, len(list))
-	names := map[string]string{}
+	var scopes []string
 	for i, x := range list {
 		ids[i] = x.id
-		names[x.id] = x.name
+		scopes = append(scopes, x.scope...)
 	}
 	days, err := m.days(ctx, ids, 90)
 	if err != nil {
@@ -729,7 +734,7 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 		rows, _ = m.deps.Pool.Query(ctx, `SELECT w.title, w.occ_start, CASE WHEN w.occ_end < '9999-01-01' THEN w.occ_end END, w.monitor_ids::text[] FROM uptime.maintenance_windows w
 			WHERE w.project_id = (SELECT project_id FROM uptime.status_pages WHERE id = $1) AND w.occ_end > now()
 				AND w.occ_start < now() + interval '14 days' AND (cardinality(w.monitor_ids) = 0 OR w.monitor_ids && $2::uuid[])
-			ORDER BY w.occ_start LIMIT 20`, id, ids)
+			ORDER BY w.occ_start LIMIT 20`, id, scopes)
 		for rows.Next() {
 			var pm publicMaintenance
 			var mids []string
@@ -738,9 +743,9 @@ func (m *Module) buildPublic(ctx context.Context, id string) (publicPageJSON, er
 				return out, fmt.Errorf("scan maintenance: %w", err)
 			}
 			pm.Monitors = []string{}
-			for _, mid := range ids {
-				if len(mids) == 0 || slices.Contains(mids, mid) {
-					pm.Monitors = append(pm.Monitors, names[mid])
+			for _, x := range list {
+				if len(mids) == 0 || slices.ContainsFunc(x.scope, func(id string) bool { return slices.Contains(mids, id) }) {
+					pm.Monitors = append(pm.Monitors, x.name)
 				}
 			}
 			out.Maintenance = append(out.Maintenance, pm)

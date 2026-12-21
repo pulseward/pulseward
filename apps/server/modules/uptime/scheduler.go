@@ -21,22 +21,23 @@ import (
 // of one monitor never overlap, also across instances; a crashed worker's lease simply runs out.
 // Recording the result clears the lease and sets the next due time: the previous due time plus
 // the interval while healthy (a fixed grid; from now with +-5% jitter when that has passed), the
-// retry delay (min(interval, 20s)) while failures are tolerated (retries), and an exponential
-// backoff while down (interval x2, x4, x8, at most max(interval, 5 min)). Checks starting more
-// than lateAfter past their due time are logged (warnLate).
+// retry delay (min(interval, 20s)) while failures are tolerated (retries). A down monitor keeps its
+// interval: uptime is the share of passed checks, so checking less often while down would hide
+// downtime. Checks starting more than lateAfter past their due time are logged (warnLate). While
+// more monitors are due than slots are free, each finished check claims the next one at once.
 //
 // State machine (transition): a failed check counts into fail_streak; more than `retries` failures
 // in a row make the monitor down. A passing check makes it up, or degraded when it passed but was
 // slow (maxResponseMs) or its certificate is about to expire. Entering down or degraded opens an
 // incident (one open per monitor) with the check message as cause; leaving it resolves the
 // incident. Opening sends a down/degraded alert, resolving into up a recovery alert (alerts.go), unless
-// the monitor is in a maintenance window (the incident is still recorded).
+// the monitor is in a maintenance window (the incident is still recorded; if it is still open when
+// the window ends, the next check sends its alert).
 
 const (
-	maxConcurrent = 32
+	maxConcurrent = 64
 	schedulerTick = time.Second
 	retryDelay    = 20 * time.Second
-	maxBackoff    = 5 * time.Minute
 	lateAfter     = 10 * time.Second // a check starting later than this past its due time is logged (warnLate)
 )
 
@@ -47,10 +48,15 @@ func (m *Module) runScheduler(ctx context.Context) {
 		if err := m.dispatch(ctx); err != nil && ctx.Err() == nil {
 			m.deps.Log.Error("uptime scheduler", "err", err)
 		}
+		var freed <-chan struct{} // nil (never ready) unless more monitors may be due
+		if m.backlog.Load() {
+			freed = m.freed
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-freed:
 		}
 	}
 }
@@ -64,11 +70,13 @@ func (m *Module) dispatch(ctx context.Context) error {
 	rows, _ := m.deps.Pool.Query(ctx, `UPDATE uptime.monitors m SET lease_until = now() + make_interval(secs => m.timeout_s + 30)
 		FROM (SELECT id, next_check_at FROM uptime.monitors WHERE NOT paused AND type <> 'group' AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())
 			ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED) c
-		WHERE m.id = c.id RETURNING `+monitorCols+`, extract(epoch FROM now() - c.next_check_at)::float8`, free)
+		WHERE m.id = c.id RETURNING `+monitorCols+`, extract(epoch FROM now() - c.next_check_at)::float8, c.next_check_at, m.updated_at`, free)
 	claimed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
 		monitor
-		Late float64 // seconds past its due time
+		Late       float64 // seconds past its due time
+		Due, Saved time.Time
 	}])
+	m.backlog.Store(err == nil && len(claimed) == free)
 	if err != nil {
 		return fmt.Errorf("claim monitors: %w", err)
 	}
@@ -81,9 +89,16 @@ func (m *Module) dispatch(ctx context.Context) error {
 	m.warnLate(late, worst)
 	for _, c := range claimed {
 		mon := c.monitor
+		mon.claimedDue, mon.claimedSaved = c.Due, c.Saved
 		m.slots <- struct{}{}
 		m.wg.Go(func() {
-			defer func() { <-m.slots }()
+			defer func() {
+				<-m.slots
+				select {
+				case m.freed <- struct{}{}:
+				default:
+				}
+			}()
 			m.process(ctx, mon)
 		})
 	}
@@ -152,7 +167,6 @@ func nextDelay(mon monitor, status string, streak int) time.Duration {
 	d := iv
 	switch {
 	case status == "down":
-		d = min(iv<<min(max(streak-mon.Retries-1, 0), 3), max(iv, maxBackoff))
 	case streak > 0 && mon.RetryInterval > 0:
 		d = time.Duration(mon.RetryInterval) * time.Second
 	case streak > 0:
@@ -184,21 +198,26 @@ func heartbeatDeadline(mon monitor, t time.Time) time.Time {
 
 var statusCode = map[int]string{resDown: "down", resUp: "up", resDegraded: "degraded", resPending: "pending"}
 
+// selfAndGroups is the uuid array of the monitor aliased m and every group above it (UNION, not
+// UNION ALL: ends even if concurrent edits made a cycle).
+const selfAndGroups = `ARRAY(WITH RECURSIVE up (id, parent_id) AS (SELECT m.id, m.parent_id
+	UNION SELECT g.id, g.parent_id FROM up JOIN uptime.monitors g ON g.id = up.parent_id) SELECT id FROM up)`
+
 // inMaintenance is true for the monitor aliased m while a maintenance window covers it (directly,
-// through its group, or as one of all the project's monitors).
+// through a group above it, or as one of all the project's monitors).
 const inMaintenance = `EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE w.project_id = m.project_id AND w.occ_start <= now()
-	AND w.occ_end > now() AND (cardinality(w.monitor_ids) = 0 OR m.id = ANY (w.monitor_ids) OR m.parent_id = ANY (w.monitor_ids)))`
+	AND w.occ_end > now() AND (cardinality(w.monitor_ids) = 0 OR w.monitor_ids && ` + selfAndGroups + `))`
 
 // record stores a result and applies the state machine, incidents and alerts in one transaction.
 func (m *Module) record(ctx context.Context, mon monitor, r result, src string) error {
 	var alerts []pendingAlert
-	var checked bool // a result row was stored
+	var checked, statusChanged bool // a result row was stored; the monitor's status changed
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var (
 			status        string
 			streak        int
 			paused, maint bool
-			due           time.Time
+			due, saved    time.Time
 			lastStart     *time.Time
 			oldPrint      string
 			now           = time.Now()
@@ -211,8 +230,8 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			oldHash, oldText *string
 		)
 		err := tx.QueryRow(ctx, `SELECT m.status, m.fail_streak, m.paused, m.next_check_at, m.last_start_at, coalesce(m.tls_info->>'fingerprint', ''),
-				`+inMaintenance+`, m.content_hash, m.content
-			FROM uptime.monitors m WHERE m.id = $1 FOR UPDATE OF m`, mon.ID).Scan(&status, &streak, &paused, &due, &lastStart, &oldPrint, &maint, &oldHash, &oldText)
+				`+inMaintenance+`, m.content_hash, m.content, m.updated_at
+			FROM uptime.monitors m WHERE m.id = $1 FOR UPDATE OF m`, mon.ID).Scan(&status, &streak, &paused, &due, &lastStart, &oldPrint, &maint, &oldHash, &oldText, &saved)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // deleted meanwhile
 		}
@@ -221,6 +240,9 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		}
 		if paused && scheduled || src == srcMissed && due.After(now) {
 			return releaseOnly() // paused during the check, or a ping arrived meanwhile
+		}
+		if scheduled && !mon.claimedSaved.IsZero() && !saved.Equal(mon.claimedSaved) {
+			return releaseOnly() // edited during the check: the result is of the old settings, the new ones are due
 		}
 		if src == srcPing && r.Ms == nil && lastStart != nil && now.Sub(*lastStart) < 24*time.Hour {
 			ms := int(now.Sub(*lastStart).Milliseconds())
@@ -265,9 +287,11 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 				if err := tx.QueryRow(ctx, `UPDATE uptime.incidents SET resolved_at = $2 WHERE id = $1 RETURNING started_at, number`, openID, now).Scan(&started, &number); err != nil {
 					return fmt.Errorf("resolve incident: %w", err)
 				}
+				inc := incidentInfo{ID: openID, Number: number, Kind: openKn, StartedAt: started, ResolvedAt: &now}
 				if newStatus == "up" && !maint {
-					inc := incidentInfo{ID: openID, Number: number, Kind: openKn, StartedAt: started, ResolvedAt: &now}
 					alerts = append(alerts, pendingAlert{"up", inc})
+				} else if openKn == "down" && !maint {
+					alerts = append(alerts, pendingAlert{"eased", inc})
 				}
 				openID = ""
 			}
@@ -283,18 +307,24 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 					alerts = append(alerts, pendingAlert{newStatus, inc})
 				}
 			}
-		} else if k := newStreak - mon.Retries - 1; status == "down" && r.Status == resDown && mon.ResendEvery > 0 && k > 0 && k%mon.ResendEvery == 0 && !maint {
-			// Still down: repeat the alert every ResendEvery down checks (if the incident was alerted and
-			// nobody acknowledged it).
-			inc := incidentInfo{Kind: "down"}
+		} else if (status == "down" && r.Status == resDown || status == "degraded" && r.Status == resDegraded) && !maint {
+			// Still down or degraded, unless acknowledged: send the alert the incident has not had yet (it
+			// opened in a maintenance window, or sending failed), else repeat a down alert every
+			// ResendEvery down checks.
+			inc := incidentInfo{Kind: status}
 			var notified bool
-			err := tx.QueryRow(ctx, `SELECT id::text, number, cause, started_at, notified_at IS NOT NULL AND acknowledged_at IS NULL FROM uptime.incidents
-				WHERE monitor_id = $1 AND resolved_at IS NULL`,
+			err := tx.QueryRow(ctx, `SELECT id::text, number, cause, started_at, notified_at IS NOT NULL FROM uptime.incidents
+				WHERE monitor_id = $1 AND resolved_at IS NULL AND acknowledged_at IS NULL`,
 				mon.ID).Scan(&inc.ID, &inc.Number, &inc.Cause, &inc.StartedAt, &notified)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("open incident: %w", err)
 			}
-			if notified {
+			k := newStreak - mon.Retries - 1
+			switch {
+			case inc.ID == "":
+			case !notified:
+				alerts = append(alerts, pendingAlert{status, inc})
+			case status == "down" && mon.ResendEvery > 0 && k > 0 && k%mon.ResendEvery == 0:
 				alerts = append(alerts, pendingAlert{"reminder", inc})
 			}
 		}
@@ -314,10 +344,13 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 		}
 
 		next := now.Add(nextDelay(mon, newStatus, newStreak))
-		// A healthy monitor keeps its grid (due + interval), so check duration and the scheduler
+		// A healthy or down monitor keeps its grid (due + interval), so check duration and the scheduler
 		// tick do not add up; when that point has passed already, it starts again from now.
-		if grid := due.Add(time.Duration(mon.Interval) * time.Second); src == srcCheck && newStreak == 0 && newStatus != "down" && grid.After(now) {
+		if grid := due.Add(time.Duration(mon.Interval) * time.Second); src == srcCheck && (newStreak == 0 || newStatus == "down") && grid.After(now) {
 			next = grid
+		}
+		if src == srcCheck && !mon.claimedDue.IsZero() && !due.Equal(mon.claimedDue) && due.Before(next) {
+			next = due // "Check now" during the check
 		}
 		if mon.Type == "heartbeat" {
 			next = heartbeatDeadline(mon, now)
@@ -337,12 +370,16 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			WHERE id = $1`, mon.ID, newStatus, now, newStreak, r.Ms, r.Msg, expires, next, scheduled, isPing, r.TLS); err != nil {
 			return fmt.Errorf("update monitor: %w", err)
 		}
-		if newStatus != status && mon.ParentID != nil {
+		statusChanged = newStatus != status
+		if statusChanged && mon.ParentID != nil {
 			return rollup(ctx, tx, *mon.ParentID)
 		}
 		return nil
 	})
 	if err == nil {
+		if statusChanged {
+			m.counts.drop(mon.ID)
+		}
 		m.alert(ctx, mon, alerts) // after the commit: Notify only enqueues, but a rollback must not alert
 		if checked {
 			m.deps.Usage.Record(mon.OrgID, mon.ProjectID, "uptime", kernel.UnitChecks, 1)

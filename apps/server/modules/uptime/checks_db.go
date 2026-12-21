@@ -131,6 +131,7 @@ func (c *checker) redis(ctx context.Context, m monitor) result {
 		return c.failed(ctx, m, err)
 	}
 	defer conn.Close()
+	conn = &boundedConn{conn, lineMax}
 	withDeadline(ctx, conn)
 	if u.Scheme == "rediss" {
 		tc, err := c.tlsConfig(m.Config, u.Hostname())
