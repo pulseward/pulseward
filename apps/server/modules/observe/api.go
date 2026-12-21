@@ -1171,10 +1171,12 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	if !slices.Contains(aggs, agg) {
 		q.bad["agg"] = "must be one of " + strings.Join(aggs, ", ") + " for this metric"
 	}
-	cum := info.Temporality == "cumulative"
+	// Per point (r.cum below): senders of one metric may differ. The catalog's temporality is the last
+	// sender's and only stands in for points stored without their own.
+	cum := "COALESCE(t.cumulative, " + strconv.FormatBool(info.Temporality == "cumulative") + ")"
 	// Cumulative series need the point before the range to turn the first one into a delta.
 	from := q.from
-	if cum {
+	if info.Type != "gauge" {
 		q.from = from.Add(-max(q.step, 5*time.Minute))
 	}
 	var a args
@@ -1219,23 +1221,16 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	groupArgs := slices.Clone(a)
 	// delta is the increase of col since the previous point of its series (cumulative), or col.
 	delta := func(col, prev, reset string) string {
-		if !cum {
-			return col
-		}
-		return "CASE WHEN " + prev + " IS NULL THEN NULL WHEN r.restart OR " + reset + " THEN " + col + " ELSE " + col + " - " + prev + " END"
+		return "CASE WHEN NOT r.cum THEN " + col + " WHEN " + prev + " IS NULL THEN NULL WHEN r.restart OR " + reset + " THEN " + col + " ELSE " + col + " - " + prev + " END"
 	}
 	dv, dc, ds := delta("r.value", "r.pv", "r.value < r.pv"), delta("r.count", "r.pc", "r.count < r.pc"), delta("r.sum", "r.ps", "r.count < r.pc")
 	// rate divides each delta by the bucket's length, or by the time the delta covers when that is
 	// longer (a 60 s export in a 30 s bucket).
-	since := "r.start_time"
-	if cum {
-		since = "r.pt"
-	}
-	perSec := " / GREATEST(" + strconv.FormatFloat(q.step.Seconds(), 'f', -1, 64) + "::float8, extract(epoch FROM r.time - " + since + ")::float8)"
-	inner := `SELECT t.time, ` + group + ` AS g, t.value, t.count, t.sum, t.min, t.max, t.bucket_counts, t.explicit_bounds, t.quantiles, t.start_time,
+	perSec := " / GREATEST(" + strconv.FormatFloat(q.step.Seconds(), 'f', -1, 64) + "::float8, extract(epoch FROM r.time - CASE WHEN r.cum THEN r.pt ELSE r.start_time END)::float8)"
+	inner := `SELECT t.time, ` + group + ` AS g, t.value, t.count, t.sum, t.min, t.max, t.bucket_counts, t.explicit_bounds, t.quantiles, t.start_time, ` + cum + ` AS cum,
 			lag(t.time) OVER w AS pt, lag(t.explicit_bounds) OVER w AS pbounds, lag(t.value) OVER w AS pv, lag(t.count) OVER w AS pc, lag(t.sum) OVER w AS ps, lag(t.bucket_counts) OVER w AS pb,
 			lag(t.start_time) OVER w IS DISTINCT FROM t.start_time AS restart
-		FROM observe.metric_points t WHERE ` + cond + ` WINDOW w AS (PARTITION BY t.project_id, t.service, t.environment, t.attributes ORDER BY t.time)`
+		FROM observe.metric_points t WHERE ` + cond + ` WINDOW w AS (PARTITION BY t.project_id, t.service, t.environment, t.attributes, ` + cum + ` ORDER BY t.time)`
 	bin := q.bin(&a, "r.time")
 	inRange := " WHERE r.time >= " + a.add(from)
 	pct := map[string]float64{"p50": 0.5, "p95": 0.95, "p99": 0.99}[agg]
@@ -1243,11 +1238,8 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	var sql string
 	switch {
 	case pct > 0 && hist:
-		bucket := "u.c"
-		if cum {
-			// Bounds that moved (an exponential histogram that grew) have no matching previous buckets: that one interval is left out.
-			bucket = "CASE WHEN r.pc IS NULL THEN NULL WHEN r.restart OR r.count < r.pc THEN u.c WHEN r.pbounds IS DISTINCT FROM r.explicit_bounds THEN NULL ELSE u.c - COALESCE(r.pb[u.i], 0) END"
-		}
+		// Bounds that moved (an exponential histogram that grew) have no matching previous buckets: that one interval is left out.
+		bucket := "CASE WHEN NOT r.cum THEN u.c WHEN r.pc IS NULL THEN NULL WHEN r.restart OR r.count < r.pc THEN u.c WHEN r.pbounds IS DISTINCT FROM r.explicit_bounds THEN NULL ELSE u.c - COALESCE(r.pb[u.i], 0) END"
 		// Per bucket layout: senders of one metric may use different bounds (merged in mergeBuckets).
 		// A layout is keyed by its hash; its bounds come once, with bucket 1, not on every row.
 		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8, md5(r.explicit_bounds::text), CASE WHEN u.i = 1 THEN r.explicit_bounds END" +

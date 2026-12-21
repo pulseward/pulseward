@@ -327,6 +327,14 @@ type metricInfo struct {
 	lastSeen                            time.Time
 }
 
+// cumulative is the points' column of that name: nil for gauges.
+func (i *metricInfo) cumulative() any {
+	if i.typ == "gauge" {
+		return nil
+	}
+	return i.temporality == "cumulative"
+}
+
 func temporality(t metricspb.AggregationTemporality) string {
 	switch t {
 	case metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_DELTA:
@@ -403,7 +411,7 @@ func metricRows(d *metricspb.MetricsData, w window) *batch {
 						info.keys[k] = true
 					}
 					info.lastSeen = maxTime(info.lastSeen, t)
-					b.rows = append(b.rows, []any{name, r.service, r.environment, t, start, a, v, h[0], h[1], h[2], h[3], h[4], h[5], h[6], exemplars(ex, w, t)})
+					b.rows = append(b.rows, []any{name, r.service, r.environment, t, start, a, v, h[0], h[1], h[2], h[3], h[4], h[5], h[6], exemplars(ex, w, t), info.cumulative()})
 				}
 				switch {
 				case m.GetGauge() != nil:

@@ -20,7 +20,7 @@ import (
 var (
 	logColumns    = []string{"timestamp", "observed_at", "severity_number", "severity_text", "body", "body_json", "trace_id", "span_id", "service", "environment", "scope", "resource", "attributes"}
 	spanColumns   = []string{"trace_id", "span_id", "parent_span_id", "name", "kind", "start_time", "end_time", "duration_ns", "status_code", "status_message", "service", "environment", "scope", "resource", "attributes", "events", "links"}
-	metricColumns = []string{"name", "service", "environment", "time", "start_time", "attributes", "value", "count", "sum", "min", "max", "bucket_counts", "explicit_bounds", "quantiles", "exemplars"}
+	metricColumns = []string{"name", "service", "environment", "time", "start_time", "attributes", "value", "count", "sum", "min", "max", "bucket_counts", "explicit_bounds", "quantiles", "exemplars", "cumulative"}
 )
 
 // withProject prefixes every row with the project ID (the first column).

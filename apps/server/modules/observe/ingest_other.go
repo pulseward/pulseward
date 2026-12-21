@@ -781,7 +781,7 @@ func promSeries(b *batch, w window, labels map[string]string, samples [][2]float
 			b.reject(1, errTooOld)
 			continue
 		}
-		b.rows = append(b.rows, []any{name, service, environment, t, nil, attrs, s[0], nil, nil, nil, nil, nil, nil, nil, nil})
+		b.rows = append(b.rows, []any{name, service, environment, t, nil, attrs, s[0], nil, nil, nil, nil, nil, nil, nil, nil, info.cumulative()})
 		info.lastSeen = maxTime(info.lastSeen, t)
 		added = true
 	}
