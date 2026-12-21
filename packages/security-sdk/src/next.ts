@@ -6,7 +6,7 @@
  * "next" (NextRequest extends Request).
  */
 import type { CountrySource, IpSource, Security } from "./client.js";
-import { clientCountry, clientIp, denial, guardFields, isEmbedded, reportAnswer, resolveUser, trackScanner, type GuardOptions, type User } from "./http.js";
+import { clientCountry, clientIp, denial, guardFields, isEmbedded, pathMatches, reportAnswer, resolveUser, trackScanner, type GuardOptions, type User } from "./http.js";
 import type { Decision, LocalRule } from "./types.js";
 
 export { clientIp, clientCountry, type GuardOptions } from "./http.js";
@@ -112,7 +112,7 @@ export function securityProxy(security: Security, opts: ProxyOptions = {}) {
       const d = await trackScanner(security, info, request.headers, opts.rules);
       if (d && !d.allowed) return denied(d);
     }
-    if (opts.match && !opts.match(info.route)) return undefined;
+    if (!pathMatches(opts.match, info.route)) return undefined;
     return (await guardUser(security, request, opts)).response;
   };
 }

@@ -262,6 +262,12 @@ func normalizeValue(kind, v string) (string, string) {
 		if err != nil {
 			return "", "must be a CIDR range like 203.0.113.0/24"
 		}
+		if p.Addr().Is4In6() { // ::ffff:203.0.113.0/120 is 203.0.113.0/24: requests are matched as IPv4
+			if p.Bits() < 96 {
+				return "", "is too wide (at least /8 for IPv4, /16 for IPv6)"
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
 		if (p.Addr().Is4() && p.Bits() < 8) || (p.Addr().Is6() && p.Bits() < 16) {
 			return "", "is too wide (at least /8 for IPv4, /16 for IPv6)"
 		}

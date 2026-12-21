@@ -44,7 +44,7 @@ func (testAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
 	if id == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
-	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}, nil
+	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: true, Method: "oauth:google"}, nil
 }
 
 type recAudit struct {

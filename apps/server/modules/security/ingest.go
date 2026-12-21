@@ -158,9 +158,11 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 			}
 			b.Queue(`INSERT INTO security.events (org_id, project_id, id, timestamp, type, outcome, severity, actor_id, email_hash,
 				ip, ip_hash, country, client, method, route, status, service, environment, attributes, reputation)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+				SELECT $1, $2::uuid, $3::uuid, $4::timestamptz, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+				-- a clamped event is stored under its arrival time, so the key does not recognise its resend
+				WHERE NOT ($21::bool AND EXISTS (SELECT 1 FROM security.events WHERE project_id = $2::uuid AND id = $3::uuid AND timestamp > $4::timestamptz - interval '1 hour'))
 				ON CONFLICT DO NOTHING`, orgID, projectID, e.ID, e.Timestamp, e.Type, e.Outcome, e.Severity, e.ActorID, e.EmailHash,
-				ip, e.IPHash, e.Country, e.Client, e.Method, e.Route, e.Status, e.Service, e.Environment, e.Attributes, tags)
+				ip, e.IPHash, e.Country, e.Client, e.Method, e.Route, e.Status, e.Service, e.Environment, e.Attributes, tags, e.Clamped)
 		}
 		res := tx.SendBatch(ctx, &b)
 		for _, e := range events {

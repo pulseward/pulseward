@@ -134,6 +134,20 @@ export function isScannerPath(pathname: string): boolean {
   return !pathname.startsWith("/.well-known/") && SCANNER_RE.test(pathname);
 }
 
+/** Longest route, user agent and account ID kept (the platform's limits), and the longest valid email. */
+const MAX_ROUTE = 300;
+const MAX_UA = 512;
+const MAX_ACCOUNT = 200;
+const MAX_EMAIL = 320;
+
+/**
+ * The first n characters, as a string of its own: a slice keeps the whole original in memory, and
+ * these come from requests of any size and are kept in the windows and the queue.
+ */
+function cap(s: string, n: number): string {
+  return s.length <= n ? s : (JSON.parse(JSON.stringify(s.slice(0, n))) as string);
+}
+
 const RESET_TYPES = new Set(["auth.password_reset.requested", "auth.magic_link.requested"]);
 
 /** SHA-256 hex of the trimmed, lowercased email: the only form an email leaves the process in. */
@@ -189,6 +203,7 @@ export function createSecurity(options: SecurityOptions = {}) {
   };
   const hashes = new Map<string, Promise<string>>();
   const hash = (email: string) => {
+    if (email.length > MAX_EMAIL) return hashEmail(email); // no address: never kept
     let h = hashes.get(email);
     if (!h) {
       h = hashEmail(email);
@@ -402,13 +417,24 @@ export function createSecurity(options: SecurityOptions = {}) {
 
   // The actor of a report: the user ID given, and the email hash among the accounts checked.
   function actorOf(o: CheckOptions, accounts: string[]): WireEvent["actor"] {
-    const userId = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
+    const userId = accountId(o);
     const emailHash = accounts.find((a) => a !== userId);
     return { ...(userId && { id: userId }), ...(emailHash && { emailHash }) };
   }
 
+  // What a report needs of a check: it is kept for a minute per subject, so bounded in size.
+  function reported(o: CheckOptions): CheckOptions {
+    return { ...o, email: undefined, account: undefined, userId: accountId(o), route: o.route && cap(o.route, MAX_ROUTE), userAgent: o.userAgent && cap(o.userAgent, MAX_UA) };
+  }
+
+  function accountId(o: CheckOptions): string | undefined {
+    const id = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
+    return id && cap(id, MAX_ACCOUNT);
+  }
+
   // On monitor: what a local rule or a policy list would have refused, so the dashboard can count it.
-  function reportWouldBlock(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
+  function reportWouldBlock(d: Decision, opts: CheckOptions, ip: string | undefined, accounts: string[]) {
+    const o = reported(opts);
     const reason = d.category ? `${d.reason}:${d.category}` : d.reason;
     reportRepeat(`w|${d.rule ?? reason}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
       build(WOULD_BLOCK, {
@@ -425,7 +451,8 @@ export function createSecurity(options: SecurityOptions = {}) {
 
   // Refused requests: access.blocked per reason (with the block action's ID, the local rule or the
   // category), IP and accounts, so the dashboard counts what each block and rule refused.
-  function reportRefusal(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
+  function reportRefusal(d: Decision, opts: CheckOptions, ip: string | undefined, accounts: string[]) {
+    const o = reported(opts);
     reportRepeat(`${d.reason}|${d.actionId ?? d.rule ?? d.category ?? ""}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
       build("access.blocked", {
         ip,
@@ -446,10 +473,10 @@ export function createSecurity(options: SecurityOptions = {}) {
     if (f.severity) e.severity = f.severity;
     if (actor && (actor.id || actor.emailHash)) e.actor = actor;
     if (f.ip) e.ip = f.ip;
-    if (f.userAgent) e.userAgent = f.userAgent.slice(0, 512);
+    if (f.userAgent) e.userAgent = cap(f.userAgent, MAX_UA);
     const country = f.country?.trim().toUpperCase();
     if (country && /^([A-Z]{2}|T1)$/.test(country) && country !== "XX") e.country = country;
-    if (f.route) e.route = f.route.split("?")[0]!.slice(0, 300);
+    if (f.route) e.route = cap(f.route.split("?")[0]!, MAX_ROUTE);
     if (f.method) e.method = f.method.toUpperCase();
     if (typeof f.status === "number") e.status = f.status;
     if (options.service) e.service = options.service;
@@ -467,6 +494,7 @@ export function createSecurity(options: SecurityOptions = {}) {
       if (closed) return;
       if (!TYPE_RE.test(type) || type.length > 100) return warnOnce(`type:${type}`, "invalid event type ignored", { type });
       if (fields.embedded) fields = { ...fields, attributes: { ...fields.attributes, embedded: true } }; // see isEmbedded (http.ts)
+      if (fields.userId) fields = { ...fields, userId: cap(fields.userId, MAX_ACCOUNT) };
       const emailHash = fields.email ? await hash(fields.email) : undefined;
       const actor = { ...(fields.userId && { id: fields.userId }), ...(emailHash && { emailHash }) };
       const ip = fields.ip ?? undefined;
@@ -495,9 +523,9 @@ export function createSecurity(options: SecurityOptions = {}) {
       }
       const embedded = fields.attributes?.embedded === true; // a cross-site page can cause these hits: see isEmbedded (http.ts)
       const scan = type === "access.scanner" && !embedded;
-      if (isProbing(type, outcome)) ipHit("probing");
+      if (isProbing(type, outcome) && !embedded) ipHit("probing");
       if (scan) ipHit("scanner");
-      const route = fields.route?.split("?")[0];
+      const route = fields.route && cap(fields.route.split("?")[0]!, MAX_ROUTE);
       // not for signed-in users (authz_probe covers them) nor the adapters' automatic 401/403 reports (attributes.auto)
       if ((scan || isProbing(type, outcome)) && !embedded && ip && route && !account && fields.attributes?.auto !== true) {
         const d = engine.hitDistinct("adaptive_probing", { kind: "ip", id: ip }, route, now); // distinct failing routes: recon of an agent, too fast for the policy poll
@@ -521,7 +549,7 @@ export function createSecurity(options: SecurityOptions = {}) {
   async function accountIds(o: CheckOptions): Promise<string[]> {
     const ids: string[] = [];
     const email = o.email ?? (o.account?.includes("@") ? o.account : undefined);
-    const userId = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
+    const userId = accountId(o);
     if (userId) ids.push(userId);
     if (email) ids.push(await hash(email));
     return ids;

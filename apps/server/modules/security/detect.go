@@ -95,7 +95,7 @@ var platformRules = []*platformRule{
 		Description: "A successful sign-in from a country the account has not signed in from within the window (needs IP geolocation, on by default).",
 		Match:       func(e *event) bool { return e.Type == "auth.login.succeeded" && e.Country != "" },
 		Where:       "type = 'auth.login.succeeded' AND country <> ''",
-		Measure:     "(count(*) FILTER (WHERE country <> $4::text) > 0 AND count(*) FILTER (WHERE country = $4::text AND id <> $5::uuid) = 0)::int",
+		Measure:     "(count(*) FILTER (WHERE country <> $4::text) > 0 AND count(*) FILTER (WHERE country = $4::text AND timestamp < $5::timestamptz) = 0)::int",
 		Default:     rc(true, 1, 30*86400, 0),
 	},
 	{
@@ -108,9 +108,10 @@ var platformRules = []*platformRule{
 	{
 		Name: "probing", Title: "Unusual denials (probing)", Severity: "medium", Subject: "ip", Unit: "denied requests",
 		Description: "Access denials, unauthenticated calls, rejected input and unknown routes from one IP: endpoint enumeration or permission probing.",
-		Match:       probingEvent,
-		Where:       probingSQL,
-		Measure:     "count(*)", Default: rc(true, 30, 600, 900), // shared with the SDK: same defaults
+		// Not embedded cross-site loads: a third-party page could otherwise get its visitors blocked.
+		Match:   func(e *event) bool { return probingEvent(e) && !e.embedded() },
+		Where:   probingSQL + " AND attributes->'embedded' IS DISTINCT FROM 'true'::jsonb",
+		Measure: "count(*)", Default: rc(true, 30, 600, 900), // shared with the SDK: same defaults
 	},
 	{
 		Name: "scanner", Title: "Vulnerability scanner", Severity: "high", Subject: "ip", Unit: "scanner requests",
@@ -306,7 +307,7 @@ func (c *check) victim() bool {
 type check struct {
 	rule                  *platformRule
 	kind, subject, column string
-	ev                    *event // the latest matching event
+	ev                    *event // the matching event to judge (supersedes)
 }
 
 // subjectOf returns the subject a rule tracks for e, or "" when e has none.
@@ -371,7 +372,9 @@ func (d *detector) add(org kernel.Org, proj kernel.Project, r *platformRule, e *
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if j := d.pending[key]; j != nil {
-		j.c.ev = e
+		if r.supersedes(e, j.c.ev) {
+			j.c.ev = e
+		}
 		return
 	}
 	if len(d.pending) >= d.max {
@@ -385,6 +388,22 @@ func (d *detector) add(org kernel.Org, proj kernel.Project, r *platformRule, e *
 	d.pending[key] = &detectJob{org, proj, &check{rule: r, kind: kind, subject: subject, column: column, ev: e}}
 	d.busy.Add(1)
 	d.keys <- key // cannot block: the channel holds at most len(pending) keys
+}
+
+// supersedes reports whether a waiting check judges e instead of old: the latest event, except where
+// the rule reads more than the subject from it. sdk_detection keeps the most severe detection (a
+// blocked one among equals), new_country the first sign-in from a country.
+func (r *platformRule) supersedes(e, old *event) bool {
+	switch r.Name {
+	case "sdk_detection":
+		if a, b := severityRank(e.Severity), severityRank(old.Severity); a != b {
+			return a > b
+		}
+		return old.Outcome != "blocked" || e.Outcome == "blocked"
+	case "new_country":
+		return e.Country != old.Country || e.Timestamp.Before(old.Timestamp)
+	}
+	return true
 }
 
 // take removes a queued check; later events of its subject queue a new one.
@@ -463,7 +482,7 @@ func (c *check) filter() string {
 func (c *check) args(orgID string, cfg ruleConfig) []any {
 	a := []any{orgID, c.subject, time.Now().Add(-time.Duration(cfg.WindowSeconds) * time.Second)}
 	if strings.Contains(c.rule.Measure, "$4") {
-		a = append(a, c.ev.Country, c.ev.ID)
+		a = append(a, c.ev.Country, c.ev.Timestamp)
 	}
 	return a
 }
@@ -491,10 +510,12 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			sev = "medium"
 		}
 	}
-	// A new finding blocks its subject when the rule's action is block, else it records what it would
-	// have blocked; with the SDK's severity only high and critical detections do either (opt-in SDK
-	// rules report medium, so a mail flood never auto-blocks).
-	acts := !fromSDK || severityRank(sev) >= severityRank("high")
+	// A finding blocks its subject when the rule's action is block, else a new one records what it
+	// would have blocked; with the SDK's severity only high and critical detections do either. Sign-up
+	// and reset floods do neither (like the SDK's OPT_IN_RULES): strangers can cause them for any
+	// account, or from a shared IP, and must not lock anyone out of signing in.
+	flood := c.rule.Name == "signup_flood" || c.rule.Name == "reset_flood"
+	acts := !flood && (!fromSDK || severityRank(sev) >= severityRank("high"))
 	title := c.rule.Title
 	if c.rule.Name == "sdk_detection" {
 		title = "SDK: " + strings.ReplaceAll(strings.TrimPrefix(c.ev.Type, "detection."), "_", " ")
@@ -579,7 +600,9 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			ON CONFLICT DO NOTHING`, append(c.args(org.ID, cfg)[:3], findingID)...); err != nil {
 			return fmt.Errorf("evidence: %w", err)
 		}
-		if !inserted || !acts {
+		// An open finding whose subject goes on blocks it again: its block may have expired, or the rule
+		// was on monitor when it was opened (autoBlock leaves an active or revoked block alone).
+		if !acts || (!inserted && cfg.Action != "block") {
 			return nil
 		}
 		var err error
@@ -622,7 +645,7 @@ func blockMinutes(s policySettings, cfg ruleConfig, r *platformRule) int {
 	return s.AutoBlockMinutes
 }
 
-// autoBlock blocks the subject of a new finding for minutes when block (the rule's action in the
+// autoBlock blocks the subject of a finding for minutes when block (the rule's action in the
 // project that raised it is block). Otherwise (monitor) it records in the finding's details what it
 // would have blocked (wouldBlock: kind, value, seconds) and creates no action. Temporary and revocable by
 // design: a detection alone never justifies an irreversible action. A finding whose events span
@@ -667,11 +690,21 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, block bool, org kerne
 		projectID, orgID = nil, &org.ID
 	}
 	var id string
+	// Someone lifted a block of this subject since the finding was opened: their decision stands.
+	var lifted bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.actions a, security.findings f WHERE f.id = $1
+		AND (a.project_id = $2::uuid OR a.org_id = $3) AND a.type = 'block' AND a.kind = $4 AND a.value = $5 AND a.revoked_at > f.created_at)`,
+		findingID, proj.ID, org.ID, kind, value).Scan(&lifted); err != nil {
+		return nil, fmt.Errorf("lifted block: %w", err)
+	}
+	if lifted {
+		return nil, nil
+	}
 	// One active block per subject: another finding on an already blocked subject adds none but names
 	// that block (details.blockedBy), so the finding shows it is blocked; an org-wide block covers
 	// every project, so a project block is not added next to it ($2 project or NULL, $3 org or NULL, $4 org).
-	err := tx.QueryRow(ctx, `UPDATE security.findings SET details = details || jsonb_build_object('blockedBy', a.id::text)
-		FROM (SELECT id FROM security.actions WHERE (project_id = $2::uuid OR org_id = $3::uuid OR org_id = $4) AND type = 'block' AND kind = $5 AND value = $6
+	err := tx.QueryRow(ctx, `UPDATE security.findings SET details = details || CASE WHEN a.finding_id = $1 THEN '{}' ELSE jsonb_build_object('blockedBy', a.id::text) END
+		FROM (SELECT id, finding_id FROM security.actions WHERE (project_id = $2::uuid OR org_id = $3::uuid OR org_id = $4) AND type = 'block' AND kind = $5 AND value = $6
 			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at LIMIT 1) a
 		WHERE security.findings.id = $1 RETURNING a.id::text`, findingID, projectID, orgID, org.ID, kind, value).Scan(&id)
 	if err == nil {

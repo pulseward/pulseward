@@ -3,6 +3,7 @@
 package security
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/netip"
@@ -91,6 +92,44 @@ type event struct {
 	Status                          *int
 	Service, Environment, UserAgent string
 	Attributes                      json.RawMessage
+	Clamped                         bool // the sender's clock ran ahead: Timestamp is the arrival time
+}
+
+// noNUL removes NUL characters: Postgres stores them in neither text nor jsonb, and one such event
+// would fail its whole batch.
+func noNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
+
+// cleanJSON makes a decoded JSON value storable as jsonb: no NUL characters, no numbers outside
+// float64's range (decoding already turned lone surrogates into U+FFFD).
+func cleanJSON(v any) (any, error) {
+	switch x := v.(type) {
+	case string:
+		return noNUL(x), nil
+	case json.Number:
+		if !strings.ContainsAny(x.String(), "eE") {
+			return x, nil // plain digits keep their precision
+		}
+		return x.Float64()
+	case []any:
+		for i := range x {
+			c, err := cleanJSON(x[i])
+			if err != nil {
+				return nil, err
+			}
+			x[i] = c
+		}
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			c, err := cleanJSON(val)
+			if err != nil {
+				return nil, err
+			}
+			out[noNUL(k)] = c
+		}
+		return out, nil
+	}
+	return v, nil
 }
 
 // validate normalizes in; the error says what is wrong (reported per event, never retried).
@@ -106,13 +145,14 @@ func (in *eventIn) validate(now, cutoff time.Time) (*event, error) {
 		return nil, fmt.Errorf("timestamp is required")
 	}
 	ts := in.Timestamp.UTC()
-	if ts.After(now) {
+	clamped := ts.After(now)
+	if clamped {
 		ts = now
 	}
 	if ts.Before(cutoff) {
 		return nil, fmt.Errorf("timestamp is older than the retention period")
 	}
-	e := &event{ID: strings.ToLower(in.ID), Type: in.Type, Timestamp: ts, Outcome: in.Outcome, Severity: in.Severity}
+	e := &event{ID: strings.ToLower(in.ID), Type: in.Type, Timestamp: ts, Outcome: in.Outcome, Severity: in.Severity, Clamped: clamped}
 	if e.Outcome == "" {
 		e.Outcome = deriveOutcome(in.Type)
 	} else if !slices.Contains(outcomes, e.Outcome) {
@@ -124,7 +164,7 @@ func (in *eventIn) validate(now, cutoff time.Time) (*event, error) {
 		return nil, fmt.Errorf("severity must be one of %s", strings.Join(severities, ", "))
 	}
 	if a := in.Actor; a != nil {
-		e.ActorID = cut(strings.TrimSpace(a.ID), 200)
+		e.ActorID = cut(strings.TrimSpace(noNUL(a.ID)), 200)
 		e.EmailHash = strings.ToLower(strings.TrimSpace(a.EmailHash))
 		if e.EmailHash != "" && !hexHashRe.MatchString(e.EmailHash) {
 			return nil, fmt.Errorf("actor.emailHash must be a SHA-256 hex digest (the SDK hashes emails; never send them raw)")
@@ -137,20 +177,20 @@ func (in *eventIn) validate(now, cutoff time.Time) (*event, error) {
 		}
 		e.IP = ip.Unmap().WithZone("")
 	}
-	e.UserAgent = cut(in.UserAgent, 512)
+	e.UserAgent = cut(noNUL(in.UserAgent), 512)
 	if c := strings.ToUpper(strings.TrimSpace(in.Country)); c != "" && c != "XX" { // XX: Cloudflare's "unknown"
 		if !countryRe.MatchString(c) {
 			return nil, fmt.Errorf("country must be an ISO 3166-1 alpha-2 code or T1 (Tor)")
 		}
 		e.Country = c
 	}
-	e.Route = cut(strings.SplitN(in.Route, "?", 2)[0], 300) // never a query string: it may carry tokens
-	e.Method = strings.ToUpper(cut(in.Method, 16))
+	e.Route = cut(noNUL(strings.SplitN(in.Route, "?", 2)[0]), 300) // never a query string: it may carry tokens
+	e.Method = strings.ToUpper(cut(noNUL(in.Method), 16))
 	if in.Status != nil && (*in.Status < 100 || *in.Status > 599) {
 		return nil, fmt.Errorf("status must be an HTTP status code")
 	}
 	e.Status = in.Status
-	e.Service, e.Environment = cut(in.Service, 100), cut(in.Environment, 100)
+	e.Service, e.Environment = cut(noNUL(in.Service), 100), cut(noNUL(in.Environment), 100)
 	switch attrs := in.Attributes; {
 	case len(attrs) == 0 || string(attrs) == "null":
 		e.Attributes = json.RawMessage("{}")
@@ -159,7 +199,19 @@ func (in *eventIn) validate(now, cutoff time.Time) (*event, error) {
 	case attrs[0] != '{':
 		return nil, fmt.Errorf("attributes must be an object")
 	default:
-		e.Attributes = attrs
+		dec := json.NewDecoder(bytes.NewReader(attrs))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, fmt.Errorf("attributes must be an object")
+		}
+		v, err := cleanJSON(v)
+		if err != nil {
+			return nil, fmt.Errorf("attributes hold a number out of range")
+		}
+		if e.Attributes, err = json.Marshal(v); err != nil {
+			return nil, fmt.Errorf("attributes cannot be stored")
+		}
 	}
 	return e, nil
 }
