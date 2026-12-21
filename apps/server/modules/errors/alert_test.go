@@ -289,6 +289,12 @@ func TestAlertFrequencyUsersEscalating(t *testing.T) {
 	a.expect(t, "one user")
 	a.ingest(a.key, ev("UserError", "u", user("u2")))
 	a.expect(t, "two users", "issue.users")
+	var same bool
+	if err := a.pool.QueryRow(context.Background(), `SELECT bool_and(e.user_key IS NOT NULL AND EXISTS (SELECT 1 FROM errors.issue_users u
+		WHERE u.issue_id = e.issue_id AND u.user_key = e.user_key)) FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id
+		WHERE i.project_id = $1 AND i.type = 'UserError'`, a.webID).Scan(&same); err != nil || !same {
+		t.Fatalf("event user keys: %v %v", same, err)
+	}
 
 	// Escalating: an ignored issue with more than 2 events in 10 minutes.
 	a.createRule(a.o, rule("Escalating", a.ch, trig("escalating", "count", 2, "minutes", 10)))

@@ -162,7 +162,8 @@ func (f *alertFilters) sql(a *args) string {
 	return "(" + strings.Join(c, " AND ") + ")"
 }
 
-// userKeySQL identifies an event's user like userKey (id, email, username, IP), as text.
+// userKeySQL identifies an event's user like userKey (id, email, username, IP), as text: for ranges
+// with events older than their user_key column.
 const userKeySQL = `CASE
 	WHEN coalesce(e.data->'user'->>'id', '') <> '' THEN 'id:' || (e.data->'user'->>'id')
 	WHEN coalesce(e.data->'user'->>'email', '') <> '' THEN 'email:' || (e.data->'user'->>'email')
@@ -370,7 +371,7 @@ func holds(ctx context.Context, tx pgx.Tx, t trigger, r *alertRule, in ingestAle
 		return n > int64(t.Count), n, err
 	case trigUsers:
 		a := args{in.issueID, t.Minutes, maxUserScan}
-		err := tx.QueryRow(ctx, `SELECT count(DISTINCT k) FROM (SELECT `+userKeySQL+` AS k FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id
+		err := tx.QueryRow(ctx, `SELECT count(DISTINCT user_key) FROM (SELECT e.user_key FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id
 			WHERE e.issue_id = $1 AND e.timestamp > now() - make_interval(mins => $2) AND `+r.Filters.sql(&a)+`
 			ORDER BY e.timestamp DESC LIMIT $3) x`, a...).Scan(&n)
 		return n > int64(t.Count), n, err

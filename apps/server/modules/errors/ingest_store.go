@@ -36,11 +36,12 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 	if err != nil {
 		return false, err
 	}
+	user := userKey(ev.User)
 	var eventRowID string
 	if !capped {
-		err = tx.QueryRow(ctx, `INSERT INTO errors.events (project_id, issue_id, event_id, timestamp, received_at, environment, release, level, data, fingerprint)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (project_id, event_id) DO NOTHING RETURNING id::text`,
-			projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data, fp).Scan(&eventRowID)
+		err = tx.QueryRow(ctx, `INSERT INTO errors.events (project_id, issue_id, event_id, timestamp, received_at, environment, release, level, data, fingerprint, user_key)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (project_id, event_id) DO NOTHING RETURNING id::text`,
+			projectID, issueID, ev.EventID, ev.Timestamp, ev.ReceivedAt, ev.Environment, ev.Release, ev.Level, data, fp, user).Scan(&eventRowID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil // duplicate: deferred rollback
 		}
@@ -63,10 +64,10 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 			return false, fmt.Errorf("insert release: %w", err)
 		}
 	}
-	if k := userKey(ev.User); k != nil {
+	if user != nil {
 		if _, err := tx.Exec(ctx, `WITH u AS (INSERT INTO errors.issue_users (issue_id, user_key) VALUES ($1, $2)
 				ON CONFLICT DO NOTHING RETURNING 1)
-			UPDATE errors.issues SET user_count = user_count + 1 WHERE id = $1 AND EXISTS (SELECT 1 FROM u)`, issueID, k); err != nil {
+			UPDATE errors.issues SET user_count = user_count + 1 WHERE id = $1 AND EXISTS (SELECT 1 FROM u)`, issueID, user); err != nil {
 			return false, fmt.Errorf("count user: %w", err)
 		}
 		if prev == "ignored" && reopen == "" {
