@@ -68,7 +68,7 @@ import { securityProxy } from "@pulseward/security/next";
 import { security } from "@/lib/security";
 
 const guard = securityProxy(security, {
-  match: (p) => !p.startsWith("/api/health"), // every page and API route, health checks excluded
+  match: (p) => !p.startsWith("/api/health"), // every page and API route, health checks excluded; also tried on the decoded and lowercase path
   // The signed-in user with their session's creation time (Better Auth: auth.api.getSession).
   user: async (request) => {
     const s = await getSession(request);
@@ -288,7 +288,7 @@ Client IP: the `clientIp` source (Workers behind Cloudflare: `{ header: "cf-conn
 | `harvest` | distinct records a user was shown (`recordAccess`) | notice at 600, block at 1000 per 24 h |
 | `hammering` | guarded requests per IP (`guard`, `check({ request: true })`) | 300 per min, block 5 min |
 | `credential_stuffing` | distinct accounts with failed auth per IP | 5 in 10 min, block 1 h |
-| `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP | 30 in 10 min, block 15 min |
+| `probing` | denials, 401s, `input.rejected`, `access.not_found` per IP (not embedded cross-site loads, `embedded: true`) | 30 in 10 min, block 15 min |
 | `adaptive_probing` | distinct routes with failing requests per IP (the events of `probing`, plus `access.scanner`; embedded cross-site loads (`embedded: true` from `requestFields`/`requestInfo`, so spread them into `notFound`), repeats of one route, events without a route, events with a user (`authz_probe` covers them) and the adapters' automatic 401/403 reports do not count; report a 401 or 404 yourself with `track` to count it): the breadth of an automated or AI-driven recon. A crawler following many broken links, or an SPA reporting every unknown route, can trip it: raise the limit or disable it | 15 distinct routes in 2 min, block 1 h |
 | `scanner` | requests for scanner paths per IP (`/.env`, `/.git/`, `/wp-login.php`, ...; `securityProxy` and the Express, Fastify and Hono middleware report them as `access.scanner` on every path; cross-site subresource loads (`Sec-Fetch-Site: cross-site` with `Sec-Fetch-Mode: no-cors` or `cors`, e.g. an `<img>` another site embeds) are reported with `attributes.embedded: true` but counted neither by the local rule nor by the platform's scanner rule, so another site cannot get its visitors blocked or flagged) | 3 in 10 min, block 1 h |
 | `enumeration` | auth events with `reason: "unknown_user"` per IP | 10 in 10 min, block 1 h |

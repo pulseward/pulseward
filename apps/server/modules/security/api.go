@@ -583,8 +583,8 @@ func (m *Module) decorate(ctx context.Context, list []findingJSON) error {
 		p := &kernel.Person{ID: *f.AssigneeID, Former: !ok}
 		if ok {
 			proj := kernel.Project{ID: f.ProjectID, OrgID: org.ID}
-			can, err := m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: u.ID}, "security.overview.view", org, &proj)
-			if err != nil && !errors.Is(err, kernel.ErrTwoFactorRequired) {
+			can, err := m.tenancy.UserCan(ctx, u.ID, "security.overview.view", org, &proj)
+			if err != nil {
 				return fmt.Errorf("assignee access: %w", err)
 			}
 			if can {
@@ -800,8 +800,8 @@ func (m *Module) checkUpdate(ctx context.Context, in *findingUpdate, list []find
 			seen = append(seen, f.ProjectID)
 			proj := kernel.Project{ID: f.ProjectID, OrgID: org.ID}
 			var err error
-			ok, err = m.tenancy.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: *in.Assignee}, "security.overview.view", org, &proj)
-			if err != nil && !errors.Is(err, kernel.ErrTwoFactorRequired) {
+			ok, err = m.tenancy.UserCan(ctx, *in.Assignee, "security.overview.view", org, &proj)
+			if err != nil {
 				return fmt.Errorf("assignee access: %w", err)
 			}
 		}

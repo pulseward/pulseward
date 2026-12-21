@@ -21,17 +21,22 @@ export function clientIp(input: Request | Headers, source?: IpSource): string | 
   try {
     const h = input instanceof Headers ? input : input.headers;
     if (typeof source === "function") return source(h)?.trim() || undefined;
-    if (source && "header" in source) return h.get(source.header)?.split(",")[0]?.trim() || undefined;
+    if (source && "header" in source) return withoutPort(h.get(source.header)?.split(",")[0]?.trim()) || undefined;
     if (source && "trustedProxies" in source) {
       const n = Math.max(1, Math.floor(source.trustedProxies));
       const hops = (h.get("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-      return hops[hops.length - n];
+      return withoutPort(hops[hops.length - n]);
     }
     const ip = (input as { ip?: unknown }).ip;
     return typeof ip === "string" && ip ? ip : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Some proxies append "ip:port": every connection would count as another address. */
+function withoutPort(ip: string | undefined): string | undefined {
+  return ip?.replace(/^(\d+\.\d+\.\d+\.\d+):\d+$/, "$1").replace(/^\[(.+)\]:\d+$/, "$1");
 }
 
 /** The request's country from a configured source (see SecurityOptions.country); never guessed. */
@@ -44,6 +49,22 @@ export function clientCountry(input: Request | Headers, source?: CountrySource):
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether `match` covers a path. Routers may decode a path or ignore its case (/%61pi/login and
+ * /API/login reach /api/login), so a path also matches when one of these forms does: a guard must
+ * not be avoidable by spelling.
+ */
+export function pathMatches(match: ((pathname: string) => boolean) | undefined, pathname: string): boolean {
+  if (!match || match(pathname)) return true;
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // malformed encoding: judge it as sent
+  }
+  return [decoded, decoded.toLowerCase()].some((p) => p !== pathname && match(p));
 }
 
 /** What the SDK records about a request: never the query string, body or cookies. */
@@ -180,7 +201,7 @@ export async function middlewareFlow<R>(
     const d = await trackScanner(security, info, headers, opts.rules);
     if (d && !d.allowed) return { deny: d, signOut: false, guarded: false, user: undefined };
   }
-  if (opts.match && !opts.match(info.route)) return { signOut: false, guarded: false, user: undefined };
+  if (!pathMatches(opts.match, info.route)) return { signOut: false, guarded: false, user: undefined };
   const user = await resolveUser(opts.user, req);
   const d = await guardFields(security, info, { rules: opts.rules, userId: user?.userId, email: user?.email, sessionCreatedAt: user?.sessionCreatedAt });
   return { ...(!d.allowed && { deny: d }), signOut: !!d.signOut && !!user, guarded: true, user };

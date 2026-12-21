@@ -100,6 +100,9 @@ export class Engine {
   private nextSweepAt = 0;
   // block- and monitorReputation as "<v>|<bits>|<network hex>" -> list entry, plus the prefix lengths present per family.
   private reputation = reputationIndex({}, {});
+  // The allowlist and blocklist, indexed: every guarded request looks both up.
+  private allowIndex = listIndex([]);
+  private blockIndex = listIndex([]);
   policy: Policy = DEFAULT_POLICY;
 
   constructor(
@@ -121,6 +124,8 @@ export class Engine {
     for (const c of p.clear) if (!seen.has(c.id)) this.clear({ kind: c.kind, id: c.value });
     if (p.blockReputation !== this.policy.blockReputation || p.monitorReputation !== this.policy.monitorReputation)
       this.reputation = reputationIndex(p.blockReputation, p.monitorReputation);
+    this.allowIndex = listIndex(p.allowlist);
+    this.blockIndex = listIndex(p.blocklist);
     this.policy = p;
   }
 
@@ -136,7 +141,7 @@ export class Engine {
   }
 
   allowed(ip: string | undefined, accounts: string[], now: number): boolean {
-    return matches(this.policy.allowlist, ip, accounts, now) !== undefined;
+    return lookup(this.allowIndex, ip, accounts, now) !== undefined;
   }
 
   private blockTable(key: string): Map<string, number> {
@@ -271,9 +276,9 @@ export class Engine {
     const ipKey = ip ? subjectKey({ kind: "ip", id: ip }) : undefined;
     // Lockout protection: blocks others can trigger on an account spare IPs it signed in from.
     const known = (account: string) => input.ipTrusted !== false && !!ipKey && this.knownIp(account, ipKey, now);
-    const blocklist = this.policy.blocklist.filter((e) => !(e.exceptKnownIps && e.kind === "account" && known(e.value)));
-    const listed = matches(blocklist, ip, accounts, now);
-    const signOut = resign || matches(blocklist.filter((e) => e.kind === "account"), undefined, accounts, now) !== undefined || undefined;
+    const spared = (e: PolicyEntry) => !!e.exceptKnownIps && e.kind === "account" && known(e.value);
+    const listed = lookup(this.blockIndex, ip, accounts, now, spared);
+    const signOut = resign || lookup(this.blockIndex, undefined, accounts, now, spared) !== undefined || undefined;
     if (listed) {
       // Manual blocks by an admin always apply.
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
@@ -414,19 +419,44 @@ function touch<V>(m: Map<string, V>, key: string, v: V, max: number) {
   while (m.size > max) m.delete(m.keys().next().value!);
 }
 
-/** The first unexpired entry matching the IP or one of the accounts. */
-export function matches(list: PolicyEntry[], ip: string | undefined, accounts: string[], now: number): PolicyEntry | undefined {
-  const addr = ip ? parseIp(ip) : null;
-  return list.find((e) => {
-    if (e.expiresAt && Date.parse(e.expiresAt) <= now) return false;
-    if (e.kind === "account") return accounts.includes(e.value);
-    if (!addr) return false;
-    if (e.kind === "ip") {
-      const v = parseIp(e.value);
-      return !!v && v.v === addr.v && v.n === addr.n;
-    }
-    return inCidr(addr, e.value);
+type Indexed = { e: PolicyEntry; at: number; until: number };
+type ListIndex = { nets: Map<string, Indexed[]>; lens: { 4: number[]; 6: number[] }; accounts: Map<string, Indexed[]> };
+
+/** Indexes a policy list, so a lookup costs a few map probes however long the list is. */
+function listIndex(list: PolicyEntry[]): ListIndex {
+  const idx: ListIndex = { nets: new Map(), lens: { 4: [], 6: [] }, accounts: new Map() };
+  const add = (m: Map<string, Indexed[]>, k: string, v: Indexed) => {
+    const l = m.get(k);
+    if (l) l.push(v);
+    else m.set(k, [v]);
+  };
+  list.forEach((e, at) => {
+    const v: Indexed = { e, at, until: e.expiresAt ? Date.parse(e.expiresAt) : Infinity };
+    if (e.kind === "account") return add(idx.accounts, e.value, v);
+    const p = e.kind === "ip" ? parseIp(e.value) : parseCidr(e.value);
+    if (!p) return;
+    const bits = "bits" in p ? (p as Net).bits : p.v === 4 ? 32 : 128;
+    add(idx.nets, netKey(p, bits), v);
+    if (!idx.lens[p.v].includes(bits)) idx.lens[p.v].push(bits);
   });
+  return idx;
+}
+
+/** The first unexpired entry (in list order) matching the IP or one of the accounts, without those skip names. */
+function lookup(idx: ListIndex, ip: string | undefined, accounts: string[], now: number, skip?: (e: PolicyEntry) => boolean): PolicyEntry | undefined {
+  let best: Indexed | undefined;
+  const consider = (l: Indexed[] | undefined) => {
+    for (const x of l ?? []) if (!(x.until <= now) && (!best || x.at < best.at) && !skip?.(x.e)) best = x;
+  };
+  for (const a of accounts) consider(idx.accounts.get(a));
+  const addr = ip && idx.nets.size ? parseIp(ip) : null;
+  if (addr) for (const bits of idx.lens[addr.v]) consider(idx.nets.get(netKey(addr, bits)));
+  return best?.e;
+}
+
+/** The first unexpired entry matching the IP or one of the accounts (one-off lookups; the engine keeps an index). */
+export function matches(list: PolicyEntry[], ip: string | undefined, accounts: string[], now: number): PolicyEntry | undefined {
+  return lookup(listIndex(list), ip, accounts, now);
 }
 
 type Addr = { v: 4 | 6; n: bigint };
@@ -486,15 +516,20 @@ function v4(s: string): bigint | null {
   return n;
 }
 
-export function inCidr(addr: Addr, cidr: string): boolean {
+type Net = Addr & { bits: number };
+
+function parseCidr(cidr: string): Net | null {
   const [base, len] = cidr.split("/");
   const net = base ? parseIp(base) : null;
-  if (!net || net.v !== addr.v) return false;
-  const bits = net.v === 4 ? 32 : 128;
+  if (!net) return null;
+  const max = net.v === 4 ? 32 : 128;
   // A strict prefix: Number("") is 0, so "1.2.3.4/" would otherwise match every address.
-  if (len !== undefined && !/^\d{1,3}$/.test(len)) return false;
-  const l = len === undefined ? bits : Number(len);
-  if (l > bits) return false;
-  const shift = BigInt(bits - l);
-  return net.n >> shift === addr.n >> shift;
+  if (len !== undefined && !/^\d{1,3}$/.test(len)) return null;
+  const bits = len === undefined ? max : Number(len);
+  return bits > max ? null : { ...net, bits };
+}
+
+export function inCidr(addr: Addr, cidr: string): boolean {
+  const net = parseCidr(cidr);
+  return !!net && net.v === addr.v && netKey(net, net.bits) === netKey(addr, net.bits);
 }
