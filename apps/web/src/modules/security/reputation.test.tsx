@@ -108,7 +108,9 @@ describe("IP reputation", () => {
   it("shows reputation tags on events and filters by them", async () => {
     const calls = mockApi({ [`GET ${ORG}/events`]: { events: [event], nextCursor: null } });
     open("/acme/security/events?reputation=tor");
-    expect(await screen.findByText("Tor exit node", { selector: "span" })).toBeTruthy();
+    // The row, not the filter: that one shows the name before the events are requested.
+    const row = await screen.findByRole("button", { name: /auth\.login\.failed/ });
+    expect(within(row).getByText("Tor exit node", { selector: "span" })).toBeTruthy();
     expect(calls.find((c) => c.url.startsWith(`${ORG}/events`))!.url).toContain("reputation=tor");
   });
 
