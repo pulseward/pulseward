@@ -20,10 +20,10 @@ func TestRedaction(t *testing.T) {
 			"user":        map[string]any{"id": "42", "email": "ann@example.com", "ip_address": "203.0.113.7", "Phone": "555-0100"},
 			"tags":        map[string]any{"contact": "ann@example.com", "host": "203.0.113.7"},
 			"extra":       map[string]any{"form": map[string]any{"phoneNumber": "555-0100", "note": "call ann@example.com"}},
-			"contexts":    map[string]any{"browser": map[string]any{"name": "Chrome", "version": "120.0.0.0"}},
+			"contexts":    map[string]any{"browser": map[string]any{"name": "Chrome", "version": "120.0.0.0"}, "device": map[string]any{"name": "phone of ann@example.com"}},
 			"breadcrumbs": map[string]any{"values": []any{map[string]any{"message": "typed ann@example.com password=hunter2", "data": map[string]any{"phone": "555-0100"}}}},
 			"request": map[string]any{"url": "https://shop.example/u/ann%40example.com?mail=ann%40example.com&phone=555-0100",
-				"headers": map[string]any{"X-Forwarded-For": "203.0.113.7", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}},
+				"headers": map[string]any{"X-Forwarded-For": "203.0.113.7", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 (+ann@example.com)"}},
 		})
 	}
 	a.ingest(a.key, event())
