@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Observe alert rules: **For (minutes)** fires a rule only once its condition has held that long, so short spikes stay quiet. The rules list shows since when a condition holds (`forMinutes`, `pendingSince` in the API).
+
 ### Security
 
 - Ingest: small compressed or densely packed requests can no longer make the server use gigabytes of memory. Errors has a memory budget, a 30 second limit for receiving a request, and limits of 2 MB per event and 2000 items per envelope; Observe refuses OTLP requests made of huge numbers of tiny messages (413) before decoding them.

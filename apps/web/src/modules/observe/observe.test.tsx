@@ -614,6 +614,24 @@ describe("alerts page", () => {
     await waitFor(() => expect(calls.some((c) => c.startsWith("POST /api/v1/orgs/acme/projects/web/observe/alerts") && c.includes('"groupBy":"http.route"'))).toBe(true));
   });
 
+  it("shows since when a condition holds and saves how long it must hold", async () => {
+    const rule = {
+      id: "r1", project: "web", name: "API errors", enabled: true, signal: "logs", filters: "", metric: "", agg: "count", op: ">=", threshold: 5, critical: null, level: "",
+      windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: [], state: "ok", lastValue: 7, lastError: "", lastEvalAt: null, lastFiredAt: null,
+      createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z", groupBy: "", groupsOver: 0, groups: [], forMinutes: 10, pendingSince: new Date().toISOString(),
+    };
+    const calls = mockApi({ [`${API}/alerts`]: { rules: [rule] }, "/api/v1/orgs/acme/notify/channels": { channels: [] } });
+    open("/acme/web/observe/alerts");
+    expect(await screen.findByText(/Condition holds since/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /in 5 min for 10 min/, hidden: true })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const field = within(await screen.findByRole("dialog")).getByLabelText("For (minutes)");
+    await userEvent.clear(field);
+    await userEvent.type(field, "15");
+    await userEvent.click(screen.getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(calls.some((c) => c.startsWith("PUT ") && c.includes('"forMinutes":15'))).toBe(true));
+  });
+
   it("creates a rule from a template in a picked project without a project filter", async () => {
     const web = { id: "p1", slug: "web", name: "Web" };
     const api = { id: "p2", slug: "api", name: "API" };

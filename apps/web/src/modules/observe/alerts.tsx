@@ -73,6 +73,8 @@ type Draft = {
   critical: string;
   windowMinutes: string;
   cooldownMinutes: string;
+  /** The condition must hold this long before the rule fires ("0" = at once). */
+  forMinutes: string;
   /** "" = the server's default for the aggregation. */
   noData: string;
   channels: string[];
@@ -122,10 +124,10 @@ export const TEMPLATES: { value: string; label: string; description: string; dra
 ];
 
 /** One-line condition, e.g. "count of logs (severity=error) >= 10 warning, >= 50 critical in 5 min per service.name". */
-export function condition(r: Pick<AlertRule, "signal" | "agg" | "metric" | "filters" | "op" | "threshold" | "critical" | "windowMinutes"> & { groupBy?: string }) {
+export function condition(r: Pick<AlertRule, "signal" | "agg" | "metric" | "filters" | "op" | "threshold" | "critical" | "windowMinutes"> & { groupBy?: string; forMinutes?: number }) {
   const what = r.signal === "metrics" ? `${r.agg} of ${r.metric}` : `${r.agg.replace("_", " ")} of ${r.signal}`;
   const levels = [r.threshold !== null && `${r.op} ${r.threshold} warning`, r.critical !== null && `${r.op} ${r.critical} critical`].filter(Boolean).join(", ");
-  return `${what}${r.filters ? ` (${r.filters})` : ""} ${levels} in ${r.windowMinutes} min${r.groupBy ? ` per ${r.groupBy}` : ""}`;
+  return `${what}${r.filters ? ` (${r.filters})` : ""} ${levels} in ${r.windowMinutes} min${r.groupBy ? ` per ${r.groupBy}` : ""}${r.forMinutes ? ` for ${r.forMinutes} min` : ""}`;
 }
 
 /** The groups a groupBy rule is alerting for: the first three (most severe first), then a count. */
@@ -194,6 +196,7 @@ export function AlertsPage() {
     critical: "",
     windowMinutes: "5",
     cooldownMinutes: "30",
+    forMinutes: "0",
     noData: "",
     channels: [],
     groupBy: "",
@@ -223,6 +226,7 @@ export function AlertsPage() {
         critical: r.critical === null ? "" : String(r.critical),
         windowMinutes: String(r.windowMinutes),
         cooldownMinutes: String(r.cooldownMinutes),
+        forMinutes: String(r.forMinutes ?? 0),
         noData: r.noData,
         channels: r.channels,
         groupBy: r.groupBy,
@@ -278,7 +282,10 @@ export function AlertsPage() {
             {r.lastError && <span className="line-clamp-3 max-w-64 text-sm text-ink-2" title={r.lastError}>{r.lastError}</span>}
           </span>
         ) : (
-          <Badge tone="ok">OK</Badge>
+          <span className="flex flex-col items-start gap-1">
+            <Badge tone="ok">OK</Badge>
+            {r.pendingSince && <span className="text-sm text-ink-2">Condition holds since <RelativeTime date={r.pendingSince} />, fires after {r.forMinutes} min</span>}
+          </span>
         ),
     },
     { id: "channels", header: "Channels", hideBelow: "lg", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate" title={r.channels.map(channelName).join(", ")}>{r.channels.map(channelName).join(", ")}</span> },
@@ -445,6 +452,7 @@ function RuleDrawer({
         critical: level(draft.critical),
         windowMinutes: Number(draft.windowMinutes),
         cooldownMinutes: Number(draft.cooldownMinutes),
+        forMinutes: Number(draft.forMinutes),
         noData: canLackData(draft.signal, draft.agg) ? draft.noData : "",
         channels: draft.channels,
         groupBy: draft.groupBy,
@@ -551,7 +559,7 @@ function RuleDrawer({
           {draft.signal === "spans" && draft.fromTraces && /(^|&)span(Name|Kind)=/.test(draft.filters) && (
             <Alert tone="info">This rule counts matching spans, not traces: a trace with several matching spans counts each of them.</Alert>
           )}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr_1fr]">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_1fr]">
             <Field label="Operator" error={errors.op}>
               <Select value={draft.op} onValueChange={(v) => set({ op: v })} items={OPS} />
             </Field>
@@ -563,6 +571,9 @@ function RuleDrawer({
             </Field>
             <Field label="Window (minutes)" error={errors.windowMinutes}>
               <Input value={draft.windowMinutes} onChange={(e) => set({ windowMinutes: e.target.value })} inputMode="numeric" />
+            </Field>
+            <Field label="For (minutes)" hint="Fires only once the condition has held this long; 0 = at once." error={errors.forMinutes} className="sm:col-span-2">
+              <Input value={draft.forMinutes} onChange={(e) => set({ forMinutes: e.target.value })} inputMode="numeric" />
             </Field>
           </div>
           <p className="m-0 text-sm text-ink-2">Set one level or both. Rising from warning to critical notifies again at once; falling back does not.</p>

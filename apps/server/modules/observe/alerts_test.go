@@ -212,14 +212,14 @@ func TestAlertTransition(t *testing.T) {
 	} {
 		w, crit := 5.0, 8.0
 		r := AlertRule{NoData: c.noData, State: c.state, Level: c.level, FiredLevel: c.firedLevel, LastFiredAt: c.fired, Op: ">", Threshold: &w, Critical: &crit, CooldownMinutes: 30}
-		if state, level, event := transition(r, c.v, now); state != c.want || level != c.wantLevel || event != c.event {
+		if state, level, event, _ := transition(r, c.v, now); state != c.want || level != c.wantLevel || event != c.event {
 			t.Errorf("%+v: %s %s %q", c, state, level, event)
 		}
 	}
 	// A rule with only a critical level (below: lower is worse).
 	crit := 2.0
 	r := AlertRule{NoData: "ok", State: "ok", Op: "<", Critical: &crit, CooldownMinutes: 30}
-	if state, level, event := transition(r, &one, now); state != "firing" || level != "critical" || event != "alert.firing" {
+	if state, level, event, _ := transition(r, &one, now); state != "firing" || level != "critical" || event != "alert.firing" {
 		t.Errorf("critical only: %s %s %s", state, level, event)
 	}
 	m := &Module{}
