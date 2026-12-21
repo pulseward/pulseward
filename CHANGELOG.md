@@ -4,6 +4,11 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security findings show what was done about them, next to the triage status: **Blocked** (a block covers the IP or account, automatic, from the dashboard, or an earlier one already in force), **Blocked in app** (the SDK's own rule refused it), **Would block** (the rule was on Monitor) or **Detected only**. Shown under the status in the findings list, with a filter (`GET .../security/findings?response=`), and a "Response" line on the finding that names the block, whether it is still in force and how many requests it refused. The rule's current setting is now labelled "Rule action now".
+- Security: the Actions page shows under each block's status how many requests it refused. Security SDK 0.6.0 reports every refused request as `access.blocked` (reason `blocklist` with the block's ID in `attributes.action`, `rule`, `country`, once a minute per subject with a `count`); these reports raise no findings of their own. Older SDKs show 0. HTTP integrations report them as described in the integration prompt ("Applying the policy").
+
 ### Changed
 
 - Security policy: unsaved changes are marked in a bar pinned to the bottom of the page with Save and Discard, so saving no longer means scrolling back above the rule table. Leaving the page with unsaved changes asks whether to save or discard them.

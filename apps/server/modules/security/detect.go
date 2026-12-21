@@ -397,11 +397,12 @@ func (d *detector) take(key string) *detectJob {
 }
 
 // detect queues the checks of newly stored events (called after their commit). The SDK's monitor
-// mode reports (access.would_block) are no requests of their own: no rule counts them (also
-// excluded in check.filter), so settings on monitor raise no findings from their own reports.
+// mode reports (access.would_block) and refusal reports (refusalReport) are no requests of their
+// own: no rule counts them (also excluded in check.filter), so settings on monitor raise no findings
+// from their own reports and blocks none from the requests they refuse.
 func (m *Module) detect(org kernel.Org, proj kernel.Project, events []*event) {
 	for _, e := range events {
-		if e.Type == wouldBlockType {
+		if e.Type == wouldBlockType || e.refusalReport() {
 			continue
 		}
 		for _, r := range platformRules {
@@ -456,7 +457,7 @@ func (m *Module) runCheck(ctx context.Context, j *detectJob) {
 
 // filter is the WHERE clause selecting a check's events in its window ($1 org, $2 subject, $3 since).
 func (c *check) filter() string {
-	return `org_id = $1 AND ` + c.column + ` = $2 AND timestamp > $3 AND type <> '` + wouldBlockType + `' AND (` + strings.ReplaceAll(c.rule.Where, "{col}", c.column) + `)`
+	return `org_id = $1 AND ` + c.column + ` = $2 AND timestamp > $3 AND type <> '` + wouldBlockType + `' AND NOT ` + refusalSQL + ` AND (` + strings.ReplaceAll(c.rule.Where, "{col}", c.column) + `)`
 }
 
 func (c *check) args(orgID string, cfg ruleConfig) []any {
@@ -503,6 +504,11 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		ip = c.ev.IP.String()
 	}
 	details := map[string]any{"measured": measured, "limit": cfg.Limit, "windowSeconds": cfg.WindowSeconds, "unit": c.rule.Unit}
+	// The SDK already refused the subject locally (its rule on block): the SDK rule, so the finding
+	// can count the requests it refused since (access.blocked, reason rule).
+	if c.rule.Name == "sdk_detection" && c.ev.Outcome == "blocked" {
+		details["appBlocked"] = strings.TrimPrefix(c.ev.Type, "detection.")
+	}
 	var findingID, prevSev string
 	var prevLast time.Time
 	var inserted bool
@@ -554,7 +560,9 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 				projects = ARRAY(SELECT DISTINCT unnest(f.projects || EXCLUDED.projects)),
 				ip = CASE WHEN EXCLUDED.ip <> '' THEN EXCLUDED.ip ELSE f.ip END,
 				country = CASE WHEN EXCLUDED.country <> '' THEN EXCLUDED.country ELSE f.country END,
-				details = EXCLUDED.details || jsonb_strip_nulls(jsonb_build_object('wouldBlock', f.details->'wouldBlock')), -- kept from the insert
+				-- the response is kept from the insert; appBlocked once any detection was blocked
+				details = jsonb_strip_nulls(jsonb_build_object('appBlocked', f.details->'appBlocked')) || EXCLUDED.details
+					|| jsonb_strip_nulls(jsonb_build_object('wouldBlock', f.details->'wouldBlock', 'blockedBy', f.details->'blockedBy')),
 				event_count = f.event_count + $16
 			RETURNING id::text, xmax = 0`,
 			org.ID, proj.ID, c.rule.Name, sev, title, c.kind, c.subject, ip, c.ev.Country, projects, details, count,
@@ -654,21 +662,27 @@ func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, block bool, org kerne
 			return nil, fmt.Errorf("org auto block: %w", err)
 		}
 	}
-	projectID, orgID, scope := nullIf(proj.ID), (*string)(nil), "project_id = $1"
+	projectID, orgID := nullIf(proj.ID), (*string)(nil)
 	if orgWide {
-		projectID, orgID, scope = nil, &org.ID, "org_id = $9"
+		projectID, orgID = nil, &org.ID
 	}
 	var id string
-	// One active block per subject: another finding on an already blocked subject adds none; an
-	// org-wide block covers every project, so a project block is not added next to it ($8 org, $9 org or NULL).
-	err := tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, org_id, finding_id, type, kind, value, reason, automatic, expires_at, except_known_ips)
-		SELECT $1::uuid, $9::uuid, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6), $7
-		WHERE NOT EXISTS (SELECT 1 FROM security.actions WHERE (`+scope+` OR org_id = $8) AND type = 'block' AND kind = $3 AND value = $4
-			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-		RETURNING id::text`, projectID, findingID, kind, value, "Automatic: "+title, minutes, c.victim(), org.ID, orgID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	// One active block per subject: another finding on an already blocked subject adds none but names
+	// that block (details.blockedBy), so the finding shows it is blocked; an org-wide block covers
+	// every project, so a project block is not added next to it ($2 project or NULL, $3 org or NULL, $4 org).
+	err := tx.QueryRow(ctx, `UPDATE security.findings SET details = details || jsonb_build_object('blockedBy', a.id::text)
+		FROM (SELECT id FROM security.actions WHERE (project_id = $2::uuid OR org_id = $3::uuid OR org_id = $4) AND type = 'block' AND kind = $5 AND value = $6
+			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at LIMIT 1) a
+		WHERE security.findings.id = $1 RETURNING a.id::text`, findingID, projectID, orgID, org.ID, kind, value).Scan(&id)
+	if err == nil {
 		return nil, nil
 	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("existing block: %w", err)
+	}
+	err = tx.QueryRow(ctx, `INSERT INTO security.actions (project_id, org_id, finding_id, type, kind, value, reason, automatic, expires_at, except_known_ips)
+		VALUES ($1::uuid, $8::uuid, $2, 'block', $3, $4, $5, true, now() + make_interval(mins => $6), $7)
+		RETURNING id::text`, projectID, findingID, kind, value, "Automatic: "+title, minutes, c.victim(), orgID).Scan(&id)
 	if err != nil {
 		return nil, fmt.Errorf("auto block: %w", err)
 	}

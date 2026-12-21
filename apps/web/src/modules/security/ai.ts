@@ -53,14 +53,15 @@ export function eventMarkdown(e: SecurityEvent) {
   );
 }
 
-export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { action: string }; comments?: Comment[] } = {}) {
+export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: Action[], ctx: { rule?: { title: string; description: string }; policy?: { action: string }; comments?: Comment[]; response?: string } = {}) {
   return md.join(
     md.heading(1, `Security finding: ${f.title}`),
     md.kv([
       ["ID", f.shortId],
       ["Rule", f.rule],
       ["Rule description", ctx.rule?.description],
-      ["Rule action in the raising project", ctx.policy && (`${ctx.policy.action} (${ACTION_TEXT[ctx.policy.action as keyof typeof ACTION_TEXT] ?? ""})`)],
+      ["Response", ctx.response ?? f.response],
+      ["Rule action now in the raising project", ctx.policy && (`${ctx.policy.action} (${ACTION_TEXT[ctx.policy.action as keyof typeof ACTION_TEXT] ?? ""})`)],
       ["Severity", f.severity],
       ["Status", f.status],
       ["Subject", `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`],
@@ -74,7 +75,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
     ]),
     md.heading(2, "Response actions"),
     actions.length
-      ? md.table(["Action", "Value", "Active", "Expires", "Automatic", "Reason"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.reason]))
+      ? md.table(["Action", "Value", "Active", "Expires", "Automatic", "Refused requests", "Reason"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.refused ?? "", a.reason]))
       : "None yet.",
     md.heading(2, `Evidence (${evidence.length} events)`),
     evidence.length ? eventRows(evidence) : "No evidence kept.",
@@ -114,8 +115,8 @@ export function profileMarkdown(kind: "IP" | "account", id: string, p: IpProfile
 
 const findingRows = (findings: Finding[]) =>
   md.table(
-    ["Title", "Rule", "Severity", "Status", "Subject", "Projects", "Events", "Last seen"],
-    findings.map((f) => [f.title, f.rule, f.severity, f.status, `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`, f.projects.join(", ") || f.project, f.eventCount, f.lastSeen]),
+    ["Title", "Rule", "Severity", "Status", "Response", "Subject", "Projects", "Events", "Last seen"],
+    findings.map((f) => [f.title, f.rule, f.severity, f.status, f.response, `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`, f.projects.join(", ") || f.project, f.eventCount, f.lastSeen]),
   );
 
 export function findingsMarkdown(findings: Finding[], ctx: { scope: string; filters: Record<string, string> }) {
@@ -134,7 +135,7 @@ export function actionsMarkdown(actions: Action[], scope: string) {
     md.heading(1, "Pulseward Security: response actions"),
     md.kv([["Scope", scope], ["Actions shown", actions.length]]),
     actions.length
-      ? md.table(["Action", "Value", "Project", "Active", "Expires", "Automatic", "Reason", "Created"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.orgWide ? "all projects" : a.project, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.reason, a.createdAt]))
+      ? md.table(["Action", "Value", "Project", "Active", "Expires", "Automatic", "Refused requests", "Reason", "Created"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.orgWide ? "all projects" : a.project, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.refused ?? "", a.reason, a.createdAt]))
       : "None.",
     md.heading(2, "Request"),
     "Review these blocks and other responses: are any too broad, stale or missing? Suggest what to revoke or extend.",

@@ -31,9 +31,9 @@ import (
 //	GET   /overview?from&to                      -> Overview
 //	GET   /events?from&to&type&outcome&severity&ip&account&service&env&route&country&reputation&agent&cursor -> {events, nextCursor, from, to}
 //	      (from/to default to the last 24 hours; the response names the applied range)
-//	GET   /findings?status&severity&rule&ip&account&wouldBlock&from&to&cursor      -> {findings, nextCursor}
+//	GET   /findings?status&severity&rule&ip&account&wouldBlock&response&from&to&cursor      -> {findings, nextCursor}
 //	      (from/to: created in the range, only when given)
-//	GET   /findings/{id}                         -> {finding, evidence, actions, rule, policy}
+//	GET   /findings/{id}                         -> {finding, evidence, actions, appRefused, rule, policy}
 //	PATCH /findings/{id} {status?, assignee?}    -> {finding}   (security.findings.manage)
 //	PATCH /findings {ids, status?, assignee?}    -> {updated, skipped} (security.findings.manage)
 //	DELETE /findings?ids=a,b                     -> {deleted}   (security.settings.manage, audited)
@@ -315,9 +315,9 @@ type accountRow struct {
 	Total   int    `json:"total"`
 }
 
-// wouldBlockCount is the number of requests an access.would_block event stands for (attributes.count,
-// 1 to 1000000; the SDK reports repeats of a subject once a minute).
-const wouldBlockCount = `CASE WHEN jsonb_typeof(attributes->'count') = 'number' THEN LEAST(GREATEST(round((attributes->>'count')::numeric), 1), 1000000)::bigint ELSE 1 END`
+// reportCount is the number of requests an access.would_block or refusal report (refusalReport)
+// stands for (attributes.count, 1 to 1000000; the SDK reports repeats of a subject once a minute).
+const reportCount = `CASE WHEN jsonb_typeof(attributes->'count') = 'number' THEN LEAST(GREATEST(round((attributes->>'count')::numeric), 1), 1000000)::bigint ELSE 1 END`
 
 // knownIP is the SQL for an ip hash's raw address: stored in the events, else from a finding.
 const knownIP = `COALESCE(max(host(ip)), (SELECT f.ip FROM security.findings f WHERE f.org_id = $4 AND f.project_id = ANY($1) AND f.subject_kind = 'ip'
@@ -419,7 +419,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	})
 	wb := &out.WouldBlock
-	b.Queue(`WITH ev AS (SELECT `+wouldBlockCount+` AS n, CASE WHEN attributes->>'subjectKind' = 'account'
+	b.Queue(`WITH ev AS (SELECT `+reportCount+` AS n, CASE WHEN attributes->>'subjectKind' = 'account'
 			THEN 'account:' || COALESCE(NULLIF(email_hash, ''), NULLIF(actor_id, '')) ELSE 'ip:' || NULLIF(ip_hash, '') END AS subject
 			`+base+` AND type = '`+wouldBlockType+`'),
 		fi AS (SELECT subject_kind || ':' || subject AS subject FROM security.findings WHERE project_id = ANY($1) AND details ? 'wouldBlock'
@@ -501,6 +501,7 @@ type findingJSON struct {
 	Country     string          `json:"country"`
 	Details     json.RawMessage `json:"details"`
 	Status      string          `json:"status"`
+	Response    string          `json:"response"` // responseSQL: blocked | app_blocked | would_block | none
 	AssigneeID  *string         `json:"-"`
 	Assignee    *kernel.Person  `json:"assignee"`
 	EventCount  int             `json:"eventCount"`
@@ -511,12 +512,21 @@ type findingJSON struct {
 }
 
 const findingCols = `id::text, project_id::text, projects::text[], rule, severity, title, subject_kind, subject, ip, country, details,
-	status, assignee_id::text, event_count, first_seen, last_seen, status_changed_at, created_at, number`
+	status, assignee_id::text, event_count, first_seen, last_seen, status_changed_at, created_at, number, ` + responseSQL
+
+// responseSQL: what was done about a finding, next to its triage status. blocked: a block action
+// names it (automatic or from the dashboard) or its subject was already blocked (details.blockedBy);
+// app_blocked: the SDK refused the subject locally (details.appBlocked); would_block: its rule was on
+// monitor (details.wouldBlock); none: detected only.
+const responseSQL = `CASE WHEN details ? 'blockedBy' OR EXISTS (SELECT 1 FROM security.actions a WHERE a.finding_id = security.findings.id AND a.type = 'block')
+	THEN 'blocked' WHEN details ? 'appBlocked' THEN 'app_blocked' WHEN details ? 'wouldBlock' THEN 'would_block' ELSE 'none' END`
+
+var findingResponses = []string{"blocked", "app_blocked", "would_block", "none"}
 
 func scanFinding(row pgx.CollectableRow) (findingJSON, error) {
 	var f findingJSON
 	err := row.Scan(&f.ID, &f.ProjectID, &f.Projects, &f.Rule, &f.Severity, &f.Title, &f.SubjectKind, &f.Subject, &f.IP, &f.Country,
-		&f.Details, &f.Status, &f.AssigneeID, &f.EventCount, &f.FirstSeen, &f.LastSeen, &f.StatusAt, &f.CreatedAt, &f.Number)
+		&f.Details, &f.Status, &f.AssigneeID, &f.EventCount, &f.FirstSeen, &f.LastSeen, &f.StatusAt, &f.CreatedAt, &f.Number, &f.Response)
 	return f, err
 }
 
@@ -635,6 +645,15 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	default:
 		return kernel.Invalid(map[string]string{"wouldBlock": "must be true or absent"})
 	}
+	if s := q.Get("response"); s != "" {
+		list := strings.Split(s, ",")
+		for _, v := range list {
+			if !slices.Contains(findingResponses, v) {
+				return kernel.Invalid(map[string]string{"response": "must be a comma list of blocked, app_blocked, would_block, none"})
+			}
+		}
+		where += ` AND (` + responseSQL + `) = ANY(` + a.add(list) + `)`
+	}
 	if q.Get("from") != "" || q.Get("to") != "" { // created in the range (the overview's wouldBlock counts)
 		from, to, err := timeRange(r)
 		if err != nil {
@@ -715,9 +734,25 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("evidence: %w", err)
 	}
-	actions, _, err := m.actions(ctx, `finding_id = $2`, []any{f.ID}, 100)
+	// Its actions, and the earlier block that already covered its subject (details.blockedBy).
+	var resp struct {
+		BlockedBy  string `json:"blockedBy"`
+		AppBlocked string `json:"appBlocked"`
+	}
+	_ = json.Unmarshal(f.Details, &resp)
+	actions, _, err := m.actions(ctx, `(finding_id = $2 OR id::text = $3)`, []any{f.ID, resp.BlockedBy}, 100)
 	if err != nil {
 		return err
+	}
+	// The requests the SDK refused locally since (its rule on block): access.blocked of the subject with reason rule.
+	var appRefused *int64
+	if resp.AppBlocked != "" {
+		if err := m.deps.Pool.QueryRow(ctx, `SELECT COALESCE(sum(`+reportCount+`), 0)::bigint FROM security.events
+			WHERE org_id = $1 AND project_id = ANY($2) AND timestamp >= $3 AND (ip_hash = $4 OR email_hash = $4 OR actor_id = $4)
+			AND type = 'access.blocked' AND attributes->>'reason' = 'rule' AND attributes->>'rule' = $5`,
+			kernel.OrgFrom(ctx).ID, kernel.ProjectIDs(ctx), f.FirstSeen, f.Subject, resp.AppBlocked).Scan(&appRefused); err != nil {
+			return fmt.Errorf("refused by the app: %w", err)
+		}
 	}
 	// The rule's description and its action in the raising project explain what the finding did and
 	// did not cause (monitor: detected, not blocked).
@@ -726,7 +761,7 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f, "evidence": evidence, "actions": actions,
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f, "evidence": evidence, "actions": actions, "appRefused": appRefused,
 		"rule":   map[string]string{"name": f.Rule, "title": ri.Title, "description": ri.Description},
 		"policy": map[string]any{"action": ps.effectiveRules()[f.Rule].Action}})
 	return nil

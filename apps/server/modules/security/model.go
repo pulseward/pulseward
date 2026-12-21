@@ -219,6 +219,23 @@ func (e *event) auto() bool {
 // (attributes rule, reason, subjectKind, count). client.ts reports it.
 const wouldBlockType = "access.would_block"
 
+// refusalReport: the SDK's report of requests it refused for a block action (attributes.action), a
+// local rule (attributes.rule) or a country list: access.blocked with reason blocklist, rule or
+// country, aggregated per minute (attributes.count). Like access.would_block no request of its own
+// for detection: a blocked attacker raises no new findings from being refused. SQL twin refusalSQL.
+func (e *event) refusalReport() bool {
+	if e.Type != "access.blocked" {
+		return false
+	}
+	var a struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(e.Attributes, &a)
+	return a.Reason == "blocklist" || a.Reason == "rule" || a.Reason == "country"
+}
+
+const refusalSQL = "(type = 'access.blocked' AND COALESCE(attributes->>'reason', '') IN ('blocklist', 'rule', 'country'))"
+
 // Rule actions: off (not evaluated), monitor (detects and reports what it would block, never
 // blocks) and block (the SDK blocks locally, the rule's findings block their subject automatically).
 var ruleActions = []string{"off", "monitor", "block"}
