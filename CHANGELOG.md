@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-21
+
 ### Added
 
 - Security findings show what was done about them, next to the triage status: **Blocked** (a block covers the IP or account, automatic, from the dashboard, or an earlier one already in force), **Blocked in app** (the SDK's own rule refused it), **Would block** (the rule was on Monitor) or **Detected only**. Shown under the status in the findings list, with a filter (`GET .../security/findings?response=`), and a "Response" line on the finding that names the block, whether it is still in force and how many requests it refused. The rule's current setting is now labelled "Rule action now".
