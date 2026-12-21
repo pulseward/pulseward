@@ -156,7 +156,7 @@ describe("bulk actions", () => {
     await userEvent.click(screen.getAllByRole("checkbox")[0]!);
     await userEvent.click(screen.getByRole("button", { name: "Select all more than 10,000 issues that match this query" }));
     expect(screen.getByText(/Each action changes the 10,000 most recently seen/)).toBeTruthy();
-    expect(screen.getByText(/10000 issues selected/)).toBeTruthy();
+    expect(screen.getByText(/10,000 issues selected/)).toBeTruthy();
   });
 
   it("draws a trend per issue and keeps the toggle in the URL", async () => {
