@@ -56,7 +56,7 @@ func (s scrubber) event(ev *Event) {
 			case sensitiveHeaders[name] || s.sensitive(name):
 				r.Headers[i][1] = filtered
 			case name == "user-agent": // versions look like IP addresses; enrich reads it
-				r.Headers[i][1] = credentialRe.ReplaceAllString(h[1], filtered)
+				r.Headers[i][1] = scrubber{s.rules.WithoutIP()}.text(h[1])
 			default:
 				r.Headers[i][1] = s.text(h[1])
 			}
@@ -78,7 +78,7 @@ func (s scrubber) event(ev *Event) {
 		case s.sensitive(k):
 			ev.Contexts[k] = filtered
 		case versionContexts[k]:
-			ev.Contexts[k] = scrubber{s.rules.KeysOnly()}.value(v)
+			ev.Contexts[k] = scrubber{s.rules.WithoutIP()}.value(v)
 		default:
 			ev.Contexts[k] = s.value(v)
 		}

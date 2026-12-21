@@ -53,6 +53,7 @@ type Rules struct {
 	exact map[string]bool
 	glob  *regexp.Regexp // nil without globs
 	masks []func(string) string
+	ip    []func(string) string
 }
 
 // New compiles valid rules: dropKeys exact or globs with *, mask of Kinds.
@@ -70,19 +71,22 @@ func New(dropKeys, mask []string) *Rules {
 		r.glob = regexp.MustCompile(`^(?:` + strings.Join(globs, "|") + `)$`)
 	}
 	// Tokens first: a JWT or URL secret must not be half-masked as an email or IP.
-	for _, k := range []string{"token", "email", "iban", "card", "ip"} {
+	for _, k := range []string{"token", "email", "iban", "card"} {
 		if slices.Contains(mask, k) {
 			r.masks = append(r.masks, maskFuncs[k]...)
 		}
+	}
+	if slices.Contains(mask, "ip") {
+		r.ip = maskFuncs["ip"]
 	}
 	return r
 }
 
 func (r *Rules) HasKeys() bool  { return len(r.exact) > 0 || r.glob != nil }
-func (r *Rules) HasMasks() bool { return len(r.masks) > 0 }
+func (r *Rules) HasMasks() bool { return len(r.masks)+len(r.ip) > 0 }
 
-// KeysOnly is r without its masks.
-func (r *Rules) KeysOnly() *Rules { return &Rules{exact: r.exact, glob: r.glob} }
+// WithoutIP is r without its ip mask, for text whose version numbers look like addresses.
+func (r *Rules) WithoutIP() *Rules { return &Rules{exact: r.exact, glob: r.glob, masks: r.masks} }
 
 // Drops: k is one of the keys to drop (case-sensitive).
 func (r *Rules) Drops(k string) bool {
@@ -92,6 +96,9 @@ func (r *Rules) Drops(k string) bool {
 // Mask replaces what the masks find in s.
 func (r *Rules) Mask(s string) string {
 	for _, f := range r.masks {
+		s = f(s)
+	}
+	for _, f := range r.ip {
 		s = f(s)
 	}
 	return s
