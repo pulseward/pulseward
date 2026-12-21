@@ -365,7 +365,11 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 			org.ID, in.Name, in.Type, hostOf(sec.URL), sec.Secret != "", sealed, enabled, pr.UserID).Scan(&id)
 	} else {
 		action, status = "notify.channel.updated", http.StatusOK
-		err = m.deps.Pool.QueryRow(ctx, `UPDATE notify.channels SET name = $3, type = $4, host = $5, has_secret = $6, secret = $7,
+		// Disabling gives up what is still waiting, so enabling it again sends no old alerts.
+		err = m.deps.Pool.QueryRow(ctx, `WITH given_up AS (
+				UPDATE notify.deliveries SET status = 'failed', last_error = 'the channel was disabled'
+				WHERE channel_id = $2 AND org_id = $1 AND status = 'pending' AND NOT $8::boolean)
+			UPDATE notify.channels SET name = $3, type = $4, host = $5, has_secret = $6, secret = $7,
 			enabled = $8, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING id::text`,
 			org.ID, cur.ID, in.Name, in.Type, hostOf(sec.URL), sec.Secret != "", sealed, enabled).Scan(&id)
 	}

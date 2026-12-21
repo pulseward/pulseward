@@ -385,11 +385,12 @@ func (m *Module) call(r *http.Request, method, path string, query url.Values, bo
 		return 0, nil, err
 	}
 	req.RemoteAddr = r.RemoteAddr
-	for _, h := range []string{"Authorization", "X-Forwarded-For", "X-Request-Id"} {
+	for _, h := range []string{"Authorization", "X-Request-Id"} {
 		if v := r.Header.Get(h); v != "" {
 			req.Header.Set(h, v)
 		}
 	}
+	req.Header["X-Forwarded-For"] = r.Header.Values("X-Forwarded-For") // every line: kernel meta counts hops from the last
 	req.Header.Set("User-Agent", strings.TrimSpace(r.UserAgent()+" pulseward-mcp"))
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

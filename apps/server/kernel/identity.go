@@ -155,6 +155,10 @@ type Tenancy interface {
 	// Can is THE permission check. project nil = org-wide permission.
 	// It must return false (not an error) for non-members, so callers can answer 404.
 	Can(ctx context.Context, p Principal, perm string, org Org, project *Project) (bool, error)
+	// UserCan is Can for a user who is not making the request (an assignee, a comment author, a
+	// recipient): roles and grants only, without the org's session policies (2FA, sign-in methods),
+	// which only a session can pass. Never use it to authorize a request.
+	UserCan(ctx context.Context, userID, perm string, org Org, project *Project) (bool, error)
 	// ProjectsWith lists org's projects on which p holds the project-scoped perm (by role or
 	// grant), ordered by name. Empty for non-members; ErrTwoFactorRequired like Can.
 	ProjectsWith(ctx context.Context, p Principal, perm string, org Org) ([]Project, error)

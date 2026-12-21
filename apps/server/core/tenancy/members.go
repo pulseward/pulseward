@@ -604,7 +604,7 @@ func (m *Module) checkInviter(ctx context.Context, tx pgx.Tx, p pendingInvitatio
 	}
 	// The inviter's own session is not involved, so the org's session requirements are not theirs to pass here.
 	inviter := kernel.Principal{Kind: kernel.PrincipalUser, UserID: *p.invitedBy}
-	ok, err := m.can(ctx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil, false)
+	ok, err := m.can(ctx, tx, inviter, "tenancy.members.manage", kernel.Org{ID: p.orgID, Slug: p.orgSlug, Name: p.orgName}, nil, false)
 	if err != nil {
 		return err
 	}
@@ -650,7 +650,9 @@ type droppedGrant struct{ UserID, Permission, ProjectID string }
 // dropIssuedGrants deletes the grants member issued that role does not hold ("" = every grant, the
 // member is leaving), like dropInvitations: a grant stays only while its granter's role could give
 // it. Without this, members who granted each other a role's power keep it after a demotion.
-// ponytail: checks the granter's role only; a permission the granter held by a grant of its own
+// It then drops, until none is left, the grants whose granter holds the permission neither by role
+// nor by a remaining grant covering them: grants given back to the member, or passed on by others.
+// ponytail: for the member itself only the role counts; a permission it held by a grant of its own
 // goes too, which errs on the side of less access.
 func (m *Module) dropIssuedGrants(ctx context.Context, tx pgx.Tx, orgID, member string, role kernel.Role) ([]droppedGrant, error) {
 	keys := []string{}
@@ -661,7 +663,39 @@ func (m *Module) dropIssuedGrants(ctx context.Context, tx pgx.Tx, orgID, member 
 	}
 	rows, _ := tx.Query(ctx, `DELETE FROM tenancy.grants WHERE org_id = $1 AND granted_by = $2 AND permission = ANY($3)
 		RETURNING user_id::text, permission, coalesce(project_id::text, '')`, orgID, member, keys)
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[droppedGrant])
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[droppedGrant])
+	if err != nil {
+		return nil, err
+	}
+	more, err := m.dropOrphanGrants(ctx, tx, orgID, out)
+	return append(out, more...), err
+}
+
+// dropOrphanGrants follows dropped grants down the chain: whoever lost one and holds the permission
+// neither by role nor by a remaining grant loses what they issued with it, and so on. It ends
+// because every round deletes the grants it returns.
+func (m *Module) dropOrphanGrants(ctx context.Context, tx pgx.Tx, orgID string, dropped []droppedGrant) ([]droppedGrant, error) {
+	var out []droppedGrant
+	for queue := dropped; len(queue) > 0; queue = queue[1:] {
+		d := queue[0]
+		roles := []string{}
+		for _, r := range []kernel.Role{kernel.RoleViewer, kernel.RoleMember, kernel.RoleAdmin, kernel.RoleOwner} {
+			if m.perms.RoleHas(r, d.Permission) {
+				roles = append(roles, string(r))
+			}
+		}
+		rows, _ := tx.Query(ctx, `DELETE FROM tenancy.grants g WHERE g.org_id = $1 AND g.granted_by = $2 AND g.permission = $3
+			AND NOT EXISTS (SELECT 1 FROM tenancy.memberships ms WHERE ms.org_id = $1 AND ms.user_id = $2 AND ms.role = ANY($4))
+			AND NOT EXISTS (SELECT 1 FROM tenancy.grants h WHERE h.org_id = $1 AND h.user_id = $2 AND h.permission = $3
+				AND (h.project_id IS NULL OR h.project_id = g.project_id))
+			RETURNING user_id::text, permission, coalesce(project_id::text, '')`, orgID, d.UserID, d.Permission, roles)
+		gs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[droppedGrant])
+		if err != nil {
+			return nil, err
+		}
+		out, queue = append(out, gs...), append(queue, gs...)
+	}
+	return out, nil
 }
 
 func (m *Module) auditDroppedGrants(ctx context.Context, orgID string, gs []droppedGrant, reason string) {

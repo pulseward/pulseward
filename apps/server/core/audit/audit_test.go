@@ -41,6 +41,10 @@ func (f fakeCore) Org(_ context.Context, slug string) (kernel.Org, error) {
 func (fakeCore) Project(context.Context, kernel.Org, string) (kernel.Project, error) {
 	return kernel.Project{}, kernel.ErrNotFound
 }
+func (fakeCore) UserCan(context.Context, string, string, kernel.Org, *kernel.Project) (bool, error) {
+	return false, nil
+}
+
 func (fakeCore) Can(_ context.Context, p kernel.Principal, perm string, _ kernel.Org, _ *kernel.Project) (bool, error) {
 	return p.UserID == "admin" && perm == "audit.log.view", nil
 }

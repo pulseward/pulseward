@@ -170,7 +170,9 @@ func (m *Module) ResolveKey(ctx context.Context, module string, kind kernel.KeyK
 	}
 	p.OrgID = o.ID
 	if lastUsed == nil || time.Since(*lastUsed) > lastUsedLag {
-		if _, err := m.deps.Pool.Exec(ctx, `UPDATE tenancy.api_keys SET last_used_at = now() WHERE id = $1`, keyID); err != nil {
+		// One of the concurrent requests of a busy key writes it; the others neither wait nor write.
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE tenancy.api_keys SET last_used_at = now() WHERE id = (SELECT id FROM tenancy.api_keys
+			WHERE id = $1 AND last_used_at IS NOT DISTINCT FROM $2 FOR UPDATE SKIP LOCKED)`, keyID, lastUsed); err != nil {
 			m.deps.Log.Error("api key last_used_at", "key", keyID, "err", err) // bookkeeping only, never fails the request
 		}
 	}

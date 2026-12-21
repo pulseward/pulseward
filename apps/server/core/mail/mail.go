@@ -173,15 +173,21 @@ func (m *Module) Status() (host, from string) {
 	return c.Host + ":" + strconv.Itoa(c.Port), fromString(c.From)
 }
 
+// fromString is the sender as people write it, unlike the RFC 2047 header form: the name is quoted
+// only where parsing it back needs that ("Acme, Inc.").
+func fromString(a *mail.Address) string {
+	if a.Name == "" {
+		return a.Address
+	}
+	plain := a.Name + " <" + a.Address + ">"
+	if b, err := mail.ParseAddress(plain); err == nil && *b == *a {
+		return plain
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a.Name) + `" <` + a.Address + ">"
+}
+
 // validate checks what Send and SendNow are given; addresses must be bare (no names, no header
 // tricks), as kernel.Mail promises.
-// fromString is the sender as people write it, unlike the RFC 2047 header form.
-func fromString(a *mail.Address) string {
-	if a.Name != "" {
-		return a.Name + " <" + a.Address + ">"
-	}
-	return a.Address
-}
 
 func (c Config) validate(msg kernel.Mail) error {
 	if len(msg.To) == 0 || len(msg.To) > 50 {

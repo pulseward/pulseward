@@ -34,6 +34,10 @@ func (fakeCore) Org(context.Context, string) (kernel.Org, error) {
 func (fakeCore) Project(context.Context, kernel.Org, string) (kernel.Project, error) {
 	return kernel.Project{}, kernel.ErrNotFound
 }
+func (fakeCore) UserCan(context.Context, string, string, kernel.Org, *kernel.Project) (bool, error) {
+	return false, nil
+}
+
 func (fakeCore) Can(context.Context, kernel.Principal, string, kernel.Org, *kernel.Project) (bool, error) {
 	return false, nil
 }

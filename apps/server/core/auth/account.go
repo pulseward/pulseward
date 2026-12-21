@@ -555,6 +555,10 @@ func (m *Module) adminResetLink(w http.ResponseWriter, r *http.Request) error {
 	if !p.InstanceAdmin {
 		return errNotFound
 	}
+	// The link sets a password without the current one, also on the admin's own account.
+	if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
+		return err
+	}
 	target := r.PathValue("id")
 	tok, hash := newToken()
 	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM auth.password_resets WHERE expires_at < now()`); err != nil {

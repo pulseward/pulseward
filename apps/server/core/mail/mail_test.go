@@ -542,6 +542,20 @@ func TestBackoff(t *testing.T) {
 
 // TestSettings: the admin page's SMTP settings are validated, stored with a sealed password that
 // never follows a host change, picked up by other instances (Reload), and locked by the environment.
+// The sender is stored as text and parsed again: every name must survive that.
+func TestFromString(t *testing.T) {
+	for _, a := range []mail.Address{{Address: "a@example.com"}, {Name: "Pulseward", Address: "a@example.com"}, {Name: "Acme, Inc.", Address: "a@example.com"},
+		{Name: "Ops (prod)", Address: "a@example.com"}, {Name: `a "b" \ c`, Address: "a@example.com"}, {Name: "Jörg: Büro", Address: "a@example.com"}} {
+		got, err := mail.ParseAddress(fromString(&a))
+		if err != nil || *got != a {
+			t.Errorf("%q -> %q: %v %v", a.Name, fromString(&a), got, err)
+		}
+	}
+	if s := fromString(&mail.Address{Name: "Jörg Büro", Address: "a@example.com"}); s != "Jörg Büro <a@example.com>" {
+		t.Errorf("plain name: %s", s)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	ctx := context.Background()
 	pool := freshPool(t)

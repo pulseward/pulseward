@@ -132,8 +132,8 @@ func (h *Handlers) people(ctx context.Context, p kernel.Project, ids []string) (
 		if ten == nil {
 			continue
 		}
-		ok, err := ten.Can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}, h.View, org, &p)
-		if err != nil && !errors.Is(err, kernel.ErrTwoFactorRequired) {
+		ok, err := ten.UserCan(ctx, id, h.View, org, &p)
+		if err != nil {
 			return nil, fmt.Errorf("check access: %w", err)
 		}
 		if ok {

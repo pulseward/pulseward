@@ -284,6 +284,9 @@ func TestAdminResetLink(t *testing.T) {
 
 	u.must(404, "not_found", "POST", "/api/v1/auth/admin/users/"+adminID+"/reset-link", nil)
 	admin.must(404, "not_found", "POST", "/api/v1/auth/admin/users/nope/reset-link", nil)
+	e.pool.Exec(context.Background(), `UPDATE auth.sessions SET created_at = now() - interval '1 hour', reauth_at = NULL`)
+	admin.must(403, "reauth_required", "POST", "/api/v1/auth/admin/users/"+uid+"/reset-link", nil)
+	admin.must(200, `"ok"`, "POST", "/api/v1/account/reauth", map[string]string{"password": pw})
 	link := admin.must(200, e.srv.URL+"/reset-password/", "POST", "/api/v1/auth/admin/users/"+uid+"/reset-link", nil)["url"].(string)
 	token := link[strings.LastIndex(link, "/")+1:]
 

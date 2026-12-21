@@ -35,6 +35,9 @@ func (fakeCore) ResolveKey(_ context.Context, module string, kind KeyKind, raw s
 	if (raw == "k1" && module == "demo" && kind == KeyIngest) || (raw == "k-other" && module == "other") || (raw == "k-up" && module == "demo" && kind == KeyUpload) {
 		return Principal{Kind: PrincipalKey, KeyID: "k1"}, Org{ID: "o1", Slug: "acme"}, Project{ID: "p1", OrgID: "o1", Slug: "web"}, nil
 	}
+	if raw == "k-dbdown" {
+		return Principal{}, Org{}, Project{}, errors.New("connection refused")
+	}
 	return Principal{}, Org{}, Project{}, ErrUnauthenticated
 }
 
@@ -50,6 +53,10 @@ func (fakeCore) Project(_ context.Context, org Org, slug string) (Project, error
 		return Project{ID: "p-" + slug, OrgID: org.ID, Slug: slug}, nil
 	}
 	return Project{}, ErrNotFound
+}
+
+func (fakeCore) UserCan(context.Context, string, string, Org, *Project) (bool, error) {
+	return false, nil
 }
 
 func (fakeCore) Can(_ context.Context, p Principal, perm string, org Org, project *Project) (bool, error) {
@@ -150,6 +157,7 @@ func TestRouter(t *testing.T) {
 		{"ingest without key", "POST", "/ingest/demo/events", "", "", "", 401, "invalid_key"},
 		{"ingest with key", "POST", "/ingest/demo/events", "", "Bearer k1", "", 200, `"project":"web"`},
 		{"ingest ignores session", "POST", "/ingest/demo/events", "u1", "", "pulseward", 401, ""},
+		{"ingest while the key lookup fails", "POST", "/ingest/demo/events", "", "Bearer k-dbdown", "", 503, "unavailable"},
 		{"ingest with wrong key", "POST", "/ingest/demo/events", "", "Bearer nope", "", 401, "invalid_key"},
 		{"ingest with another module's key", "POST", "/ingest/demo/events", "", "Bearer k-other", "", 401, "invalid_key"},
 		{"upload with upload key", "POST", "/ingest/demo/upload", "", "Bearer k-up", "", 200, `"project":"web"`},
@@ -285,6 +293,20 @@ func TestClientIP(t *testing.T) {
 		if got != c.want {
 			t.Errorf("trust=%d xff=%v: ip %q, want %q", c.trust, c.xff, got, c.want)
 		}
+	}
+}
+
+// Go accepts any byte from 0x80 in a header, Postgres does not: the audit entry would be lost.
+func TestMetaIsStorable(t *testing.T) {
+	var got RequestMeta
+	p := &Platform{TrustProxy: 1}
+	req := httptest.NewRequest("GET", "/", nil)
+	for _, h := range []string{"User-Agent", "X-Request-Id", "X-Forwarded-For"} {
+		req.Header.Set(h, "x\xff")
+	}
+	p.meta(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = MetaFrom(r.Context()) })).ServeHTTP(httptest.NewRecorder(), req)
+	if want := (RequestMeta{IP: "x?", UserAgent: "x?", RequestID: "x?"}); got != want {
+		t.Errorf("meta = %+q", got)
 	}
 }
 

@@ -232,7 +232,7 @@ func (m *Module) deliverDue(ctx context.Context) error {
 	for {
 		rows, _ := m.deps.Pool.Query(ctx, `UPDATE notify.deliveries d SET attempts = d.attempts + 1, next_attempt_at = now() + $1::interval
 			FROM (SELECT x.id, c.type, c.secret FROM notify.deliveries x JOIN notify.channels c ON c.id = x.channel_id
-				WHERE x.status = 'pending' AND x.next_attempt_at <= now() ORDER BY x.next_attempt_at LIMIT $2 FOR UPDATE OF x SKIP LOCKED) c
+				WHERE c.enabled AND x.status = 'pending' AND x.next_attempt_at <= now() ORDER BY x.next_attempt_at LIMIT $2 FOR UPDATE OF x SKIP LOCKED) c
 			WHERE d.id = c.id RETURNING d.id::text, d.channel_id::text, c.type, c.secret, d.payload, d.attempts`, lease, batchSize)
 		type job struct {
 			id       string
