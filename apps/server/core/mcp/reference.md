@@ -32,6 +32,7 @@ Paths are below `/api/v1` (read with `api_get`, change with `api_request`; pass 
 ## Project settings
 
 - `GET|PUT /orgs/{org}/projects/{project}/errors/filters` - Errors inbound filters; `GET|PUT /orgs/{org}/projects/{project}/errors/crons` - `{createMonitors}`: whether Sentry Crons check-ins may create missing Uptime heartbeat monitors (default false; turn it on only when the user asks, since the DSN is public, otherwise create the heartbeat monitors yourself); `GET|PUT /orgs/{org}/projects/{project}/{observe|errors}/redaction` - privacy rules at ingest of Observe and Errors: `{dropKeys: [key or glob with *], mask: [email|card|iban|token|ip]}` (Errors matches keys in any case and replaces their values with [Filtered]). PUT takes the whole object as GET returns it.
+- `GET|PUT /orgs/{org}/projects/{project}/errors/auto-resolve` - `{days}`: unresolved issues without a new event for that long are resolved (1 to 365, 0 = off, the default).
 
 ## Notification channels
 

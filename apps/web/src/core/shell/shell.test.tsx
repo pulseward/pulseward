@@ -123,7 +123,7 @@ describe("navigation", () => {
     const sub = within(await screen.findByRole("navigation", { name: "Errors" }));
     // The subnav's own pages; its footer links out (website, release notes, GitHub).
     const labels = sub.getAllByRole("link").filter((a) => !a.getAttribute("href")!.startsWith("http")).map((a) => a.textContent);
-    expect(labels).toEqual(["Overview", "Issues", "Events", "Releases", "Feedback", "Alerts", "Source maps", "Inbound filters", "Privacy", "Repository", "Connect"]);
+    expect(labels).toEqual(["Overview", "Issues", "Events", "Releases", "Feedback", "Alerts", "Source maps", "Inbound filters", "Privacy", "Issue rules", "Repository", "Connect"]);
     expect(sub.getByText("Configure")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "Web settings" })).toBeNull();
     // The rail: Overview and the products; Connect and Settings at the bottom.

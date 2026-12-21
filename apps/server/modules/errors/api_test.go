@@ -171,7 +171,7 @@ var issuePathRe = regexp.MustCompile(`^/issues/([0-9]+)(/.*)?$`)
 // routes (source maps) and anything else pass unchanged.
 func orgWide(path string) string {
 	m := projectPathRe.FindStringSubmatch(path)
-	if m == nil || strings.HasPrefix(m[3], "/sourcemaps") || strings.HasPrefix(m[3], "/filters") || strings.HasPrefix(m[3], "/redaction") || strings.HasPrefix(m[3], "/repository") || strings.HasPrefix(m[3], "/crons") {
+	if m == nil || strings.HasPrefix(m[3], "/sourcemaps") || strings.HasPrefix(m[3], "/filters") || strings.HasPrefix(m[3], "/redaction") || strings.HasPrefix(m[3], "/auto-resolve") || strings.HasPrefix(m[3], "/repository") || strings.HasPrefix(m[3], "/crons") {
 		return path
 	}
 	org, project, rest, query := m[1], m[2], m[3], strings.TrimPrefix(m[4], "?")

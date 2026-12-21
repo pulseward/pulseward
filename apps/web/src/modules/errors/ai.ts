@@ -154,7 +154,7 @@ export const traceId = (ev: ErrorEvent) => {
 
 const activityText = (a: IssueDetail["activity"][number]) =>
   ({
-    resolved: `resolved ${detailsText(a.data)}`.trim(),
+    resolved: a.data.inactiveDays ? `resolved automatically (no event for ${a.data.inactiveDays} days)` : `resolved ${detailsText(a.data)}`.trim(),
     ignored: `ignored ${detailsText(a.data) || "forever"}`,
     unresolved: "reopened",
     regression: `regression${a.data.release ? ` in release ${a.data.release}` : ""}`,

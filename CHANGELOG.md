@@ -9,6 +9,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 - Observe alert rules: **For (minutes)** fires a rule only once its condition has held that long, so short spikes stay quiet. The rules list shows since when a condition holds (`forMinutes`, `pendingSince` in the API).
 - Errors > Privacy: rules per project that filter fields by name and mask emails, card numbers, IBANs, credentials and IP addresses in messages, breadcrumbs, URLs and field values before an event is stored. Issues are not split by it.
 - Status pages can be restricted: to visitors with a password, or to signed-in members who may see Uptime in the page's project. The restriction covers the page, its incident history, its feed and email sign-ups.
+- Errors > Issue rules: auto-resolve, per project and off by default, resolves issues without a new event for a number of days. A later event reopens them as a regression.
 - Status pages with a password accept at most 300 password attempts per page in 15 minutes from all addresses together, and the editor says when existing subscribers keep getting emails.
 - Account: change the email address (confirmed by a link when email is configured), delete the account, and sign out all other sessions at once.
 

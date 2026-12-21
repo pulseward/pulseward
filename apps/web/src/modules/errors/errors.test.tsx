@@ -434,6 +434,20 @@ describe("inbound filters page", () => {
   });
 });
 
+describe("issue rules page", () => {
+  const base = "/api/v1/orgs/acme/projects/web/errors";
+  it("turns auto-resolve on with a number of days", async () => {
+    const calls = mockApi({ [`${base}/auto-resolve`]: { days: 0 } });
+    open("/acme/errors/rules", ["errors.settings.manage"]);
+    await userEvent.click(await screen.findByRole("switch", { name: "Resolve inactive issues" }));
+    const days = screen.getByLabelText(/Days without a new event/);
+    await userEvent.clear(days);
+    await userEvent.type(days, "30");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ days: 30 }));
+  });
+});
+
 describe("privacy page", () => {
   it("saves the project's fields to filter and masks", async () => {
     const path = "/api/v1/orgs/acme/projects/web/errors/redaction";
