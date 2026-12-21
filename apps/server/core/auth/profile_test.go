@@ -81,9 +81,17 @@ func TestChangeEmail(t *testing.T) {
 		t.Errorf("the old address was not told: %+v", last[len(last)-1])
 	}
 
+	// Back to the old address: the used link and the one never opened stay dead.
+	change(200, `"sent"`, "ann2@example.com")
+	mails := e.mail.all()
+	open(200, `"changed"`, verifyLinkRe.FindStringSubmatch(mails[len(mails)-2].Text)[1])
+	open(400, "invalid_token", first)
+	open(400, "invalid_token", second)
+	e.exec(`UPDATE auth.users SET email = 'ann3@example.com' WHERE email = 'ann2@example.com'`)
+
 	// The address was taken after the request; an expired link; a stale session.
 	if err := e.mod.setEmail(t.Context(), emailChange{User: e.userID("ann3@example.com"), Old: "ann3@example.com", New: "admin@example.com",
-		Password: e.mark("ann3@example.com")}, true); err != errEmailTaken {
+		Password: e.mark("ann3@example.com"), Verified: e.verified("ann3@example.com")}, true); err != errEmailTaken {
 		t.Errorf("taken address: %v", err)
 	}
 	if c, ok := e.mod.openEmailChange(second); !ok || time.Until(c.Expires) > verifyTTL {
@@ -102,6 +110,11 @@ func TestChangeEmail(t *testing.T) {
 func (e *env) userID(email string) (id string) {
 	_ = e.pool.QueryRow(e.t.Context(), `SELECT id::text FROM auth.users WHERE email = $1`, email).Scan(&id)
 	return id
+}
+
+func (e *env) verified(email string) (at *time.Time) {
+	_ = e.pool.QueryRow(e.t.Context(), `SELECT email_verified_at FROM auth.users WHERE email = $1`, email).Scan(&at)
+	return at
 }
 
 func (e *env) mark(email string) []byte {

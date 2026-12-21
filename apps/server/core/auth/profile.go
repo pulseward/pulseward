@@ -24,17 +24,19 @@ import (
 //
 // With SMTP the new address counts only once its link is opened (/verify-email/<token>, the page and
 // route of sign-up verification): until then nothing changes. Without SMTP it changes at once and is
-// unverified. The link is a sealed emailChange, nothing is stored: it stops working when the address
-// or the password changes, so whoever gets the notice at the old address can still stop it.
+// unverified. The link is a sealed emailChange, nothing is stored: it stops working when the address,
+// its verification or the password changes, so it works once (also after a change back to the old
+// address) and whoever gets the notice at the old address can still stop it.
 
 var limitEmailChange = limit{5, time.Hour} // per user
 
 type emailChange struct {
-	User     string    `json:"u"`
-	Old      string    `json:"o"`
-	New      string    `json:"n"`
-	Password []byte    `json:"p"` // hash of the password hash at the request
-	Expires  time.Time `json:"x"`
+	User     string     `json:"u"`
+	Old      string     `json:"o"`
+	New      string     `json:"n"`
+	Password []byte     `json:"p"` // hash of the password hash at the request
+	Verified *time.Time `json:"v"` // when Old was verified: differs once the address was changed back
+	Expires  time.Time  `json:"x"`
 }
 
 func passwordMark(hash *string) []byte {
@@ -80,8 +82,8 @@ func (m *Module) changeEmail(w http.ResponseWriter, r *http.Request) error {
 	var name string
 	var hash *string
 	var taken bool
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT email, name, password_hash, EXISTS (SELECT 1 FROM auth.users o WHERE lower(o.email) = lower($2))
-		FROM auth.users WHERE id = $1`, p.UserID, in.Email).Scan(&c.Old, &name, &hash, &taken); err != nil {
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT email, name, password_hash, email_verified_at, EXISTS (SELECT 1 FROM auth.users o WHERE lower(o.email) = lower($2))
+		FROM auth.users WHERE id = $1`, p.UserID, in.Email).Scan(&c.Old, &name, &hash, &c.Verified, &taken); err != nil {
 		return err
 	}
 	if strings.EqualFold(c.Old, in.Email) {
@@ -130,8 +132,8 @@ func (m *Module) setEmail(ctx context.Context, c emailChange, verified bool) err
 	var name string
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var hash *string
-		err := tx.QueryRow(ctx, `SELECT name, password_hash FROM auth.users WHERE id = $1 AND email = $2 AND disabled_at IS NULL FOR UPDATE`,
-			c.User, c.Old).Scan(&name, &hash)
+		err := tx.QueryRow(ctx, `SELECT name, password_hash FROM auth.users WHERE id = $1 AND email = $2 AND email_verified_at IS NOT DISTINCT FROM $3
+			AND disabled_at IS NULL FOR UPDATE`, c.User, c.Old, c.Verified).Scan(&name, &hash)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && subtle.ConstantTimeCompare(passwordMark(hash), c.Password) != 1) {
 			return errEmailLink
 		}
