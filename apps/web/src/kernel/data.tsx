@@ -17,7 +17,9 @@ export function useApi<T>(path: string | null) {
     if (!path) return;
     const ac = new AbortController();
     api<T>(path, { signal: ac.signal }).then(
-      (data) => setState({ key: path, data }),
+      (data) => {
+        if (!ac.signal.aborted) setState({ key: path, data });
+      },
       (error: Error) => {
         if (!ac.signal.aborted) setState((s) => ({ key: path, error, data: s?.key === path ? s.data : undefined }));
       },

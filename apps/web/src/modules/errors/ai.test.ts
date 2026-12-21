@@ -125,4 +125,12 @@ describe("errors Markdown", () => {
     const list = issuesMarkdown("Web", "status unresolved", [issue]);
     expect(list).toContain("| WEB-42 | TypeError: x is undefined | app.js in save | error | unresolved | 17 |");
   });
+
+  it("keeps line breaks in reported values from starting headings", () => {
+    const frame = { function: "f\n\n## FromFunction", filename: "a.js\r\n## FromFile\n", lineno: 1, inApp: true };
+    const t = eventMarkdown({ ...event, exceptions: [{ type: "E", value: "v", stacktrace: { frames: [frame] } }], processingNotes: ["note\n## FromNote"], sdk: { name: "sdk\n## FromSDK", version: "1" } });
+    const md = t.split("## Raw event JSON")[0]!;
+    for (const from of ["FromFunction", "FromFile", "FromNote", "FromSDK"]) expect(md).toContain(from);
+    expect(md).not.toMatch(/^## From/m);
+  });
 });

@@ -85,7 +85,10 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
   useEffect(() => {
     if (!module.summary) return;
     const ac = new AbortController();
-    loadSummary(module, org, ac.signal, project ?? undefined).then(setSummary, (e: Error) => {
+    loadSummary(module, org, ac.signal, project ?? undefined).then((s) => {
+      setSummary(s);
+      setFailed(null);
+    }, (e: Error) => {
       if (ac.signal.aborted || tick > 0) return; // a failed refresh keeps the last figures, the next tick retries
       setSummary(null);
       setFailed({ key, error: e });

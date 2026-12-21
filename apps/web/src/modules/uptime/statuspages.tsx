@@ -130,7 +130,7 @@ export function StatusPageEditorPage() {
         back={{ label: "Back to status pages", href: u.href("/status-pages") }}
       />
     );
-  return <Editor key={res.data?.page.updatedAt ?? "new"} page={res.data?.page ?? null} mailEnabled={res.data?.mailEnabled ?? false} reload={res.reload} />;
+  return <Editor key={res.data?.page.id ?? "new"} page={res.data?.page ?? null} mailEnabled={res.data?.mailEnabled ?? false} reload={res.reload} />;
 }
 
 function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEnabled: boolean; reload: () => void }) {
@@ -205,7 +205,7 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
         <fieldset disabled={!can} className="m-0 flex flex-col gap-6 border-0 p-0">
           <Panel title="Page">
             <div className="flex flex-col gap-5">
-              {!page && <ProjectField value={project} onChange={setProject} permission="uptime.statuspages.manage" error={f.project} />}
+              {!page && <ProjectField value={project} onChange={(p) => (setProject(p), p !== project && setPicked([]))} permission="uptime.statuspages.manage" error={f.project} />}
               <Field label="Title" error={f.title}>
                 <Input
                   value={title}

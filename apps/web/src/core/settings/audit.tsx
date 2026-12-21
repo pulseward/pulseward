@@ -119,7 +119,7 @@ export function AuditPage() {
     const t = setTimeout(() => setFilter("action", action.trim() || null), 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [action, urlAction]);
+  }, [action, urlAction, params]); // params: a filter changed meanwhile must survive the write
 
   const filterQuery = auditQuery(params).toString();
   const path = (extra: Record<string, string>) => {

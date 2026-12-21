@@ -25,7 +25,7 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, subjectQuery, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
+import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, ipTarget, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, subjectQuery, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
 import type { Finding, FindingDetail, FindingResponse, FindingStatus, RuleInfo } from "./types";
 
 
@@ -274,6 +274,7 @@ export function FindingPage() {
   const minutes = f.details.windowSeconds;
   const value = f.subjectKind === "ip" ? f.ip : f.subject;
   const kind = f.subjectKind === "ip" ? "ip" : "account";
+  const target: { kind: ActionDraft["kind"]; value: string } = kind === "ip" ? ipTarget(value) : { kind, value };
   const projects = s.projectsWith("security.actions.manage", [f.project, ...f.projects.filter((p) => p !== f.project)].filter(Boolean));
   const act = projects.length > 0;
   const status = (st: FindingStatus, label: string) =>
@@ -381,7 +382,7 @@ export function FindingPage() {
             <Panel icon={<Ban />} title="Respond" description="Temporary and revocable. The SDKs apply blocks within a minute; a lock is only recorded for your team.">
               <div className="flex flex-wrap gap-2">
                 {(f.subjectKind === "account" || ipKnown) && (
-                  <Button size="sm" variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind, value, findingId: f.id, reason: f.title })}>
+                  <Button size="sm" variant="primary" tone="danger" onClick={() => setDraft({ type: "block", ...target, findingId: f.id, reason: f.title })}>
                     Block {kind === "ip" ? "IP" : "account"}
                   </Button>
                 )}
@@ -401,7 +402,7 @@ export function FindingPage() {
                   </Button>
                 )}
                 {(f.subjectKind === "account" || ipKnown) && (
-                  <Button size="sm" variant="ghost" onClick={() => setDraft({ type: "allow", kind, value, findingId: f.id, reason: "False positive: " + f.title })}>
+                  <Button size="sm" variant="ghost" onClick={() => setDraft({ type: "allow", ...target, findingId: f.id, reason: "False positive: " + f.title })}>
                     Allow
                   </Button>
                 )}

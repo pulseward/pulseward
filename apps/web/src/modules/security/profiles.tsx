@@ -21,7 +21,7 @@ import { EventList } from "./events";
 import { findingColumns } from "./findings";
 import { Badge } from "@a31labs/rax/badge";
 import { EmptyState } from "@a31labs/rax/empty-state";
-import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, fmtTime, IpLink, LoadError, useApi, useSecurity, type Sec } from "./lib";
+import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, fmtTime, IpLink, ipTarget, LoadError, useApi, useSecurity, type Sec } from "./lib";
 import type { AccountProfile, AccountRow, Action, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
 import { ReputationBadges } from "./reputation";
 
@@ -140,7 +140,7 @@ export function IpPage() {
           <div className="flex flex-wrap gap-2">
             {p.ip && s.projectsWith("security.actions.manage", p.stats.projects).length > 0 && (
               <>
-                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "ip", value: p.ip })}>
+                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", ...ipTarget(p.ip) })}>
                   Block IP
                 </Button>
                 <Button onClick={() => setDraft({ type: "clear", kind: "ip", value: p.ip })}>Lift local blocks</Button>

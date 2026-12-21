@@ -723,7 +723,14 @@ export const LogRow = memo(function LogRow({
 const TAIL_EVERY = 2000;
 const TAIL_KEEP = 500;
 
-/** Live tail by polling `base` (a /logs path without a range): every 2s the records since the newest one seen, newest first, at most 500 kept. */
+const TAIL_OVERLAP = 30e3;
+const TAIL_PAGES = 3; // of 200: more than TAIL_KEEP
+
+/**
+ * Live tail by polling `base` (a /logs path without a range): every 2s the newest records, newest first,
+ * at most 500 kept. Each poll reads the last 30s before the newest record again (apps send in batches, so
+ * records arrive late and out of order), at most TAIL_PAGES pages.
+ */
 export function useLiveTail(enabled: boolean, base: string) {
   const [state, setState] = useState<{
     base: string;
@@ -732,38 +739,44 @@ export function useLiveTail(enabled: boolean, base: string) {
   }>({ base: "", rows: [] });
   useEffect(() => {
     if (!enabled) return;
-    let since = new Date(Date.now() - 60e3).toISOString();
-    let seen = new Set<string>();
+    const start = Date.now() - 60e3;
+    const at = (l: LogRecord) => Date.parse(l.timestamp);
+    let rows: LogRecord[] = [];
     let first = true;
     let stop = false;
     let timer: ReturnType<typeof setTimeout>;
     const ac = new AbortController();
     const tick = async () => {
-      const to = new Date(Date.now() + 1000).toISOString();
+      const range = {
+        from: new Date(rows[0] ? at(rows[0]) - TAIL_OVERLAP : start).toISOString(),
+        to: new Date(Date.now() + 1000).toISOString(),
+      };
       try {
-        const page = await api<LogPage>(
-          `${base}${base.includes("?") ? "&" : "?"}from=${encodeURIComponent(since)}&to=${encodeURIComponent(to)}`,
-          { signal: ac.signal },
-        );
-        const fresh = page.logs.filter((l) => !seen.has(l.id));
-        if (fresh.length) {
-          since = fresh[0]!.timestamp;
-          seen = new Set(
-            [...fresh.map((l) => l.id), ...seen].slice(0, TAIL_KEEP * 2),
+        const seen = new Set(rows.map((l) => l.id));
+        // Older than a full list: already dropped from it, not new.
+        const oldest = rows.length < TAIL_KEEP ? 0 : at(rows.at(-1)!);
+        const fresh: LogRecord[] = [];
+        let cursor: string | null = null;
+        for (let n = 0; n === 0 || (cursor && n < TAIL_PAGES); n++) {
+          const query = withQuery("", { ...range, limit: 200, cursor });
+          const page: LogPage = await api<LogPage>(
+            base.includes("?") ? `${base}&${query.slice(1)}` : `${base}${query}`,
+            { signal: ac.signal },
           );
+          fresh.push(...page.logs.filter((l) => !seen.has(l.id) && at(l) > oldest));
+          cursor = page.nextCursor;
         }
         // Nothing new: keep the state (no re-render of the 500 rows), only clear an earlier error.
         if (!fresh.length && !first)
           setState((prev) => (prev.error ? { ...prev, error: undefined } : prev));
-        else
-          setState((prev) => ({
-            base,
-            rows: [...fresh, ...(first ? [] : prev.rows)].slice(0, TAIL_KEEP),
-          }));
+        else {
+          rows = [...fresh, ...rows].sort((a, b) => at(b) - at(a)).slice(0, TAIL_KEEP);
+          setState({ base, rows });
+        }
         first = false;
       } catch (e) {
         if (!ac.signal.aborted)
-          setState((prev) => ({ ...prev, base, error: e as Error }));
+          setState({ base, rows, error: e as Error });
       }
       if (!stop) timer = setTimeout(tick, TAIL_EVERY);
     };

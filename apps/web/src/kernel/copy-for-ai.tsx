@@ -67,7 +67,8 @@ export function truncate(text: string, max: number): string {
   return text.slice(0, Math.max(0, max - marker.length)) + marker;
 }
 
-const oneLine = (v: string) => v.replace(/\s*\n\s*/g, " ").trim();
+/** Untrusted text for one Markdown line: no line break of any kind, so it cannot start a heading or list of its own. */
+export const oneLine = (v: string) => v.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ").trim();
 
 export const md = {
   heading: (level: number, text: string) => `${"#".repeat(Math.min(Math.max(level, 1), 6))} ${oneLine(text)}`,
@@ -75,7 +76,7 @@ export const md = {
   kv: (items: [string, string | number | null | undefined][]) =>
     items
       .filter(([, v]) => v !== undefined && v !== null && v !== "")
-      .map(([k, v]) => `- **${k}**: ${oneLine(String(v))}`)
+      .map(([k, v]) => `- **${oneLine(k)}**: ${oneLine(String(v))}`)
       .join("\n"),
   code: (text: string, lang = "") => {
     const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -83,7 +84,7 @@ export const md = {
     return `${fence}${lang}\n${text}\n${fence}`;
   },
   table: (headers: string[], rows: (string | number | null | undefined)[][]) => {
-    const cell = (v: string | number | null | undefined) => oneLine(String(v ?? "")).replace(/\|/g, "\\|");
+    const cell = (v: string | number | null | undefined) => oneLine(String(v ?? "")).replace(/(\\*)\|/g, "$1$1\\|"); // a backslash before the | would undo its escape
     return [headers.map(cell), headers.map(() => "---"), ...rows.map((r) => headers.map((_, i) => cell(r[i])))].map((r) => `| ${r.join(" | ")} |`).join("\n");
   },
   truncate,

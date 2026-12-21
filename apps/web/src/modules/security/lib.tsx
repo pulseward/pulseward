@@ -248,6 +248,29 @@ export function subjectQuery(v: string): { ip: string | null; account: string | 
   return { ip: ip && q ? q : null, account: !ip && q ? q : null };
 }
 
+/**
+ * What a block or allow of `ip` covers: an IPv6 address its /64 (the platform and the SDKs track IPv6
+ * by /64, and a host can move freely inside it), IPv4 and IPv4-mapped addresses the address alone.
+ */
+export function ipTarget(ip: string): { kind: "ip" | "cidr"; value: string } {
+  if (!ip.includes(":")) return { kind: "ip", value: ip };
+  // The URL parser validates and compresses IPv6, and writes an embedded IPv4 in hex.
+  const canonical = (a: string) => new URL(`http://[${a}]`).hostname.slice(1, -1);
+  let addr: string;
+  try {
+    addr = canonical(ip.split("%")[0]!); // without a zone
+  } catch {
+    return { kind: "ip", value: ip };
+  }
+  const [head = [], tail = []] = addr.split("::").map((p) => p.split(":").filter(Boolean));
+  const groups = [...head, ...Array<string>(8 - head.length - tail.length).fill("0"), ...tail];
+  if (addr.startsWith("::ffff:") && tail.length === 3) {
+    const [hi, lo] = tail.slice(1).map((g) => parseInt(g, 16)) as [number, number];
+    return { kind: "ip", value: [hi >> 8, hi & 255, lo >> 8, lo & 255].join(".") };
+  }
+  return { kind: "cidr", value: `${canonical(`${groups.slice(0, 4).join(":")}::`)}/64` };
+}
+
 /** The event types failed sign-ins count (the server's failedAuthSQL): with outcome=failed exactly those events. */
 export const FAILED_AUTH_TYPES = "auth.*,api.key.invalid";
 

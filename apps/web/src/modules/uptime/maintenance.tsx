@@ -158,9 +158,11 @@ export type Repeat = "daily" | "weekly" | "monthly" | "cron";
 /** Parses what the editor built back into its fields. */
 export function fromCron(cron: string): { repeat: Repeat; time: string; days: string[]; dom: string } {
   const [mi = "", h = "", dom = "", mon = "", dow = ""] = cron.split(" ");
-  const base = { time: /^\d+$/.test(mi ?? "") && /^\d+$/.test(h ?? "") ? `${h.padStart(2, "0")}:${mi.padStart(2, "0")}` : "02:00", days: ["0"], dom: "1" };
+  const timed = /^\d+$/.test(mi) && /^\d+$/.test(h);
+  const base = { time: timed ? `${h.padStart(2, "0")}:${mi.padStart(2, "0")}` : "02:00", days: ["0"], dom: "1" };
   if (!cron) return { repeat: "daily", ...base };
-  if (mon === "*" && dom === "*" && dow === "*" && base.time) return { repeat: "daily", ...base };
+  if (!timed) return { repeat: "cron", ...base }; // several times a day: no "Starts at" field can hold it
+  if (mon === "*" && dom === "*" && dow === "*") return { repeat: "daily", ...base };
   if (mon === "*" && dom === "*" && /^[\d,]+$/.test(dow ?? "")) return { repeat: "weekly", ...base, days: dow.split(",") };
   if (mon === "*" && /^\d+$/.test(dom ?? "") && dow === "*") return { repeat: "monthly", ...base, dom };
   return { repeat: "cron", ...base };
@@ -183,7 +185,9 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
   const [mode, setMode] = useState<MaintenanceWindow["mode"]>(w?.mode ?? "once");
   const [project, setProject] = useState(useDefaultProject("uptime.maintenance.manage"));
   const [start, setStart] = useState(toLocal(w?.startsAt ?? now.toISOString()));
-  const [end, setEnd] = useState(w?.endsAt ? toLocal(w.endsAt) : w?.mode === "recurring" ? "" : toLocal(new Date(now.getTime() + 3600_000).toISOString()));
+  const [end, setEnd] = useState(toLocal(w?.mode === "once" && w.endsAt ? w.endsAt : new Date(now.getTime() + 3600_000).toISOString()));
+  // Separate from `end`: the default end of a one-time window must not become the last day of a recurring one.
+  const [until, setUntil] = useState(w?.mode === "recurring" && w.endsAt ? toLocal(w.endsAt) : "");
   const [repeat, setRepeat] = useState<Repeat>(parsed.repeat);
   const [time, setTime] = useState(parsed.time);
   const [days, setDays] = useState<string[]>(parsed.days);
@@ -205,7 +209,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
           mode === "once"
             ? { startsAt: fromLocal(start), endsAt: fromLocal(end) }
             : mode === "recurring"
-              ? { cron: toCron(repeat, time, days, dom, cron), timezone, durationMinutes: Number(duration || 0), startsAt: fromLocal(start), endsAt: fromLocal(end) }
+              ? { cron: toCron(repeat, time, days, dom, cron), timezone, durationMinutes: Number(duration || 0), startsAt: fromLocal(start), endsAt: fromLocal(until) }
               : { active };
         await api(w ? `${u.apiBase}/maintenance/${w.id}` : `${u.apiBase}/maintenance`, {
           method: w ? "PUT" : "POST",
@@ -231,7 +235,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
       }
     >
       <form id="window-form" onSubmit={(ev) => void save(ev)} className="flex flex-col gap-5" noValidate>
-        {!w && <ProjectField value={project} onChange={setProject} permission="uptime.maintenance.manage" error={f.project} />}
+        {!w && <ProjectField value={project} onChange={(p) => (setProject(p), p !== project && setIds([]))} permission="uptime.maintenance.manage" error={f.project} />}
         <Field label="Title" hint="Public on status pages." error={f.title}>
           <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="Database upgrade" autoFocus />
         </Field>
@@ -300,7 +304,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
               onValueChange={(v) => setDuration(v == null ? "" : String(Math.max(1, Math.round(v / 60))))}
             />
             <Field label="Active until" hint="Optional; empty = no end." error={f.endsAt}>
-              <Input type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+              <Input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
             </Field>
           </>
         )}

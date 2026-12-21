@@ -34,6 +34,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { SegmentedControl } from "@a31labs/rax/segmented-control";
+import { Skeleton } from "@a31labs/rax/skeleton";
 import { Stat, StatGrid } from "@a31labs/rax/stat";
 import { Switch } from "@a31labs/rax/switch";
 import {
@@ -57,6 +58,7 @@ import {
   fmtMs,
   fmtPct,
   HeartbeatBar,
+  LoadError,
   shownStatus,
   StatusBadge,
   TagPill,
@@ -137,6 +139,7 @@ export function MonitorPage() {
     () => {
       res.reload();
       recent.reload();
+      incidents.reload();
     },
     checkDue ? 2000 : undefined,
   );
@@ -474,7 +477,11 @@ function GroupChildren({ group }: { group: Monitor }) {
       title="Monitors in this group"
       description="The group shows the worst status of its monitors that are not paused."
     >
-      {kids.length === 0 ? (
+      {res.error ? (
+        <LoadError title="Could not load the monitors" error={res.error} retry={res.reload} />
+      ) : !res.data ? (
+        <Skeleton width="70%" />
+      ) : kids.length === 0 ? (
         <p className="m-0 text-ink-2">
           No monitors yet. Choose this group in a monitor's settings.
         </p>

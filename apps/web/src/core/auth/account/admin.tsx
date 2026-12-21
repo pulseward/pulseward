@@ -18,7 +18,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Select } from "@a31labs/rax/select";
 import { Send } from "lucide-react";
-import { api } from "@/kernel/api";
+import { api, ApiError } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { useSession } from "@/kernel/context";
@@ -248,15 +248,18 @@ export function InstanceAdminPage() {
 
   if (!user?.instanceAdmin) return <Alert tone="danger">Only instance administrators can see this page.</Alert>;
 
-  const createLink = async (u: AdminUser) => {
-    setReset({ user: u });
-    try {
-      const r = await api<{ url: string }>(`/api/v1/auth/admin/users/${u.id}/reset-link`, { method: "POST" });
-      setReset({ user: u, url: r.url });
-    } catch (e) {
-      setReset({ user: u, error: (e as Error).message });
-    }
-  };
+  const createLink = (u: AdminUser) =>
+    reauth.guard(async () => {
+      setReset({ user: u });
+      try {
+        const r = await api<{ url: string }>(`/api/v1/auth/admin/users/${u.id}/reset-link`, { method: "POST" });
+        setReset({ user: u, url: r.url });
+      } catch (e) {
+        const confirm = e instanceof ApiError && e.code === "reauth_required";
+        setReset(confirm ? null : { user: u, error: (e as Error).message });
+        if (confirm) throw e; // the guard asks, then runs this again
+      }
+    });
 
   const columns: Column<AdminUser>[] = [
     {

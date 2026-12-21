@@ -341,7 +341,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
                 <Select value={type} onValueChange={(v) => setType(v as MonitorType)} items={TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))} />
               </Field>
             )}
-            {!monitor && <ProjectField value={project} onChange={setProject} permission="uptime.monitors.manage" error={sf.project} />}
+            {!monitor && <ProjectField value={project} onChange={(p) => (setProject(p), p !== project && setParentId(""))} permission="uptime.monitors.manage" error={sf.project} />}
             <Field label="Name" error={f("name", nameCheck.error)}>
               <Input
                 value={name}

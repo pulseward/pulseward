@@ -5,7 +5,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
 import { Spinner } from "@a31labs/rax/spinner";
-import { api } from "@/kernel/api";
+import { api, onSignedOut } from "@/kernel/api";
 import { SessionCtx, useSession, type Session } from "@/kernel/context";
 import { guardRedirect } from "./routing";
 
@@ -19,6 +19,8 @@ export function SessionRoot() {
   const refresh = useCallback(() => load().then(setState), []);
   useEffect(() => {
     load().then(setState);
+    // The session ended while a page is open: reload it, and RequireUser leads to sign-in and back. A failed reload keeps the page.
+    return onSignedOut(() => void load().then((s) => s !== "error" && setState(s)));
   }, []);
   const value = useMemo(() => (typeof state === "object" ? { ...state, refresh } : null), [state, refresh]);
 

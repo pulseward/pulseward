@@ -36,12 +36,17 @@ export function useDebouncedParam(key = "q", ms = 300) {
     setLast(applied);
     if (applied !== text.trim()) setText(applied);
   }
+  // The latest `set`: the one of the render that started the timer would restore that render's parameters.
+  const latest = useRef(set);
+  useEffect(() => {
+    latest.current = set;
+  });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const change = (v: string) => {
     setText(v);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => set({ [key]: v.trim() || null }, true), ms);
+    timer.current = setTimeout(() => latest.current({ [key]: v.trim() || null }, true), ms);
   };
   return [text, change, applied] as const;
 }
