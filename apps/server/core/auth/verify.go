@@ -115,7 +115,7 @@ func (m *Module) resendVerification(w http.ResponseWriter, r *http.Request) erro
 	return ok(w, "ok")
 }
 
-// verifyEmail uses a verification link: POST /auth/verify-email {token}. Public, since the link may
+// verifyEmail uses a verification link or a link that changes the address (profile.go): POST /auth/verify-email {token}. Public, since the link may
 // be opened in another browser; the token is the proof.
 func (m *Module) verifyEmail(w http.ResponseWriter, r *http.Request) error {
 	if err := requireXRW(r); err != nil {
@@ -131,6 +131,9 @@ func (m *Module) verifyEmail(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
+	if c, ok := m.openEmailChange(in.Token); ok {
+		return m.confirmEmailChange(w, r, c)
+	}
 	var userID string
 	err := m.deps.Pool.QueryRow(ctx, `DELETE FROM auth.email_verifications WHERE token_hash = $1 AND expires_at > now() RETURNING user_id::text`,
 		hashToken(strings.TrimSpace(in.Token))).Scan(&userID)

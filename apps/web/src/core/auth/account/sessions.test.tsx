@@ -2,9 +2,10 @@
 
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
+import { ToastProvider } from "@a31labs/rax/toast";
 import { SessionCtx } from "@/kernel/context";
 import { SessionsPage } from "./sessions";
 
@@ -23,13 +24,38 @@ describe("sessions", () => {
         : new Response(JSON.stringify({ sessions: [other] }), { status: 200 }),
     );
     render(
+      <ToastProvider>
       <SessionCtx.Provider value={{ user: null, needsSetup: false, refresh: async () => {} }}>
         <MemoryRouter>
           <SessionsPage />
         </MemoryRouter>
-      </SessionCtx.Provider>,
+      </SessionCtx.Provider>
+      </ToastProvider>,
     );
     await userEvent.click(await screen.findByRole("button", { name: "Revoke" }));
     expect(await screen.findByText("Could not revoke the session")).toBeTruthy();
+  });
+
+  it("signs out all other sessions at once", async () => {
+    let signedOut = false;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        signedOut = url === "/api/v1/account/sessions";
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify({ sessions: signedOut ? [{ ...other, id: "s1", current: true }] : [{ ...other, id: "s1", current: true }, other] }), { status: 200 });
+    });
+    render(
+      <ToastProvider>
+        <SessionCtx.Provider value={{ user: null, needsSetup: false, refresh: async () => {} }}>
+          <MemoryRouter>
+            <SessionsPage />
+          </MemoryRouter>
+        </SessionCtx.Provider>
+      </ToastProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Sign out all other sessions" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Sign out all other sessions" })).toBeNull());
+    expect(signedOut).toBe(true);
   });
 });

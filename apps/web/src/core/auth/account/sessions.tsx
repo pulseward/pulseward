@@ -6,6 +6,7 @@ import { Badge } from "@a31labs/rax/badge";
 import { Button } from "@a31labs/rax/button";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { RelativeTime } from "@a31labs/rax/relative-time";
+import { useToast } from "@a31labs/rax/toast";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
 import { useAction, useApi } from "@/kernel/data";
@@ -20,6 +21,7 @@ export function SessionsPage() {
   const navigate = useNavigate();
   const res = useApi<{ sessions: Session[] }>("/api/v1/account/sessions");
   const act = useAction();
+  const toast = useToast();
 
   const revoke = (s: Session) =>
     void act.run(async () => {
@@ -31,6 +33,14 @@ export function SessionsPage() {
       }
       res.reload();
     }, s.id);
+
+  const others = (res.data?.sessions ?? []).filter((s) => !s.current).length;
+  const revokeOthers = () =>
+    void act.run(async () => {
+      await api("/api/v1/account/sessions", { method: "DELETE" });
+      toast.show({ title: "Other sessions signed out", tone: "ok", duration: 4000 });
+      res.reload();
+    }, "others");
 
   const columns: Column<Session>[] = [
     {
@@ -67,6 +77,13 @@ export function SessionsPage() {
       title="Sessions"
       description="Devices signed in to your account. Revoke any you do not recognise."
       label="Sessions"
+      actions={
+        others > 0 && (
+          <Button loading={act.running === "others"} onClick={revokeOthers}>
+            Sign out all other sessions
+          </Button>
+        )
+      }
       rows={res.data?.sessions ?? []}
       columns={columns}
       getRowId={(r) => r.id}

@@ -74,6 +74,7 @@ type Module struct {
 	codeKey   []byte // recovery code HMAC
 	failKey   []byte // auth.login_failures key HMAC
 	stateKey  []byte
+	emailKey  []byte            // email change links (profile.go)
 	byIP      *ratelimit.Window // rate limits per client IP
 	byAccount *ratelimit.Window // rate limits per email or user
 	providers []*provider
@@ -94,6 +95,7 @@ func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
 		codeKey:    deriveKey(cfg.SecretKey, "recovery-codes"),
 		failKey:    deriveKey(cfg.SecretKey, "login-failures"),
 		stateKey:   deriveKey(cfg.SecretKey, "oauth-state"),
+		emailKey:   deriveKey(cfg.SecretKey, "email-change"),
 		byIP:       ratelimit.NewWindow(),
 		byAccount:  ratelimit.NewWindow(),
 		resetSlots: make(chan struct{}, 4),
@@ -136,6 +138,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	// (country, region, city, ASN of a public IP; empty fields otherwise) for the IP page.
 	r.User("GET", "/geoip", geoip)
 	r.User("PATCH", "/account", m.patchAccount)
+	r.User("DELETE", "/account", m.deleteAccount)
+	r.User("POST", "/account/email", m.changeEmail)
 	r.User("POST", "/account/password", m.changePassword)
 	r.User("POST", "/account/reauth", m.reauth)
 	r.User("POST", "/account/verify-email", m.resendVerification)
@@ -151,6 +155,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("DELETE", "/account/tokens/{id}", m.revokeToken)
 	r.User("GET", "/account/tokens/scopes", m.tokenScopes)
 	r.User("GET", "/account/sessions", m.listSessions)
+	r.User("DELETE", "/account/sessions", m.deleteOtherSessions)
 	r.User("DELETE", "/account/sessions/{id}", m.deleteSession)
 	r.User("POST", "/auth/admin/users/{id}/reset-link", m.adminResetLink)
 	r.User("GET", "/auth/admin/users", m.adminListUsers)
