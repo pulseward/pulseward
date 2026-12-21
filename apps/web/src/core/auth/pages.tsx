@@ -323,12 +323,12 @@ export function ResetPasswordPage() {
 export function VerifyEmailPage() {
   const { token = "" } = useParams();
   const session = useSession();
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<"" | "ok" | "changed">("");
   const a = useAction();
   const verify = () =>
     a.run(async () => {
-      await api("/api/v1/auth/verify-email", { method: "POST", body: { token } });
-      setDone(true);
+      const r = await api<{ status: "ok" | "changed" }>("/api/v1/auth/verify-email", { method: "POST", body: { token } });
+      setDone(r.status);
       if (session.user) await session.refresh();
     });
   return (
@@ -337,7 +337,7 @@ export function VerifyEmailPage() {
         {a.message && <Alert tone="danger">{a.message}</Alert>}
         {done ? (
           <>
-            <p className="text-ink-2">Thanks. You can now accept invitations to organizations.</p>
+            <p className="text-ink-2">{done === "changed" ? "Your account now uses this address. Sign in with it from now on." : "Thanks. You can now accept invitations to organizations."}</p>
             <Link to={session.user ? "/" : "/login"} className="underline">
               {session.user ? "Continue to Pulseward" : "Sign in"}
             </Link>

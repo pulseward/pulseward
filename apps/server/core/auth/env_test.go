@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pulseward/pulseward/apps/server/core/mail"
@@ -48,6 +49,14 @@ func (f fakeTenancy) InvitationEmail(_ context.Context, tok string) (string, err
 }
 func (fakeTenancy) ResolveKey(context.Context, string, kernel.KeyKind, string) (kernel.Principal, kernel.Org, kernel.Project, error) {
 	return kernel.Principal{}, kernel.Org{}, kernel.Project{}, kernel.ErrUnauthenticated
+}
+
+// RemoveUser refuses the user "owner@example.com" as an organization's only owner.
+func (fakeTenancy) RemoveUser(_ context.Context, _ pgx.Tx, _, email string) (func(), error) {
+	if email == "owner@example.com" {
+		return nil, kernel.Errorf(http.StatusConflict, "last_owner", "You are the only owner of Acme.")
+	}
+	return func() {}, nil
 }
 
 type recAuditor struct {

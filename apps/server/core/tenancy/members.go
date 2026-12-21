@@ -281,11 +281,8 @@ func (m *Module) leave(w http.ResponseWriter, r *http.Request) error {
 
 func (m *Module) remove(w http.ResponseWriter, r *http.Request, org kernel.Org, target string, checkRank bool) error {
 	ctx := r.Context()
-	var role kernel.Role
-	var dropped []string
-	var droppedGrants []droppedGrant
+	var gone removedMember
 	err := m.memberTx(ctx, org.ID, principal(r).UserID, target, func(tx pgx.Tx, actor, cur kernel.Role, owners int) error {
-		role = cur
 		if checkRank {
 			if err := checkRoleChange(actor, cur, cur); err != nil {
 				return err
@@ -298,25 +295,96 @@ func (m *Module) remove(w http.ResponseWriter, r *http.Request, org kernel.Org, 
 			return errLastOwner
 		}
 		var err error
-		if dropped, err = dropInvitations(ctx, tx, org.ID, target, ""); err != nil {
-			return err
-		}
-		if droppedGrants, err = m.dropIssuedGrants(ctx, tx, org.ID, target, ""); err != nil {
-			return err
-		}
-		// Grants go with the membership (FK ON DELETE CASCADE).
-		_, err = tx.Exec(ctx, `DELETE FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, org.ID, target)
+		gone, err = m.dropMember(ctx, tx, org.ID, target, cur)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	m.auditDropped(ctx, org.ID, dropped, "inviter_removed")
-	m.auditDroppedGrants(ctx, org.ID, droppedGrants, "granter_removed")
-	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.removed", OrgID: org.ID, TargetType: "user", TargetID: target,
-		Meta: map[string]any{"role": role}})
+	m.auditRemoved(ctx, target, gone)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// removedMember is what went with a membership, for auditing after commit.
+type removedMember struct {
+	orgID       string
+	role        kernel.Role
+	invitations []string
+	grants      []droppedGrant
+}
+
+// dropMember deletes the membership with the invitations and grants the member issued. The caller
+// holds the org's row lock and has checked that an owner remains.
+func (m *Module) dropMember(ctx context.Context, tx pgx.Tx, orgID, target string, role kernel.Role) (removedMember, error) {
+	gone := removedMember{orgID: orgID, role: role}
+	var err error
+	if gone.invitations, err = dropInvitations(ctx, tx, orgID, target, ""); err != nil {
+		return gone, err
+	}
+	if gone.grants, err = m.dropIssuedGrants(ctx, tx, orgID, target, ""); err != nil {
+		return gone, err
+	}
+	// Grants go with the membership (FK ON DELETE CASCADE).
+	_, err = tx.Exec(ctx, `DELETE FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2`, orgID, target)
+	return gone, err
+}
+
+func (m *Module) auditRemoved(ctx context.Context, target string, gone removedMember) {
+	m.auditDropped(ctx, gone.orgID, gone.invitations, "inviter_removed")
+	m.auditDroppedGrants(ctx, gone.orgID, gone.grants, "granter_removed")
+	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.member.removed", OrgID: gone.orgID, TargetType: "user", TargetID: target,
+		Meta: map[string]any{"role": gone.role}})
+}
+
+// RemoveUser takes a user whose account is being deleted out of every organization, in core/auth's
+// transaction, as leaving each of them would. It fails with 409 last_owner, naming the
+// organizations, where nobody else is an owner. The accepted invitations sent to email go too.
+// Call the returned function after the commit: it writes the audit entries.
+func (m *Module) RemoveUser(ctx context.Context, tx pgx.Tx, userID, email string) (func(), error) {
+	rows, _ := tx.Query(ctx, `SELECT o.id::text, o.name FROM tenancy.organizations o
+		WHERE EXISTS (SELECT 1 FROM tenancy.memberships ms WHERE ms.org_id = o.id AND ms.user_id = $1) ORDER BY o.id FOR UPDATE`, userID)
+	type orgRow struct{ ID, Name string }
+	orgs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[orgRow])
+	if err != nil {
+		return nil, fmt.Errorf("remove user: %w", err)
+	}
+	var sole []string
+	var gone []removedMember
+	for _, o := range orgs {
+		// Read under the lock: a concurrent role change is finished or waits.
+		var role kernel.Role
+		var others int
+		err := tx.QueryRow(ctx, `SELECT coalesce((SELECT role FROM tenancy.memberships WHERE org_id = $1 AND user_id = $2), ''),
+			(SELECT count(*) FROM tenancy.memberships WHERE org_id = $1 AND user_id <> $2 AND role = 'owner')`, o.ID, userID).Scan(&role, &others)
+		if err != nil {
+			return nil, fmt.Errorf("remove user: %w", err)
+		}
+		if role == "" {
+			continue
+		}
+		if role == kernel.RoleOwner && others == 0 {
+			sole = append(sole, o.Name)
+			continue
+		}
+		g, err := m.dropMember(ctx, tx, o.ID, userID, role)
+		if err != nil {
+			return nil, fmt.Errorf("remove user: %w", err)
+		}
+		gone = append(gone, g)
+	}
+	if len(sole) > 0 {
+		return nil, kernel.Errorf(http.StatusConflict, "last_owner",
+			"You are the only owner of %s. Make another member an owner or delete the organization first.", strings.Join(sole, ", "))
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM tenancy.invitations WHERE accepted_at IS NOT NULL AND lower(email) = lower($1)`, email); err != nil {
+		return nil, fmt.Errorf("remove user: %w", err)
+	}
+	return func() {
+		for _, g := range gone {
+			m.auditRemoved(ctx, userID, g)
+		}
+	}, nil
 }
 
 // --- invitations ---

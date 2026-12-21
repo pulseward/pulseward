@@ -547,6 +547,31 @@ func (m *Module) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// deleteOtherSessions signs out every session but the caller's, and drops sign-ins waiting for a
+// second factor. API tokens stay: they have their own page.
+func (m *Module) deleteOtherSessions(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p := principal(r)
+	var n int64
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE auth.sessions SET revoked_at = now()
+			WHERE user_id = $1 AND revoked_at IS NULL AND id::text <> $2`, p.UserID, p.SessionID)
+		if err != nil {
+			return err
+		}
+		n = tag.RowsAffected()
+		_, err = tx.Exec(ctx, `DELETE FROM auth.pending_logins WHERE user_id = $1`, p.UserID)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.session.others_revoked", TargetType: "user", TargetID: p.UserID,
+		Meta: map[string]any{"sessions": n}})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 // adminResetLink creates a single-use password reset link (1 hour) the instance admin passes on
 // (users with email configured can also request one themselves: forgotPassword).
 func (m *Module) adminResetLink(w http.ResponseWriter, r *http.Request) error {

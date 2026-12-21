@@ -79,8 +79,8 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
       title="Confirm it's you"
       description={
         byCode || byPassword
-          ? "This change gives lasting access to your account. Confirm it to continue."
-          : "This change gives lasting access to your account. Sign in again with a linked account to continue."
+          ? "This is a sensitive change to your account. Confirm it to continue."
+          : "This is a sensitive change to your account. Sign in again with a linked account to continue."
       }
       footer={
         byCode || byPassword ? (

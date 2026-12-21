@@ -159,6 +159,8 @@ docker compose restart postgres
 
 The first account (created at `/setup`) is the instance admin. Under **Account > Instance admin** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin can neither be demoted nor disabled, so keep a second admin.
 
+Users manage their own account under **Account**: **Profile** changes the email address (with SMTP the new address must be confirmed by a link, without it the change applies at once) and deletes the account, **Sessions** signs out all other devices. An account cannot be deleted while it is the only owner of an organization or the last enabled instance admin. Deleting removes the user, sessions, API tokens, memberships and personal notifications; comments stay without a name, and the audit log keeps its entries.
+
 From the server's shell, without signing in (through the image's entrypoint, which loads the generated secret key and database password):
 
 ```sh
