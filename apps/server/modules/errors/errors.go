@@ -87,6 +87,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerSourcemapAPI(r)
 	m.registerFilters(r)
 	m.registerRedaction(r)
+	m.registerAutoResolve(r)
 	m.registerRepos(r)
 	m.registerCrons(r)
 	m.registerLinks(r)
@@ -95,10 +96,11 @@ func (m *Module) Register(r *kernel.Router) error {
 }
 
 // Run deletes events and source maps past the retention period, evaluates periodic alerts,
-// unignores issues whose ignore time is up and writes the inbound filter and release counts.
+// unignores issues whose ignore time is up, resolves inactive ones and writes the inbound filter and release counts.
 func (m *Module) Run(ctx context.Context) error {
 	go m.runAlerts(ctx)
 	go m.runUnignore(ctx)
+	go m.runAutoResolve(ctx)
 	go m.runSourcemapRetention(ctx)
 	go m.runFilterStats(ctx)
 	go m.runReleaseCounts(ctx)

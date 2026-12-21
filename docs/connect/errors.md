@@ -88,6 +88,7 @@ The issue page names **suspect commits**: the commits of the event's release tha
 ## Triage
 
 - **External links**: attach tickets (Jira, Linear, GitHub, ...) to an issue on its page; the list marks linked issues, and Copy for AI includes them.
+- **Auto-resolve**: **Errors > Issue rules** (per project, off by default) resolves unresolved issues without a new event for a number of days. If the error comes back, the issue is reopened as a regression.
 - **Saved searches**: "Saved searches" in the issue list's filter bar stores the current search, status, level, environment, sort and project filter for the whole organization. A search is listed only to members who can see all projects it covered.
 
 ## Privacy

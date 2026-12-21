@@ -265,6 +265,7 @@ function activityItem(a: ActivityEntry, i: number) {
   });
   switch (a.kind) {
     case "resolved":
+      if (a.data.inactiveDays) return item("Resolved automatically", `No new event for ${a.data.inactiveDays} days.`, "ok");
       return item(`Resolved ${detailsText(a.data)}`.trim(), by, "ok");
     case "ignored":
       return item(`Ignored ${detailsText(a.data) || "forever"}`, by, "neutral");

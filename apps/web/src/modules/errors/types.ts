@@ -93,6 +93,9 @@ export type InboundFilters = {
 /** GET/PUT /redaction (Project route): privacy rules at ingest; storeIp = the instance setting PULSEWARD_ERRORS_STORE_IP. */
 export type Redaction = RedactionRules & { storeIp: boolean };
 
+/** GET/PUT /auto-resolve (Project route): days without an event after which an unresolved issue is resolved, 0 = off. */
+export type AutoResolve = { days: number };
+
 export type FilterName = "localhost" | "browser_extensions" | "legacy_browsers" | "web_crawlers" | "error_messages" | "releases";
 
 /** GET/PUT /crons (Project route): whether Sentry Crons check-ins with monitor_config may create missing Uptime heartbeat monitors (default off). */
@@ -121,8 +124,8 @@ export type Activity = {
   kind: "resolved" | "ignored" | "unresolved" | "regression" | "unignored" | "link_added" | "link_removed";
   /** null for automatic entries and deleted users. */
   user: Person | null;
-  /** resolved/ignored: their StatusDetails; regression: {release}; unignored: {reason}; link_added/link_removed: {url, title}. */
-  data: StatusDetails & { release?: string; reason?: "until" | "events" | "users" | "escalating"; url?: string; title?: string };
+  /** resolved/ignored: their StatusDetails, inactiveDays when resolved automatically; regression: {release}; unignored: {reason}; link_added/link_removed: {url, title}. */
+  data: StatusDetails & { inactiveDays?: number; release?: string; reason?: "until" | "events" | "users" | "escalating"; url?: string; title?: string };
   createdAt: string;
 };
 
