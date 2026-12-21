@@ -258,8 +258,8 @@ func parseEnvelope(b []byte) (map[string]any, []item, error) {
 
 // droppedCategory maps envelope item types Errors drops (tracing, profiling, replays, logs: their
 // data belongs to Observe; Crons check-ins go to Uptime, checkin.go) to Sentry's rate-limit data categories, which the
-// envelope answer limits for droppedRetryAfter seconds. Sessions, attachments and client reports stay
-// unlimited: sessions show the key in use before the first error (kernel.KeyActivity).
+// envelope answer limits for droppedRetryAfter seconds. Sessions (counted, sessions.go),
+// attachments and client reports stay unlimited: sessions show the key in use before the first error (kernel.KeyActivity).
 var droppedCategory = map[string]string{
 	"transaction": "transaction", "span": "span", "profile": "profile", "profile_chunk": "profile_chunk",
 	"replay_event": "replay", "replay_recording": "replay", "replay_video": "replay", "log": "log_item",
@@ -292,13 +292,15 @@ func (m *Module) envelope(w http.ResponseWriter, r *http.Request) error {
 			dropped = append(dropped, c)
 		}
 		switch it.typ {
-		case "user_report", "feedback", "check_in", "event":
+		case "user_report", "feedback", "check_in", "event", "session", "sessions":
 		default:
-			continue // transactions, sessions, attachments, client reports, ...: accepted and dropped
+			continue // transactions, attachments, client reports, ...: accepted and dropped
 		}
 		done, err := mem.decode(it.payload)
 		if err == nil {
 			switch it.typ {
+			case "session", "sessions":
+				countSessions(kernel.ProjectFrom(r.Context()).ID, it.payload, time.Now())
 			case "check_in":
 				err = m.checkIn(w, r, it.payload)
 			case "event":

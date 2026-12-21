@@ -375,7 +375,7 @@ describe("issue detail", () => {
 
 describe("release page", () => {
   const detail = {
-    releases: [{ project: "web", version: "shop@1.2.0", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 12, newIssues: 3, dateReleased: null }],
+    releases: [{ project: "web", version: "shop@1.2.0", firstSeen: "2026-11-20T10:00:00Z", lastSeen: "2026-11-22T10:00:00Z", eventCount: 12, newIssues: 3, dateReleased: null, sessions: 30000, crashedSessions: 1 }],
     environments: [{ name: "production", eventCount: 12, lastSeen: "2026-11-22T10:00:00Z" }],
     daily: [{ t: "2026-11-22T00:00:00Z", count: 12 }],
     deploys: [{ id: "d1", project: "web", environment: "production", name: "Deploy 7", dateStarted: null, dateFinished: "2026-11-21T10:00:00Z" }],
@@ -388,6 +388,8 @@ describe("release page", () => {
     expect(await screen.findByRole("heading", { name: "Release shop@1.2.0" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "New issues: 3" }).getAttribute("href")).toBe("/acme/errors/issues?project=web&env=prod&status=all&q=firstRelease%3Ashop%401.2.0&sort=firstSeen");
     expect(screen.getByRole("link", { name: "Events: 12" }).getAttribute("href")).toBe("/acme/errors/events?project=web&env=prod&release=shop%401.2.0");
+    expect(screen.getByText("99.99%")).toBeTruthy(); // never rounded up to 100%
+    expect(screen.getByText("1 of 30,000 crashed")).toBeTruthy();
     expect(await screen.findByText(issue.title)).toBeTruthy();
     expect(calls.some((c) => c.url.startsWith(`${API}/issues?`) && c.url.includes("q=firstRelease%3Ashop%401.2.0"))).toBe(true);
     // Source maps need errors.settings.manage in the project: not requested without it.

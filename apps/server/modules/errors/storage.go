@@ -16,7 +16,7 @@ var stored = []partition.Data{
 		Table: "errors.issues", Scope: "project_id = $1", Time: "last_seen", Batch: 100},
 	{Stored: kernel.Stored{Kind: "events", Label: "Events", Note: "Issues stay; their event counts are not lowered."},
 		Table: "errors.events", Scope: "project_id = $1", Time: "received_at"}, // like the retention: SDK clocks may be off
-	{Stored: kernel.Stored{Kind: "releases", Label: "Releases", Note: "With their commits and deploys."},
+	{Stored: kernel.Stored{Kind: "releases", Label: "Releases", Note: "With their commits, deploys and session counts."},
 		Table: "errors.releases", Scope: "project_id = $1", Time: "last_seen"},
 	{Stored: kernel.Stored{Kind: "feedback", Label: "User feedback", Note: "With screenshots."},
 		Table: "errors.user_reports", Scope: "project_id = $1", Time: "created_at"},

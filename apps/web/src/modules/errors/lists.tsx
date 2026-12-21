@@ -11,7 +11,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { ProjectCell } from "@/kernel/project-column";
-import { eventsMarkdown, releasesMarkdown } from "./ai";
+import { crashFree, eventsMarkdown, releasesMarkdown } from "./ai";
 import { fmt, IpLink, isIp, LevelBadge, LEVELS, LoadMore, ReleaseLink, searchTerm, shortId, textLink, useApi, useCursorList, useErrors, useParam, UserLink, useUrlSearch } from "./lib";
 import type { ProjectEvent, Release } from "./types";
 
@@ -119,6 +119,14 @@ export function ReleasesPage() {
       cell: (r) => <Link to={e.href("/issues", { status: "all", q: searchTerm("firstRelease", r.version), project: r.project })} className={textLink} title="Issues first seen in this release">{fmt(r.newIssues)}</Link>,
       sortValue: (r) => r.newIssues,
       firstSort: "desc",
+      hideable: true,
+    },
+    {
+      id: "crashFree",
+      header: "Crash-free",
+      numeric: true,
+      cell: (r) => (r.sessions ? <span title={`${fmt(r.crashedSessions)} of ${fmt(r.sessions)} sessions ended in a crash or unhandled error`}>{crashFree(r)}</span> : <span title="The SDK reported no sessions">-</span>),
+      sortValue: (r) => (r.sessions ? 1 - r.crashedSessions / r.sessions : 2),
       hideable: true,
     },
     { id: "firstSeen", hideBelow: "md", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc", hideable: true },

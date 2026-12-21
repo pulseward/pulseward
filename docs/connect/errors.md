@@ -81,6 +81,8 @@ sentry-cli releases finalize "$SENTRY_RELEASE"
 sentry-cli releases deploys "$SENTRY_RELEASE" new -e production
 ```
 
+**Crash-free sessions**: the release list and page show the share of sessions that did not end in a crash or an unhandled error. The Sentry SDKs report sessions on their own once `release` is set: a browser session is a page load, a server session is usually a request. Keep the SDK's session integration on (`browserSessionIntegration` and the Node `httpIntegration` are on by default). Sessions are only counted, never stored one by one, and use no quota.
+
 Use `--local` for commits: Pulseward has no repository integrations. If your build serves its files publicly, delete the maps after the upload.
 
 The issue page names **suspect commits**: the commits of the event's release that changed files of its in-app stack frames (from the changed files `set-commits` sends), else the release's commits. Under **Errors > Repository** (per project) set the repository's https address (GitHub, GitLab, Bitbucket or Gitea/Forgejo layout) and, if the stack paths differ from the repository paths, a code mapping (stack trace root, e.g. `/srv/app/`, and source code root, e.g. `backend/`). In-app frames then link to their file and line at the release's newest commit, else at the default branch.

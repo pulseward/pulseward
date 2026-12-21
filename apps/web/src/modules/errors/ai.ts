@@ -289,13 +289,20 @@ export function eventsMarkdown(project: string, filter: string, events: ProjectE
   );
 }
 
+/** Share of sessions without a crash or unhandled error ("99.95%"), "" without sessions. Never rounded up to 100%. */
+export function crashFree(r: { sessions: number; crashedSessions: number }): string {
+  if (!r.sessions) return "";
+  const share = Math.max(0, 1 - r.crashedSessions / r.sessions);
+  return `${(Math.floor(share * 10000) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}%`;
+}
+
 /** The release list. */
 export function releasesMarkdown(project: string, environment: string | null, releases: Release[]): string {
   return md.join(
     `Releases of ${project} from Pulseward (Sentry-compatible error tracking). Help me judge which releases introduced problems.`,
     md.heading(1, `Releases${environment ? ` (environment ${environment})` : ""}`),
     releases.length
-      ? md.table(["Version", "Project", "Events", "New issues", "First seen", "Last seen"], releases.map((r) => [r.version, r.project, r.eventCount, r.newIssues, r.firstSeen, r.lastSeen]))
+      ? md.table(["Version", "Project", "Crash-free sessions", "Sessions", "Events", "New issues", "First seen", "Last seen"], releases.map((r) => [r.version, r.project, crashFree(r), r.sessions, r.eventCount, r.newIssues, r.firstSeen, r.lastSeen]))
       : "No releases.",
   );
 }
@@ -305,7 +312,7 @@ export function releaseMarkdown(version: string, environment: string | null, d: 
   return md.join(
     `A release of our app as seen by Pulseward (Sentry-compatible error tracking). Help me judge whether this release is healthy and which new issues it introduced.`,
     md.heading(1, `Release ${version}${environment ? ` (environment ${environment})` : ""}`),
-    md.table(["Project", "Events", "New issues", "First seen", "Last seen"], d.releases.map((r) => [r.project, r.eventCount, r.newIssues, r.firstSeen, r.lastSeen])),
+    md.table(["Project", "Crash-free sessions", "Sessions", "Events", "New issues", "First seen", "Last seen"], d.releases.map((r) => [r.project, crashFree(r), r.sessions, r.eventCount, r.newIssues, r.firstSeen, r.lastSeen])),
     md.heading(2, "Events per environment"),
     d.environments.length ? md.table(["Environment", "Events", "Last seen"], d.environments.map((x) => [x.name || "(none)", x.eventCount, x.lastSeen])) : "None.",
     md.heading(2, "Events per day, last 30 days (days without events left out)"),
