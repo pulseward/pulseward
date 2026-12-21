@@ -29,7 +29,7 @@ const (
 	sessionFlushEvery  = 10 * time.Second
 	maxSessionKeys     = 200       // release and environment pairs per project between two flushes
 	maxSessionRows     = 1000      // rows per project and day after which only known pairs are counted
-	maxSessionCount    = 1_000_000 // per counter of an aggregate
+	maxSessionCount    = 1_000_000 // per item
 	maxCrashedSessions = 50_000    // remembered to count a crashed session sent again once, twice this at most
 )
 
@@ -111,6 +111,7 @@ func countSessions(projectID string, payload []byte, now time.Time) {
 			c.crashed += crashed
 			c.sessions += crashed + n(a.Exited) + n(a.Errored) + n(a.Abnormal)
 		}
+		c = sessionCount{min(c.sessions, maxSessionCount), min(c.crashed, maxSessionCount)}
 	} else {
 		c.sessions = int64(b2i(in.Init))
 		if in.Status == "crashed" || in.Status == "unhandled" {

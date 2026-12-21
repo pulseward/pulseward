@@ -28,7 +28,8 @@ func TestReleaseSessions(t *testing.T) {
 	one("s2", `"init":true,"status":"ok"`, "")                 // production
 	one("s2", `"status":"exited","errors":1`, "")
 	one("s3", `"init":true,"status":"crashed"`, "staging")
-	send("sessions", `{"aggregates":[{"started":"2026-12-01T10:00:00Z","exited":90,"errored":5,"crashed":2,"unhandled":1},{"exited":-5,"crashed":1e30}],"attrs":{"release":"api@1"}}`)
+	send("sessions", `{"aggregates":[{"started":"2026-12-01T10:00:00Z","exited":90,"errored":5,"crashed":2,"unhandled":1},{"exited":-5}],"attrs":{"release":"api@1"}}`)
+	send("sessions", `{"aggregates":[{"crashed":1e30},{"exited":1e30}],"attrs":{"release":"huge@1"}}`)
 	send("session", `{"sid":"x","init":true,"attrs":{}}`) // no release
 	send("session", `{"init":"yes"}`)                     // malformed
 	send("session", `nonsense`)
@@ -48,11 +49,12 @@ func TestReleaseSessions(t *testing.T) {
 		}
 	}
 	all := list("")
-	if len(all) != 2 {
+	if len(all) != 3 {
 		t.Fatalf("releases %+v", all)
 	}
 	check("shop@2", all["shop@2"], 3, 2)
-	check("api@1", all["api@1"], 98+maxSessionCount, 3+maxSessionCount)
+	check("api@1", all["api@1"], 98, 3)
+	check("huge@1", all["huge@1"], maxSessionCount, maxSessionCount)
 	a.ingest(a.key, ev("E", "x", map[string]any{"release": "shop@2", "environment": "staging"}))
 	staging := list("?env=staging")
 	if len(staging) != 1 || staging["shop@2"].EventCount != 1 {
