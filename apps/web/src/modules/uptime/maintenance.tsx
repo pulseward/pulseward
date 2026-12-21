@@ -124,7 +124,7 @@ export function MaintenancePage() {
         }
       />
       <DataTable
-        description="During a window checks keep running and incidents are recorded, but no alerts are sent. Status pages show the window."
+        description="During a window checks keep running and incidents are recorded, but only recoveries of earlier alerts are sent. Status pages show the window."
         label="Maintenance windows"
         rows={res.data?.windows ?? []}
         columns={columns}
@@ -224,7 +224,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
       open
       onOpenChange={(o) => !o && onClose()}
       title={w ? "Edit maintenance window" : "New maintenance window"}
-      description="Checks keep running and incidents are recorded, but no alerts are sent. Status pages show the title."
+      description="Checks keep running and incidents are recorded, but only recoveries of earlier alerts are sent. Status pages show the title."
       footer={
         <div className="flex w-full items-center gap-2">
           {w && <IconButton label="Delete window" icon={<Trash2 />} variant="ghost" onClick={() => setConfirm(true)} className="mr-auto" />}

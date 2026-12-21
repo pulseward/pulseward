@@ -39,7 +39,10 @@ func statusServer(t *testing.T) (*atomic.Int32, string) {
 	t.Helper()
 	code := &atomic.Int32{}
 	code.Store(200)
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(int(code.Load())) }))
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(3 * time.Millisecond) // over a maxResponseMs of 1
+		w.WriteHeader(int(code.Load()))
+	}))
 	t.Cleanup(s.Close)
 	return code, s.URL
 }
@@ -108,6 +111,40 @@ func TestAlertAfterMaintenance(t *testing.T) {
 	e.tick(id)
 	if ev := e.notes.events(); ev != "monitor.down monitor.up" {
 		t.Fatalf("after recovery: %q", ev)
+	}
+}
+
+// The recovery of an alerted outage is sent inside a maintenance window too, one that was never alerted stays silent.
+func TestRecoveryInMaintenance(t *testing.T) {
+	for _, to := range []string{"up", "degraded"} {
+		t.Run(to, func(t *testing.T) {
+			e := newEnv(t)
+			p := e.project()
+			e.rule(p, true)
+			code, addr := statusServer(t)
+			id := e.create(p, map[string]any{"name": "A", "type": "http", "config": map[string]any{"url": addr}})["id"].(string)
+			e.tick(id)
+			code.Store(500)
+			e.tick(id)
+			e.must(201, "POST", p.api("/maintenance"), p.owner, map[string]any{"title": "x", "mode": "manual", "active": true})
+			if to == "degraded" {
+				if _, err := e.pool.Exec(t.Context(), `UPDATE uptime.monitors SET config = config || '{"maxResponseMs": 1}' WHERE id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code.Store(200)
+			e.tick(id)
+			if ev := e.notes.events(); ev != "monitor.down monitor.up" {
+				t.Fatalf("recovered in the window: %q", ev)
+			}
+			code.Store(500)
+			e.tick(id)
+			code.Store(200)
+			e.tick(id)
+			if ev := e.notes.events(); ev != "monitor.down monitor.up" {
+				t.Fatalf("an outage inside the window: %q", ev)
+			}
+		})
 	}
 }
 

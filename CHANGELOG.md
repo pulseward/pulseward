@@ -28,6 +28,9 @@ All notable changes to the Pulseward server are documented here. The format foll
 - Security: a finding that is still open blocks again when its block has expired and the attack goes on, or when its rule is switched to Block, unless someone revoked a block since it opened.
 - Uptime: monitors that are down are checked at their normal interval, so uptime percentages no longer understate outages. "Resend alert every N down checks" repeats sooner as a result.
 - Uptime: up to 64 checks run at once (was 32), and waiting checks start as soon as another finishes.
+- Database: three migrations run at the first start of this version. The start takes longer on installations with many stored uptime results, whose index is rebuilt (about 3 seconds for 3 million results in a test).
+- Uptime: when an outage that was already alerted ends during a maintenance window, the recovery notice is now sent. Other alerts stay silent in a window.
+- Errors: alert rules counting affected users no longer slow down ingest on busy issues (about 20 times faster with 20,000 events in the window).
 - Uptime: the monitor list and the metrics endpoint are much faster with many monitors; 24-hour uptime there can be up to a minute old.
 - Observe: the Traces page loads its field list up to 14 times faster on large installations. Filtering traces by service across all projects takes somewhat longer, because spans in every project are now considered.
 - Observe: alert rules are evaluated four at a time, so slow rules no longer delay the others.
@@ -49,6 +52,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 - Observe alerts: a failed evaluation no longer loses the resolved notification or repeats the firing one; a rule edited or disabled while it is being evaluated no longer fires afterwards; metric rules grouped by an attribute with very long values work.
 - Observe: a trace across several projects is listed once, with the figures of all its spans; filters match its spans in every project shown.
 - Observe: rates are correct when chart buckets are shorter than the export interval (they showed 2 to 6 times the value).
+- Observe: rates and percentiles are correct when apps send the same metric with different temporality (delta and cumulative). Data stored before the upgrade keeps the old reading.
 - Observe: percentiles grouped by an attribute with hundreds of values are complete, and those of growing exponential histograms are no longer distorted; exemplars follow the chart's attribute filter.
 - Observe: JSON and Elasticsearch bulk requests with more than 100,000 lines answer 413 instead of being cut silently.
 - Observe: a very long service name no longer rejects the whole batch; filters with invalid characters answer 422 instead of 500.
