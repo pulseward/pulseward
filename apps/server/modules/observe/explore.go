@@ -4,9 +4,11 @@ package observe
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,7 +53,31 @@ func (m *Module) logFields(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	return m.fields(w, r, newestLogsSQL(q, &a, "SELECT t.attributes || t.resource AS a", cond, fieldSample), a)
+	out, err := m.fields(r.Context(), newestLogsSQL(q, &a, "SELECT t.attributes || t.resource AS a", cond, fieldSample), a)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+// traceSample is how many of each project's newest root spans and newest server or consumer spans
+// name the traces spanFields samples.
+const traceSample = 500
+
+// newestTraces selects the traces of those spans. No index orders all spans by time, so the
+// newest ones are found through their traces (spans_red_idx, spans_root_idx, then spans_trace_idx).
+func (q *query) newestTraces(a *args) string {
+	pick := func(cond string) string {
+		c := " AND t.start_time >= " + a.add(q.from) + " AND t.start_time < " + a.add(q.to)
+		return "(SELECT t.project_id, t.trace_id FROM observe.spans t WHERE t.project_id = p.id" + c + cond + " ORDER BY t.start_time DESC LIMIT " + strconv.Itoa(traceSample) + ")"
+	}
+	red := redSpans
+	if s := q.qs.Get("service"); s != "" {
+		red += " AND t.service = " + a.add(s)
+	}
+	return "SELECT DISTINCT x.project_id, x.trace_id FROM unnest(" + a.add(q.projects) + "::uuid[]) p(id), LATERAL (" +
+		pick(red) + " UNION ALL " + pick(" AND t.parent_span_id IS NULL") + ") x"
 }
 
 func (m *Module) spanFields(w http.ResponseWriter, r *http.Request) error {
@@ -65,28 +91,41 @@ func (m *Module) spanFields(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	return m.fields(w, r, "SELECT t.attributes || t.resource AS a FROM observe.spans t WHERE "+cond+" ORDER BY t.start_time DESC LIMIT "+a.add(fieldSample), a)
+	// The spans of the newest traces first; when those hold no full sample (rare attributes, few
+	// spans), the newest spans of the whole range.
+	const cols, newest = "SELECT t.attributes || t.resource AS a FROM ", " ORDER BY t.start_time DESC LIMIT "
+	ta := slices.Clone(a)
+	out, err := m.fields(r.Context(), cols+"("+q.newestTraces(&ta)+") n, LATERAL (SELECT * FROM observe.spans t WHERE t.project_id = n.project_id AND t.trace_id = n.trace_id AND "+
+		cond+" OFFSET 0) t"+newest+ta.add(fieldSample), ta)
+	if err == nil && out.Sampled < fieldSample {
+		out, err = m.fields(r.Context(), cols+"observe.spans t WHERE "+cond+newest+a.add(fieldSample), a)
+	}
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, out)
+	return nil
 }
 
 // fields counts keys and values of the attribute objects (column a) of sample.
-func (m *Module) fields(w http.ResponseWriter, r *http.Request, sample string, a args) error {
-	ctx := r.Context()
+func (m *Module) fields(ctx context.Context, sample string, a args) (FieldList, error) {
 	var out FieldList
-	if err := m.db(ctx).QueryRow(ctx, "SELECT count(*) FROM ("+sample+") s", a...).Scan(&out.Sampled); err != nil {
-		return fmt.Errorf("field sample: %w", err)
-	}
+	// The row without a key counts the sample.
 	// Values longer than 200 characters are not useful facets: counted for the key, not listed.
-	rows, _ := m.db(ctx).Query(ctx, `SELECT e.key, CASE WHEN length(e.value) <= 200 THEN e.value END, count(*)
-		FROM (`+sample+`) s, jsonb_each_text(s.a) e GROUP BY 1, 2 LIMIT 50000`, a...)
+	rows, _ := m.db(ctx).Query(ctx, `WITH s AS MATERIALIZED (`+sample+`) SELECT NULL::text, NULL::text, count(*) FROM s UNION ALL
+		(SELECT e.key, CASE WHEN length(e.value) <= 200 THEN e.value END, count(*) FROM s, jsonb_each_text(s.a) e GROUP BY 1, 2 LIMIT 50000)`, a...)
 	byKey := map[string]*Field{}
-	var k string
-	var v *string
+	var k, v *string
 	var n int64
 	if _, err := pgx.ForEachRow(rows, []any{&k, &v, &n}, func() error {
-		f := byKey[k]
+		if k == nil {
+			out.Sampled = n
+			return nil
+		}
+		f := byKey[*k]
 		if f == nil {
-			f = &Field{Key: k, Values: []FieldValue{}}
-			byKey[k] = f
+			f = &Field{Key: *k, Values: []FieldValue{}}
+			byKey[*k] = f
 		}
 		f.Count += n
 		if v != nil {
@@ -94,7 +133,7 @@ func (m *Module) fields(w http.ResponseWriter, r *http.Request, sample string, a
 		}
 		return nil
 	}); err != nil {
-		return fmt.Errorf("fields: %w", err)
+		return out, fmt.Errorf("fields: %w", err)
 	}
 	out.Fields = make([]Field, 0, len(byKey))
 	for _, f := range byKey {
@@ -104,8 +143,7 @@ func (m *Module) fields(w http.ResponseWriter, r *http.Request, sample string, a
 	}
 	slices.SortFunc(out.Fields, func(x, y Field) int { return cmp.Or(cmp.Compare(y.Count, x.Count), cmp.Compare(x.Key, y.Key)) })
 	out.Fields = out.Fields[:min(len(out.Fields), maxFields)]
-	kernel.WriteJSON(w, http.StatusOK, out)
-	return nil
+	return out, nil
 }
 
 type MapNode struct {

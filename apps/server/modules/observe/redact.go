@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -233,7 +234,6 @@ func (r *redactor) batch(kind sigKind, b *batch) {
 	for _, row := range b.rows {
 		switch kind {
 		case sigLogs:
-			w.dropped = false
 			w.attrs(row[11])
 			w.attrs(row[12])
 			if row[5] != nil {
@@ -244,13 +244,7 @@ func (r *redactor) batch(kind sigKind, b *batch) {
 				}
 			} else if s, _ := row[4].(string); s != "" {
 				// JSON log lines without a body field keep the whole object as body text: redact its keys too.
-				if w.dropped && strings.HasPrefix(s, "{") {
-					var o map[string]any
-					if json.Unmarshal([]byte(s), &o) == nil {
-						s = jsonText(w.value(o))
-					}
-				}
-				row[4] = clean(r.mask(s), maxBodyLen)
+				row[4] = clean(r.mask(r.jsonLine(s)), maxBodyLen)
 			}
 		case sigSpans:
 			row[9] = r.mask(row[9].(string))
@@ -278,6 +272,52 @@ func (r *redactor) batch(kind sigKind, b *batch) {
 			}
 		}
 	}
+}
+
+// jsonLine drops keys from a log body that is a JSON object as text. A line cut at maxBodyLen no
+// longer parses: it is read field by field up to the cut. Text that is no JSON object, or without a key to drop, comes back as it is.
+func (r *redactor) jsonLine(s string) string {
+	if (len(r.exact) == 0 && r.glob == nil) || !strings.HasPrefix(strings.TrimSpace(s), "{") {
+		return s
+	}
+	o := map[string]any{}
+	cut := false
+	if err := json.Unmarshal([]byte(s), &o); err != nil {
+		if len(s) <= maxBodyLen-utf8.UTFMax {
+			return s
+		}
+		o = map[string]any{}
+		dec := json.NewDecoder(strings.NewReader(s))
+		_, _ = dec.Token() // {
+		for dec.More() {
+			k, err := dec.Token()
+			key, ok := k.(string)
+			if err != nil || !ok {
+				break
+			}
+			rest := strings.TrimLeft(s[dec.InputOffset():], ": \t")
+			var v any
+			if dec.Decode(&v) != nil { // the cut field: a string stays as far as it came, a map or array could hide a dropped key
+				if str, ok := strings.CutPrefix(rest, `"`); ok && !r.drops(key) {
+					o[key] = str
+				} else {
+					cut = true
+				}
+				break
+			}
+			o[key] = v
+		}
+		if !cut && len(o) == 0 {
+			return s // no JSON
+		}
+	}
+	// Its own walker: seen holds addresses, and o does not outlive this call.
+	w := &walker{r: r, seen: map[uintptr]bool{}}
+	w.value(o)
+	if !w.dropped && !cut {
+		return s
+	}
+	return jsonText(o)
 }
 
 // walker redacts nested values; seen skips maps shared by many rows (a resource's attributes).

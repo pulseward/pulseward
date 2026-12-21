@@ -66,7 +66,7 @@ func (m *Module) createView(w http.ResponseWriter, r *http.Request) error {
 	if !slices.Contains(viewPages, in.Page) {
 		bad["page"] = "is not an Observe page"
 	}
-	if in.Name == "" || len(in.Name) > 100 {
+	if in.Name == "" || len(in.Name) > 100 || !validText(in.Name) {
 		bad["name"] = "must be 1 to 100 characters"
 	}
 	if len(in.Query) > 4000 {

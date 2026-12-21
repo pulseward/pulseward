@@ -129,7 +129,7 @@ func resource(r *resourcepb.Resource) res {
 	a := attrs(r.GetAttributes(), 0)
 	out := res{attrs: a, service: unknownService}
 	if s, ok := a["service.name"].(string); ok && s != "" {
-		out.service = s
+		out.service = clean(s, 256) // indexed: Postgres refuses index rows over 2.7 kB
 	}
 	for _, k := range []string{"deployment.environment.name", "deployment.environment"} {
 		if s, ok := a[k].(string); ok && s != "" {
