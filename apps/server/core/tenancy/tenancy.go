@@ -193,14 +193,14 @@ func (m *Module) Project(ctx context.Context, org kernel.Org, slug string) (kern
 
 // Can is THE permission check. One query per call, nothing cached across requests.
 func (m *Module) Can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project) (bool, error) {
-	return m.can(ctx, p, perm, org, project, true)
+	return m.can(ctx, m.deps.Pool, p, perm, org, project, true)
 }
 
-// UserCan is Can for a user who is not making the request (background notifications, wired into
-// core/notifications from cmd/pulseward; not part of kernel.Tenancy): roles and grants only, without
-// the org's session policies, which apply when the user opens what they were sent.
+// UserCan is Can for a user who is not making the request (assignees, comment authors, recipients of
+// notifications): roles and grants only, without the org's session policies, which apply when the
+// user opens what they were sent.
 func (m *Module) UserCan(ctx context.Context, userID, perm string, org kernel.Org, project *kernel.Project) (bool, error) {
-	return m.can(ctx, kernel.Principal{Kind: kernel.PrincipalUser, UserID: userID}, perm, org, project, false)
+	return m.can(ctx, m.deps.Pool, kernel.Principal{Kind: kernel.PrincipalUser, UserID: userID}, perm, org, project, false)
 }
 
 // checkPolicy enforces the org's session requirements (2FA, allowed sign-in methods).
@@ -217,9 +217,14 @@ func checkPolicy(p kernel.Principal, requireTwoFactor bool, allowedSignIn []stri
 // signInMethod maps a session's method ("password", "oauth:google") to the org setting's IDs.
 func signInMethod(method string) string { return strings.TrimPrefix(method, "oauth:") }
 
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // can is Can; policy=false skips the org's session requirements, for checks on behalf of someone
-// who is not making the request (an inviter at acceptance).
-func (m *Module) can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project, policy bool) (bool, error) {
+// who is not making the request (an inviter at acceptance). q is the pool, or the caller's
+// transaction: inside one, a second connection could deadlock the pool.
+func (m *Module) can(ctx context.Context, q querier, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project, policy bool) (bool, error) {
 	// Keys are ingestion-only; instance admins get no implicit org access. An API token narrows
 	// its user's permissions to its scopes and org (never widens them).
 	if p.Kind != kernel.PrincipalUser || !isUUID(p.UserID) || !isUUID(org.ID) || !p.TokenAllows(perm, org.ID) {
@@ -241,7 +246,7 @@ func (m *Module) can(ctx context.Context, p kernel.Principal, perm string, org k
 		allowedSignIn             []string
 	)
 	// A project grant only matches when a project is given ($4 NULL never equals project_id).
-	err := m.deps.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT o.require_two_factor, o.allowed_sign_in, ms.role, EXISTS (
 			SELECT 1 FROM tenancy.grants g
 			WHERE g.org_id = o.id AND g.user_id = ms.user_id AND g.permission = $3

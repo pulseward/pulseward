@@ -178,15 +178,25 @@ func (m *Module) removeGrant(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return forbidden("You can only remove permissions you hold yourself.")
 	}
-	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM tenancy.grants WHERE id = $1 AND org_id = $2`, id, org.ID); err != nil {
-		return fmt.Errorf("remove grant: %w", err)
-	}
 	var projectID string
 	if proj != nil {
 		projectID = proj.ID
 	}
+	var dropped []droppedGrant // what the user passed on by it
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM tenancy.grants WHERE id = $1 AND org_id = $2`, id, org.ID); err != nil {
+			return err
+		}
+		var err error
+		dropped, err = m.dropOrphanGrants(ctx, tx, org.ID, []droppedGrant{{g.UserID, g.Permission, projectID}})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("remove grant: %w", err)
+	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "tenancy.grant.removed", OrgID: org.ID, ProjectID: projectID,
 		TargetType: "user", TargetID: g.UserID, Meta: map[string]any{"permission": g.Permission, "project": projectSlug(proj)}})
+	m.auditDroppedGrants(ctx, org.ID, dropped, "granter_lost_permission")
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

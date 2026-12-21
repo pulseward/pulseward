@@ -33,6 +33,10 @@ func (fakeTenancy) Org(context.Context, string) (kernel.Org, error) {
 func (fakeTenancy) Project(context.Context, kernel.Org, string) (kernel.Project, error) {
 	return kernel.Project{}, kernel.ErrNotFound
 }
+func (fakeTenancy) UserCan(context.Context, string, string, kernel.Org, *kernel.Project) (bool, error) {
+	return false, nil
+}
+
 func (fakeTenancy) Can(context.Context, kernel.Principal, string, kernel.Org, *kernel.Project) (bool, error) {
 	return false, nil
 }

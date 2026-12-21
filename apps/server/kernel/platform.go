@@ -380,7 +380,9 @@ func (p *Platform) meta(next http.Handler) http.Handler {
 				ip = v
 			}
 		}
-		m := RequestMeta{IP: ip, UserAgent: r.UserAgent(), RequestID: r.Header.Get("X-Request-Id")}
+		// Client-controlled text that gets stored: Postgres refuses invalid UTF-8, which would lose the
+		// audit entry it belongs to.
+		m := RequestMeta{IP: strings.ToValidUTF8(ip, "?"), UserAgent: strings.ToValidUTF8(r.UserAgent(), "?"), RequestID: strings.ToValidUTF8(r.Header.Get("X-Request-Id"), "?")}
 		next.ServeHTTP(w, r.WithContext(WithMeta(r.Context(), m)))
 	})
 }
@@ -487,8 +489,12 @@ func (p *Platform) key(module string, kind KeyKind, extract func(*http.Request) 
 			return
 		}
 		if err != nil {
-			p.Deps.Log.Error("authenticate key", "err", err)
-			WriteError(w, err)
+			if !clientGone(err) {
+				p.Deps.Log.Error("authenticate key", "err", err)
+			}
+			// Not 500: exporters drop their data on that, and retry a 503.
+			w.Header().Set("Retry-After", "2")
+			WriteError(w, Errorf(http.StatusServiceUnavailable, "unavailable", "The server cannot check the API key right now, retry later."))
 			return
 		}
 		ctx := WithPrincipal(r.Context(), pr)

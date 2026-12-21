@@ -183,6 +183,9 @@ var (
 	// escapeMarkdown escapes markdown for Teams TextBlocks.
 	escapeMarkdown = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "*", `\*`, "_", `\_`,
 		"`", "\\`", "#", `\#`, "<", "&lt;", ">", "&gt;").Replace
+	// escapeDiscord escapes markdown for Discord embeds, which decode no HTML entities.
+	escapeDiscord = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "*", `\*`, "_", `\_`,
+		"`", "\\`", "#", `\#`, "<", `\<`, ">", `\>`, "~", `\~`, "|", `\|`).Replace
 )
 
 func format(typ string, m *message, id string) ([]byte, error) {
@@ -231,11 +234,13 @@ func format(typ string, m *message, id string) ([]byte, error) {
 		blocks = append(blocks, map[string]any{"type": "context", "elements": []any{map[string]any{"type": "mrkdwn", "text": escapeAngle(footer(m))}}})
 		v = map[string]any{"text": escapeAngle(headline(m)), "blocks": blocks}
 	case "discord":
+		// Titles, descriptions and fields render markdown, masked links too: escape it, like for Teams
+		// (titles, shown in push previews, only where a link would start).
 		var df []any
 		for _, f := range fs[:min(len(fs), 25)] {
-			df = append(df, map[string]any{"name": cut(f.Name, 256), "value": cut(f.Value, 1024), "inline": true})
+			df = append(df, map[string]any{"name": cut(escapeDiscord(f.Name), 256), "value": cut(escapeDiscord(f.Value), 1024), "inline": true})
 		}
-		embed := map[string]any{"title": cut(headline(m), 256), "description": cut(m.Body, 4096), "color": severityColor(m.Severity),
+		embed := map[string]any{"title": cut(strings.ReplaceAll(headline(m), "](", `]\(`), 256), "description": cut(escapeDiscord(m.Body), 4096), "color": severityColor(m.Severity),
 			"fields": df, "footer": map[string]any{"text": cut(footer(m), 2048)}, "timestamp": m.Time.UTC().Format(time.RFC3339)}
 		if m.URL != "" {
 			embed["url"] = m.URL

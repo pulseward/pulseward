@@ -220,7 +220,7 @@ func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) 
 	}
 	p.Kind = kernel.PrincipalUser
 	if time.Since(lastSeen) > time.Minute {
-		if _, err := m.deps.Pool.Exec(ctx, `UPDATE auth.sessions SET last_seen_at = now() WHERE id = $1`, p.SessionID); err != nil {
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE auth.sessions SET last_seen_at = now() WHERE id = $1 AND last_seen_at < now() - interval '1 minute'`, p.SessionID); err != nil {
 			return kernel.Principal{}, fmt.Errorf("touch session: %w", err)
 		}
 	}
@@ -231,7 +231,7 @@ func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) 
 func (m *Module) Users(ctx context.Context, ids []string) (map[string]kernel.UserInfo, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT u.id::text, u.email, u.name, coalesce(u.avatar_url, ''),
 			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
-		FROM auth.users u WHERE u.id::text = ANY($1)`, ids)
+		FROM auth.users u WHERE u.id = ANY(SELECT x::uuid FROM unnest($1::text[]) x WHERE pg_input_is_valid(x, 'uuid'))`, ids)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[kernel.UserInfo])
 	if err != nil {
 		return nil, err
@@ -286,6 +286,10 @@ func (m *Module) startSession(w http.ResponseWriter, r *http.Request, userID, me
 			hashToken(c.Value)); err != nil {
 			return fmt.Errorf("create session: %w", err)
 		}
+	}
+	// Ended sessions are kept for a month (support, forensics), then their IP and user agent go too.
+	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM auth.sessions WHERE LEAST(expires_at, revoked_at) < now() - interval '30 days'`); err != nil {
+		return fmt.Errorf("create session: %w", err)
 	}
 	tok, hash := newToken()
 	var sid string

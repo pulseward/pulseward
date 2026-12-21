@@ -154,6 +154,9 @@ func TestFormatEscaping(t *testing.T) {
 	if b, _ := format("teams", &evil, ""); strings.Contains(string(b), "[click](") {
 		t.Errorf("teams: unescaped markdown: %s", b)
 	}
+	if b, _ := format("discord", &evil, ""); strings.Contains(string(b), "[click](") {
+		t.Errorf("discord: unescaped markdown: %s", b)
+	}
 	// Without a link there is no empty link either.
 	noURL := sample
 	noURL.URL = ""
@@ -734,6 +737,28 @@ func TestChannelAPI(t *testing.T) {
 	e.want("DELETE", b+"/channels/"+c.ID, admin, nil, 404)
 	if !strings.Contains(e.aud.json(), "notify.channel.deleted") {
 		t.Error("delete not audited")
+	}
+}
+
+// Disabling a channel gives up what is still waiting; enabling it again sends no old alerts.
+func TestDisabledChannelSendsNothing(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	ctx := context.Background()
+	in := map[string]any{"name": "Hook", "type": "webhook", "url": "https://hooks.example.com/in/x", "secret": "whsec_0123456789abcdef"}
+	hook := e.create(o, in)
+	if err := e.m.Notify(ctx, o.Org, []string{hook.ID}, sample.Notification); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{false, true} {
+		in["enabled"] = on
+		e.want("PUT", "/api/v1/orgs/"+o.Slug+"/notify/channels/"+hook.ID, o.owner, in, 200)
+		if err := e.m.deliverDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, le, _, _ := e.state(hook.ID); s != "failed" || le != "the channel was disabled" || e.rc.count() != 0 {
+		t.Errorf("delivery: %s %q, %d sent", s, le, e.rc.count())
 	}
 }
 

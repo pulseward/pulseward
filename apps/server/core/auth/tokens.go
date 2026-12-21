@@ -241,7 +241,8 @@ func (m *Module) authenticateToken(ctx context.Context, raw string) (kernel.Prin
 		p.TokenOrg = *org
 	}
 	if lastUsed == nil || time.Since(*lastUsed) > tokenTouchLag {
-		if _, err := m.deps.Pool.Exec(ctx, `UPDATE auth.api_tokens SET last_used_at = now() WHERE id = $1`, p.TokenID); err != nil {
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE auth.api_tokens SET last_used_at = now() WHERE id = (SELECT id FROM auth.api_tokens
+			WHERE id = $1 AND last_used_at IS NOT DISTINCT FROM $2 FOR UPDATE SKIP LOCKED)`, p.TokenID, lastUsed); err != nil {
 			m.deps.Log.Error("api token last_used_at", "token", p.TokenID, "err", err) // bookkeeping only
 		}
 	}
