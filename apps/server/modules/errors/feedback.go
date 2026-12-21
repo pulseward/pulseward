@@ -158,6 +158,11 @@ func (m *Module) acceptFeedback(r *http.Request, in feedbackIn) error {
 	if !feedbackByIP.Allow(proj.ID+" "+ipKey(ip), feedbackPerIP, time.Hour) || !feedbackByProject.Allow(proj.ID, feedbackPerProject, time.Hour) {
 		return errFeedbackLimited
 	}
+	s, err := m.projectScrubber(ctx, proj.ID)
+	if err != nil {
+		return err
+	}
+	in.comments = s.rules.Mask(in.comments) // name and email are what the user chose to leave
 	var ev *string
 	if in.eventID != "" {
 		ev = &in.eventID
@@ -171,7 +176,7 @@ func (m *Module) acceptFeedback(r *http.Request, in feedbackIn) error {
 		SELECT $1, $2::uuid, $3, $4, $5, $6, $7, $8, $9 WHERE NOT EXISTS (SELECT 1 FROM errors.user_reports
 			WHERE project_id = $1 AND created_at > now() - interval '1 hour' AND lower(comments) = lower($5))
 		RETURNING id::text`, proj.ID, ev, cutRunes(in.name, maxFeedbackName),
-		cutRunes(in.email, maxFeedbackName), in.comments, scrubURL(cutRunes(in.url, 2048)), cutRunes(in.source, 50), shot, shotType).Scan(&id)
+		cutRunes(in.email, maxFeedbackName), in.comments, s.url(cutRunes(in.url, 2048)), cutRunes(in.source, 50), shot, shotType).Scan(&id)
 	if stderrors.Is(err, pgx.ErrNoRows) {
 		return nil // the same text within the hour
 	}

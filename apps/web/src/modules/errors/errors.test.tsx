@@ -433,3 +433,15 @@ describe("inbound filters page", () => {
     await waitFor(() => expect(calls.find((c) => c.method === "PUT" && c.url === `${base}/crons`)?.body).toEqual({ createMonitors: true }));
   });
 });
+
+describe("privacy page", () => {
+  it("saves the project's fields to filter and masks", async () => {
+    const path = "/api/v1/orgs/acme/projects/web/errors/redaction";
+    const calls = mockApi({ [path]: { dropKeys: ["phone"], mask: [], storeIp: true } });
+    open("/acme/errors/privacy", ["errors.settings.manage"]);
+    await userEvent.type(await screen.findByLabelText("Fields to filter"), "address*{Enter}");
+    await userEvent.click(screen.getByRole("checkbox", { name: /Email addresses/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")).toEqual({ method: "PUT", url: path, body: { dropKeys: ["phone", "address*"], mask: ["email"] } }));
+  });
+});

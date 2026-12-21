@@ -5,6 +5,8 @@ package errors
 import (
 	"reflect"
 	"testing"
+
+	"github.com/pulseward/pulseward/apps/server/internal/redact"
 )
 
 func TestScrub(t *testing.T) {
@@ -24,7 +26,7 @@ func TestScrub(t *testing.T) {
 		User:        map[string]any{"id": "1", "email": "a@b.io", "ip_address": "10.0.0.1", "username": "token-user"},
 		Exceptions:  []Exception{{Type: "E", Stacktrace: &Stacktrace{Frames: []Frame{{Vars: map[string]any{"passwd": "x", "n": 1.0}}}}}},
 	}
-	scrub(ev)
+	noRules.event(ev)
 	r := ev.Request
 	if r.URL != "https://x.io/cb?code=1&access_token=[Filtered]&state=ok#frag" {
 		t.Errorf("url %s", r.URL)
@@ -62,6 +64,8 @@ func TestScrub(t *testing.T) {
 	}
 }
 
+var noRules = scrubber{redact.New(nil, nil)}
+
 func TestScrubURL(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://user:secret@example.com/a?x=1":           "https://[Filtered]@example.com/a?x=1",
@@ -71,7 +75,7 @@ func TestScrubURL(t *testing.T) {
 		"https://example.com/plain":                       "https://example.com/plain",
 		"/relative?password=hunter2":                      "/relative?password=[Filtered]",
 	} {
-		if got := scrubURL(in); got != want {
+		if got := noRules.url(in); got != want {
 			t.Errorf("scrubURL(%q) = %q, want %q", in, got, want)
 		}
 	}

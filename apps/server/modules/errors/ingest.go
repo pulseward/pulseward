@@ -409,8 +409,13 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 	if note := unmappedNote(&n); note != "" {
 		n.ProcessingNotes = append(n.ProcessingNotes, note)
 	}
-	scrub(&n.Event)
-	enrich(&n.Event, raw, meta.IP, meta.UserAgent)
+	n.hash = fingerprint(&n) // before the project's rules, so changing them never splits issues
+	s, err := m.projectScrubber(r.Context(), proj.ID)
+	if err != nil {
+		return "", err
+	}
+	s.event(&n.Event)
+	enrich(&n.Event, raw, meta.IP, meta.UserAgent, !s.hideIP)
 	data, err := fit(&n.Event)
 	if err != nil {
 		return "", err

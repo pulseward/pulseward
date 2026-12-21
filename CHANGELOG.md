@@ -7,6 +7,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Added
 
 - Observe alert rules: **For (minutes)** fires a rule only once its condition has held that long, so short spikes stay quiet. The rules list shows since when a condition holds (`forMinutes`, `pendingSince` in the API).
+- Errors > Privacy: rules per project that filter fields by name and mask emails, card numbers, IBANs, credentials and IP addresses in messages, breadcrumbs, URLs and field values before an event is stored. Issues are not split by it.
 
 ### Security
 

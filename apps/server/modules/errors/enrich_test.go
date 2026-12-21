@@ -17,7 +17,7 @@ const (
 func enriched(t *testing.T, raw map[string]any, requestUA string) Event {
 	t.Helper()
 	n := process(t, raw)
-	enrich(&n.Event, raw, ingestIP, requestUA)
+	enrich(&n.Event, raw, ingestIP, requestUA, storeIP)
 	return n.Event
 }
 

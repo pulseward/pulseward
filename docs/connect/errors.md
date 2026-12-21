@@ -90,6 +90,15 @@ The issue page names **suspect commits**: the commits of the event's release tha
 - **External links**: attach tickets (Jira, Linear, GitHub, ...) to an issue on its page; the list marks linked issues, and Copy for AI includes them.
 - **Saved searches**: "Saved searches" in the issue list's filter bar stores the current search, status, level, environment, sort and project filter for the whole organization. A search is listed only to members who can see all projects it covered.
 
+## Privacy
+
+Fields named like `password`, `secret`, `token`, `auth`, `card` or `ssn`, cookies, authorization headers, bearer tokens and JWTs are always filtered before an event is stored. **Errors > Privacy** (per project) adds your own rules:
+
+- **Fields to filter**: names (`phone`, `address*`, any case) whose value becomes `[Filtered]` in tags, extra data, contexts, breadcrumb data, local variables, request headers, body and query parameters.
+- **Masks** for emails, card numbers, IBANs, credentials and IP addresses in messages, exception values, breadcrumbs, URLs, field values and feedback comments. Masking IP addresses also stops storing the client IP; the location derived from it stays.
+
+Both also apply to the event's user, where a match is removed: send a user ID (`Sentry.setUser({ id })`) so that affected users are still counted. The name and email someone enters in the feedback form are kept. The rules apply to events received from then on, do not change stored ones, and do not change which issue an event belongs to.
+
 ## Noise and CSP reports
 
 - Filter noise in Pulseward, not in the app: **Errors > Inbound filters** (per project) drops localhost, browser extensions, legacy browsers, crawlers and error message or release patterns. A per-issue hourly cap samples floods.

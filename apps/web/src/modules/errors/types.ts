@@ -2,6 +2,8 @@
 
 // Mirrors apps/server/modules/errors/model.go and the contract in api.go. Keep both in sync.
 
+import type { RedactionRules } from "@/kernel/redaction-form";
+
 export type Level = "fatal" | "error" | "warning" | "info" | "debug";
 export type IssueStatus = "unresolved" | "resolved" | "ignored";
 
@@ -87,6 +89,9 @@ export type InboundFilters = {
   /** Globs against the event's release. */
   releases: string[];
 };
+
+/** GET/PUT /redaction (Project route): privacy rules at ingest; storeIp = the instance setting PULSEWARD_ERRORS_STORE_IP. */
+export type Redaction = RedactionRules & { storeIp: boolean };
 
 export type FilterName = "localhost" | "browser_extensions" | "legacy_browsers" | "web_crawlers" | "error_messages" | "releases";
 

@@ -31,7 +31,7 @@ func (m *Module) save(ctx context.Context, projectID string, n *normalized, data
 	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // no-op after commit
 
 	ev := &n.Event
-	fp := fingerprint(n)
+	fp := n.hash
 	issueID, prev, prevRelease, reopen, capped, err := m.upsertIssue(ctx, tx, projectID, fp, n)
 	if err != nil {
 		return false, err
