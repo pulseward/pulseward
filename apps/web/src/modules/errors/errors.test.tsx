@@ -439,14 +439,29 @@ describe("inbound filters page", () => {
 describe("issue rules page", () => {
   const base = "/api/v1/orgs/acme/projects/web/errors";
   it("turns auto-resolve on with a number of days", async () => {
-    const calls = mockApi({ [`${base}/auto-resolve`]: { days: 0 } });
+    const calls = mockApi({ [`${base}/auto-resolve`]: { days: 0 }, [`${base}/grouping`]: { rules: [] } });
     open("/acme/errors/rules", ["errors.settings.manage"]);
     await userEvent.click(await screen.findByRole("switch", { name: "Resolve inactive issues" }));
     const days = screen.getByLabelText(/Days without a new event/);
     await userEvent.clear(days);
     await userEvent.type(days, "30");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(screen.getAllByRole("button", { name: "Save" })[0]!);
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ days: 30 }));
+  });
+
+  it("adds, orders and saves grouping rules", async () => {
+    const rule = { attribute: "type", pattern: "ApiError", fingerprint: ["{{ default }}", "{{ transaction }}"] };
+    const calls = mockApi({ [`${base}/auto-resolve`]: { days: 0 }, [`${base}/grouping`]: { rules: [rule] } });
+    open("/acme/errors/rules", ["errors.settings.manage"]);
+    await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
+    const added = within(screen.getByRole("listitem", { name: "Rule 2" }));
+    await userEvent.type(added.getByLabelText(/^matches/), "*timed out*");
+    await userEvent.type(added.getByLabelText(/^group by/), "timeouts{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "Move rule 2 up" }));
+    await userEvent.click(screen.getAllByRole("button", { name: "Save" })[1]!);
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PUT")).toMatchObject({ url: `${base}/grouping`, body: { rules: [{ attribute: "message", pattern: "*timed out*", fingerprint: ["timeouts"] }, rule] } }),
+    );
   });
 });
 

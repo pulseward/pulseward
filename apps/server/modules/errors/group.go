@@ -26,6 +26,10 @@ func fingerprint(n *normalized) []byte {
 			}
 		}
 	}
+	return hashComponents(comps)
+}
+
+func hashComponents(comps []string) []byte {
 	h := sha256.New()
 	h.Write([]byte(groupingVersion))
 	for _, c := range comps {
