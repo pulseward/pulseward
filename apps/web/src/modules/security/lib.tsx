@@ -7,13 +7,13 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { EntityLink, textLink } from "@/kernel/entity-link";
-import { timeFmt, capitalize } from "@/kernel/format";
+import { timeFmt, capitalize, fmt } from "@/kernel/format";
 export { fmt, capitalize, personName } from "@/kernel/format";
 export { useParam } from "@/kernel/url-state";
 import { TimeRangePicker, useTimeRange } from "@/kernel/time-range";
 import { Copyable } from "@/kernel/copy";
 import { Alert } from "@a31labs/rax/alert";
-import type { FindingStatus, RuleAction, SdkStatus, Severity } from "./types";
+import type { Finding, FindingDetail, FindingResponse, FindingStatus, RuleAction, SdkStatus, Severity } from "./types";
 export { useApi, useCursorList, LoadMore, LoadError } from "@/kernel/data";
 
 // Time range presets of Security (kernel/time-range keeps the range in the URL).
@@ -90,6 +90,41 @@ export const STATUS_LABEL: Record<FindingStatus, string> = { open: "Open", ackno
 
 export function StatusBadge({ status }: { status: FindingStatus }) {
   return <Badge tone={statusTone[status]}>{STATUS_LABEL[status]}</Badge>;
+}
+
+export const RESPONSE_LABEL: Record<FindingResponse, string> = { blocked: "Blocked", app_blocked: "Blocked in app", would_block: "Would block", none: "Detected only" };
+const responseTone: Record<FindingResponse, "ok" | "warn" | "idle"> = { blocked: "ok", app_blocked: "ok", would_block: "warn", none: "idle" };
+
+/** What was done about a finding, next to its status (blocked by Pulseward, by the app's SDK, would have been, nothing). */
+export function ResponseBadge({ response }: { response: FindingResponse }) {
+  return <Badge tone={responseTone[response]}>{RESPONSE_LABEL[response]}</Badge>;
+}
+
+/**
+ * One line on what was done about a finding: the block that covers it (its own, automatic or from the
+ * dashboard, or an earlier one on the same subject) with the requests refused since, the app's local
+ * block, or why nothing was blocked.
+ */
+export function responseText(f: Finding, d: Pick<FindingDetail, "actions" | "appRefused">): string {
+  const refused = (n: number | null | undefined) => (n == null ? "" : n > 0 ? ` ${fmt(n)} ${n === 1 ? "request" : "requests"} refused since.` : " No refused requests reported yet (needs SDK 0.6.0).");
+  const subject = f.subjectKind === "ip" ? "IP" : "account";
+  switch (f.response) {
+    case "blocked": {
+      const blocks = d.actions.filter((a) => a.type === "block");
+      const b = blocks.find((a) => a.id === f.details.blockedBy) ?? blocks[0];
+      if (!b) return `Blocked.`;
+      const state = b.active ? "in force" : b.revokedAt ? "revoked" : "expired";
+      const how = b.id === f.details.blockedBy ? `Already blocked by an earlier action (${state})` : `${b.automatic ? "Blocked automatically" : "Blocked from the dashboard"} (${state})`;
+      const counted = blocks.filter((a) => a.refused !== undefined);
+      return `${how}.${refused(counted.length ? counted.reduce((n, a) => n + (a.refused ?? 0), 0) : undefined)}`;
+    }
+    case "app_blocked":
+      return `The app's SDK blocked the ${subject} locally (rule ${f.details.appBlocked}).${refused(d.appRefused)}`;
+    case "would_block":
+      return "Not blocked: the rule was on Monitor when it raised this finding.";
+    default:
+      return "Nothing was blocked: the rule does not block, or its action was not Block.";
+  }
 }
 
 const outcomeTone: Record<string, "ok" | "danger" | "warn" | "idle" | "neutral"> = { succeeded: "ok", failed: "danger", denied: "warn", blocked: "danger", detected: "warn" };

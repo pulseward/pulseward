@@ -301,6 +301,7 @@ describe("policy sync", () => {
   it("fetches with the ETag, applies 200, keeps the policy on 304 and on errors", async () => {
     let n = 0;
     const f = mockFetch((c) => {
+      if (c.url.endsWith("/v1/events")) return ok(); // the refusals' reports
       n++;
       if (n === 1) return new Response(JSON.stringify(policyBody), { status: 200, headers: { ETag: '"v2"' } });
       if (n === 2) {
@@ -373,6 +374,32 @@ describe("policy sync", () => {
     const blocked = f.events().flat().filter((e) => e.type === "access.blocked");
     expect(blocked.map((e) => e.attributes!.count)).toEqual([1, 2, 1]);
     expect(blocked[0]).toMatchObject({ outcome: "blocked", ip: "203.0.113.66", status: 403, route: "/api/x", attributes: { reason: "reputation:tor", count: 1 } });
+  });
+
+  it("reports blocklist, local rule and country refusals with the block's ID, rule and actor", async () => {
+    const policy = {
+      version: 4,
+      rules: { brute_force_ip: { action: "block", limit: 1, windowSeconds: 60, blockSeconds: 600 } },
+      blocklist: [{ id: "act-1", kind: "ip", value: "203.0.113.70" }, { id: "act-2", kind: "account", value: "u7" }],
+      blockCountries: ["KP"],
+      countriesAction: "block",
+    };
+    const f = mockFetch((c) => (c.url.endsWith("/v1/policy") ? new Response(JSON.stringify(policy), { status: 200 }) : ok()));
+    const s = createSecurity({ endpoint: EP, key: "k", fetch: f.fn, logger: quiet });
+    await s.refreshPolicy();
+    for (let i = 0; i < 3; i++) expect(await s.check({ ip: "203.0.113.70", route: "/a" })).toMatchObject({ allowed: false, reason: "blocklist", actionId: "act-1" });
+    expect(await s.check({ ip: "203.0.113.71", userId: "u7" })).toMatchObject({ allowed: false, reason: "blocklist", actionId: "act-2" });
+    expect(await s.check({ ip: "203.0.113.72", country: "KP" })).toMatchObject({ allowed: false, reason: "country" });
+    await s.loginFailed({ ip: "203.0.113.73", email: "a@example.com" });
+    expect(await s.check({ ip: "203.0.113.73" })).toMatchObject({ allowed: false, reason: "rule", rule: "brute_force_ip" });
+    await s.shutdown();
+    const blocked = f.events().flat().filter((e) => e.type === "access.blocked");
+    const ip70 = blocked.filter((e) => e.ip === "203.0.113.70");
+    expect(ip70.map((e) => e.attributes!.count)).toEqual([1, 2]);
+    expect(ip70[0]).toMatchObject({ outcome: "blocked", status: 403, route: "/a", attributes: { reason: "blocklist", action: "act-1" } });
+    expect(blocked.find((e) => e.ip === "203.0.113.71")).toMatchObject({ actor: { id: "u7" }, attributes: { reason: "blocklist", action: "act-2" } });
+    expect(blocked.find((e) => e.ip === "203.0.113.72")).toMatchObject({ attributes: { reason: "country", count: 1 } });
+    expect(blocked.find((e) => e.ip === "203.0.113.73")).toMatchObject({ attributes: { reason: "rule", rule: "brute_force_ip", count: 1 } });
   });
 });
 

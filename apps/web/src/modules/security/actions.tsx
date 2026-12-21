@@ -22,7 +22,7 @@ import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { actionsMarkdown } from "./ai";
-import { AccountLink, describeAction, fmtTime, IpLink, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, describeAction, fmt, fmtTime, IpLink, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
 import type { Action } from "./types";
 
 type ActionType = Action["type"];
@@ -223,6 +223,12 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
       cell: (a) => (
         <span className="flex flex-col gap-1">
           {actionStatus(a)}
+          {/* Blocks: the requests the SDKs refused for it since it was created (SDK 0.6.0+). */}
+          {a.refused !== undefined && (
+            <span className="text-sm text-ink-2" title="Requests the app's SDK refused for this block (reported by SDK 0.6.0 or later)">
+              {fmt(a.refused)} refused
+            </span>
+          )}
           <span className="text-sm text-ink-2 md:hidden">Expires {expiresText(a)}</span>
           {a.reason && (
             <span className="line-clamp-3 text-sm text-ink-2 lg:hidden" title={a.reason}>

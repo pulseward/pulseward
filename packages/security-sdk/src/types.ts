@@ -134,6 +134,8 @@ export type LocalRule =
   | "reset_flood";
 
 export type PolicyEntry = {
+  /** blocklist: the block action's ID, reported with the requests it refuses (access.blocked, attributes.action). */
+  id?: string;
   kind: "ip" | "cidr" | "account";
   value: string;
   expiresAt?: string | null;
@@ -188,6 +190,8 @@ export type Decision = {
   /** reason "reputation": the category whose list contains the IP; reason "agent": the AI agent's category. */
   category?: string;
   rule?: string;
+  /** reason "blocklist": the ID of the platform's block action that matched. */
+  actionId?: string;
   retryAfterSeconds?: number;
   /** A local rule or a policy list (reputation, country, AI agent) on monitor would have blocked this request. */
   wouldBlock?: boolean;

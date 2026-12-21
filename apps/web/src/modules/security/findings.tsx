@@ -25,8 +25,8 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, ModeNote, personName, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, subjectQuery, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
-import type { Finding, FindingDetail, FindingStatus, RuleInfo } from "./types";
+import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, subjectQuery, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
+import type { Finding, FindingDetail, FindingResponse, FindingStatus, RuleInfo } from "./types";
 
 
 export const subject = (s: Sec, f: Finding) => (f.subjectKind === "ip" ? <IpLink s={s} ip={f.ip} hash={f.subject} /> : <AccountLink s={s} account={f.subject} />);
@@ -55,7 +55,20 @@ export function findingColumns(s: Sec): Column<Finding>[] {
     },
     { id: "severity", header: "Severity", cell: (f) => <SeverityBadge severity={f.severity} />, sortValue: (f) => severityRank(f.severity), firstSort: "desc", hideable: true },
     { id: "subject", hideBelow: "md", header: "Subject", cell: (f) => subject(s, f), sortValue: (f) => (f.subjectKind === "ip" ? f.ip || f.subject : f.subject), hideable: true },
-    { id: "status", hideBelow: "sm", header: "Status", cell: (f) => <StatusBadge status={f.status} />, sortValue: (f) => STATUS_LABEL[f.status], hideable: true },
+    {
+      id: "status",
+      hideBelow: "sm",
+      header: "Status",
+      // The response (what was done) sits under the triage status: a column of its own pushes the table past 1440 px.
+      cell: (f) => (
+        <span className="flex flex-col items-start gap-1">
+          <StatusBadge status={f.status} />
+          <ResponseBadge response={f.response} />
+        </span>
+      ),
+      sortValue: (f) => STATUS_LABEL[f.status],
+      hideable: true,
+    },
     { id: "events", hideBelow: "sm", header: "Events", numeric: true, cell: (f) => fmt(f.eventCount), sortValue: (f) => f.eventCount, firstSort: "desc", hideable: true },
     { id: "last", hideBelow: "sm", header: "Last seen", cell: (f) => <RelativeTime date={f.lastSeen} />, sortValue: (f) => f.lastSeen, firstSort: "desc", hideable: true },
   ];
@@ -71,10 +84,11 @@ export function FindingsPage() {
   const severity = params.get("severity") ?? "";
   const rule = params.get("rule") ?? "";
   const assignee = params.get("assignee") ?? "";
+  const response = params.get("response") ?? "";
   const wouldBlock = params.get("wouldBlock") === "true";
   // from/to: created in that range (the overview's would-block link).
   const created = params.get("from") || params.get("to") ? { from: params.get("from"), to: params.get("to") } : null;
-  const listPath = s.api("/findings", { status, severity, rule, assignee, ip: params.get("ip"), account: params.get("account"), wouldBlock: wouldBlock ? "true" : null, ...created });
+  const listPath = s.api("/findings", { status, severity, rule, assignee, response, ip: params.get("ip"), account: params.get("account"), wouldBlock: wouldBlock ? "true" : null, ...created });
   const list = useCursorList<Finding>(listPath, "findings");
   const catalog = useApi<{ rules: RuleInfo[] }>(s.entityApi("/detection-rules"));
   const ruleItems = [{ value: "", label: "All rules" }, ...(catalog.data?.rules ?? []).map((r) => ({ value: r.name, label: r.title }))];
@@ -94,7 +108,7 @@ export function FindingsPage() {
         actions={
           <>
             <AiActions org={s.org.slug} prompt="analyze" />
-            <CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />
+            <CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, response, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />
           </>
         }
       />
@@ -129,6 +143,13 @@ export function FindingsPage() {
             { value: "", label: "Anyone" },
             { value: "me", label: "Assigned to me" },
           ]}
+        />
+        <Select
+          aria-label="Response"
+          className="w-[calc(50%-6px)] sm:w-44"
+          value={response}
+          onValueChange={(v) => set({ response: v || null })}
+          items={[{ value: "", label: "Any response" }, ...(Object.keys(RESPONSE_LABEL) as FindingResponse[]).map((k) => ({ value: k, label: RESPONSE_LABEL[k] }))]}
         />
         <FilterChips
           items={[...(wouldBlock ? [{ value: "wouldBlock", label: "Would have been blocked" }] : []), ...(created ? [{ value: "created", label: "Created in the selected range" }] : [])]}
@@ -274,7 +295,7 @@ export function FindingPage() {
             <CopyForAI
               getText={async () => {
                 const comments = await api<{ comments: Comment[] }>(s.entityApi(`/findings/${f.id}/comments`)).then((c) => c.comments, () => undefined);
-                return findingMarkdown(f, d.evidence, d.actions, { rule: d.rule, policy: d.policy, comments });
+                return findingMarkdown(f, d.evidence, d.actions, { rule: d.rule, policy: d.policy, comments, response: responseText(f, d) });
               }}
             />
           </div>
@@ -297,7 +318,18 @@ export function FindingPage() {
                   </span>
                 ),
               },
-              ...(d.policy ? [{ key: "Rule action", value: <ModeNote s={s} enforce={0} of={1} project={f.project} action={d.policy.action} /> }] : []),
+              {
+                key: "Response",
+                value: (
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Link to={s.href("/findings", { response: f.response, status: "all" })} title="Findings with this response">
+                      <ResponseBadge response={f.response} />
+                    </Link>
+                    <span>{responseText(f, d)}</span>
+                  </span>
+                ),
+              },
+              ...(d.policy ? [{ key: "Rule action now", value: <ModeNote s={s} enforce={0} of={1} project={f.project} action={d.policy.action} /> }] : []),
               ...(f.details.measured !== undefined
                 ? [{ key: "Measured", value: `${fmt(f.details.measured)} ${f.details.unit ?? ""} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
                 : []),

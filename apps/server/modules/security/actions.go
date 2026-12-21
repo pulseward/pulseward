@@ -79,8 +79,10 @@ type actionJSON struct {
 	RevokedAt *time.Time     `json:"revokedAt"`
 	RevokedBy *kernel.Person `json:"revokedBy"`
 	Active    bool           `json:"active"`
-	creator   *string
-	revoker   *string
+	// Refused: requests the SDKs refused for this block since it was created (blocks only; SDK 0.6.0+).
+	Refused *int64 `json:"refused,omitempty"`
+	creator *string
+	revoker *string
 }
 
 const actionCols = `id::text, COALESCE(project_id::text, ''), finding_id::text, type, kind, value, reason, automatic, expires_at, created_by::text,
@@ -106,7 +108,45 @@ func (m *Module) actions(ctx context.Context, where string, extra []any, limit i
 	if more {
 		list = list[:limit]
 	}
+	if err := m.refused(ctx, list); err != nil {
+		return nil, false, err
+	}
 	return list, more, m.decorateActions(ctx, list)
+}
+
+// refused counts per block action the requests the SDKs of the visible projects refused for it since
+// it was created: access.blocked reports with its ID in attributes.action (refusalReport).
+// ponytail: one grouped query over the index events_refused_idx; old blocks reach back to the retention cutoff.
+func (m *Module) refused(ctx context.Context, list []actionJSON) error {
+	var ids []string
+	var since time.Time
+	for _, a := range list {
+		if a.Type == "block" {
+			ids = append(ids, a.ID)
+			if since.IsZero() || a.CreatedAt.Before(since) {
+				since = a.CreatedAt
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT attributes->>'action', sum(`+reportCount+`)::bigint FROM security.events
+		WHERE type = 'access.blocked' AND attributes->>'action' = ANY($1) AND timestamp >= $2 AND project_id = ANY($3) GROUP BY 1`,
+		ids, since, kernel.ProjectIDs(ctx))
+	n := map[string]int64{}
+	var id string
+	var c int64
+	if _, err := pgx.ForEachRow(rows, []any{&id, &c}, func() error { n[id] = c; return nil }); err != nil {
+		return fmt.Errorf("refused requests: %w", err)
+	}
+	for i := range list {
+		if list[i].Type == "block" {
+			v := n[list[i].ID]
+			list[i].Refused = &v
+		}
+	}
+	return nil
 }
 
 // decorateActions resolves project slugs and the people (names only, never emails).

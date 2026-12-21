@@ -112,6 +112,17 @@ Every rule and every list (countries, each IP reputation category, each AI agent
 
 Manual blocks from the dashboard always apply; the allow list wins over everything. Switch single settings to Block once their reports look right: the overview shows what the settings on Monitor would have blocked in the range (requests, findings, and how many IPs and accounts), and the confirmation before saving a new Block names the numbers of the last 7 days. Policies saved before 0.5.0 kept their behavior: in enforce mode the SDK rules were moved to Block (platform rules only where automatic blocks were on), country lists that had entries to Block. The SDK and HTTP integrations need the 0.5.0 policy format (`action` per rule, `countriesAction`, `monitorReputation`, `monitorAgents`).
 
+## What a finding did
+
+Next to its triage status (open, acknowledged, resolved, ...) every finding shows its **response**, also in the findings list (under the status, with a filter):
+
+- **Blocked**: a block action covers its IP or account: the automatic block of a rule on Block, one added from the dashboard, or an earlier block of the same subject that was already in force (then no second block is created). The finding's detail names the block, whether it is still in force, and how many requests the app refused because of it since.
+- **Blocked in app**: the SDK's own rule refused the subject locally, before Pulseward saw the finding, with the requests the rule refused since.
+- **Would block**: the rule was on Monitor; the finding shows the block it would have created.
+- **Detected only**: nothing was blocked, for example because the rule never blocks (cross-site probing) or an SDK detection below high severity.
+
+"Rule action now" on the detail is the rule's current setting, not what happened when the finding was raised. The SDK (0.6.0 and later) reports each request it refuses as `access.blocked` (`attributes.reason` `blocklist` with the block's ID in `attributes.action`, `rule`, `country`, `reputation:<category>` or `agent:<category>`; once a minute per reason and subject, with a `count`), and the Actions page shows under each block's status how many requests it refused. These reports raise no findings of their own, so a blocked attacker does not keep opening new ones. Older SDKs refuse the same requests but report none of them, so their blocks show 0.
+
 ## Detection rules
 
 The SDK evaluates `brute_force_ip`, `brute_force_account`, `credential_stuffing`, `enumeration`, `probing`, `adaptive_probing`, `scanner`, `hammering`, `authz_probe`, `harvest`, `signup_flood` and `reset_flood` locally. Pulseward adds rules across all apps of the organization, among them distributed attacks, impossible travel, new countries, account takeover, attacks across apps and bot traffic (bots and automation clients such as curl, python-requests or headless browsers by their user agent; Googlebot and Bingbot count only on sign-in and API key endpoints; scanners stay their own rule). Bot traffic is medium and blocks nothing automatically by default. It cannot tell your own automation from someone else's: your services, monitors or test runs calling the app with such clients count too, so raise its limit or turn it off when they do. A user agent can be faked: claiming to be Googlebot only keeps public-page requests out of this one rule, every other rule counts them.

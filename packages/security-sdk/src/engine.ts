@@ -277,7 +277,7 @@ export class Engine {
     if (listed) {
       // Manual blocks by an admin always apply.
       const until = listed.expiresAt ? Date.parse(listed.expiresAt) : NaN;
-      return { allowed: false, reason: "blocklist", ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(signOut && { signOut }) };
+      return { allowed: false, reason: "blocklist", ...(typeof listed.id === "string" && { actionId: listed.id }), ...(until > now && { retryAfterSeconds: Math.ceil((until - now) / 1000) }), ...(signOut && { signOut }) };
     }
     // The policy's lists (reputation, countries, AI agents) refuse on block; on monitor they only say
     // they would. A monitor match is never final: a later list or local rule on block still refuses.

@@ -233,6 +233,8 @@ type clearEntry struct {
 }
 
 type policyEntry struct {
+	// ID: the block action's ID (blocklist only), which the SDK reports with the requests it refused.
+	ID        string     `json:"id,omitempty"`
 	Kind      string     `json:"kind"`
 	Value     string     `json:"value"`
 	ExpiresAt *time.Time `json:"expiresAt"`
@@ -376,13 +378,13 @@ func (m *Module) policy(ctx context.Context, orgID, projectID string) (policyDoc
 	if s.Reputation {
 		doc.BlockReputation, doc.MonitorReputation = m.rep.blocked(s.ReputationBlock, s.ReputationMonitor)
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT type, kind, value, expires_at, reason, except_known_ips, created_at FROM security.actions
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT id::text, type, kind, value, expires_at, reason, except_known_ips, created_at FROM security.actions
 		WHERE (project_id = $1 OR org_id = $2) AND type IN ('block', 'allow', 'step_up') AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
 		ORDER BY created_at, id`, projectID, orgID)
 	var typ string
 	var e policyEntry
 	var created time.Time
-	_, err = pgx.ForEachRow(rows, []any{&typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason, &e.ExceptKnownIps, &created}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&e.ID, &typ, &e.Kind, &e.Value, &e.ExpiresAt, &e.Reason, &e.ExceptKnownIps, &created}, func() error {
 		switch typ {
 		case "block":
 			doc.Blocklist = append(doc.Blocklist, e)

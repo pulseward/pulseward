@@ -400,10 +400,15 @@ export function createSecurity(options: SecurityOptions = {}) {
     enqueue(make((r?.n ?? 0) + 1));
   }
 
-  // On monitor: what a local rule or a policy list would have refused, so the dashboard can count it.
-  function reportWouldBlock(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
+  // The actor of a report: the user ID given, and the email hash among the accounts checked.
+  function actorOf(o: CheckOptions, accounts: string[]): WireEvent["actor"] {
     const userId = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
     const emailHash = accounts.find((a) => a !== userId);
+    return { ...(userId && { id: userId }), ...(emailHash && { emailHash }) };
+  }
+
+  // On monitor: what a local rule or a policy list would have refused, so the dashboard can count it.
+  function reportWouldBlock(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
     const reason = d.category ? `${d.reason}:${d.category}` : d.reason;
     reportRepeat(`w|${d.rule ?? reason}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
       build(WOULD_BLOCK, {
@@ -414,13 +419,14 @@ export function createSecurity(options: SecurityOptions = {}) {
         userAgent: o.userAgent ?? undefined,
         country: o.country ?? undefined,
         attributes: { rule: d.rule, reason, count, subjectKind: d.rule && ACCOUNT_RULES.has(d.rule) ? "account" : "ip", retryAfterSeconds: d.retryAfterSeconds },
-      }, { ...(userId && { id: userId }), ...(emailHash && { emailHash }) }),
+      }, actorOf(o, accounts)),
     );
   }
 
-  // Requests refused by IP reputation or as an AI agent (on block): access.blocked per reason, category and IP.
-  function reportRefusal(d: Decision, o: CheckOptions, ip: string | undefined) {
-    reportRepeat(`${d.reason}|${d.category}|${ip ?? ""}`, (count) =>
+  // Refused requests: access.blocked per reason (with the block action's ID, the local rule or the
+  // category), IP and accounts, so the dashboard counts what each block and rule refused.
+  function reportRefusal(d: Decision, o: CheckOptions, ip: string | undefined, accounts: string[]) {
+    reportRepeat(`${d.reason}|${d.actionId ?? d.rule ?? d.category ?? ""}|${ip ?? ""}|${accounts.join(",")}`, (count) =>
       build("access.blocked", {
         ip,
         route: o.route,
@@ -428,8 +434,8 @@ export function createSecurity(options: SecurityOptions = {}) {
         status: 403,
         userAgent: o.userAgent ?? undefined,
         country: o.country ?? undefined,
-        attributes: { reason: d.category ? `${d.reason}:${d.category}` : d.reason, count },
-      }),
+        attributes: { reason: d.category ? `${d.reason}:${d.category}` : d.reason, ...(d.actionId && { action: d.actionId }), ...(d.rule && { rule: d.rule }), count },
+      }, actorOf(o, accounts)),
     );
   }
 
@@ -592,7 +598,7 @@ export function createSecurity(options: SecurityOptions = {}) {
         const created = o.sessionCreatedAt == null ? NaN : new Date(o.sessionCreatedAt).getTime();
         const d = engine.decide({ ip, accounts, rules: o.rules, ipTrusted: o.ipTrusted, country: o.country ?? undefined, userAgent: o.userAgent ?? undefined, test: o.test ?? undefined, ...(!isNaN(created) && { sessionCreatedAt: created }) }, now);
         if (d.wouldBlock && !closed) reportWouldBlock(d, o, ip, accounts);
-        else if ((d.reason === "reputation" || d.reason === "agent" || d.reason === "test") && !closed) reportRefusal(d, o, ip);
+        else if (!d.allowed && d.reason && !closed) reportRefusal(d, o, ip, accounts);
         return d;
       }, { allowed: true } as Decision),
 

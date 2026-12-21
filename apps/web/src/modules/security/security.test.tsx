@@ -88,6 +88,7 @@ const finding: Finding = {
   country: "AT",
   details: { measured: 20, limit: 20, windowSeconds: 600, unit: "failed sign-ins" },
   status: "open",
+  response: "blocked",
   assignee: null,
   eventCount: 20,
   firstSeen: "2026-11-22T10:00:00Z",
@@ -343,6 +344,30 @@ describe("security UI", () => {
     expect(screen.getByText("Reported as would block, never blocks.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Block IP" })).toBeNull();
+  });
+
+  it("finding detail: the response names the covering block and the requests it refused", async () => {
+    const block = { id: "a9", project: "web", orgWide: false, findingId: "other", type: "block", kind: "ip", value: "203.0.113.9", active: true, automatic: true, reason: "", createdAt: "2026-11-22T10:00:00Z", refused: 7 };
+    mockApi({ [`GET ${ORG}/findings/${finding.id}`]: { finding: { ...finding, details: { ...finding.details, blockedBy: "a9" } }, evidence: [], actions: [block] } });
+    open(`/acme/security/findings/${finding.id}`);
+    expect(await screen.findByText("Already blocked by an earlier action (in force). 7 requests refused since.")).toBeTruthy();
+    expect(screen.getByText("7 refused")).toBeTruthy(); // under the block's status in the actions table
+  });
+
+  it("finding detail: an app block counts the requests the SDK refused", async () => {
+    mockApi({
+      [`GET ${ORG}/findings/${finding.id}`]: { finding: { ...finding, rule: "sdk_detection", response: "app_blocked", details: { appBlocked: "brute_force_ip" } }, evidence: [], actions: [], appRefused: 0 },
+    });
+    open(`/acme/security/findings/${finding.id}`);
+    expect(await screen.findByText("The app's SDK blocked the IP locally (rule brute_force_ip). No refused requests reported yet (needs SDK 0.6.0).")).toBeTruthy();
+    expect(screen.getAllByText("Blocked in app").length).toBeGreaterThan(0);
+  });
+
+  it("findings: the response filter goes to the server", async () => {
+    const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [{ ...finding, response: "would_block" }], nextCursor: null }, [`GET ${ORG}/detection-rules`]: { rules: [] } });
+    open("/acme/security/findings?response=would_block", { project: false });
+    expect(await screen.findByText("Would block")).toBeTruthy();
+    expect(calls.some((c) => c.url.includes("response=would_block"))).toBe(true);
   });
 
   it("finding detail: lifting local blocks sends a clear action without a duration", async () => {

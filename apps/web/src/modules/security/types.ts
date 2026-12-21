@@ -44,6 +44,9 @@ export const AGENT_CATEGORIES: Record<string, string> = {
 
 import type { Person } from "@/kernel/format";
 
+/** What was done about a finding (the server's responseSQL), next to its triage status. */
+export type FindingResponse = "blocked" | "app_blocked" | "would_block" | "none";
+
 export type Finding = {
   id: string;
   /** <PROJECT>-SEC-<n>: shown, linked and accepted by the API like id. */
@@ -64,8 +67,13 @@ export type Finding = {
     unit?: string;
     /** Rule on Monitor: the automatic block it would have created. */
     wouldBlock?: { kind: "ip" | "cidr" | "account"; value: string; seconds: number };
+    /** The subject was already blocked: the ID of that block action (in the detail's actions). */
+    blockedBy?: string;
+    /** The app's SDK blocked the subject locally: its rule. */
+    appBlocked?: string;
   };
   status: FindingStatus;
+  response: FindingResponse;
   assignee: Person | null;
   eventCount: number;
   firstSeen: string;
@@ -92,6 +100,8 @@ export type Action = {
   revokedAt: string | null;
   revokedBy: Person | null;
   active: boolean;
+  /** Blocks: the requests the SDKs refused for it since it was created (reported by SDK 0.6.0+). */
+  refused?: number;
 };
 
 export type IpRow = { ipHash: string; ip: string; country: string; failed: number; total: number };
@@ -191,6 +201,8 @@ export type FindingDetail = {
   finding: Finding;
   evidence: SecurityEvent[];
   actions: Action[];
+  /** details.appBlocked: the requests the app's SDK refused for the rule since the finding was first seen. */
+  appRefused?: number | null;
   rule?: { name: string; title: string; description: string };
   policy?: { action: RuleAction };
 };
