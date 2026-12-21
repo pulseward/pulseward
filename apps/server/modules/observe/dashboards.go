@@ -324,7 +324,7 @@ func (m *Module) summaries(ctx context.Context, q *query, t dashTemplate, cat ma
 				return nil
 			}
 			sq := &query{qs: q.qs, projects: []string{sc.pid}, slugs: q.slugs, env: q.env, from: q.to.Add(-trendWindow), to: q.to,
-				step: trendStep, groups: maxDashInstances, bad: map[string]string{}}
+				step: trendStep, groups: maxDashInstances, noEx: true, bad: map[string]string{}}
 			sq.origin = sq.from
 			res, err := m.metricSeries(ctx, sq, cat[c.Name], c.Agg, sc.key, "", c.Where)
 			if err != nil {

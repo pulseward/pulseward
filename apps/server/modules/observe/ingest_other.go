@@ -119,7 +119,7 @@ func okBulk(w http.ResponseWriter, b *batch) error {
 
 var errBadLogs = kernel.Errorf(http.StatusBadRequest, "bad_body", "Body must be a JSON array or newline-delimited JSON objects.")
 
-const maxLineObjects = 100000 // log objects per request
+const maxLineObjects = 100000 // log objects (bulk: action lines included) per request; more answer 413
 
 // eachObject calls fn for every JSON object of a JSON array or of NDJSON.
 func eachObject(body []byte, fn func(map[string]any)) error {
@@ -131,7 +131,10 @@ func eachObject(body []byte, fn func(map[string]any)) error {
 		if err := dec.Decode(&arr); err != nil {
 			return errBadLogs
 		}
-		for _, o := range arr[:min(len(arr), maxLineObjects)] {
+		if len(arr) > maxLineObjects {
+			return errTooManyEntries
+		}
+		for _, o := range arr {
 			fn(o)
 		}
 		return nil
@@ -139,10 +142,13 @@ func eachObject(body []byte, fn func(map[string]any)) error {
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	sc.Buffer(make([]byte, 64<<10), maxJSONBody)
 	n := 0
-	for sc.Scan() && n < maxLineObjects {
+	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
 			continue
+		}
+		if n++; n > maxLineObjects {
+			return errTooManyEntries
 		}
 		var o map[string]any
 		dec := json.NewDecoder(bytes.NewReader(line))
@@ -151,7 +157,6 @@ func eachObject(body []byte, fn func(map[string]any)) error {
 			return errBadLogs
 		}
 		fn(o)
-		n++
 	}
 	if sc.Err() != nil {
 		return errBadLogs

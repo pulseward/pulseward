@@ -269,7 +269,10 @@ func (n *node) sql(a *args, t, field string, bad map[string]string) string {
 	return "(" + strings.Join(parts, " "+strings.ToUpper(n.kind)+" ") + ")"
 }
 
-var jsonNumberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+// jsonNumberRe with at most maxNumberLen characters stays within what jsonb's numeric takes (1e999999 does not).
+var jsonNumberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]{1,3})?$`)
+
+const maxNumberLen = 1000
 
 // numericText is the SQL pattern of attribute texts that cast to float8 without error.
 const numericText = `'^-?[0-9]{1,250}(\.[0-9]{1,30})?$'`
@@ -281,7 +284,7 @@ func condSQL(a *args, t, key, op, val, field string, bad map[string]string) stri
 		// Containment matches the value as string and, when it reads as one, as number or boolean
 		// (attributes keep their JSON type); every arm can use the GIN indexes.
 		cands := []any{val}
-		if jsonNumberRe.MatchString(val) {
+		if len(val) <= maxNumberLen && jsonNumberRe.MatchString(val) {
 			cands = append(cands, json.Number(val))
 		}
 		if val == "true" || val == "false" {

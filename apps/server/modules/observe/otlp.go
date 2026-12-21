@@ -15,14 +15,17 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/golang/snappy"
+	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
@@ -41,7 +44,7 @@ import (
 // Export*ServiceRequest (field 1, repeated Resource*), and their packages do not pull in gRPC.
 //
 // A request is answered 200 only after its rows are committed. Overload answers 429 (project rate
-// limit) or 503 (all writers busy) with Retry-After, which the SDKs honour with backoff.
+// limit) or 503 (all writers busy, or the database failed) with Retry-After, which the SDKs honour with backoff.
 
 const (
 	maxCompressedBody = 8 << 20
@@ -63,7 +66,8 @@ type signal struct {
 	rejectedName string
 	// other is set for the non-OTLP protocols (ingest_other.go): they decode and answer themselves.
 	other *protocol
-	kind  sigKind // row layout, for redaction (redact.go)
+	kind  sigKind                        // row layout, for redaction (redact.go)
+	msg   protoreflect.MessageDescriptor // OTLP: the request message, for decodeCost
 }
 
 // protocol is a non-OTLP ingestion format sharing export()'s admission, limits and storage.
@@ -77,9 +81,9 @@ type protocol struct {
 
 func (m *Module) registerIngest(r *kernel.Router) {
 	signals := []signal{
-		{"/v1/logs", decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows), (*Module).storeLogs, "rejectedLogRecords", nil, sigLogs},
-		{"/v1/traces", decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows), (*Module).storeSpans, "rejectedSpans", nil, sigSpans},
-		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints", nil, sigMetrics},
+		{"/v1/logs", decodeAs(func() *logspb.LogsData { return &logspb.LogsData{} }, logRows), (*Module).storeLogs, "rejectedLogRecords", nil, sigLogs, (&logspb.LogsData{}).ProtoReflect().Descriptor()},
+		{"/v1/traces", decodeAs(func() *tracepb.TracesData { return &tracepb.TracesData{} }, spanRows), (*Module).storeSpans, "rejectedSpans", nil, sigSpans, (&tracepb.TracesData{}).ProtoReflect().Descriptor()},
+		{"/v1/metrics", decodeAs(func() *metricspb.MetricsData { return &metricspb.MetricsData{} }, metricRows), (*Module).storeMetrics, "rejectedDataPoints", nil, sigMetrics, (&metricspb.MetricsData{}).ProtoReflect().Descriptor()},
 	}
 	for _, s := range signals {
 		h := func(w http.ResponseWriter, req *http.Request) error { return m.export(w, req, s) }
@@ -146,6 +150,13 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 	} else {
 		body, err = readBody(r, limit, mem)
 	}
+	if err == nil && s.other == nil {
+		cost := jsonCost(body)
+		if !isJSON {
+			cost = decodeCost(s.msg, body, maxMessageDepth)
+		}
+		err = mem.cover(cost)
+	}
 	if errors.Is(err, errBusy) {
 		return status(w, enc, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
 	}
@@ -176,9 +187,9 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		return status(w, enc, http.StatusBadRequest, "Malformed OTLP payload: "+clean(err.Error(), 200), 0)
 	}
 	if len(b.rows) > 0 {
-		red, rerr := m.redactorFor(r.Context(), proj.ID)
-		if rerr != nil {
-			return rerr
+		red, err := m.redactorFor(r.Context(), proj.ID)
+		if err != nil {
+			return m.storeFailed(w, r, enc, proj.ID, err)
 		}
 		red.batch(s.kind, b)
 		if ok, wait := m.limits.Allow(proj.ID, len(b.rows), time.Now()); !ok {
@@ -189,10 +200,10 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		if !ok {
 			return status(w, enc, http.StatusServiceUnavailable, "Server busy, retry later.", 2*time.Second)
 		}
-		err := s.store(m, r, proj.ID, b)
+		err = s.store(m, r, proj.ID, b)
 		release()
 		if err != nil {
-			return err
+			return m.storeFailed(w, r, enc, proj.ID, err)
 		}
 		// Usage: the uncompressed request body (Loki protobuf and remote write bodies are snappy blocks).
 		size := len(body)
@@ -207,6 +218,17 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request, s signal) error 
 		return s.other.ok(w, b)
 	}
 	return exportResponse(w, enc, s.rejectedName, b.rejected, b.reason)
+}
+
+// storeFailed answers a request whose rows were not stored: 503, which exporters retry (they drop
+// the data on a 500), unless the database rejected the data or the statement itself (SQLSTATE
+// classes 22, 23, 42 and 54), which a retry cannot fix.
+func (m *Module) storeFailed(w http.ResponseWriter, r *http.Request, enc wire, project string, err error) error {
+	if pe, ok := errors.AsType[*pgconn.PgError](err); (ok && slices.Contains([]string{"22", "23", "42", "54"}, pe.Code[:min(2, len(pe.Code))])) || r.Context().Err() != nil {
+		return err
+	}
+	m.deps.Log.Error("observe store", "project", project, "err", err)
+	return status(w, enc, http.StatusServiceUnavailable, "Could not store the data, retry later.", 2*time.Second)
 }
 
 // wire is the request's (and response's) encoding.
@@ -426,6 +448,59 @@ var (
 	errProjectMem = errors.New("project memory budget exhausted")
 )
 
+// Empty or tiny messages decode to hundreds of times their size (2 bytes become a struct and a
+// row), far beyond the factors, so an OTLP body's messages are counted before it is decoded and
+// charged at these rates where that exceeds what its bytes were charged (measured with
+// TestDecodeCost). Ordinary bodies stay below: a log record of 150 bytes with four attributes
+// costs about 13x its size in protobuf.
+const (
+	messageCost     = 640   // a record, span, data point, event, ... with its row
+	attrCost        = 128   // a message of the common package: attributes and their values
+	jsonObjectCost  = 512   // any JSON object
+	maxMessageDepth = 10000 // protobuf's own limit: deeper bodies fail to decode
+)
+
+// decodeCost is the memory the messages of the protobuf body b of type md take once decoded.
+func decodeCost(md protoreflect.MessageDescriptor, b []byte, depth int) int64 {
+	var cost int64
+	if depth == 0 {
+		return 0
+	}
+	// A malformed body is reported by proto.Unmarshal.
+	_ = fields(b, func(num protowire.Number, v []byte) {
+		fd := md.Fields().ByNumber(num)
+		if fd == nil || fd.Message() == nil {
+			return
+		}
+		if fd.Message().ParentFile().Package() == "opentelemetry.proto.common.v1" {
+			cost += attrCost
+		} else {
+			cost += messageCost
+		}
+		cost += decodeCost(fd.Message(), v, depth-1)
+	})
+	return cost
+}
+
+// jsonCost is decodeCost of a JSON body: its objects, counted outside strings.
+func jsonCost(b []byte) int64 {
+	var n int64
+	quoted := false
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '\\':
+			i++
+		case '"':
+			quoted = !quoted
+		case '{':
+			if !quoted {
+				n++
+			}
+		}
+	}
+	return n * jsonObjectCost
+}
+
 // charge is one request's share of the memory budget.
 type charge struct {
 	m       *Module
@@ -467,6 +542,18 @@ func (c *charge) take(n int) error {
 		}
 	}
 	c.held += w
+	return nil
+}
+
+// cover raises the charge to cost bytes in all. A cost above projectMemBudget can never fit:
+// errTooLarge, which senders drop instead of retrying.
+func (c *charge) cover(cost int64) error {
+	if cost > projectMemBudget {
+		return errTooLarge
+	}
+	if n := (cost - c.held) / c.factor; n > 0 {
+		return c.take(int(n))
+	}
 	return nil
 }
 

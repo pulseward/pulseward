@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -59,6 +60,7 @@ const (
 	alertEvery   = time.Minute
 	alertTick    = 15 * time.Second
 	alertBatchSz = 50
+	alertWorkers = 4 // rules evaluated at once, each on one pool connection
 	maxChannels  = 20
 	// maxAlertGroups caps the groups a rule with groupBy evaluates (and notifies) per evaluation.
 	maxAlertGroups = 50
@@ -89,7 +91,7 @@ type AlertRule struct {
 	NoData          string     `json:"noData"`   // without data (an aggregation over no rows): ok | alert | keep
 	Channels        []string   `json:"channels"` // notification channel IDs (core/notify)
 	OrgID           string     `json:"-"`
-	State           string     `json:"state"` // ok | firing | no_data | error (the query failed: lastError)
+	State           string     `json:"state"` // ok | firing | no_data | error (the query failed: lastError; a rule firing or without data keeps its state)
 	LastValue       *float64   `json:"lastValue"`
 	LastError       string     `json:"lastError"`
 	LastEvalAt      *time.Time `json:"lastEvalAt"`
@@ -233,7 +235,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		in.CooldownMinutes = 30
 	}
 	bad := map[string]string{}
-	if in.Name == "" || len(in.Name) > 100 {
+	if in.Name == "" || len(in.Name) > 100 || !validText(in.Name) {
 		bad["name"] = "must be 1 to 100 characters"
 	}
 	switch in.Signal {
@@ -254,6 +256,8 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	case "metrics":
 		if in.Metric == "" {
 			bad["metric"] = "is required"
+		} else if !validText(in.Metric) {
+			bad["metric"] = "must be UTF-8 text without NUL characters"
 		}
 		if in.Agg == "" {
 			bad["agg"] = "is required"
@@ -423,10 +427,18 @@ type clearedGroup struct {
 	value *float64
 }
 
-// resolveStates records a resolved history entry in tx for each group of rule (as loaded before the
-// change) that is firing or without data, and returns them for notifyResolved after the commit.
+// resolveStates records a resolved history entry in tx for each group of rule (its condition as loaded
+// before the change) that is firing or without data, and returns them for notifyResolved after the
+// commit. It locks the rule first, like evaluateRule, and reads the state under that lock: an
+// evaluation running meanwhile either is seen here or finds the rule changed.
 func (m *Module) resolveStates(ctx context.Context, tx pgx.Tx, rule AlertRule, now time.Time) ([]clearedGroup, error) {
 	var list []clearedGroup
+	if err := tx.QueryRow(ctx, `SELECT state, last_value FROM observe.alert_rules WHERE id = $1 FOR UPDATE`, rule.ID).Scan(&rule.State, &rule.LastValue); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil // deleted meanwhile
+		}
+		return nil, fmt.Errorf("lock alert rule: %w", err)
+	}
 	if rule.GroupBy == "" {
 		if rule.State == "firing" || rule.State == "no_data" {
 			list = append(list, clearedGroup{"", rule.LastValue})
@@ -511,8 +523,11 @@ func (m *Module) evaluateGroups(ctx context.Context, rule AlertRule, now time.Ti
 	qs, _ := url.ParseQuery(rule.Filters)
 	window := time.Duration(rule.WindowMinutes) * time.Minute
 	q := &query{qs: qs, projects: []string{rule.ProjectID}, slugs: map[string]string{rule.ProjectID: rule.Project}, env: qs.Get("env"),
-		from: now.Add(-window), to: now, step: window, bad: map[string]string{}}
+		from: now.Add(-window), to: now, step: window, groups: allGroups, noEx: true, bad: badText(qs)}
 	q.origin = q.from
+	if err := q.err(); err != nil {
+		return nil, 0, err
+	}
 	var a args
 	var from, expr string
 	switch rule.Signal {
@@ -540,7 +555,6 @@ func (m *Module) evaluateGroups(ctx context.Context, rule AlertRule, now time.Ti
 		if err != nil || len(list) == 0 {
 			return nil, 0, err
 		}
-		q.groups = math.MaxInt // every group, by weight; cut below
 		s, err := m.metricSeries(ctx, q, list[0], rule.Agg, rule.GroupBy, qs.Get("service"), qs["attr"])
 		if err != nil {
 			return nil, 0, err
@@ -687,8 +701,13 @@ func (m *Module) runAlerts(ctx context.Context) {
 }
 
 // evaluateDue claims due rules (the claim sets last_eval_at, so several instances never evaluate
-// the same rule twice) and evaluates them one by one.
+// the same rule twice) and evaluates them, alertWorkers at a time so that a few slow rules do not
+// hold up the others, each over the window that ends when its turn comes.
 func (m *Module) evaluateDue(ctx context.Context, now time.Time) error {
+	start := time.Now()
+	var g errgroup.Group
+	g.SetLimit(alertWorkers)
+	defer g.Wait() //nolint:errcheck // evaluateRule logs its errors
 	for {
 		rows, _ := m.deps.Pool.Query(ctx, `UPDATE observe.alert_rules r SET last_eval_at = $1
 			FROM (SELECT id FROM observe.alert_rules WHERE enabled AND (last_eval_at IS NULL OR last_eval_at <= $2)
@@ -700,12 +719,29 @@ func (m *Module) evaluateDue(ctx context.Context, now time.Time) error {
 			return fmt.Errorf("claim alert rules: %w", err)
 		}
 		for _, rule := range rules {
-			m.evaluateRule(ctx, rule, now)
+			g.Go(func() error {
+				m.evaluateRule(ctx, rule, now.Add(time.Since(start)))
+				return nil
+			})
 		}
 		if len(rules) < alertBatchSz || ctx.Err() != nil {
 			return nil
 		}
 	}
+}
+
+// errRuleChanged: the rule was edited, disabled or deleted since it was claimed; its evaluation
+// must not write state or notify.
+var errRuleChanged = errors.New("alert rule changed")
+
+// lockUnchanged locks the rule's row in tx, or answers errRuleChanged.
+func lockUnchanged(ctx context.Context, tx pgx.Tx, rule AlertRule) error {
+	var one int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM observe.alert_rules WHERE id = $1 AND enabled AND updated_at = $2 FOR UPDATE`, rule.ID, rule.UpdatedAt).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errRuleChanged
+	}
+	return err
 }
 
 func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time) {
@@ -715,7 +751,9 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 	if err != nil {
 		if ctx.Err() == nil {
 			m.deps.Log.Warn("observe alert evaluation", "rule", rule.ID, "err", err)
-			_, _ = m.deps.Pool.Exec(ctx, `UPDATE observe.alert_rules SET state = 'error', last_error = $2 WHERE id = $1`, rule.ID, clean(err.Error(), 300))
+			// A rule firing or without data stays there: from error it could not resolve what it notified.
+			_, _ = m.deps.Pool.Exec(ctx, `UPDATE observe.alert_rules SET state = CASE WHEN state IN ('firing', 'no_data') THEN state ELSE 'error' END, last_error = $2
+				WHERE id = $1 AND enabled AND updated_at = $3`, rule.ID, clean(err.Error(), 300), rule.UpdatedAt)
 		}
 		return
 	}
@@ -727,6 +765,9 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 	state, level, event := transition(rule, v, now)
 	fired, firedLevel := firedAfter(rule, state, level, event, now)
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if err := lockUnchanged(ctx, tx, rule); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6 WHERE id = $1`,
 			rule.ID, state, v, fired, level, firedLevel); err != nil {
 			return err
@@ -744,7 +785,7 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 		return err
 	})
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, errRuleChanged) {
 			m.deps.Log.Error("observe alert state", "rule", rule.ID, "err", err)
 		}
 		return
@@ -787,6 +828,9 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 	var notes []note
 	over := max(total-len(vals), 0)
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		if err := lockUnchanged(ctx, tx, rule); err != nil {
+			return err
+		}
 		rows, _ := tx.Query(ctx, `SELECT grp, state, level, fired_level, last_value, last_fired_at, seen_at FROM observe.alert_groups WHERE rule_id = $1 FOR UPDATE`, rule.ID)
 		stored := map[string]AlertRule{}
 		seenAt := map[string]time.Time{}
@@ -877,7 +921,7 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 		return err
 	})
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && !errors.Is(err, errRuleChanged) {
 			m.deps.Log.Error("observe alert state", "rule", rule.ID, "err", err)
 		}
 		return
