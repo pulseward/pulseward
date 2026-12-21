@@ -88,6 +88,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	m.registerFilters(r)
 	m.registerRedaction(r)
 	m.registerAutoResolve(r)
+	m.registerGrouping(r)
 	m.registerRepos(r)
 	m.registerCrons(r)
 	m.registerLinks(r)

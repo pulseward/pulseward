@@ -96,6 +96,9 @@ export type Redaction = RedactionRules & { storeIp: boolean };
 /** GET/PUT /auto-resolve (Project route): days without an event after which an unresolved issue is resolved, 0 = off. */
 export type AutoResolve = { days: number };
 
+/** GET/PUT /grouping (Project route): the first matching rule sets an event's fingerprint; parts are text or {{ default|message|type|transaction }}. */
+export type GroupingRule = { attribute: "message" | "type" | "transaction"; pattern: string; fingerprint: string[] };
+
 export type FilterName = "localhost" | "browser_extensions" | "legacy_browsers" | "web_crawlers" | "error_messages" | "releases";
 
 /** GET/PUT /crons (Project route): whether Sentry Crons check-ins with monitor_config may create missing Uptime heartbeat monitors (default off). */

@@ -411,7 +411,16 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 	if note := unmappedNote(&n); note != "" {
 		n.ProcessingNotes = append(n.ProcessingNotes, note)
 	}
-	n.hash = fingerprint(&n) // before the project's rules, so changing them never splits issues
+	g, err := m.projectGrouping(r.Context(), proj.ID)
+	if err != nil {
+		return "", err
+	}
+	// Before the project's privacy rules, so changing those never splits issues.
+	if comps := g.components(&n); comps != nil {
+		n.hash = hashComponents(comps)
+	} else {
+		n.hash = fingerprint(&n)
+	}
 	s, err := m.projectScrubber(r.Context(), proj.ID)
 	if err != nil {
 		return "", err

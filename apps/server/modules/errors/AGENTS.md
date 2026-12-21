@@ -56,6 +56,7 @@ Sentry-protocol error tracking, server (`apps/server/modules/errors`) and web (`
 ## Merge and unmerge
 
 - Code: `merge.go`, migration 0016.
+- Grouping rules per project (`grouping.go`, migration 0024 `errors.grouping_rules`, `GET/PUT /grouping {rules: [{attribute, pattern, fingerprint}]}` Project routes, `errors.settings.manage`, audited `errors.grouping.updated`, cached 30 s; UI Errors > Issue rules): the first rule whose glob matches the message (`messages`), an exception type or the transaction sets the fingerprint, over the SDK's own. Literal parts hash like SDK fingerprints (`fp:`), variables are `{{ default|message|type|transaction }}` (message normalized). New events only; the stored event keeps the SDK's fingerprint.
 - `POST /issues/merge` folds issues into the one with the most events (fingerprints become `errors.issue_aliases`); events store their grouping fingerprint (`errors.events.fingerprint`, NULL for events of issues merged before 0016: those cannot be split and stay put).
 - `GET /issues/{issue}/fingerprints` (own + aliases, events and latest title each, `unattributed` count) and `POST /issues/{issue}/unmerge {fingerprints}` (`errors.issues.manage`, audited `errors.issue.unmerged`) move alias fingerprints with their stored events, environments and users into one new unresolved issue; the own fingerprint never moves, a fingerprint without stored events cannot be unmerged, comments/activity/sampled counts and the original's affected users stay.
 - UI: the issue page's Merged panel (`merged.tsx`).
