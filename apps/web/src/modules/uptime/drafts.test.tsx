@@ -160,6 +160,20 @@ describe("status pages", () => {
     expect(JSON.stringify(writes[1])).not.toContain("another horse");
   });
 
+  it("warns that existing subscribers keep their emails when a public page gets a password", async () => {
+    const path = `${API}/status-pages/${page.id}`;
+    mockApi({
+      [`GET ${path}`]: { page: { ...page, access: "public", subscriptions: true, subscribers: 3 }, mailEnabled: true },
+      [`GET ${path}/posts`]: { posts: [], nextCursor: null },
+      [`GET ${path}/subscribers`]: { subscribers: [] },
+      [`GET ${API}/monitors`]: { monitors: [] },
+    });
+    open(`/acme/uptime/status-pages/${page.id}`);
+    await userEvent.click(await screen.findByRole("combobox", { name: /Who can see it/ }));
+    await userEvent.click(await screen.findByRole("option", { name: "Visitors with the password" }));
+    expect(await screen.findByText("3 people keep getting this page's emails")).toBeTruthy();
+  });
+
   it("says when the public page could not be refreshed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const shown: PublicPage = { title: "Acme status", description: "", logoUrl: "", footer: "", status: "operational", groups: [], posts: [], maintenance: [], subscribe: false, generatedAt: "2026-11-22T10:06:00Z" };

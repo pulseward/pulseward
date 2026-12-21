@@ -156,6 +156,26 @@ func TestPrivatePages(t *testing.T) {
 	}
 }
 
+// Many addresses together get unlocksPerPage attempts; an unlocked visitor is not affected.
+func TestUnlockLimitPerPage(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	pg := e.must(201, "POST", p.api("/status-pages"), p.owner, map[string]any{"project": "web", "slug": "s-" + uniq(), "title": "T", "published": true,
+		"monitors": []any{}, "access": "password", "password": "correct horse"})["page"].(map[string]any)
+	base := "/api/v1/uptime/public/status-pages/" + pg["slug"].(string)
+	right := map[string]string{"password": "correct horse"}
+	cookie := e.visit("POST", base+"/unlock", "", "", right).Cookies()[0].Value
+	for range unlocksPerPage {
+		e.mod.unlockAll.allow(pg["id"].(string), time.Now())
+	}
+	if res := e.visit("POST", base+"/unlock", "", "", right); res.StatusCode != 429 || res.Header.Get("Retry-After") == "" {
+		t.Errorf("beyond the page limit: %d", res.StatusCode)
+	}
+	if res := e.visit("GET", base, "", cookie, nil); res.StatusCode != 200 {
+		t.Errorf("unlocked visitor: %d", res.StatusCode)
+	}
+}
+
 func TestUnlockToken(t *testing.T) {
 	m := &Module{sealer: sealer{key: []byte("k")}}
 	now := time.Now()

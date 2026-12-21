@@ -41,7 +41,8 @@ const (
 
 	unlockCookie   = "pulseward_page"
 	unlockTTL      = 30 * 24 * time.Hour
-	unlocksPerIP   = 20 // attempts per page and IP (IPv6: /64) in unlockWindow
+	unlocksPerIP   = 20  // attempts per page and IP (IPv6: /64) in unlockWindow
+	unlocksPerPage = 300 // attempts per page from all addresses together in unlockWindow
 	unlockWindow   = 15 * time.Minute
 	unlockParallel = 4 // password checks at a time: each takes 19 MiB
 	minPagePass    = 8
@@ -147,7 +148,9 @@ func (m *Module) unlockPage(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("find page: %w", err)
 	}
 	now := time.Now()
-	if !m.unlockIP.allow(id+" "+ipKey(kernel.MetaFrom(ctx).IP), now) {
+	// The page limit stops guessing from many addresses. It can keep new visitors out for a while;
+	// whoever has the cookie stays in. Attempts refused per address do not count towards it.
+	if !m.unlockIP.allow(id+" "+ipKey(kernel.MetaFrom(ctx).IP), now) || !m.unlockAll.allow(id, now) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(unlockWindow.Seconds())))
 		return kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too many attempts. Try again in a few minutes.")
 	}

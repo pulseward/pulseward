@@ -249,6 +249,11 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
               <Field label="Who can see it" hint={ACCESS.find((a) => a.value === access)?.hint} error={f.access}>
                 <Select value={access} onValueChange={(v) => setAccess(v as StatusPage["access"])} items={ACCESS.map(({ value, label }) => ({ value, label }))} />
               </Field>
+              {page && page.access === "public" && access === "password" && subscriptions && page.subscribers > 0 && (
+                <Alert tone="warn" title={`${page.subscribers} ${page.subscribers === 1 ? "person keeps" : "people keep"} getting this page's emails`}>
+                  They subscribed while the page was public and need no password for it. Remove them under Subscribers below, or turn email updates off.
+                </Alert>
+              )}
               {access === "password" && (
                 <Field
                   label="Page password"
