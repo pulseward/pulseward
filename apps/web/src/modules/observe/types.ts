@@ -215,6 +215,10 @@ export type AlertRule = {
   groupsOver: number;
   /** The groups firing or without data, the most severe first (groupBy rules). */
   groups: AlertGroup[];
+  /** Fires once the condition has held this long (0 = at once). */
+  forMinutes: number;
+  /** The condition holds since then, but not yet for `forMinutes`. */
+  pendingSince: string | null;
 };
 
 /** A group of a groupBy rule that is firing or without data. */

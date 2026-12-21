@@ -211,7 +211,7 @@ export function alertsMarkdown(rules: AlertRule[], condition: (r: AlertRule) => 
 export function alertHistoryMarkdown(rule: AlertRule, condition: string, entries: AlertHistoryEntry[]) {
   return md.join(
     md.heading(1, `Alert rule history: ${rule.name}`),
-    `The transitions of an alert rule in Pulseward Observe (project ${rule.project}), newest first. Is the rule flapping or too noisy, or does it miss problems? Suggest a better threshold, critical level, window, cooldown and no-data setting, with reasons.`,
+    `The transitions of an alert rule in Pulseward Observe (project ${rule.project}), newest first. Is the rule flapping or too noisy, or does it miss problems? Suggest a better threshold, critical level, window, minutes it must hold, cooldown and no-data setting, with reasons.`,
     md.kv([
       ["Condition", condition],
       ["Signal", rule.signal],
@@ -219,6 +219,7 @@ export function alertHistoryMarkdown(rule: AlertRule, condition: string, entries
       ["Warning threshold", rule.threshold],
       ["Critical level", rule.critical],
       ["Window", `${rule.windowMinutes} min`],
+      ["Must hold for", rule.forMinutes ? `${rule.forMinutes} min` : "fires at once"],
       ["Cooldown", `${rule.cooldownMinutes} min`],
       ["Without data", rule.noData],
       ["Alert per", rule.groupBy || "whole rule"],

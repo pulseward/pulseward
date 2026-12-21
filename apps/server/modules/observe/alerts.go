@@ -3,6 +3,7 @@
 package observe
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -103,6 +104,8 @@ type AlertRule struct {
 	FiredLevel      string     `json:"-"`        // the highest level notified since the rule started firing
 	GroupBy         string     `json:"groupBy"`  // "" (one value) | service.name | an attribute key
 	GroupsOver      int        `json:"groupsOver"`
+	ForMinutes      int        `json:"forMinutes"`   // fires once the condition held this long (0 = at once)
+	PendingSince    *time.Time `json:"pendingSince"` // the condition holds since then, not yet for ForMinutes (groupBy rules: the longest waiting group)
 	// Groups are the groups not ok (groupBy rules), the most severe first.
 	Groups []AlertGroup `json:"groups" db:"-"`
 }
@@ -117,7 +120,7 @@ type AlertGroup struct {
 }
 
 const alertCols = `id::text, project_id::text, project_slug, org_slug, name, enabled, signal, filters, metric, agg, op, threshold, window_minutes, cooldown_minutes,
-	no_data, channel_ids, org_id::text, state, last_value, last_error, last_eval_at, last_fired_at, created_at, updated_at, critical, level, fired_level, group_by, groups_over`
+	no_data, channel_ids, org_id::text, state, last_value, last_error, last_eval_at, last_fired_at, created_at, updated_at, critical, level, fired_level, group_by, groups_over, for_minutes, pending_since`
 
 // public is the rule as the API returns it.
 func (r AlertRule) public() AlertRule {
@@ -175,7 +178,7 @@ func (m *Module) alertGroups(ctx context.Context, rules []AlertRule) (map[string
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, _ := m.db(ctx).Query(ctx, `SELECT rule_id::text, grp, state, level, last_value, last_fired_at FROM observe.alert_groups WHERE rule_id = ANY($1::uuid[])
+	rows, _ := m.db(ctx).Query(ctx, `SELECT rule_id::text, grp, state, level, last_value, last_fired_at FROM observe.alert_groups WHERE rule_id = ANY($1::uuid[]) AND state <> 'pending'
 		ORDER BY rule_id, state, level = 'critical' DESC, grp LIMIT 100000`, ids)
 	var id string
 	var g AlertGroup
@@ -203,6 +206,7 @@ type alertInput struct {
 	NoData          string   `json:"noData"`
 	Channels        []string `json:"channels"`
 	GroupBy         string   `json:"groupBy"`
+	ForMinutes      int      `json:"forMinutes"` // optional
 }
 
 func (m *Module) loadAlert(ctx context.Context, projectID, id string) (AlertRule, error) {
@@ -293,6 +297,9 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 	if in.WindowMinutes < 1 || in.WindowMinutes > 1440 {
 		bad["windowMinutes"] = "must be between 1 and 1440"
 	}
+	if in.ForMinutes < 0 || in.ForMinutes > 1440 {
+		bad["forMinutes"] = "must be between 0 and 1440"
+	}
 	if in.CooldownMinutes < 1 || in.CooldownMinutes > 10080 {
 		bad["cooldownMinutes"] = "must be between 1 and 10080"
 	}
@@ -355,8 +362,8 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		var rows pgx.Rows
 		if id == "" {
 			rows, _ = tx.Query(ctx, `INSERT INTO observe.alert_rules (project_id, name, enabled, signal, filters, metric, agg, op, threshold,
-				window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data, critical, group_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING `+alertCols,
-				proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData, in.Critical, in.GroupBy)
+				window_minutes, cooldown_minutes, channel_ids, project_slug, org_slug, org_id, no_data, critical, group_by, for_minutes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING `+alertCols,
+				proj.ID, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels, proj.Slug, kernel.OrgFrom(ctx).Slug, proj.OrgID, in.NoData, in.Critical, in.GroupBy, in.ForMinutes)
 		} else {
 			if reset {
 				var err error
@@ -368,9 +375,9 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 				op = $9, threshold = $10, window_minutes = $11, cooldown_minutes = $12, channel_ids = $13, project_slug = $14, org_slug = $15, no_data = $16, critical = $17, group_by = $18,
 				state = CASE WHEN $19 THEN 'ok' ELSE state END, last_error = CASE WHEN $19 THEN '' ELSE last_error END, last_eval_at = CASE WHEN $19 THEN NULL ELSE last_eval_at END,
 				level = CASE WHEN $19 THEN '' ELSE level END, fired_level = CASE WHEN $19 THEN '' ELSE fired_level END, groups_over = CASE WHEN $19 THEN 0 ELSE groups_over END,
-				updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
+				for_minutes = $20, pending_since = CASE WHEN $19 THEN NULL ELSE pending_since END, updated_at = now() WHERE project_id = $1 AND id::text = $2 RETURNING `+alertCols,
 				proj.ID, id, in.Name, in.Enabled, in.Signal, in.Filters, in.Metric, in.Agg, in.Op, in.Threshold, in.WindowMinutes, in.CooldownMinutes, in.Channels,
-				proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData, in.Critical, in.GroupBy, reset)
+				proj.Slug, kernel.OrgFrom(ctx).Slug, in.NoData, in.Critical, in.GroupBy, reset, in.ForMinutes)
 		}
 		var err error
 		saved, err = pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[AlertRule])
@@ -385,7 +392,7 @@ func (m *Module) saveAlert(w http.ResponseWriter, r *http.Request) error {
 		action, code = "observe.alert_rule.updated", http.StatusOK
 	}
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: action, OrgID: proj.OrgID, ProjectID: proj.ID, TargetType: "alert_rule", TargetID: saved.ID,
-		Meta: map[string]any{"name": saved.Name, "signal": saved.Signal, "op": saved.Op, "threshold": saved.Threshold, "critical": saved.Critical, "noData": saved.NoData, "channels": saved.Channels, "groupBy": saved.GroupBy}})
+		Meta: map[string]any{"name": saved.Name, "signal": saved.Signal, "op": saved.Op, "threshold": saved.Threshold, "critical": saved.Critical, "noData": saved.NoData, "channels": saved.Channels, "groupBy": saved.GroupBy, "forMinutes": saved.ForMinutes}})
 	kernel.WriteJSON(w, code, map[string]any{"rule": saved.public()})
 	return nil
 }
@@ -762,14 +769,14 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 		return
 	}
 	v := vals[""]
-	state, level, event := transition(rule, v, now)
+	state, level, event, pending := transition(rule, v, now)
 	fired, firedLevel := firedAfter(rule, state, level, event, now)
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if err := lockUnchanged(ctx, tx, rule); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6 WHERE id = $1`,
-			rule.ID, state, v, fired, level, firedLevel); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6, pending_since = $7 WHERE id = $1`,
+			rule.ID, state, v, fired, level, firedLevel, pending); err != nil {
 			return err
 		}
 		kind := historyKind(rule, state, level)
@@ -831,16 +838,19 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 		if err := lockUnchanged(ctx, tx, rule); err != nil {
 			return err
 		}
-		rows, _ := tx.Query(ctx, `SELECT grp, state, level, fired_level, last_value, last_fired_at, seen_at FROM observe.alert_groups WHERE rule_id = $1 FOR UPDATE`, rule.ID)
+		rows, _ := tx.Query(ctx, `SELECT grp, state, level, fired_level, last_value, last_fired_at, seen_at, pending_since FROM observe.alert_groups WHERE rule_id = $1 FOR UPDATE`, rule.ID)
 		stored := map[string]AlertRule{}
 		seenAt := map[string]time.Time{}
 		var g, state, level, firedLevel string
 		var last *float64
-		var firedAt *time.Time
+		var firedAt, since *time.Time
 		var at time.Time
-		if _, err := pgx.ForEachRow(rows, []any{&g, &state, &level, &firedLevel, &last, &firedAt, &at}, func() error {
+		if _, err := pgx.ForEachRow(rows, []any{&g, &state, &level, &firedLevel, &last, &firedAt, &at, &since}, func() error {
 			gr := rule
 			gr.State, gr.Level, gr.FiredLevel, gr.LastValue, gr.LastFiredAt = state, level, firedLevel, last, firedAt
+			if gr.PendingSince = since; state == "pending" {
+				gr.State = "ok"
+			}
 			stored[g], seenAt[g] = gr, at
 			return nil
 		}); err != nil {
@@ -848,7 +858,7 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 		}
 		all := map[string]*float64{} // every group's value now, for the rule's summary
 		sum := rule
-		sum.State, sum.Level, sum.FiredLevel = "ok", "", ""
+		sum.State, sum.Level, sum.FiredLevel, sum.PendingSince = "ok", "", "", nil
 		rank := map[string]int{"": 0, "warning": 1, "critical": 2}
 		names := slices.Collect(maps.Keys(vals))
 		for k := range stored {
@@ -861,7 +871,7 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 			gr, ok := stored[g]
 			if !ok {
 				gr = rule
-				gr.State, gr.Level, gr.FiredLevel, gr.LastFiredAt = "ok", "", "", nil
+				gr.State, gr.Level, gr.FiredLevel, gr.LastFiredAt, gr.PendingSince = "ok", "", "", nil, nil
 			}
 			v, seen := vals[g]
 			if !seen && counts {
@@ -869,9 +879,12 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 				v, seen = &zero, true
 			}
 			all[g] = v
-			state, level, event := transition(gr, v, now)
+			state, level, event, pending := transition(gr, v, now)
 			if !seen && ok && seenAt[g].Before(now.Add(-groupForget)) {
-				state, level, event = "ok", "", "alert.resolved" // forgotten: resolved without data
+				state, level, event, pending = "ok", "", "", nil // forgotten: resolved without data
+				if gr.State != "ok" {
+					event = "alert.resolved"
+				}
 			}
 			fired, firedLevel := firedAfter(gr, state, level, event, now)
 			if kind := historyKind(gr, state, level); kind != "" {
@@ -884,14 +897,21 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 					return err
 				}
 			}
+			row := state
+			if pending != nil {
+				row = "pending"
+				if sum.PendingSince == nil || pending.Before(*sum.PendingSince) {
+					sum.PendingSince = pending
+				}
+			}
 			var err error
-			if state == "ok" {
+			if row == "ok" {
 				_, err = tx.Exec(ctx, `DELETE FROM observe.alert_groups WHERE rule_id = $1 AND grp = $2`, rule.ID, g)
 			} else {
-				_, err = tx.Exec(ctx, `INSERT INTO observe.alert_groups AS a (rule_id, grp, state, level, fired_level, last_value, last_fired_at, seen_at)
-					VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (rule_id, grp) DO UPDATE SET state = $3, level = $4, fired_level = $5, last_value = $6,
-						last_fired_at = $7, seen_at = CASE WHEN $9 THEN $8 ELSE a.seen_at END`,
-					rule.ID, g, state, level, firedLevel, v, fired, now, seen)
+				_, err = tx.Exec(ctx, `INSERT INTO observe.alert_groups AS a (rule_id, grp, state, level, fired_level, last_value, last_fired_at, seen_at, pending_since)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10) ON CONFLICT (rule_id, grp) DO UPDATE SET state = $3, level = $4, fired_level = $5, last_value = $6,
+						last_fired_at = $7, seen_at = CASE WHEN $9 THEN $8 ELSE a.seen_at END, pending_since = $10`,
+					rule.ID, g, row, level, firedLevel, v, fired, now, seen, pending)
 			}
 			if err != nil {
 				return err
@@ -916,8 +936,8 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 			}
 		}
 		_, v := worst(rule, all)
-		_, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6, groups_over = $7 WHERE id = $1`,
-			rule.ID, sum.State, v, sum.LastFiredAt, sum.Level, sum.FiredLevel, over)
+		_, err := tx.Exec(ctx, `UPDATE observe.alert_rules SET state = $2, last_value = $3, last_error = '', last_fired_at = $4, level = $5, fired_level = $6, groups_over = $7, pending_since = $8 WHERE id = $1`,
+			rule.ID, sum.State, v, sum.LastFiredAt, sum.Level, sum.FiredLevel, over, sum.PendingSince)
 		return err
 	})
 	if err != nil {
@@ -942,7 +962,11 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 // until the cooldown passes), falling back to warning does not; leaving firing or no data for ok
 // resolves. Without data, noData decides: ok counts as not holding, alert enters no_data, keep
 // stays in the current state (an error state becomes ok) without notifying.
-func transition(rule AlertRule, v *float64, now time.Time) (state, level, event string) {
+//
+// With ForMinutes a rule that is not firing first waits in state ok, pending since the condition
+// started to hold (at either level); the first evaluation at which it does not hold ends the wait.
+// Data that is missing under keep neither fires nor ends it.
+func transition(rule AlertRule, v *float64, now time.Time) (state, level, event string, pending *time.Time) {
 	again := rule.LastFiredAt == nil || now.Sub(*rule.LastFiredAt) >= time.Duration(rule.CooldownMinutes)*time.Minute
 	if v != nil {
 		level = levelOf(rule, *v)
@@ -950,28 +974,35 @@ func transition(rule AlertRule, v *float64, now time.Time) (state, level, event 
 	switch {
 	case v == nil && rule.NoData == "keep":
 		if rule.State == "error" {
-			return "ok", "", ""
+			return "ok", "", "", rule.PendingSince
 		}
-		return rule.State, rule.Level, ""
+		return rule.State, rule.Level, "", rule.PendingSince
 	case v == nil && rule.NoData == "alert":
 		if rule.State != "no_data" || again {
-			return "no_data", "", "alert.no_data"
+			return "no_data", "", "alert.no_data", nil
 		}
-		return "no_data", "", ""
+		return "no_data", "", "", nil
 	case level != "":
+		since := cmp.Or(rule.PendingSince, &now)
 		switch {
+		// Evaluations are a minute apart, give or take a tick.
+		case rule.State != "firing" && rule.ForMinutes > 0 && now.Sub(*since) < time.Duration(rule.ForMinutes)*time.Minute-alertTick:
+			if rule.State == "no_data" {
+				event = "alert.resolved" // the data is back
+			}
+			return "ok", "", event, since
 		case rule.State != "firing":
-			return "firing", level, "alert.firing"
+			return "firing", level, "alert.firing", nil
 		case level == "critical" && rule.FiredLevel != "critical":
-			return "firing", level, "alert.escalated"
+			return "firing", level, "alert.escalated", nil
 		case again:
-			return "firing", level, "alert.firing"
+			return "firing", level, "alert.firing", nil
 		}
-		return "firing", level, ""
+		return "firing", level, "", nil
 	case rule.State == "firing" || rule.State == "no_data":
-		return "ok", "", "alert.resolved"
+		return "ok", "", "alert.resolved", nil
 	}
-	return "ok", "", ""
+	return "ok", "", "", nil
 }
 
 // historyKind names the transition from rule's state to state at level ("" = none to record).
@@ -1076,6 +1107,7 @@ type AlertPayload struct {
 	Level         string   `json:"level,omitempty"` // firing and escalated: warning | critical
 	Value         *float64 `json:"value"`
 	WindowMinutes int      `json:"windowMinutes"`
+	ForMinutes    int      `json:"forMinutes,omitempty"`
 	At            string   `json:"at"`
 	URL           string   `json:"url"` // the matching list in the dashboard; "" without PULSEWARD_BASE_URL
 	GroupBy       string   `json:"groupBy,omitempty"`
@@ -1088,7 +1120,7 @@ func (m *Module) payload(rule AlertRule, event, level, group string, v *float64,
 	org := rule.Org
 	p := AlertPayload{Event: event, Rule: rule.Name, RuleID: rule.ID, Org: org, Project: rule.Project, Signal: rule.Signal, Metric: rule.Metric,
 		Agg: rule.Agg, Filters: rule.Filters, Op: rule.Op, Threshold: rule.Threshold, Critical: rule.Critical, Level: level, Value: v,
-		WindowMinutes: rule.WindowMinutes, At: now.UTC().Format(time.RFC3339), GroupBy: rule.GroupBy}
+		WindowMinutes: rule.WindowMinutes, ForMinutes: rule.ForMinutes, At: now.UTC().Format(time.RFC3339), GroupBy: rule.GroupBy}
 	if rule.GroupBy != "" {
 		p.Group = &group
 	}
@@ -1167,6 +1199,9 @@ func (m *Module) notify(ctx context.Context, rule AlertRule, event, level, group
 		sev, label = kernel.SeverityInfo, "Test alert"
 	}
 	fields := [][2]string{{"Value", fmtValue(v)}, {"Condition", cond}, {"Window", strconv.Itoa(rule.WindowMinutes) + " min"}, {"Project", rule.Project}}
+	if rule.ForMinutes > 0 {
+		fields = append(fields, [2]string{"For", strconv.Itoa(rule.ForMinutes) + " min"})
+	}
 	if level != "" {
 		fields = append([][2]string{{"Level", level}}, fields...)
 	}
