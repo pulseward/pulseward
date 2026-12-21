@@ -59,8 +59,9 @@ type Module struct {
 	subIP   *windowLimit
 	subPage *windowLimit
 	// unlockIP and unlocks bound password attempts on status pages (access.go).
-	unlockIP *windowLimit
-	unlocks  chan struct{}
+	unlockIP  *windowLimit
+	unlockAll *windowLimit
+	unlocks   chan struct{}
 	// pageMails caps post, post update and maintenance mail rounds per page (subscribers.go).
 	pageMails *windowLimit
 	// checkInCreates caps the heartbeat monitors Sentry check-ins create per project (checkin.go).
@@ -87,6 +88,7 @@ func New(deps kernel.Deps) *Module {
 		checkInCreates: newWindowLimit(checkInCreatesPerHour, time.Hour),
 		subPage:        newWindowLimit(subscribesPerPage, time.Hour),
 		unlockIP:       newWindowLimit(unlocksPerIP, unlockWindow),
+		unlockAll:      newWindowLimit(unlocksPerPage, unlockWindow),
 		unlocks:        make(chan struct{}, unlockParallel),
 		pageMails:      newWindowLimit(pageMailsPerHour, time.Hour),
 		deps:           deps,
