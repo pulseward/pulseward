@@ -174,8 +174,8 @@ export type EventSummary = {
 
 export type ProjectEvent = EventSummary & { project: string; issueNumber: number; issueTitle: string };
 
-/** firstSeen: the first event, or the creation by sentry-cli; dateReleased: set by `releases finalize`. */
-export type Release = { project: string; version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number; dateReleased: string | null };
+/** firstSeen: the first event or session, or the creation by sentry-cli; dateReleased: set by `releases finalize`; sessions: reported by the SDK, crashed = ended by a crash or unhandled error. */
+export type Release = { project: string; version: string; firstSeen: string; lastSeen: string; eventCount: number; newIssues: number; dateReleased: string | null; sessions: number; crashedSessions: number };
 
 export type Deploy = { id: string; project: string; environment: string; name?: string; url?: string; dateStarted: string | null; dateFinished: string };
 export type Commit = { project: string; id: string; repository: string; message: string; author: string; timestamp: string | null };

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { Activity, CircleAlert, Clock, FileCode, FolderKanban, GitCommitHorizontal, History, Layers, Rocket, Sparkles, Tag } from "lucide-react";
+import { Activity, CircleAlert, Clock, FileCode, FolderKanban, GitCommitHorizontal, HeartPulse, History, Layers, Rocket, Sparkles, Tag } from "lucide-react";
 import { Alert } from "@a31labs/rax/alert";
 import { BarList } from "@a31labs/rax/bar-list";
 import { ButtonLink } from "@a31labs/rax/button";
@@ -17,7 +17,7 @@ import { api, ApiError, projectPath } from "@/kernel/api";
 import { Copyable } from "@/kernel/copy";
 import { AiActions } from "@/kernel/ai-actions";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { releaseMarkdown } from "./ai";
+import { crashFree, releaseMarkdown } from "./ai";
 import { OpenLink } from "@/kernel/entity-link";
 import { issueColumns } from "./issues";
 import { EventsChart, fmt, LoadError, searchTerm, shortId, textLink, useApi, useErrors } from "./lib";
@@ -62,6 +62,7 @@ export function ReleasePage() {
 
   const events = d.releases.reduce((s, r) => s + r.eventCount, 0);
   const newIssues = d.releases.reduce((s, r) => s + r.newIssues, 0);
+  const health = { sessions: d.releases.reduce((s, r) => s + r.sessions, 0), crashedSessions: d.releases.reduce((s, r) => s + r.crashedSessions, 0) };
   const first = d.releases.map((r) => r.firstSeen).sort()[0]!;
   const last = d.releases.map((r) => r.lastSeen).sort().at(-1)!;
   const released = d.releases.map((r) => r.dateReleased).filter((t) => t !== null).sort()[0];
@@ -69,6 +70,7 @@ export function ReleasePage() {
     { id: "project", header: "Project", cell: (r) => <Link to={e.href(`/releases/${encodeURIComponent(version)}`, { project: r.project })} className={textLink}>{r.project}</Link>, sortValue: (r) => r.project },
     { id: "events", header: "Events", numeric: true, cell: (r) => <Link to={e.href("/events", { release: version, project: r.project })} className={textLink}>{fmt(r.eventCount)}</Link>, sortValue: (r) => r.eventCount, firstSort: "desc", hideable: true },
     { id: "newIssues", header: "New issues", numeric: true, cell: (r) => <Link to={e.href("/issues", { ...newIssuesQ, project: r.project })} className={textLink}>{fmt(r.newIssues)}</Link>, sortValue: (r) => r.newIssues, firstSort: "desc", hideable: true },
+    { id: "crashFree", header: "Crash-free", numeric: true, cell: (r) => crashFree(r) || "-", sortValue: (r) => (r.sessions ? 1 - r.crashedSessions / r.sessions : 2), hideable: true },
     { id: "firstSeen", header: "First seen", cell: (r) => <RelativeTime date={r.firstSeen} />, sortValue: (r) => r.firstSeen, firstSort: "desc", hideable: true },
     { id: "lastSeen", header: "Last seen", cell: (r) => <RelativeTime date={r.lastSeen} />, sortValue: (r) => r.lastSeen, firstSort: "desc", hideable: true },
   ];
@@ -97,6 +99,9 @@ export function ReleasePage() {
       <StatGrid separate>
         <Stat label="Events" value={fmt(events)} href={e.href("/events", { release: version })} hint="all environments" icon={<Activity />} />
         <Stat label="New issues" value={fmt(newIssues)} href={e.href("/issues", newIssuesQ)} hint="first seen here" icon={<Sparkles />} iconTone="warn" />
+        {health.sessions > 0 && (
+          <Stat label="Crash-free sessions" value={crashFree(health)} hint={`${fmt(health.crashedSessions)} of ${fmt(health.sessions)} crashed`} icon={<HeartPulse />} iconTone="neutral" />
+        )}
         <Stat label="First seen" value={<RelativeTime date={first} />} icon={<History />} iconTone="neutral" />
         <Stat label="Last seen" value={<RelativeTime date={last} />} icon={<Clock />} iconTone="neutral" />
       </StatGrid>

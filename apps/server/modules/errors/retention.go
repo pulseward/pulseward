@@ -12,7 +12,7 @@ import (
 
 // Retention: events older than PULSEWARD_ERRORS_RETENTION_DAYS (default 90, minimum 1) are deleted
 // hourly, then issues and releases not seen since the cutoff (issues only once no events are left)
-// and user feedback received before it, and inbound filter counts of older days.
+// and user feedback received before it, and inbound filter and session counts of older days.
 
 const (
 	retentionEvery   = time.Hour
@@ -92,13 +92,15 @@ func (m *Module) retain(ctx context.Context, cutoff time.Time, projects ...strin
 		SELECT ctid FROM errors.user_reports WHERE created_at < $1`+scope+` LIMIT $2))`, cutoff, args...); err != nil {
 		return
 	}
-	if projects != nil {
-		_, err = m.deps.Pool.Exec(ctx, `DELETE FROM errors.filter_stats WHERE day < $1::date AND project_id = ANY($2::uuid[])`, cutoff, projects)
-	} else {
-		_, err = m.deps.Pool.Exec(ctx, `DELETE FROM errors.filter_stats WHERE day < $1::date`, cutoff)
-	}
-	if err != nil {
-		err = fmt.Errorf("retention delete filter stats: %w", err)
+	for _, table := range []string{"errors.filter_stats", "errors.release_sessions"} {
+		sql, a := `DELETE FROM `+table+` WHERE day < $1::date`, []any{cutoff}
+		if projects != nil {
+			sql, a = sql+` AND project_id = ANY($2::uuid[])`, append(a, projects)
+		}
+		if _, err = m.deps.Pool.Exec(ctx, sql, a...); err != nil {
+			err = fmt.Errorf("retention delete %s: %w", table, err)
+			return
+		}
 	}
 	return
 }

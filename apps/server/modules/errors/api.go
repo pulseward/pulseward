@@ -150,6 +150,9 @@ type Release struct {
 	EventCount   int64      `json:"eventCount"`
 	NewIssues    int64      `json:"newIssues"`
 	DateReleased *time.Time `json:"dateReleased"` // set by sentry-cli releases finalize
+	// Sessions the SDK reported within the retention period (sessions.go; env applies); crashed: ended by a crash or unhandled error.
+	Sessions        int64 `json:"sessions"`
+	CrashedSessions int64 `json:"crashedSessions"`
 }
 
 // ReleaseDetail is one version across the projects in view: its per-project rows (all
@@ -971,12 +974,13 @@ func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
 	var a args
 	p := a.add(kernel.ProjectIDs(ctx))
 	v := a.add(version)
-	if err := m.flushReleaseCounts(ctx); err != nil {
-		m.deps.Log.Error("errors release counts", "err", err)
-	}
+	m.flushReleases(ctx)
+	ra := slices.Clone(a)
+	sessions := sessionsJoin(&ra, p, env)
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count,
-			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version), r.date_released
-		FROM errors.releases r WHERE r.project_id = ANY(`+p+`) AND r.version = `+v+` ORDER BY r.last_seen DESC`, a...)
+			(SELECT count(*) FROM errors.issues i WHERE i.project_id = r.project_id AND i.first_release = r.version), r.date_released,
+			COALESCE(s.sessions, 0), COALESCE(s.crashed, 0)
+		FROM errors.releases r`+sessions+` WHERE r.project_id = ANY(`+p+`) AND r.version = `+v+` ORDER BY r.last_seen DESC`, ra...)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Release])
 	if err != nil {
 		return fmt.Errorf("query release: %w", err)
@@ -1018,17 +1022,34 @@ func (m *Module) releaseDetail(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
-	ctx, env := r.Context(), r.URL.Query().Get("env")
-	if err := m.flushReleaseCounts(ctx); err != nil {
+// flushReleases writes what the release views read from the in-memory counts.
+func (m *Module) flushReleases(ctx context.Context) {
+	if err := stderrors.Join(m.flushReleaseCounts(ctx), m.flushSessions(ctx)); err != nil {
 		m.deps.Log.Error("errors release counts", "err", err)
 	}
+}
+
+// sessionsJoin joins the session counts of each release r as s, of env only unless it is "".
+func sessionsJoin(a *args, projects, env string) string {
+	cond := ""
+	if env != "" {
+		cond = " AND environment = " + a.add(env)
+	}
+	return ` LEFT JOIN (SELECT project_id, release, sum(sessions)::bigint AS sessions, sum(crashed)::bigint AS crashed
+		FROM errors.release_sessions WHERE project_id = ANY(` + projects + `)` + cond + ` GROUP BY 1, 2) s
+		ON s.project_id = r.project_id AND s.release = r.version`
+}
+
+func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
+	ctx, env := r.Context(), r.URL.Query().Get("env")
+	m.flushReleases(ctx)
 	var a args
 	p := a.add(kernel.ProjectIDs(ctx))
 	var sql string
 	if env == "" {
-		sql = `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0), r.date_released
-			FROM errors.releases r
+		sql = `SELECT r.project_id::text, r.version, r.first_seen, r.last_seen, r.event_count, COALESCE(n.count, 0), r.date_released,
+				COALESCE(s.sessions, 0), COALESCE(s.crashed, 0)
+			FROM errors.releases r` + sessionsJoin(&a, p, "") + `
 			LEFT JOIN (SELECT project_id, first_release, count(*) AS count FROM errors.issues WHERE project_id = ANY(` + p + `)
 				GROUP BY project_id, first_release) n ON n.project_id = r.project_id AND n.first_release = r.version
 			WHERE r.project_id = ANY(` + p + `) ORDER BY r.last_seen DESC, r.version LIMIT 100`
@@ -1036,13 +1057,17 @@ func (m *Module) releases(w http.ResponseWriter, r *http.Request) error {
 		// ponytail: groups the projects' events in env; add an events (project_id, environment, release)
 		// index if this gets slow on large projects.
 		e := a.add(env)
-		sql = `SELECT e.project_id::text, e.release, min(e.timestamp), max(e.timestamp), count(*), COALESCE(max(n.count), 0),
-				(SELECT r.date_released FROM errors.releases r WHERE r.project_id = e.project_id AND r.version = e.release)
-			FROM errors.events e
+		// A release seen in env only through its sessions has their days as seen times.
+		sql = `SELECT e.project_id::text, e.release, min(e.first), max(e.last), sum(e.events)::bigint, COALESCE(max(n.count), 0),
+				(SELECT r.date_released FROM errors.releases r WHERE r.project_id = e.project_id AND r.version = e.release),
+				sum(e.sessions)::bigint, sum(e.crashed)::bigint
+			FROM (SELECT project_id, release, min(timestamp) AS first, max(timestamp) AS last, count(*) AS events, 0 AS sessions, 0 AS crashed
+					FROM errors.events WHERE project_id = ANY(` + p + `) AND environment = ` + e + ` AND release <> '' GROUP BY 1, 2
+				UNION ALL SELECT project_id, release, min(day) AT TIME ZONE 'UTC', max(day) AT TIME ZONE 'UTC', 0, sum(sessions), sum(crashed)
+					FROM errors.release_sessions WHERE project_id = ANY(` + p + `) AND environment = ` + e + ` GROUP BY 1, 2) e
 			LEFT JOIN (SELECT i.project_id, i.first_release, count(*) AS count FROM errors.issues i` + envJoin(&a, env, true) + `
 				WHERE i.project_id = ANY(` + p + `) GROUP BY i.project_id, i.first_release) n
 				ON n.project_id = e.project_id AND n.first_release = e.release
-			WHERE e.project_id = ANY(` + p + `) AND e.environment = ` + e + ` AND e.release <> ''
 			GROUP BY e.project_id, e.release ORDER BY 4 DESC, 2 LIMIT 100`
 	}
 	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
