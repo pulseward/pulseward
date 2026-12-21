@@ -305,6 +305,8 @@ export type StatusPage = {
   domain: string;
   /** Visitors may subscribe by email. */
   subscriptions: boolean;
+  /** Who may see the published page: everyone with the link, visitors with the password, or signed-in users who may see Uptime in its project. */
+  access: "public" | "password" | "members";
   /** Confirmed email subscribers. */
   subscribers: number;
   createdAt: string;
@@ -320,6 +322,8 @@ export type PublicPage = {
   description: string;
   logoUrl: string;
   footer: string;
+  /** Needs a password or membership: no feed reader can follow it. */
+  private?: boolean;
   status:
     | "operational"
     | "degraded"

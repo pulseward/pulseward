@@ -121,7 +121,7 @@ func (m *Module) registerSubscriberAPI(r *kernel.Router) {
 	r.Public("POST", "/public/status-subscriptions/confirm", m.confirmSubscription)
 	r.Public("POST", "/public/status-subscriptions/unsubscribe", m.unsubscribe)
 	r.Public("POST", "/public/status-subscriptions/one-click/{token}", m.oneClickUnsubscribe)
-	r.Public("GET", "/public/status-pages/{slug}/feed.atom", m.feed)
+	r.PublicOrUser("/public/status-pages/{slug}/feed.atom", m.feed)
 	r.OrgWide("GET", "/status-pages/{id}/subscribers", manage, m.listSubscribers)
 	r.OrgWide("DELETE", "/status-pages/{id}/subscribers/{sub}", manage, m.removeSubscriber)
 }
@@ -148,9 +148,13 @@ var errNoSubscriptions = kernel.Errorf(http.StatusNotFound, "not_found", "This p
 
 func (m *Module) subscribe(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	v, err := m.visiblePage(w, r)
+	if err != nil {
+		return err
+	}
 	var p mailPage
-	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, title, slug, coalesce(domain, '') FROM uptime.status_pages
-		WHERE slug = $1 AND published AND subscriptions`, r.PathValue("slug")).Scan(&p.id, &p.title, &p.slug, &p.domain)
+	err = m.deps.Pool.QueryRow(ctx, `SELECT id::text, title, slug, coalesce(domain, '') FROM uptime.status_pages
+		WHERE id = $1 AND subscriptions`, v.id).Scan(&p.id, &p.title, &p.slug, &p.domain)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (!m.mailOn() || p.url(m) == "")) {
 		return errNoSubscriptions
 	}
@@ -516,15 +520,15 @@ type atomFeed struct {
 
 func (m *Module) feed(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
+	v, err := m.visiblePage(w, r)
+	if err != nil {
+		return err
+	}
 	var p mailPage
 	var updated time.Time
-	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, title, slug, coalesce(domain, ''), updated_at FROM uptime.status_pages WHERE slug = $1 AND published`,
-		r.PathValue("slug")).Scan(&p.id, &p.title, &p.slug, &p.domain, &updated)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return errPageMissing
-	}
-	if err != nil {
-		return fmt.Errorf("find page: %w", err)
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, title, slug, coalesce(domain, ''), updated_at FROM uptime.status_pages WHERE id = $1`,
+		v.id).Scan(&p.id, &p.title, &p.slug, &p.domain, &updated); err != nil {
+		return fmt.Errorf("load page: %w", err)
 	}
 	posts, err := m.posts(ctx, p.id, maxPagePosts, "")
 	if err != nil {
@@ -558,7 +562,7 @@ func (m *Module) feed(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("feed: %w", err)
 	}
 	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=60")
+	v.cache(w, 60)
 	_, _ = w.Write([]byte(xml.Header))
 	_, _ = w.Write(out)
 	return nil

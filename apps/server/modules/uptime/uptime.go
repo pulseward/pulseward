@@ -12,8 +12,8 @@
 // groups.go rolls group status up, heartbeat.go receives pushes, alerts.go holds the alert rule,
 // housekeeping.go keeps partitions, maintenance occurrences and reminders,
 // api.go/api_org.go/api_more.go/status.go serve the dashboard and the public status pages,
-// domains.go custom page domains (kernel.HostClaimer), subscribers.go email subscriptions, status
-// mails and the Atom feed, badges.go the SVG badges and metrics, cron.go parses cron schedules.
+// domains.go custom page domains (kernel.HostClaimer), access.go who may see a page, subscribers.go email subscriptions,
+// status mails and the Atom feed, badges.go the SVG badges and metrics, cron.go parses cron schedules.
 package uptime
 
 import (
@@ -58,6 +58,9 @@ type Module struct {
 	hosts   hostCache // page domains (domains.go)
 	subIP   *windowLimit
 	subPage *windowLimit
+	// unlockIP and unlocks bound password attempts on status pages (access.go).
+	unlockIP *windowLimit
+	unlocks  chan struct{}
 	// pageMails caps post, post update and maintenance mail rounds per page (subscribers.go).
 	pageMails *windowLimit
 	// checkInCreates caps the heartbeat monitors Sentry check-ins create per project (checkin.go).
@@ -83,6 +86,8 @@ func New(deps kernel.Deps) *Module {
 		subIP:          newWindowLimit(subscribesPerIP, time.Hour),
 		checkInCreates: newWindowLimit(checkInCreatesPerHour, time.Hour),
 		subPage:        newWindowLimit(subscribesPerPage, time.Hour),
+		unlockIP:       newWindowLimit(unlocksPerIP, unlockWindow),
+		unlocks:        make(chan struct{}, unlockParallel),
 		pageMails:      newWindowLimit(pageMailsPerHour, time.Hour),
 		deps:           deps,
 		retention:      envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
@@ -117,7 +122,7 @@ func (*Module) Permissions() []kernel.Permission {
 		{Key: "uptime.incidents.manage", Label: "Assign, acknowledge and comment on incidents", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
 		{Key: "uptime.maintenance.manage", Label: "Manage maintenance windows", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember, Requires: view},
 		{Key: "uptime.statuspages.manage", Label: "Manage public status pages", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin, Requires: view,
-			Sensitive: "Status pages are public: anyone can see the monitors and posts chosen for them."},
+			Sensitive: "Published status pages are public unless restricted: anyone can see the monitors and posts chosen for them."},
 	}
 }
 

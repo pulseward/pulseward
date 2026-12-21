@@ -106,6 +106,60 @@ describe("status pages", () => {
     expect(screen.getByDisplayValue("Database outage")).toBeTruthy();
   });
 
+  it("asks for the password of a private page, then shows it without the feed", async () => {
+    const shown: PublicPage = { title: "Acme status", description: "", logoUrl: "", footer: "", private: true, status: "operational", groups: [], posts: [], maintenance: [], subscribe: false, generatedAt: "2026-11-22T10:06:00Z" };
+    const path = "/api/v1/uptime/public/status-pages/acme";
+    let unlocked = false;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const reply = (status: number, body?: unknown) => Promise.resolve(new Response(body ? JSON.stringify(body) : null, { status, headers: { "Content-Type": "application/json" } }));
+      if (String(input) === `${path}/unlock`) {
+        sent.push(String(init?.body));
+        unlocked = String(init?.body).includes("correct horse");
+        return unlocked ? reply(204) : reply(422, { error: { code: "invalid", message: "Invalid", fields: { password: "is not correct" } } });
+      }
+      return unlocked ? reply(200, shown) : reply(403, { error: { code: "password_required", message: "This status page needs a password." } });
+    });
+    open("/status/acme");
+    await userEvent.type(await screen.findByLabelText("Password"), "wrong");
+    await userEvent.click(screen.getByRole("button", { name: "Show page" }));
+    expect(await screen.findByText(/is not correct/i)).toBeTruthy();
+    await userEvent.clear(screen.getByLabelText("Password"));
+    await userEvent.type(screen.getByLabelText("Password"), "correct horse{Enter}");
+    expect(await screen.findByRole("heading", { name: "Acme status" })).toBeTruthy();
+    expect(screen.queryByText("Atom feed of incidents")).toBeNull();
+    expect(sent).toHaveLength(2);
+  });
+
+  it("sends visitors of a members page to sign in and back", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ error: { code: "sign_in_required", message: "This status page is for members only. Sign in to see it." } }), { status: 403 })));
+    open("/status/acme");
+    expect((await screen.findByRole("link", { name: "Sign in" })).getAttribute("href")).toBe("/login?redirect=%2Fstatus%2Facme");
+  });
+
+  it("saves who can see a page, and turns email updates off for members", async () => {
+    const path = `${API}/status-pages/${page.id}`;
+    const writes = mockApi({
+      [`GET ${path}`]: { page: { ...page, access: "password", subscriptions: true }, mailEnabled: true },
+      [`GET ${path}/posts`]: { posts: [], nextCursor: null },
+      [`GET ${path}/subscribers`]: { subscribers: [] },
+      [`GET ${API}/monitors`]: { monitors: [] },
+      [`PUT ${path}`]: { page },
+    });
+    open(`/acme/uptime/status-pages/${page.id}`);
+    await userEvent.type(await screen.findByLabelText(/^Page password/), "another horse");
+    await userEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(JSON.stringify(writes[0])).toContain("another horse");
+    await userEvent.click(screen.getByRole("combobox", { name: /Who can see it/ }));
+    await userEvent.click(await screen.findByRole("option", { name: "Members only" }));
+    expect(screen.queryByLabelText(/^Page password/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(writes).toHaveLength(2));
+    expect(JSON.stringify(writes[1])).toMatch(/members/);
+    expect(JSON.stringify(writes[1])).not.toContain("another horse");
+  });
+
   it("says when the public page could not be refreshed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const shown: PublicPage = { title: "Acme status", description: "", logoUrl: "", footer: "", status: "operational", groups: [], posts: [], maintenance: [], subscribe: false, generatedAt: "2026-11-22T10:06:00Z" };
