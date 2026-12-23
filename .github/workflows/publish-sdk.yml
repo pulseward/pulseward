@@ -2,7 +2,7 @@ name: Publish security SDK
 
 # A tag sdk-vX.Y.Z publishes @pulseward/security X.Y.Z to npm. The tag must match
 # packages/security-sdk/package.json "version". No token: npm trusted publishing (OIDC) for this
-# repository and workflow file, configured once on npmjs.com (see docs/releasing.md).
+# repository and workflow file, configured once on npmjs.com (see RELEASING.md).
 on:
   push:
     tags: ["sdk-v*"]
