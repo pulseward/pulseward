@@ -1,6 +1,6 @@
 # Coolify (Docker Compose build pack, compose location /compose.coolify.yaml). Coolify's Traefik
 # terminates TLS: set the domain on the pulseward service as https://<domain>:8080 and
-# PULSEWARD_BASE_URL=https://<domain> under Environment Variables. Steps in docs/releasing.md.
+# PULSEWARD_BASE_URL=https://<domain> under Environment Variables. Steps in RELEASING.md.
 # Unlike compose.yaml: no build, no host port, no Caddy (Traefik owns 80/443).
 services:
   postgres:
