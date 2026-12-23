@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Security Actions tables (the Actions page, findings, profiles, the policy's blocklist) no longer scroll sideways at desktop widths and are about a third narrower on phones: the finding link moved under the action, on phones the blocked value too.
+
 ## [0.23.0] - 2026-12-21
 
 ### Added
