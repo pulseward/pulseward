@@ -1,0 +1,52 @@
+# core/auth
+
+Schema `auth`. Web: `apps/web/src/core/auth`.
+
+## API tokens
+
+- API tokens (`tokens.go`, `auth.api_tokens`, `pwt_` + SHA-256 hash, max 50 active per user, audited `auth.token.created/revoked`): `Authorization: Bearer pwt_...` authenticates as the token's user (cookies then ignored, no CSRF header needed), `Principal.TokenID/Scopes/TokenOrg` set.
+  - Scopes are permission patterns (`kernel.ScopeMatch`: `*`, `<module>.*`, `*.*.view`, `<module>.*.view`, exact keys; each must match a registered permission, via `SetCatalog` wired in `cmd/pulseward`), optional org restriction and expiry.
+  - The token keeps the creating session's sign-in method, so org sign-in policies apply.
+- A token counts as 2FA only if its creating session had 2FA (`two_factor`) and 2FA is still on
+- `revokeAll` (password change or reset, admin disable) revokes all tokens too; the account's public handlers (`GET /auth/session`, OAuth start/callback incl. identity linking) use `authenticateSession` (cookie only), never a token
+- `DELETE /orgs/{org}/membership` (leave) is a session-only `User` route in tenancy, so neither tokens nor the org's session policy apply (a route whose permission is a `.view` must not change state for a token).
+- Managed only in a session (`/account/tokens`, `/account/tokens/scopes`; UI Account > API tokens with the MCP setup snippet, Account > API reference reading `GET /api/v1/reference` from core/mcp), so a token never mints a token.
+- Disabled users' tokens stop working.
+
+## Instance admin
+
+- `startSession` is the one gate refusing disabled users on every sign-in path; `Authenticate` drops their sessions.
+- `/api/v1/auth/admin/users`: list, disable/enable, reset link. Disabling the last enabled instance admin answers 409 `last_admin`, locking the admin rows in the same order as `setInstanceAdmin`.
+- `POST /auth/admin/users/{id}/admin {admin}` grants or revokes instance admin (recent auth, 409 `last_admin` for the last enabled admin, admin rows locked, audited `auth.user.admin_granted`/`auth.user.admin_revoked`).
+- CLI for a locked-out admin: `pulseward admin promote <email>` and `pulseward admin reset [--disable-2fa] <email>` (Docker: `docker compose exec pulseward docker-entrypoint.sh admin ...`). Reset prints a one-time 1 h link and revokes every session and token (`revokeAll`); 2FA stays on unless `--disable-2fa` (lost second factor and no recovery codes). Audited without actor, `via: "cli"`, `twoFactorDisabled`.
+- With SMTP the account owner gets a security notice mail (tag `auth.security_notice`) after a password change, 2FA turned off or a new API token.
+- `GET /auth/admin/mail`: `mail.Settings` (enabled, env, host, port, username, hasPassword, from, tls) plus `openSignup`; the admin page warns when open sign-up runs without SMTP. `PUT /auth/admin/mail` (recent auth, audited `auth.mail.updated` with host and `previousHost`). `POST /auth/admin/mail/test`: a test email to the admin's own address via core/mail's `SendNow`, audited `auth.mail.tested`.
+- `GET /auth/admin/geoip` (`clientinfo.Status()`), `POST /auth/admin/geoip/check` (audited `auth.geoip.checked`, 409 outside download mode).
+
+## Sessions and sign-in
+
+- Sessions store their sign-in method and `two_factor` (passed 2FA at sign-in, or enabled it; `Principal.TwoFactor` = session passed 2FA and 2FA still on, so sessions older than the 2FA never count; enabling 2FA signs out the user's other sessions).
+- A new sign-in revokes the browser's previous session.
+- Sensitive account changes (2FA setup, recovery codes, linking an identity, setting a first password without 2FA (with 2FA its code is the proof), creating an API token) need a sign-in or `POST /account/reauth` (2FA code when 2FA is on, else password; 409 `reauth_sign_in` for accounts with neither) within 10 minutes (`requireRecentAuth`, 403 `reauth_required`; the web's `useReauth` in `core/auth/account/reauth.tsx` asks and retries).
+- Wrong second-factor codes are counted in `auth.totp.failures` (10 per hour, then 429, in `verifySecondFactor` for every caller); recovery codes are stored as HMAC under a derived key (older plain SHA-256 rows still verify until regenerated).
+- Password sign-in failures (only failures) are limited per (email, source) and, higher, per email, counted in Postgres (`auth.login_failures`, migration 0008, HMAC keys, fixed window from the first failure, pruned after a day) so every instance shares them; other limiters stay in memory.
+- Rate limiters are `internal/ratelimit.Window` (sliding window; also used by tenancy and notify).
+
+## Password reset, email, account changes
+
+- Using a reset link (`resetPassword`) also unlinks the user's identities and invalidates their other reset links (`revokeAll`); creating one changes nothing.
+- Forgot password (`mail.go`, only with SMTP; `GET /auth/providers` says `passwordReset`, the sign-in page then links `/forgot-password`): `POST /auth/forgot-password {email}` answers the same for every address and looks up and mails after responding (no timing signal), limited per IP (10/h) and per address (3/h).
+  - A password account gets a 30-minute link (one self-service link at a time: `created_by` NULL), a provider-only account a hint to sign in with its provider (a link would unlink it), a disabled account nothing; audited `auth.password_reset.requested` without actor.
+- Forgot-password mail is prepared by at most 4 background goroutines (`resetSlots`; more are dropped with a log line).
+- Email verification (`verify.go`, migration 0007, `auth.users.email_verified_at`, existing users verified on upgrade; `emailVerified` in the account/session user): verified by instance setup, a sign-in provider asserting the account's own address as verified (new OAuth users, sign-in with a known identity, linking), using a self-service reset link (`created_by` NULL: it was mailed), or the link mailed at password sign-up (`/verify-email/<token>`, SHA-256 hash in `auth.email_verifications`, 24 h, one use, a new link replaces the old; `POST /auth/verify-email {token}` public, `POST /account/verify-email` resends, 3/h per user, 409 `mail_disabled`/`already_verified`; audited `auth.email.verified`).
+- An invitation link never verifies (the inviter sees it).
+- `EmailVerified(ctx, userID)` is read by tenancy through the Directory (`emailVerifier`)
+- `GET /auth/providers` says `emailVerification` (SMTP on)
+- Account changes (`profile.go`, all session only, recent sign-in needed): `POST /account/email {email}` answers `sent` (SMTP: the link in the mail to the new address does it, `/verify-email/<token>` as at sign-up; a sealed `emailChange`, nothing stored, void once the address, its verification or the password changed, so single-use; the old address is mailed at the request and after the change, and its reset links die) or `changed` (no SMTP: at once, unverified).
+  - 5/h per user, audited `auth.email.change_requested`/`auth.email.changed` without addresses. `DELETE /account {confirm: <email>}` deletes the user row after `tenancy.RemoveUser` (every org as on leaving, in auth's transaction) and answers 409 `last_owner` (names the orgs) or `last_admin`.
+  - A new table with a user reference decides between `ON DELETE CASCADE` and `SET NULL`; audited `auth.user.deleted`. `DELETE /account/sessions` signs out all other sessions (API tokens stay), audited `auth.session.others_revoked`.
+
+## Other
+
+- `GET /api/v1/geoip` (signed in) names the providers of the configured geolocation databases (`{sources: [{name, url}]}`, from the mmdb metadata) and with `?ip=` adds `location` (the IP page's geo/ASN summary).
+- Web: an account page is listed twice: the tabs in `core/auth/account/layout.tsx` and `accountNav` in `core/shell/account-nav.ts` (sidebar and quick menu); add new pages to both (the instance admin page: `accountPages(instanceAdmin)` there). The rest of the web imports only `core/auth/routes.tsx`.

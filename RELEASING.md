@@ -4,10 +4,12 @@ Three automated paths, all in `.github/`:
 
 | What | Trigger | Result |
 | --- | --- | --- |
-| CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push and a smoke test (`docker run <image> version`), gitleaks secret scan over the full history (`.gitleaks.toml`) |
+| CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push and a smoke test (`docker run <image> version`), gitleaks secret scan over the full history (pinned binary + checksum; `.gitleaks.toml` allowlists only the known test fixtures by path and value), and the `deps` job: `govulncheck`, Go module licenses (keep its allowlist in step with `ALLOWED` in `scripts/check-licenses.mjs`), `pnpm audit --prod --audit-level high` |
 | Server image (`release.yml`) | a published GitHub release with tag `vX.Y.Z` | Docker Hub `pulseward/pulseward:X.Y.Z`, `:X.Y`, `:latest` and the same tags on `ghcr.io/pulseward/pulseward` (linux/amd64, linux/arm64) |
 | Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` (provenance only once the repository is public) |
-| Dependencies (`dependabot.yml`) | weekly | grouped PRs for Go, npm, Actions, Docker images (no Postgres major) |
+| Dependencies (`dependabot.yml`) | weekly | grouped PRs for Go, npm, Actions, Docker images, minor and patch only: majors (Postgres included) are bumped by hand |
+
+GitHub Actions in the workflows are pinned to commit SHAs.
 
 ## One-time setup
 
@@ -60,7 +62,7 @@ The SDK's event and policy types mirror the server (`model.go`/`ingest.go`): rel
 
 ## Deploying with Coolify
 
-Use `compose.coolify.yaml`: the published image `pulseward/pulseward:${PULSEWARD_VERSION:-latest}` (pulled on every deploy, so a redeploy picks up every new release), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY` default `true` (`2` with Cloudflare in front).
+Use `compose.coolify.yaml` (keep its services in sync with `compose.yaml`): the published image `pulseward/pulseward:${PULSEWARD_VERSION:-latest}` (pulled on every deploy, so a redeploy picks up every new release), no build, no host port, no Caddy (Traefik owns 80/443), `PULSEWARD_TRUST_PROXY` default `true` (`2` with Cloudflare in front).
 
 1. New Resource > Private Repository (GitHub App) > this repository, branch `main`.
 2. Build pack: Docker Compose, Docker Compose location: `/compose.coolify.yaml`.
