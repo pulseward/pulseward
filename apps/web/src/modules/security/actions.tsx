@@ -185,35 +185,43 @@ export function RevokeButton({ s, a, onDone }: { s: Sec; a: Action; onDone: () =
   );
 }
 
+function valueCell(s: Sec, a: Action) {
+  return a.kind === "ip" ? <IpLink s={s} ip={a.value} hash="" /> : a.kind === "account" ? <AccountLink s={s} account={a.value} /> : <Copyable value={a.value} what="range" mono />;
+}
+
 export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
   return [
     {
       id: "action",
       header: "Action",
+      wrap: true,
       cell: (a) => (
         <span className="flex min-w-0 flex-col">
           <span>{describeAction(a)}</span>
           <span className="text-sm text-ink-2">
             {a.orgWide ? "All projects" : a.project}
             {a.automatic && " · automatic"}
+            {a.findingId && (
+              <>
+                {" · "}
+                <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)} aria-label={`Open finding ${a.findingId}`}>
+                  finding
+                </Link>
+              </>
+            )}
           </span>
+          <span className="whitespace-nowrap sm:hidden">{valueCell(s, a)}</span>
         </span>
       ),
       sortValue: describeAction,
     },
     {
       id: "value",
+      hideBelow: "sm", // shown in the Action cell on phones
       sortValue: (a) => a.value,
       hideable: true,
       header: "Value",
-      cell: (a) =>
-        a.kind === "ip" ? (
-          <IpLink s={s} ip={a.value} hash="" />
-        ) : a.kind === "account" ? (
-          <AccountLink s={s} account={a.value} />
-        ) : (
-          <Copyable value={a.value} what="range" mono />
-        ),
+      cell: (a) => valueCell(s, a),
     },
     {
       id: "status",
@@ -259,22 +267,14 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
       header: "By",
       cell: (a) => (
         <span className="flex flex-col">
-          <span>{a.automatic ? "Pulseward (auto block)" : personName(a.createdBy)}</span>
+          <span>{a.automatic ? "Pulseward" : personName(a.createdBy)}</span>
           <span className="text-sm text-ink-2">
             <RelativeTime date={a.createdAt} />
           </span>
         </span>
       ),
     },
-    {
-      id: "finding",
-      hideBelow: "lg",
-      header: "Finding",
-      sortValue: (a) => a.findingId || null,
-      hideable: true,
-      cell: (a) => (a.findingId ? <Link className="text-accent-text hover:underline" to={s.href(`/findings/${a.findingId}`)} aria-label={`Open finding ${a.findingId}`}>Open</Link> : "–"),
-    },
-    { id: "reason", hideBelow: "lg", header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-64" title={a.reason || undefined}>{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
+    { id: "reason", hideBelow: "lg", wrap: true, header: "Reason", cell: (a) => <span className="line-clamp-2 max-w-48" title={a.reason || undefined}>{a.reason || "–"}</span>, sortValue: (a) => a.reason || null, hideable: true },
     { id: "revoke", header: "Revoke", actions: true, cell: (a) => <RevokeButton s={s} a={a} onDone={reload} /> },
   ];
 }
