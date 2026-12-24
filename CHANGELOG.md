@@ -44,6 +44,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 - Large JSON answers and protocol messages can no longer use up memory in uptime checks, and stalled request bodies are cut after 30 seconds.
 - The `Authorization` header is withheld when a monitor is redirected to another origin.
+- Security SDK 0.6.2: a numeric user ID no longer switches the checks off, and a path starting with `//` can no longer hide from the rules. Update the package in your apps.
 
 ## [0.24.0] - 2026-12-24
 
