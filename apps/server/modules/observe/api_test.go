@@ -31,6 +31,7 @@ import (
 
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
+	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
 	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
@@ -74,7 +75,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	dsn := dbtest.URL(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := db.Open(ctx, dsn) // the app's pool size: pgx's default of 4 on small machines is too few for TestAlertWorkers
 	if err != nil {
 		t.Fatal(err)
 	}
