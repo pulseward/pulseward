@@ -5,6 +5,7 @@ package security
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"testing"
 )
 
@@ -101,5 +102,72 @@ func TestFindingResponse(t *testing.T) {
 	q := e.project("", "")
 	if got := e.findings(q, "response=blocked&status=all"); len(got) != 0 {
 		t.Errorf("other tenant: %+v", got)
+	}
+}
+
+// An open finding blocked automatically is auto_handled, not open, until its block is revoked or the
+// subject went on after it expired; findings of an attacker who got in stay open. q searches.
+func TestAutoHandledAndSearch(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 30, "rules": blockRules("scanner")}); code != 200 {
+		t.Fatalf("policy: %d %s", code, b)
+	}
+	const ip = "203.0.113.190"
+	for _, r := range []string{"/.env", "/.git/config", "/.aws/credentials"} {
+		e.send(p, ev("access.scanner", map[string]any{"ip": ip, "route": r}))
+	}
+	e.send(p, ev("detection.brute_force_ip", map[string]any{"ip": "203.0.113.191", "outcome": "blocked", "severity": "high", "attributes": map[string]any{"subjectKind": "ip"}}))
+	want := func(what string, n int, query string) {
+		t.Helper()
+		if got := e.findings(p, query); len(got) != n {
+			t.Errorf("%s: %s = %d findings, want %d: %+v", what, query, len(got), n, got)
+		}
+	}
+	openCount := func() int {
+		return get[struct{ Totals struct{ OpenFindings int } }](e, p.api("/overview"), p.owner).Totals.OpenFindings
+	}
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := e.pool.Exec(t.Context(), sql, p.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want("blocked", 2, "status=auto_handled")
+	want("blocked", 0, "status=open")
+	want("blocked", 0, "status=active")
+	if n := openCount(); n != 0 {
+		t.Errorf("open count: %d", n)
+	}
+	f := e.findings(p, "rule=scanner")[0]
+
+	for q, n := range map[string]int{"vulnerability SCAN": 1, "brute force": 1, "brute_force": 1, "sdk_detection": 1, "203.0.113.19": 2, ip: 1, f.ShortID: 1, "%": 0, "nothing": 0} {
+		want("search", n, "q="+url.QueryEscape(q))
+	}
+	other := e.project("", "")
+	if got := e.findings(other, "q="+ip); len(got) != 0 {
+		t.Errorf("other tenant: %+v", got)
+	}
+
+	owner := map[string]string{"X-Test-User": p.owner}
+	if code, _, _ := e.do("PATCH", p.api("/findings/"+f.ID), owner, map[string]any{"status": "auto_handled"}); code != 422 {
+		t.Errorf("set auto_handled: %d", code)
+	}
+	exec(`UPDATE security.findings SET rule = 'compromise_after_attack' WHERE project_id = $1 AND rule = 'scanner'`)
+	want("attacker got in", 1, "status=open")
+	exec(`UPDATE security.findings SET rule = 'scanner' WHERE project_id = $1 AND rule = 'compromise_after_attack'`)
+
+	exec(`UPDATE security.findings SET last_seen = now() + interval '1 hour' WHERE project_id = $1 AND rule = 'scanner'`)
+	want("went on after the block", 1, "status=open")
+	exec(`UPDATE security.findings SET last_seen = now() WHERE project_id = $1 AND rule = 'scanner'`)
+	want("covered again", 0, "status=open")
+
+	block := get[struct{ Actions []actionJSON }](e, p.api("/actions?active=true&type=block"), p.owner).Actions[0]
+	if code, _, b := e.do("POST", p.papi("/actions/"+block.ID+"/revoke"), owner, nil); code != 200 {
+		t.Fatalf("revoke: %d %s", code, b)
+	}
+	want("revoked", 1, "status=open")
+	if n := openCount(); n != 1 {
+		t.Errorf("open count after revoke: %d", n)
 	}
 }

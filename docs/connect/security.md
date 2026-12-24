@@ -135,6 +135,10 @@ Each rule's action, threshold, window and severity are set per project on the Po
 
 On a finding's page, members triage it (acknowledge, resolve, dismiss, false positive, assign) and comment on it in Markdown, so the team can see what happened and what was done; the assignee and members mentioned with `@name` are notified. Acknowledged findings leave the findings list's default view and the overview's open count but stay active: new events still update and escalate them; the status filter shows them.
 
+An open finding whose IP or account was blocked without anyone acting (the automatic block of a rule on Block, an earlier block already in force, or the SDK's own refusal) shows as **Auto-handled** instead of Open: it leaves the default view, the open count and the Inbox, and the status filter shows it. It is open again when someone revokes the block or the activity goes on after the block expired. Findings of account takeover, sign-in after an attack and reused session tokens always stay open: the attacker already got in, and a block does not undo that. Alerts are sent either way.
+
+The search box above the list finds text in the title and rule, the finding ID, an IP (also a part of it), and an exact user ID, email or email hash.
+
 ## AI agents
 
 Pulseward recognises declared AI agents by their user agent, in three categories: **training** (crawlers collecting data for model training, for example GPTBot, ClaudeBot, CCBot), **assistant** (fetches an AI assistant makes because a user asked, for example ChatGPT-User, Claude-User, Perplexity-User) and **AI search** (crawlers feeding an AI search index, for example OAI-SearchBot, Claude-SearchBot, PerplexityBot). A recognised event carries the agent's name and category (`client.agent`, `client.agentCategory`); the events list shows an agent badge and filters by category (`agent=training|assistant|search|any`). Only agents that announce themselves are recognised: a faked user agent is not, though `adaptive_probing` and the other rules still see what such a client does.

@@ -431,7 +431,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	out.Enforce, out.Projects = []string{}, len(ids)
 	b.Queue(`SELECT count(*) FROM security.actions WHERE (project_id = ANY($1) OR org_id = $2) AND type = 'block'
 		AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`, ids, orgID).QueryRow(func(row pgx.Row) error { return row.Scan(&t.ActiveBlocks) })
-	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND status = 'open' GROUP BY 1`,
+	b.Queue(`SELECT severity, count(*) FROM security.findings WHERE project_id = ANY($1) AND `+statusSQL+` = 'open' GROUP BY 1`,
 		ids).Query(func(rows pgx.Rows) error {
 		var s string
 		var n int
@@ -451,7 +451,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 			out.Enforce = append(out.Enforce, slugs[id])
 		}
 	}
-	if out.Findings, _, err = m.findings(ctx, `status = 'open'`, nil, 5); err != nil {
+	if out.Findings, _, err = m.findings(ctx, statusSQL+` = 'open'`, nil, 5); err != nil {
 		return err
 	}
 	if ka, ok := m.tenancy.(kernel.KeyActivity); ok && !out.SetUp {
@@ -512,7 +512,20 @@ type findingJSON struct {
 }
 
 const findingCols = `id::text, project_id::text, projects::text[], rule, severity, title, subject_kind, subject, ip, country, details,
-	status, assignee_id::text, event_count, first_seen, last_seen, status_changed_at, created_at, number, ` + responseSQL
+	` + statusSQL + `, assignee_id::text, event_count, first_seen, last_seen, status_changed_at, created_at, number, ` + responseSQL
+
+// statusSQL is a finding's status as the API shows it: an open one whose subject was blocked without
+// anyone acting is auto_handled. Derived, never stored: detection and the unique index keep treating
+// it as open. The newest covering block decides, so it is open again once someone revoked that block
+// or the subject went on after it expired; without a block, the SDK's own refusal counts. Rules that
+// say the attacker already got in stay open: a block does not undo that.
+// shortcut: appBlocked stays set once the SDK refused, so a rule put back on monitor later does not
+// reopen its finding; store the last detection's outcome if that matters.
+const statusSQL = `CASE WHEN status = 'open' AND rule NOT IN ('account_takeover', 'compromise_after_attack', 'token_reuse')
+	AND COALESCE((SELECT a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at >= security.findings.last_seen)
+		FROM security.actions a WHERE a.type = 'block' AND ((a.finding_id = security.findings.id AND a.automatic)
+			OR a.id = (security.findings.details->>'blockedBy')::uuid) ORDER BY a.created_at DESC LIMIT 1), details ? 'appBlocked')
+	THEN 'auto_handled' ELSE status END`
 
 // responseSQL: what was done about a finding, next to its triage status. blocked: a block action
 // names it (automatic or from the dashboard) or its subject was already blocked (details.blockedBy);
@@ -598,6 +611,7 @@ func (m *Module) decorate(ctx context.Context, list []findingJSON) error {
 	return nil
 }
 
+// findingStatuses are the stored statuses triage can set; the list also filters by auto_handled (statusSQL).
 var findingStatuses = []string{"open", "acknowledged", "resolved", "false_positive", "dismissed"}
 
 func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
@@ -613,15 +627,15 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	switch s := q.Get("status"); s {
 	case "", "all":
 	case "active":
-		where += ` AND status IN ('open', 'acknowledged')`
+		where += ` AND ` + statusSQL + ` IN ('open', 'acknowledged')`
 	default:
 		list := strings.Split(s, ",")
 		for _, v := range list {
-			if !slices.Contains(findingStatuses, v) {
+			if v != "auto_handled" && !slices.Contains(findingStatuses, v) {
 				return kernel.Invalid(map[string]string{"status": "is invalid"})
 			}
 		}
-		where += ` AND status = ANY(` + a.add(list) + `)`
+		where += ` AND ` + statusSQL + ` = ANY(` + a.add(list) + `)`
 	}
 	if s := q.Get("severity"); s != "" {
 		where += ` AND severity = ` + a.add(s)
@@ -634,6 +648,23 @@ func (m *Module) listFindings(w http.ResponseWriter, r *http.Request) error {
 	}
 	if ipHash != "" {
 		where += ` AND subject_kind = 'ip' AND subject = ` + a.add(ipHash)
+	}
+	// q: text in the title, rule ("brute force" finds brute_force_ip) or IP, or an exact IP, account
+	// (an email is hashed like stored values) or short ID.
+	if s := strings.TrimSpace(q.Get("q")); s != "" {
+		if len(s) > 200 {
+			return kernel.Invalid(map[string]string{"q": "must be at most 200 characters"})
+		}
+		text := a.add(db.Contains(strings.ReplaceAll(s, " ", "_")))
+		or := `replace(title, ' ', '_') ILIKE ` + text + ` OR rule ILIKE ` + text + ` OR ip ILIKE ` + a.add(db.Contains(s)) +
+			` OR (subject_kind = 'account' AND subject = ` + a.add(accountKey(s)) + `)`
+		if hash, _ := m.ipFilter(s); hash != "" {
+			or += ` OR (subject_kind = 'ip' AND subject = ` + a.add(hash) + `)`
+		}
+		if p, n, ok := kernel.ResolveShortID(s, shortTag, kernel.ProjectsFrom(ctx)); ok {
+			or += ` OR (project_id = ` + a.add(p.ID) + ` AND number = ` + a.add(n) + `)`
+		}
+		where += ` AND (` + or + `)`
 	}
 	if s := q.Get("account"); s != "" {
 		where += ` AND subject_kind = 'account' AND subject = ` + a.add(accountKey(s))
