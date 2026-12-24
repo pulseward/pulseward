@@ -37,9 +37,14 @@ GitHub Actions in the workflows are pinned to commit SHAs.
 
 ## Releasing the server
 
-1. Move the `Unreleased` entries of `CHANGELOG.md` under `## [X.Y.Z] - <date>`, commit, and make sure `main` is green in CI.
-2. GitHub > Releases > Draft a new release, tag `vX.Y.Z` (new tag on `main`), notes, Publish.
-   (CLI: `gh release create vX.Y.Z --generate-notes`.)
+1. `pnpm run release` on an up-to-date `main` (`scripts/release.sh`; needs `gh` and `claude`, both logged in):
+   - Version: minor when `Unreleased` in `CHANGELOG.md` has an `### Added` part, else patch; `pnpm run release 1.0.0` sets it.
+   - Writes user-friendly notes from the `Unreleased` entries with Claude (only that text is sent), the full entries folded below them, shows both and asks.
+   - Moves the entries under `## [X.Y.Z] - <date>`, commits and pushes, waits for green CI on that commit, publishes the GitHub release `vX.Y.Z`, waits for the image build and checks that Docker Hub has `X.Y.Z` and `latest` for both platforms. It exits 0 only when all of that worked; CI and images take 10 to 20 minutes.
+   - `--dry` only prints version and notes, `--yes` does not ask. An agent told to release runs it with `--yes` in the background and reports the notes and the final line.
+
+   CI red: nothing is published. Fix it on `main` and run the command again, it continues with the same version (from the commit that added the heading once newer entries are under `Unreleased`).
+2. By hand: move the entries, commit, push, wait for green CI on that commit, then `gh release create vX.Y.Z --target <full sha> --title vX.Y.Z --notes-file <file>`.
 3. Nothing to raise for Coolify: `compose.coolify.yaml` uses `latest` by default, so the next redeploy after the image is pushed runs the new release.
 4. The `Release image` workflow pushes `pulseward/pulseward:X.Y.Z`, `:X.Y` and `:latest` to Docker Hub and the same tags to `ghcr.io/pulseward/pulseward`, each for linux/amd64 and linux/arm64. A release marked as pre-release (`vX.Y.Z-rc.1`) gets only its own tag.
    Check: `docker buildx imagetools inspect ghcr.io/pulseward/pulseward:X.Y.Z` lists both platforms; `docker inspect` shows the OCI labels (title, description, url, source, documentation, licenses, vendor; set in `release.yml` and the Dockerfile's `LABEL`, keep both in sync).
