@@ -11,6 +11,7 @@ import { ThemeToggle, useMode } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useApi } from "@/kernel/data";
 import { usePhone } from "@/kernel/media";
+import { useInstall } from "@/kernel/pwa";
 import { TenantCtx, useSession, type Tenant, type TenantContext } from "@/kernel/context";
 import { modules } from "@/modules";
 import { accountPages } from "./account-nav";
@@ -376,6 +377,7 @@ function UserMenu() {
   const user = session.user;
   const phone = usePhone();
   const { resolved, setMode } = useMode();
+  const install = useInstall();
   const moved = phoneRail(railNav(tenant, scope, pathname, user?.instanceAdmin), phone).moved;
   if (!user) return null;
   const signOut = async () => {
@@ -395,6 +397,7 @@ function UserMenu() {
         { label: "Security", href: "/account/security" },
         { label: "API tokens", href: "/account/tokens" },
         ...(phone ? [{ label: resolved === "dark" ? "Light mode" : "Dark mode", onSelect: () => setMode(resolved === "dark" ? "light" : "dark") }] : []),
+        ...(install ? [{ label: "Install app", onSelect: install }] : []),
         { label: "Sign out", onSelect: () => void signOut() },
       ]}
       trigger={

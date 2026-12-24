@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Offline - Pulseward</title>
+    <style>
+      :root { color-scheme: dark light; }
+      body { margin: 0; min-height: 100dvh; display: grid; place-items: center; background: #17150f; color: #f5f3ec; font: 16px/1.5 system-ui, sans-serif; text-align: center; }
+      main { padding: 24px; max-width: 24rem; }
+      h1 { margin: 0 0 8px; font-size: 24px; }
+      p { margin: 0 0 24px; }
+      a { display: inline-block; padding: 10px 20px; border-radius: 6px; background: #f8cd1c; color: #17150f; font-weight: 600; text-decoration: none; }
+      @media (prefers-color-scheme: light) { body { background: #fff; color: #17150f; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Pulseward is not reachable</h1>
+      <p>You are offline, or the server does not answer.</p>
+      <!-- An empty href loads the same address again; the CSP allows no inline script here. -->
+      <a href="">Try again</a>
+    </main>
+  </body>
+</html>

@@ -15,6 +15,7 @@ The frontend contract: what modules and the shell share. Modules re-export these
 - `format.ts` (`fmt`, `timeFmt`, `fmtDateTime`, `clip`, `capitalize`, `Person`/`personName`, `numOrNull`/`numText` for rax `NumberInput` over a text state, `toLocalInput`/`fromLocalInput` for `datetime-local` inputs)
 - `entity-link.tsx` (`EntityLink` for IPs and users with copy, `textLink` class, `OpenLink`: the new-tab icon for http(s) values only)
 - `media.ts` (`usePhone()`: viewport below Tailwind's `sm`, false in jsdom; for layouts CSS cannot switch, e.g. a Select instead of tiles)
+- `pwa.ts`: `registerServiceWorker()` (`main.tsx`, production builds only, not on a status page's custom domain) and `useInstall()` (the user menu's "Install app"). `public/sw.js` caches only `offline.html`: never cache API responses (tenant data on the device) or the build (old versions after an update); raise its `CACHE` name when `offline.html` changes.
 - `project-column.tsx` (`withProjectColumn`/`ProjectCell`: the row's project linking to the list filtered by it)
 - `api.ts` also has `withQuery(path, params)`.
 - `comments.tsx`: `CommentsPanel({path, canWrite, canModerate})`: the comments of an issue, finding or incident with a Write / Preview form; `commentsMarkdown` = their Copy for AI section.

@@ -138,6 +138,21 @@ describe("navigation", () => {
     await waitFor(() => expect(at()).toBe("/beta/errors/events?project=api&env=prod"));
   });
 
+  it("offers to install the app once the browser allows it", async () => {
+    mockApi(acme(["errors.overview.view"]));
+    open("/beta");
+    await userEvent.click(await screen.findByRole("button", { name: "Account: Ada" }));
+    await screen.findByRole("menuitem", { name: "Sign out" });
+    expect(screen.queryByRole("menuitem", { name: "Install app" })).toBeNull();
+    const prompt = vi.fn(async () => {});
+    act(() => void window.dispatchEvent(Object.assign(new Event("beforeinstallprompt"), { prompt })));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Install app" }));
+    expect(prompt).toHaveBeenCalledOnce();
+    await userEvent.click(await screen.findByRole("button", { name: "Account: Ada" }));
+    await screen.findByRole("menuitem", { name: "Sign out" });
+    expect(screen.queryByRole("menuitem", { name: "Install app" })).toBeNull();
+  });
+
   it("lists a product's pages, then Configure, then Connect, and project settings only under Settings", async () => {
     mockApi(acme(["errors.overview.view", "errors.settings.manage", "tenancy.keys.manage", "tenancy.members.view"]));
     open("/beta/errors/issues?project=web");

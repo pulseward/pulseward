@@ -37,7 +37,17 @@ Invite people under **Organization settings > Members**. Roles and per-project g
 
 Every member has one role: viewer, member, admin or owner. Individual permissions can be granted on top, for the whole organization or one project, from the member list; **Organization settings > Roles** shows what each role holds. Under **Organization settings > General > Security**, owners can require two-factor authentication, limit the sign-in methods and restrict invitations to email domains.
 
-## 5. Before you rely on it
+## 5. Install the dashboard as an app
+
+The dashboard can be installed on phones and computers; it then opens in its own window from the home screen or the app list. It needs HTTPS (or `localhost`).
+
+- **Chrome, Edge and Android**: user menu (top right) > **Install app**. The entry is only there while the browser offers the installation.
+- **iPhone and iPad**: Share > **Add to Home Screen** in Safari.
+- **Safari on a Mac**: File > **Add to Dock**.
+
+The app shows live data and needs a connection: without one it says so. Nothing is stored on the device for offline use.
+
+## 6. Before you rely on it
 
 - [Back up the database and the encryption key](../operations.md#backup).
 - Review the [retention settings](../operations.md#retention-and-disk-growth).
