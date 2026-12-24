@@ -144,11 +144,12 @@ function Settings({ s, slug, data, onSaved, onDiscard }: { s: ReturnType<typeof 
   const [repMonitor, setRepMonitor] = useState(data.settings.reputationMonitor ?? []);
   const [blockAgents, setBlockAgents] = useState(data.settings.blockAgents ?? []);
   const [monitorAgents, setMonitorAgents] = useState(data.settings.monitorAgents ?? []);
+  const [agentBlocks, setAgentBlocks] = useState(data.settings.agentBlocks ?? false);
   const [rules, setRules] = useState<Record<string, RuleConfig>>(data.rules);
   const [confirmIp, setConfirmIp] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState("");
   // Unsaved changes: the form differs from what it loaded. The bar at the bottom says so, leaving asks.
-  const form = JSON.stringify({ minutes, userLink, countries, storeIp, allowCountries, countriesAction, reputation, repBlock, repMonitor, blockAgents, monitorAgents, rules });
+  const form = JSON.stringify({ minutes, userLink, countries, storeIp, allowCountries, countriesAction, reputation, repBlock, repMonitor, blockAgents, monitorAgents, agentBlocks, rules });
   const [loaded] = useState(form);
   const dirty = form !== loaded;
   const saved = useRef(false); // saved, Settings remounts once the policy reloads: leaving no longer asks
@@ -191,6 +192,7 @@ function Settings({ s, slug, data, onSaved, onDiscard }: { s: ReturnType<typeof 
           reputationMonitor: repMonitor,
           blockAgents,
           monitorAgents,
+          agentBlocks,
         },
       });
       saved.current = true;
@@ -294,6 +296,15 @@ function Settings({ s, slug, data, onSaved, onDiscard }: { s: ReturnType<typeof 
               />
               <Field label="Block duration of findings (minutes)" error={err?.fields.autoBlockMinutes} hint="How long a finding of a rule on Block blocks its IP or account, unless the rule sets its own (Block (s) in the rule table).">
                 <Input className="w-32" inputMode="numeric" value={minutes} disabled={!edit} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} />
+              </Field>
+              <Field
+                label="Agents"
+                hint={
+                  "Off by default. An agent whose API token has the access Security agent may then block the IP or account of an ongoing finding of severity high or critical: up to 24 hours, at most 10 times an hour, never anything on the allowlist or an IP someone signed in from in the last 30 days." +
+                  (agentBlocks && checks?.some((c) => c.key === "guarded" && !c.lastSeen) ? " No guarded request was reported in the last 7 days, so blocks may not reach your app: see Connect." : "")
+                }
+              >
+                <Switch label="Agents may block" checked={agentBlocks} disabled={!edit} onCheckedChange={setAgentBlocks} />
               </Field>
             </div>
           </Group>

@@ -97,6 +97,10 @@ func (*Module) Permissions() []kernel.Permission {
 			Requires: []string{"security.overview.view"}},
 		{Key: "security.actions.manage", Label: "Block and allow IPs and accounts", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
 			Sensitive: "Blocks reach real users of the apps", Requires: []string{"security.overview.view"}},
+		{Key: "security.findings.comment", Label: "Add an assessment to security findings, without triaging them", Scope: kernel.ScopeProject, MinRole: kernel.RoleMember,
+			Requires: []string{"security.overview.view"}},
+		{Key: "security.actions.contain", Label: "Let an agent's API token block a finding's IP or account for up to 24 hours", Scope: kernel.ScopeProject, MinRole: kernel.RoleAdmin,
+			Sensitive: "Blocks reach real users of the apps, in projects that switched it on", Requires: []string{"security.overview.view"}},
 	}
 }
 

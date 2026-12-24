@@ -14,6 +14,8 @@ import (
 //
 //	GET    /findings/{id}/comments                   security.overview.view
 //	POST   /findings/{id}/comments {body}            security.findings.manage
+//	POST   /findings/{id}/assessment {body}          security.findings.comment: adds a comment too, for an
+//	                                                 agent's token that must not change the finding
 //	PATCH  /findings/{id}/comments/{comment} {body}  security.findings.manage, own only
 //	DELETE /findings/{id}/comments/{comment}         own, or with security.settings.manage (audited security.comment.deleted)
 func (m *Module) registerComments(r *kernel.Router) {
@@ -33,6 +35,7 @@ func (m *Module) registerComments(r *kernel.Router) {
 	const view, write = "security.overview.view", "security.findings.manage"
 	r.OrgWide("GET", "/findings/{id}/comments", view, h.List)
 	r.OrgWide("POST", "/findings/{id}/comments", write, h.Add)
+	r.OrgWide("POST", "/findings/{id}/assessment", "security.findings.comment", h.Add)
 	r.OrgWide("PATCH", "/findings/{id}/comments/{comment}", write, h.Edit)
 	r.OrgWide("DELETE", "/findings/{id}/comments/{comment}", write, h.Delete)
 }

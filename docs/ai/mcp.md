@@ -15,6 +15,7 @@ In Pulseward open **Account > API tokens** and create a token:
   - **AI assistant** (default): App setup plus Triage, for an assistant that sets up your apps and then maintains them with the `fix` and `check` prompts. The Connect page's one-click token uses it when you tick "Also let the assistant maintain your apps".
   - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters and Observe privacy rules. No security actions (blocking), Security policy changes, members, organization security or deletion. The Connect page's one-click setup token uses it by default.
   - **Triage**: read everything, resolve and comment on issues, triage findings, assign incidents: enough for the `fix` and `check` prompts.
+  - **Security agent**: read everything, comment on security findings, and block a finding's IP or account for up to 24 hours in projects that [allow it](automatic-fixes.md#let-it-block).
   - **Read only**: investigate, change nothing: enough for the `analyze` prompt (every preset reads everything, so each can analyze).
   - **Full access**: everything you may do.
   - **Custom**: read or read and write per area, plus single permissions (for example only `tenancy.keys.manage`).

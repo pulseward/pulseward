@@ -112,7 +112,7 @@ export function responseText(f: Finding, d: Pick<FindingDetail, "actions" | "app
       const b = blocks.find((a) => a.id === f.details.blockedBy) ?? blocks[0];
       if (!b) return `Blocked.`;
       const state = b.active ? "in force" : b.revokedAt ? "revoked" : "expired";
-      const how = b.id === f.details.blockedBy ? `Already blocked by an earlier action (${state})` : `${b.automatic ? "Blocked automatically" : "Blocked from the dashboard"} (${state})`;
+      const how = b.id === f.details.blockedBy ? `Already blocked by an earlier action (${state})` : `${b.automatic ? "Blocked automatically" : b.byAgent ? "Blocked by an agent" : "Blocked from the dashboard"} (${state})`;
       const counted = blocks.filter((a) => a.refused !== undefined);
       return `${how}.${refused(counted.length ? counted.reduce((n, a) => n + (a.refused ?? 0), 0) : undefined)}`;
     }

@@ -95,6 +95,8 @@ export type Action = {
   value: string;
   reason: string;
   automatic: boolean;
+  /** An agent created it with its API token (the finding's contain route). Optional: hand-built fixtures. */
+  byAgent?: boolean;
   expiresAt: string | null;
   createdBy: Person | null;
   createdAt: string;
@@ -181,6 +183,8 @@ export type PolicyResponse = {
     /** AI agent categories (AGENT_CATEGORIES) refused or only reported on guarded requests. Optional: hand-built fixtures. */
     blockAgents?: string[];
     monitorAgents?: string[];
+    /** Agents' API tokens may block a finding's IP or account for up to 24 hours. Optional: hand-built fixtures. */
+    agentBlocks?: boolean;
     version: number;
     updatedAt: string | null;
   };

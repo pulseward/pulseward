@@ -267,7 +267,7 @@ export function actionColumns(s: Sec, reload: () => void): Column<Action>[] {
       header: "By",
       cell: (a) => (
         <span className="flex flex-col">
-          <span>{a.automatic ? "Pulseward" : personName(a.createdBy)}</span>
+          <span>{a.automatic ? "Pulseward" : `${a.byAgent ? "Agent of " : ""}${personName(a.createdBy)}`}</span>
           <span className="text-sm text-ink-2">
             <RelativeTime date={a.createdAt} />
           </span>

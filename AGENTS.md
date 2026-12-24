@@ -95,7 +95,7 @@ Pairs no compiler connects. Change both sides in the same commit. "Test" names w
 | `modules/observe/INTEGRATION_PROMPT.md` step 4 | `modules/observe/connect.tsx` `snippets` | - |
 | A product's ingest, env vars or setup | its `INTEGRATION_PROMPT.md` (Security: the SDK's) and Connect page | - |
 | `core/notifications/push.go` `pushMessage` | `apps/web/public/sw.js` `push` handler | - |
-| `docs/ai/automatic-fixes.md` "The prompt" | web `core/settings/agent-setup.tsx` `agentPrompt` | `notifications.test.tsx` |
+| `docs/ai/automatic-fixes.md` "The prompt", "Assess security findings", "Let it block" | web `core/settings/agent-setup.tsx` `agentPrompt` | `notifications.test.tsx` |
 | `core/notify/testdata/{alphorn,webhook}.json` | Alphorn's test fixture (other repo) | golden files here only |
 | `.env.example` | `docs/operations/configuration.md` | `TestConfigurationDocs` |
 | `internal/clientinfo` `Info` | web `kernel/geo.tsx` `GeoLocation`/`ClientInfo` | - |
