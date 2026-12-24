@@ -148,11 +148,13 @@ var errNoSecretKey = errors.New("PULSEWARD_SECRET_KEY is not set")
 // secrets is what channels.secret seals.
 type secrets struct {
 	URL        string   `json:"url"`
-	Secret     string   `json:"secret,omitempty"`     // Generic webhook signing secret, Alphorn API key, PagerDuty routing key, Telegram bot token, ntfy access token
+	Secret     string   `json:"secret,omitempty"`     // Generic webhook signing secret, Alphorn API key, PagerDuty routing key, Telegram bot token, ntfy access token, coding agent token
 	Recipients []string `json:"recipients,omitempty"` // Email
 	ChatID     string   `json:"chatId,omitempty"`     // Telegram
 	TopicID    int64    `json:"topicId,omitempty"`    // Telegram forum topic (message_thread_id)
 	Members    []string `json:"members,omitempty"`    // Push: user IDs
+	// Generic webhook: request headers of the user's choice. Values are credentials, never returned.
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 func (m *Module) gcm() (cipher.AEAD, error) {
@@ -204,7 +206,8 @@ type message struct {
 	Time time.Time
 }
 
-// Notify implements kernel.Notifier: one pending delivery per enabled channel of org in ids.
+// Notify implements kernel.Notifier: one pending delivery per enabled channel of org in ids. A
+// resolution leaves coding agent channels out: there is nothing to fix.
 func (m *Module) Notify(ctx context.Context, org kernel.Org, ids []string, n kernel.Notification) error {
 	ids = uuids(ids)
 	if len(ids) == 0 {
@@ -234,8 +237,8 @@ func (m *Module) Notify(ctx context.Context, org kernel.Org, ids []string, n ker
 					WHERE d.channel_id = c.id AND d.payload->>'DedupKey' = $10 AND d.source = $3 AND d.event <> 'test' AND d.status IN ('pending', 'sent')
 					ORDER BY d.created_at DESC, d.id DESC LIMIT 1), false))
 			ORDER BY s.starts_at, s.id LIMIT 1) s ON true
-		WHERE c.org_id = $1 AND c.id = ANY($2::uuid[]) AND c.enabled`,
-		org.ID, ids, n.Source, n.Event, string(n.Severity), n.Title, n.URL, payload, project, n.DedupKey)
+		WHERE c.org_id = $1 AND c.id = ANY($2::uuid[]) AND c.enabled AND NOT ($5 = 'resolved' AND c.type = ANY($11::text[]))`,
+		org.ID, ids, n.Source, n.Event, string(n.Severity), n.Title, n.URL, payload, project, n.DedupKey, agentTypes)
 	if err != nil {
 		return fmt.Errorf("enqueue notification: %w", err)
 	}

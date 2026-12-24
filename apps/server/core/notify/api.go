@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -39,7 +41,10 @@ import (
 // PagerDuty takes region (us|eu) and no url, its routing key as required secret; Telegram takes the
 // bot token as required secret, chatId and an optional topicId (forum topic, 0 = none); ntfy's url
 // is the topic URL (https://ntfy.sh/<topic>) with an optional access token as secret. Push takes
-// members (1-20 user IDs of the org, kept when absent on update) and no url. Changing the
+// members (1-20 user IDs of the org, kept when absent on update) and no url. A Generic webhook takes
+// headers ({name: value}, at most 10, values write-only, kept when absent on update, {} removes them;
+// sent again when the URL changes). claude, grok and github take their trigger's url and a required
+// token as secret (agents.go). Changing the
 // type needs the secret again: to a type with an optional secret, an update without secret while one
 // is stored answers 422 on secret (send it again or "" to clear it).
 func (m *Module) registerAPI(r *kernel.Router) {
@@ -96,6 +101,7 @@ type channelJSON struct {
 	ChatID     string    `json:"chatId,omitempty"`  // Telegram (manage routes only)
 	TopicID    int64     `json:"topicId,omitempty"` // Telegram forum topic (manage routes only)
 	Region     string    `json:"region,omitempty"`  // PagerDuty: "us" or "eu"
+	Headers    []string  `json:"headers,omitempty"` // Generic webhook: names only, values are write-only (manage routes only)
 	CreatedBy  *string   `json:"createdBy"`
 	CreatedAt  time.Time `json:"createdAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
@@ -137,10 +143,11 @@ func (m *Module) loadChannel(ctx context.Context, id string) (channelJSON, error
 // sealed settings, and the region of PagerDuty channels.
 func (m *Module) addDetails(c *channelJSON) {
 	c.Region = regionOf(c.Type, c.Host)
-	if c.Type != "email" && c.Type != "telegram" && c.Type != "push" {
+	if c.Type != "email" && c.Type != "telegram" && c.Type != "push" && c.Type != "webhook" {
 		return
 	}
 	if sec, err := m.open(c.sealed); err == nil {
+		c.Headers = slices.Sorted(maps.Keys(sec.Headers))
 		c.Recipients, c.Members, c.ChatID, c.TopicID = sec.Recipients, sec.Members, sec.ChatID, sec.TopicID
 	}
 }
@@ -170,9 +177,46 @@ type channelInput struct {
 	Region     string    `json:"region"`  // PagerDuty: "us" (default) or "eu"; kept when absent on update
 	ChatID     *string   `json:"chatId"`  // Telegram
 	TopicID    *int64    `json:"topicId"` // Telegram: 0 = none; kept when absent on update
+	// Generic webhook: request headers; kept when absent on update, {} removes them.
+	Headers *map[string]string `json:"headers"`
 }
 
 const maxRecipients = 20
+
+const maxHeaders = 10
+
+var (
+	headerNameRe  = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}$`)
+	headerValueRe = regexp.MustCompile(`^[ -~]+$`)
+	// Set by Pulseward or the HTTP client.
+	reservedHeaders = []string{"Host", "Content-Type", "Content-Length", "Content-Encoding", "Transfer-Encoding", "Connection", "Upgrade", "Te", "Trailer", "User-Agent"}
+)
+
+// cleanHeaders canonicalizes the names of a Generic webhook's headers and returns a validation
+// message, or "". Messages name a header, never its value.
+func cleanHeaders(in map[string]string) (map[string]string, string) {
+	if len(in) > maxHeaders {
+		return nil, fmt.Sprintf("at most %d headers", maxHeaders)
+	}
+	out := map[string]string{}
+	for name, value := range in {
+		if !headerNameRe.MatchString(name) {
+			return nil, "names may only contain letters, digits and -"
+		}
+		name, value = http.CanonicalHeaderKey(name), strings.TrimSpace(value)
+		if _, dup := out[name]; dup {
+			return nil, name + " is given twice"
+		}
+		if slices.Contains(reservedHeaders, name) || strings.HasPrefix(name, "X-Pulseward-") {
+			return nil, name + " is set by Pulseward"
+		}
+		if len(value) > 4000 || !headerValueRe.MatchString(value) {
+			return nil, "the value of " + name + " must be 1 to 4000 printable ASCII characters"
+		}
+		out[name] = value
+	}
+	return out, ""
+}
 
 // meta is the audit meta of a channel: never the URL, the secret or recipient addresses.
 func meta(c *channelJSON) map[string]any {
@@ -182,6 +226,9 @@ func meta(c *channelJSON) map[string]any {
 	}
 	if c.Type == "push" {
 		am["members"] = len(c.Members)
+	}
+	if len(c.Headers) > 0 {
+		am["headers"] = c.Headers // names only
 	}
 	return am
 }
@@ -262,7 +309,7 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	}
 	email, push := in.Type == "email", in.Type == "push"
 	if !validType(in.Type) {
-		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn, email, pagerduty, ntfy, telegram or push"
+		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn, email, pagerduty, ntfy, telegram, push, claude (Claude Code), grok (Grok Build) or github (GitHub Actions)"
 	} else if email && !m.mailEnabled() && cur.Type != "email" {
 		bad["type"] = "email needs an SMTP server: set PULSEWARD_SMTP_HOST (see .env.example)"
 	}
@@ -299,8 +346,8 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 			bad["members"] = msg
 		}
 	case email, push:
-	case in.URL == "" && (cur.ID == "" || cur.Type == "email" || cur.Type == "push" || vendorType(cur.Type) || (cur.Type == "ntfy") != (in.Type == "ntfy")):
-		// A webhook URL is no ntfy topic and the other way round; vendor and email channels had none.
+	case in.URL == "" && (cur.ID == "" || cur.Type == "email" || cur.Type == "push" || vendorType(cur.Type) || urlKind(cur.Type) != urlKind(in.Type)):
+		// A webhook URL is no ntfy topic or agent trigger and the other way round; vendor and email channels had none.
 		bad["url"] = "is required"
 	case len(in.URL) > 2048:
 		bad["url"] = "is too long"
@@ -311,6 +358,8 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 			if _, _, msg := ntfyTopic(in.URL); msg != "" {
 				bad["url"] = msg
 			}
+		} else if _, msg := agentURL(in.Type, in.URL); msg != "" {
+			bad["url"] = msg
 		}
 	}
 	if in.Type == "telegram" {
@@ -324,10 +373,22 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 			bad["topicId"] = "must be the ID of a forum topic (a positive number), or 0 for none"
 		}
 	}
+	var headers map[string]string
+	if in.Headers != nil {
+		var msg string
+		if headers, msg = cleanHeaders(*in.Headers); msg != "" {
+			bad["headers"] = msg
+		} else if in.Type != "webhook" && len(headers) > 0 {
+			bad["headers"] = "are only used by Generic webhook channels"
+		}
+	}
 	// A secret belongs to its type: switching types needs it again.
 	keepSecret := in.Secret == nil && cur.Type == in.Type && cur.HasSecret
 	if in.Secret != nil {
 		*in.Secret = strings.TrimSpace(*in.Secret)
+		if agentType(in.Type) { // Grok Build copies the whole header line
+			*in.Secret = bearerRe.ReplaceAllString(*in.Secret, "")
+		}
 		switch {
 		case *in.Secret != "" && !usesSecret(in.Type):
 			bad["secret"] = "is not used by " + typeLabels[in.Type] + " channels"
@@ -345,7 +406,7 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	if cur.ID != "" && cur.Type != in.Type && cur.HasSecret && in.Secret == nil && usesSecret(in.Type) && !vendorType(in.Type) {
 		bad["secret"] = "enter the secret again (or clear it): the type changed"
 	}
-	if vendorType(in.Type) && !keepSecret && (in.Secret == nil || *in.Secret == "") && bad["secret"] == "" {
+	if (vendorType(in.Type) || agentType(in.Type)) && !keepSecret && (in.Secret == nil || *in.Secret == "") && bad["secret"] == "" {
 		bad["secret"] = "is required"
 	}
 	if len(bad) > 0 {
@@ -369,6 +430,15 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	urlChanged := cur.ID != "" && !email && in.URL != "" && in.URL != sec.URL
 	if urlChanged && keepSecret && !vendor {
 		return kernel.Invalid(map[string]string{"secret": "enter the secret again (or clear it): the URL changed"})
+	}
+	// Header values are credentials of the old destination too.
+	if urlChanged && in.Type == "webhook" && in.Headers == nil && len(sec.Headers) > 0 {
+		return kernel.Invalid(map[string]string{"headers": "enter the headers again (or remove them): the URL changed"})
+	}
+	if in.Type != "webhook" {
+		sec.Headers = nil
+	} else if in.Headers != nil {
+		sec.Headers = headers
 	}
 	if in.URL != "" {
 		sec.URL = in.URL

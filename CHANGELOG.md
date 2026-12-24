@@ -4,6 +4,11 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Notification channels that start a coding agent: **Claude Code** (scheduled task), **Grok Build** (automation) and **GitHub Actions** (Codex, Gemini). The agent reads the problem over MCP and opens a pull request; the channel dialog has the steps and the prompt. Guide: `docs/ai/automatic-fixes.md`.
+- Generic webhook: request headers of your choice (for example `Authorization`), stored encrypted, and a `text` field with the whole alert as plain text.
+
 ## [0.25.3] - 2026-12-24
 
 ### Changed

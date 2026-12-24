@@ -65,6 +65,8 @@ The server also offers four prompts (in Claude Code as slash commands):
 
 The dashboard copies these commands for you: detail pages have **Fix with AI** (issues, events, traces, monitors, incidents) or **Analyze with AI** (findings, security events), every list, overview, entity page and log line has **Analyze with AI** (the command carries the page's URL, so your filters go with it), and the Inbox and the overviews have **Work through with AI** (`check`). Each menu also copies the same request as plain text for assistants without slash commands. **Copy for AI** next to it copies the data itself, for assistants without MCP.
 
+To start an assistant from an alert, without you at the keyboard, see [Automatic fixes](automatic-fixes.md).
+
 ## Tools
 
 | Tool | Does |

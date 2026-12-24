@@ -21,6 +21,7 @@ import { NumberInput } from "@a31labs/rax/number-input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
+import { Textarea } from "@a31labs/rax/textarea";
 import { useToast } from "@a31labs/rax/toast";
 import { useUnsaved } from "@/kernel/unsaved";
 import { api, orgPath } from "@/kernel/api";
@@ -29,10 +30,11 @@ import { modules } from "@/modules";
 import { visibleModules } from "@/core/shell/routing";
 import type { Channel as ChannelItem } from "@/kernel/channels";
 import { ErrorAlert, useAction, useApi, type Member } from "./lib";
+import { AgentSetup, isAgent, type AgentType } from "./agent-setup";
 import { SilenceNotice, Silences, type Silence } from "./silences";
 
 // Mirrors apps/server/core/notify/api.go.
-export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email" | "pagerduty" | "ntfy" | "telegram" | "push";
+export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email" | "pagerduty" | "ntfy" | "telegram" | "push" | AgentType;
 export type Channel = ChannelItem & {
   type: ChannelType;
   // Only in /channels/details (notify.channels.manage). URLs and secrets are write-only: the API
@@ -49,6 +51,8 @@ export type Channel = ChannelItem & {
   topicId?: number;
   /** PagerDuty channels: the account's service region. */
   region?: "us" | "eu";
+  /** Generic webhook: the names of its own request headers (managers only; values are write-only). */
+  headers?: string[];
   createdBy?: string | null;
   createdAt?: string;
   updatedAt?: string;
@@ -83,9 +87,12 @@ export const MANAGE = "notify.channels.manage";
 export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: string }[] = [
   { value: "webhook", label: "Generic webhook", placeholder: "https://example.com/hooks/pulseward" },
   { value: "alphorn", label: "Alphorn", placeholder: "https://alphorn.example.com/n/…" },
+  { value: "claude", label: "Claude Code", placeholder: "https://api.anthropic.com/v1/claude_code/routines/trig_…/fire" },
   { value: "discord", label: "Discord", placeholder: "https://discord.com/api/webhooks/…" },
   { value: "email", label: "Email", placeholder: "" },
+  { value: "github", label: "GitHub Actions (Codex, Gemini)", placeholder: "https://github.com/acme/web" },
   { value: "googlechat", label: "Google Chat", placeholder: "https://chat.googleapis.com/v1/spaces/…" },
+  { value: "grok", label: "Grok Build", placeholder: "https://api2.cursor.sh/automations/webhook/…" },
   { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
   { value: "ntfy", label: "ntfy", placeholder: "https://ntfy.sh/pulseward-alerts-x7f3" },
   { value: "pagerduty", label: "PagerDuty", placeholder: "" },
@@ -116,7 +123,28 @@ const SECRET: Partial<Record<ChannelType, { label: string; hint: string; placeho
   },
   telegram: { label: "Bot token", hint: "From @BotFather. Add the bot to the chat (or channel, as an admin) first.", placeholder: "123456789:AAH…" },
   ntfy: { label: "Access token", hint: "Optional. For protected topics: an access token with write access (sent as Authorization: Bearer).", placeholder: "tk_…" },
+  claude: { label: "Token", hint: "The token of the task's API trigger (Generate token). Claude shows it once; it starts this task only.", placeholder: "sk-ant-oat01-…" },
+  grok: { label: "Auth header", hint: "From Generate auth header on the automation's webhook trigger. The whole header line works too.", placeholder: "Authorization: Bearer …" },
+  github: { label: "GitHub token", hint: "A fine-grained token for this repository with Contents: read and write.", placeholder: "github_pat_…" },
 };
+/** The URL field of types with a URL of their own kind; the others say "Webhook URL". */
+const URL_LABEL: Partial<Record<ChannelType, string>> = { alphorn: "Alphorn webhook URL", ntfy: "Topic URL", claude: "Fire URL", github: "Repository" };
+/** A saved URL carries over to another type only within its kind (server: urlKind). */
+const urlKind = (t: ChannelType) => (t === "ntfy" || isAgent(t) ? t : "");
+
+/** "Name: value" lines as the API takes them; null when a line is no header. */
+export function parseHeaders(text: string): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const i = line.indexOf(":");
+    const name = line.slice(0, i).trim();
+    if (i < 1 || !line.slice(i + 1).trim() || name in out) return null;
+    out[name] = line.slice(i + 1).trim();
+  }
+  return out;
+}
+
 export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.value === t)?.label ?? t;
 
 const MAX_RECIPIENTS = 20;
@@ -301,7 +329,7 @@ export function NotificationsPage() {
       <SilenceNotice silences={silences.data?.silences ?? []} />
       <DataTable
         title="Notification channels"
-        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram or as push notifications to members. Alert rules pick channels by name."
+        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram, as push notifications to members, or to a coding agent that works on the problem (Claude Code, Grok Build, GitHub Actions). Alert rules pick channels by name."
         actions={
           canManage && (
             <Button variant="primary" onClick={() => setParam("edit", "new")}>
@@ -435,7 +463,10 @@ function ChannelDrawer({
   const [region, setRegion] = useState<string>(channel?.region ?? "us");
   // undefined = keep the stored secret, "" = remove it.
   const [secret, setSecret] = useState<string | undefined>(undefined);
-  const dirty = useUnsaved({ name, type, enabled, url, recipients, members, chatId, topicId, region, secret });
+  // Same for the Generic webhook's own headers, one "Name: value" per line.
+  const [headers, setHeaders] = useState<string | undefined>(undefined);
+  const [headersError, setHeadersError] = useState<string>();
+  const dirty = useUnsaved({ name, type, enabled, url, recipients, members, chatId, topicId, region, secret, headers });
   const [test, setTest] = useState<{ ok: boolean; error?: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = useAction();
@@ -467,6 +498,9 @@ function ChannelDrawer({
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     setTest(null);
+    const parsed = headers === undefined ? undefined : parseHeaders(headers);
+    setHeadersError(parsed === null ? 'must be one "Name: value" per line, each name once' : undefined);
+    if (type === "webhook" && parsed === null) return;
     void save.run(async () => {
       const body = email
         ? { name, type, enabled, recipients }
@@ -478,6 +512,7 @@ function ChannelDrawer({
               enabled,
               ...(!vendor && url.trim() && { url: url.trim() }),
               ...(usesSecret && secret !== undefined && { secret }),
+              ...(type === "webhook" && parsed && { headers: parsed }),
               ...(type === "pagerduty" && { region }),
               ...(type === "telegram" && { chatId: chatId.trim(), topicId: topicId ?? 0 }),
             };
@@ -501,8 +536,8 @@ function ChannelDrawer({
       onTested();
     });
 
-  // The server keeps the URL on update, except across ntfy and the webhook types, or from a vendor type.
-  const urlSaved = !!channel?.host && !VENDOR.includes(channel.type) && (channel.type === "ntfy") === (type === "ntfy");
+  // The server keeps the URL on update, except across kinds (webhooks, ntfy, each agent), or from a vendor type.
+  const urlSaved = !!channel?.host && !VENDOR.includes(channel.type) && urlKind(channel.type) === urlKind(type);
   const secretSaved = channel?.hasSecret && channel.type === type && secret === undefined;
 
   return (
@@ -586,9 +621,10 @@ function ChannelDrawer({
             <NumberInput min={1} step={1} controls={false} value={topicId} onValueChange={setTopicId} placeholder="None" />
           </Field>
         )}
+        {isAgent(type) && <AgentSetup type={type} org={org.slug} />}
         {!email && !push && !vendor && (
           <Field
-            label={type === "alphorn" ? "Alphorn webhook URL" : type === "ntfy" ? "Topic URL" : "Webhook URL"}
+            label={URL_LABEL[type] ?? "Webhook URL"}
             hint={
               urlSaved
                 ? `Saved for ${channel!.host}. Leave empty to keep it.`
@@ -621,7 +657,7 @@ function ChannelDrawer({
           </Field>
         )}
         {/* Also after a type switch: the server asks for the stored secret again or for clearing it. */}
-        {usesSecret && channel?.hasSecret && secret === undefined && !vendor && (
+        {usesSecret && channel?.hasSecret && secret === undefined && !vendor && !isAgent(type) && (
           <div>
             <Button size="sm" variant="ghost" onClick={() => setSecret("")}>
               Remove the saved {type === "webhook" ? "secret" : type === "ntfy" ? "token" : "key"}
@@ -629,6 +665,26 @@ function ChannelDrawer({
           </div>
         )}
         {type === "webhook" && secret && <Alert tone="info">Copy the secret into your receiver now: it is not shown again after saving.</Alert>}
+        {type === "webhook" && (
+          <Field
+            label="Headers"
+            hint={
+              channel?.headers?.length && headers === undefined
+                ? `Saved: ${channel.headers.join(", ")}. Leave empty to keep them.`
+                : 'Optional. Sent with every request, for receivers that need a token: one "Name: value" per line. Stored encrypted, never shown again.'
+            }
+            error={headersError ?? save.field("headers")}
+          >
+            <Textarea rows={2} className="font-mono" value={headers ?? ""} onChange={(ev) => setHeaders(ev.target.value || undefined)} placeholder="Authorization: Bearer …" autoComplete="off" spellCheck={false} />
+          </Field>
+        )}
+        {type === "webhook" && !!channel?.headers?.length && headers === undefined && (
+          <div>
+            <Button size="sm" variant="ghost" onClick={() => setHeaders("")}>
+              Remove the saved headers
+            </Button>
+          </div>
+        )}
         <Checkbox label="Enabled" checked={enabled} onCheckedChange={(c) => setEnabled(c)} />
         {uses.map((m) => (
           <div key={m.id} className="flex flex-col gap-1">
@@ -646,7 +702,9 @@ function ChannelDrawer({
               ? test.error
               : push
                 ? "The test is on its way to the members' devices. If one shows nothing, check Do Not Disturb there, then use Send test under Account > Notifications on that device: it tells whether the push arrives."
-                : "Check the channel for the test notification."}
+                : isAgent(type)
+                  ? "The agent took it: the test shows up there as a run."
+                  : "Check the channel for the test notification."}
           </Alert>
         )}
         <ErrorAlert message={tester.message} />

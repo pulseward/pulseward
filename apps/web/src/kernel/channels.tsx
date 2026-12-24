@@ -35,7 +35,7 @@ export function NoChannels({ channels }: { channels: Channels }) {
   if (!channels.loaded || channels.list.length > 0) return null;
   return (
     <Alert tone="info" title="No notification channels yet">
-      Alerts go to the organization's channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram, Push).{" "}
+      Alerts go to the organization's channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram, Push, or a coding agent).{" "}
       <Link to={channels.newHref} className={textLink}>
         Create a channel
       </Link>{" "}

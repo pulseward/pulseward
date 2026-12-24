@@ -28,7 +28,7 @@ func vendorType(t string) bool { return t == "pagerduty" || t == "telegram" }
 
 // usesSecret: types with a secret (signing secret, API key, routing key, bot token, access token).
 func usesSecret(t string) bool {
-	return t == "webhook" || t == "alphorn" || t == "ntfy" || vendorType(t)
+	return t == "webhook" || t == "alphorn" || t == "ntfy" || vendorType(t) || agentType(t)
 }
 
 // vendorURL is the API of a vendor type; PagerDuty's region ("us" or "eu") picks the host.
@@ -79,6 +79,10 @@ func checkSecret(t, s string) string {
 		return "must be a bot token from @BotFather, like 123456789:AAH…"
 	case t == "ntfy" && !ntfyTokenRe.MatchString(s):
 		return "must be an ntfy access token (tk_…) without spaces"
+	case t == "claude" && !strings.HasPrefix(s, "sk-ant-oat"):
+		return "must be the token of the task's API trigger (sk-ant-oat…), not an Anthropic API key"
+	case agentType(t) && !agentTokenRe.MatchString(s):
+		return "must be the token alone, without spaces"
 	}
 	return ""
 }
@@ -138,6 +142,11 @@ func lines(m *message) []string {
 	return out
 }
 
+// plainText is the whole notification as text: headline, body, fields, link.
+func plainText(m *message) string {
+	return cutBytes(strings.Join(append([]string{headline(m)}, lines(m)...), "\n"), 20_000)
+}
+
 // webLink is the dashboard URL when it is a web link (never javascript: or the like).
 func webLink(m *message) string {
 	if strings.HasPrefix(m.URL, "https://") || strings.HasPrefix(m.URL, "http://") {
@@ -167,8 +176,15 @@ func build(typ string, sec secrets, m *message, id string) (request, error) {
 		}
 		return request{url: sec.URL + "/bot" + sec.Secret + "/sendMessage", body: telegram(sec.ChatID, sec.TopicID, m)}, nil
 	}
+	if agentType(typ) {
+		post, msg := agentURL(typ, sec.URL)
+		if msg != "" {
+			return request{}, errors.New("invalid URL")
+		}
+		return agentRequest(typ, post, sec.Secret, m, id), nil
+	}
 	b, err := format(typ, m, id)
-	return request{url: sec.URL, body: b}, err
+	return request{url: sec.URL, body: b, header: sec.Headers}, err
 }
 
 // pagerDuty is an Events API v2 event: trigger, or resolve for a resolving notification.
@@ -384,6 +400,9 @@ func telegramError(code int, body []byte) error {
 // 400 and 422 mean the request (key, topic) is wrong, which a retry cannot fix.
 func statusHint(typ string, code int) (hint string, permanent bool) {
 	bad := code == http.StatusBadRequest || code == http.StatusUnprocessableEntity
+	if agentType(typ) {
+		return agentHint(typ, code)
+	}
 	switch typ {
 	case "pagerduty":
 		if bad {

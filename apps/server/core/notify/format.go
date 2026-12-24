@@ -21,12 +21,13 @@ import (
 
 // Channel types. "webhook" is the Generic webhook (always called that in the UI and docs).
 // "email" sends through core/mail (formatEmail) instead of an HTTP request; pagerduty, ntfy and
-// telegram are built in vendors.go. "push" goes to members' devices through core/notifications.
-var channelTypes = []string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn", "email", "pagerduty", "ntfy", "telegram", "push"}
+// telegram are built in vendors.go, claude, grok and github in agents.go. "push" goes to members' devices through core/notifications.
+var channelTypes = []string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn", "email", "pagerduty", "ntfy", "telegram", "push", "claude", "grok", "github"}
 
 var typeLabels = map[string]string{"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams", "googlechat": "Google Chat",
 	"webhook": "Generic webhook", "alphorn": "Alphorn", "email": "Email",
-	"pagerduty": "PagerDuty", "ntfy": "ntfy", "telegram": "Telegram", "push": "Push"}
+	"pagerduty": "PagerDuty", "ntfy": "ntfy", "telegram": "Telegram", "push": "Push",
+	"claude": "Claude Code", "grok": "Grok Build", "github": "GitHub Actions"}
 
 func validType(t string) bool { return slices.Contains(channelTypes, t) }
 
@@ -54,6 +55,7 @@ type webhookBody struct {
 	Source    string         `json:"source"` // module ID, e.g. "errors"
 	Data      map[string]any `json:"data"`
 	Timestamp time.Time      `json:"timestamp"`
+	Text      string         `json:"text"` // all of it as plain text, for receivers that read one field
 }
 
 type field struct {
@@ -194,7 +196,7 @@ func format(typ string, m *message, id string) ([]byte, error) {
 	switch typ {
 	case "webhook":
 		v = webhookBody{ID: id, Event: m.Event, Severity: string(m.Severity), Title: m.Title, Body: m.Body, URL: m.URL, Fields: fs,
-			Project: project(m), Org: tenant{m.Org.Slug, m.Org.Name}, Source: m.Source, Data: m.Data, Timestamp: m.Time}
+			Project: project(m), Org: tenant{m.Org.Slug, m.Org.Name}, Source: m.Source, Data: m.Data, Timestamp: m.Time, Text: plainText(m)}
 	case "alphorn":
 		lines := []string{}
 		if m.Body != "" {

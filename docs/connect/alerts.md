@@ -14,7 +14,8 @@ An organization defines its channels once under **Organization settings > Notifi
 | Slack, Discord, Microsoft Teams, Google Chat | incoming webhook URL of the workspace or channel |
 | Email | only while the instance has [SMTP configured](../getting-started/install.md#email-optional) |
 | Alphorn | the Alphorn webhook URL, optionally a key sent as `Authorization: Bearer <key>` |
-| Generic webhook | JSON, optionally signed (see below) |
+| Generic webhook | JSON, optionally signed and with [your own request headers](#send-your-own-headers) |
+| Claude Code, Grok Build, GitHub Actions (Codex, Gemini) | starts a coding agent that works on the problem, see [Automatic fixes](../ai/automatic-fixes.md) |
 | PagerDuty | the integration key of an Events API v2 integration on a service, and the region (US or EU) |
 | ntfy | the topic URL (`https://ntfy.sh/<topic>` or your own server), optionally an access token with write access |
 | Telegram | a bot token from @BotFather and the chat ID (numeric, or a public channel's `@username`), optionally a forum topic ID; add the bot to the chat first |
@@ -31,6 +32,12 @@ Channel URLs and secrets are stored encrypted with the instance's secret key. De
 - **Push**: 1 to 20 members. Each gets the alert on their own devices, only while they may see the alert's project. The delivery log names what is missing when someone got nothing, for example "1 of 3 recipients failed: no signed-in device with push notifications turned on".
 
 A PagerDuty key, Telegram token, chat or topic, or ntfy topic that the service refuses (wrong key, region or chat, bot removed from the chat, missing permission) fails the delivery at once with a hint in the delivery log instead of retrying.
+
+### Send your own headers
+
+A Generic webhook can send up to 10 request headers of your choice, one `Name: value` per line, for receivers that need a token (`Authorization: Bearer ...`). The values are stored encrypted and never shown again; changing the URL asks for them again. `Content-Type`, `User-Agent`, `X-Pulseward-*` and the like are set by Pulseward.
+
+The body has `id`, `event`, `severity`, `title`, `body`, `url`, `fields`, `project`, `org`, `source`, `data`, `timestamp` and `text`, the whole alert as plain text.
 
 ### Verify signed webhooks
 
