@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-24
+
 ### Added
 
 - Notification channels that start a coding agent: **Claude Code** (scheduled task), **Grok Build** (automation) and **GitHub Actions** (Codex, Gemini). The agent reads the problem over MCP and opens a pull request; the channel dialog has the steps and the prompt. Guide: `docs/ai/automatic-fixes.md`.
