@@ -14,7 +14,3 @@
     cursor: pointer;
   }
 }
-/* RailShell's row of pages below 1024px keeps 16px for a footer that is hidden there: remove with rax > 0.17.1. */
-@media (max-width: 1023px) {
-  .rax-subnav__group:has(+ .rax-subnav__end) { margin-bottom: 0; }
-}
