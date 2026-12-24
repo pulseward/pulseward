@@ -1,6 +1,6 @@
 # core/notify
 
-Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram, Push), delivery outbox, per-type formatting, silences. Schema `notify`.
+Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram, Push, coding agents), delivery outbox, per-type formatting, silences. Schema `notify`.
 
 ## Outbox and formatting
 
@@ -23,6 +23,11 @@ Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, 
   - Delivered synchronously through core/mail's `SendEach` (one message per recipient, nobody sees the others) within notify's own outbox and retries (not the mail outbox), so the delivery log shows the SMTP outcome.
   - Recipients that accepted are kept as keyed hashes in `notify.deliveries.email_done` (migration 0003) and skipped on retries. Some accepted and some failed is `sent` once no temporary failure is left to retry (or attempts ran out), with `last_error` "N of M recipients failed: ..."; none accepted is `failed` (permanent only when every failure is, e.g. 5xx) or retried.
 - **Push** (type `push`, migration 0006): 1-20 sealed `members` (user IDs of the org, checked on save; someone who left later may stay in the list and gets nothing), sent through `SetPush` (core/notifications `PushAlert`, which checks each member's permission for the project). Shares `sendEach` with Email: per-recipient outcome, `email_done` holds keyed hashes of the members that got it.
+- **Coding agents** (`agents.go`, migration 0007): an alert starts a run, what the agent does is the user's saved prompt there. `claude` = the Fire URL of a Claude Code scheduled task (`{text}`, `anthropic-version` required; no idempotency key, so a retry after a timeout can start a second run), `grok` = the webhook URL of a Grok Build automation (`{context}`; any https host, the vendor is renaming its hosts), `github` = `https://github.com/<owner>/<repo>`, sent as `repository_dispatch` type `pulseward` (`client_payload` at most 10 keys: 9 used).
+  - Prompt injection: `agentNote` heads the alert text, the saved prompt has the web's `AGENT_GUARD`, `core/mcp/debug.md` repeats it for unattended runs. Keep all three.
+  - The token is the required secret. A URL never carries over between kinds (`urlKind`, mirrored in the web).
+  - `Notify` leaves them out of `resolved` notifications, so nothing is recorded in the delivery log either.
+  - Codex cloud has no documented inbound trigger; both Codex and Gemini run through GitHub Actions.
 - `formatEmail` (subject = headline, text and simple HTML with body, fields and the dashboard link), golden `testdata/email.{txt,html}`.
 - Channel tests are limited to 10 per hour per channel and per user (429).
 - Human formats (Slack, Discord, Teams, Google Chat, Email) and Alphorn's title lead with `headline` = severity emoji (🚨 critical, 🔴 error, 🟠 warning, 🟢 resolved, 🔵 info) (security adds 🛡️) + `[<project name or slug>]` + title, so module titles never name the project; their footer ends with the event time (UTC). The Generic webhook keeps the plain title.
@@ -39,7 +44,8 @@ Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, 
 ## Generic webhook body
 
 - Stable: only ever add fields.
-- `{id (delivery ID, stable across retries), event, severity, title, body, url, fields: [{name, value}], project: {slug, name} | null, org: {slug, name}, source, data, timestamp}`, headers `X-Pulseward-Event`, `X-Pulseward-Delivery` and, with a signing secret, `X-Pulseward-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (verify in constant time, reject old `t`).
+- `{id (delivery ID, stable across retries), event, severity, title, body, url, fields: [{name, value}], project: {slug, name} | null, org: {slug, name}, source, data, timestamp, text}` (`text` = headline, body, fields and link as plain text), headers `X-Pulseward-Event`, `X-Pulseward-Delivery` and, with a signing secret, `X-Pulseward-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` (verify in constant time, reject old `t`).
+- Own request headers (`headers`, sealed; the manage routes and audit show names only): never the reserved ones (`reservedHeaders`, `X-Pulseward-*`), and a URL change needs them again, like the secret.
 
 ## Alphorn
 

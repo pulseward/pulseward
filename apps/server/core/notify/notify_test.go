@@ -61,6 +61,9 @@ var testSecrets = map[string]secrets{
 	"pagerduty": {URL: vendorURL("pagerduty", "us"), Secret: "0123456789abcdef0123456789abcdef"},
 	"ntfy":      {URL: "https://ntfy.example/base/pw-alerts", Secret: "tk_test0123"},
 	"telegram":  {URL: vendorURL("telegram", ""), Secret: testToken, ChatID: "-1001234567890"},
+	"claude":    {URL: testFireURL, Secret: "sk-ant-oat01-test"},
+	"grok":      {URL: "https://api2.cursor.sh/automations/webhook/a1", Secret: "gb_test"},
+	"github":    {URL: "https://github.com/acme/web", Secret: "github_pat_test"},
 }
 
 func golden(t *testing.T, path string, b []byte) {
@@ -741,6 +744,53 @@ func TestChannelAPI(t *testing.T) {
 }
 
 // Disabling a channel gives up what is still waiting; enabling it again sends no old alerts.
+// TestWebhookHeaders: a Generic webhook's own headers are sent, sealed, listed by name only, and never
+// follow the channel to another URL or type.
+func TestWebhookHeaders(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	b := base(o)
+	for _, h := range []map[string]string{{"Host": "x"}, {"x-pulseward-event": "x"}, {"content-type": "x"}, {"A B": "x"}, {"X-A": "a\r\nX-B: b"},
+		{"X-A": ""}, {"X-A": strings.Repeat("a", 4001)}, {"X-A": "1", "x-a": "2"}} {
+		var apiErr struct{ Error kernel.APIError }
+		_ = json.Unmarshal(e.want("POST", b+"/channels", o.owner, map[string]any{"name": "x", "type": "webhook", "url": "https://a.example/h", "headers": h}, 422), &apiErr)
+		if apiErr.Error.Fields["headers"] == "" {
+			t.Errorf("headers %v accepted: %+v", h, apiErr.Error)
+		}
+	}
+	e.want("POST", b+"/channels", o.owner, map[string]any{"name": "x", "type": "slack", "url": "https://a.example/h", "headers": map[string]string{"X-A": "1"}}, 422)
+
+	c := e.create(o, map[string]any{"name": "Agent", "type": "webhook", "url": "https://a.example/h", "headers": map[string]string{"authorization": "Bearer t0psecret", "X-Version": "1"}})
+	if !slices.Equal(c.Headers, []string{"Authorization", "X-Version"}) {
+		t.Fatalf("header names: %v", c.Headers)
+	}
+	if s := string(e.want("GET", b+"/channels/details", o.owner, nil, 200)) + e.aud.json(); strings.Contains(s, "t0psecret") {
+		t.Fatalf("header value returned or audited: %s", s)
+	}
+	put := func(body map[string]any, code int) (r struct{ Channel channelJSON }) {
+		t.Helper()
+		body["name"] = "Agent"
+		_ = json.Unmarshal(e.want("PUT", b+"/channels/"+c.ID, o.owner, body, code), &r)
+		return r
+	}
+	put(map[string]any{"type": "webhook", "url": "https://b.example/h"}, 422)
+	if r := put(map[string]any{"type": "webhook"}, 200); len(r.Channel.Headers) != 2 {
+		t.Fatalf("headers not kept: %+v", r.Channel)
+	}
+	_ = e.m.Notify(context.Background(), o.Org, []string{c.ID}, sample.Notification)
+	_ = e.m.deliverDue(context.Background())
+	e.rc.mu.Lock()
+	h, body := e.rc.headers[0], string(e.rc.bodies[0])
+	e.rc.mu.Unlock()
+	if h.Get("Authorization") != "Bearer t0psecret" || h.Get("X-Version") != "1" || h.Get("X-Pulseward-Event") == "" || !strings.Contains(body, `"text":"`) {
+		t.Fatalf("sent %v %s", h, body)
+	}
+	put(map[string]any{"type": "slack"}, 200)
+	if r := put(map[string]any{"type": "webhook"}, 200); len(r.Channel.Headers) != 0 {
+		t.Fatalf("headers survived a type change: %+v", r.Channel)
+	}
+}
+
 func TestDisabledChannelSendsNothing(t *testing.T) {
 	e := setup(t)
 	o := e.org()

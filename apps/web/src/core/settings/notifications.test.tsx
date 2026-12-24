@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,7 +10,8 @@ import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { ToastProvider } from "@a31labs/rax/toast";
 import { SessionCtx, TenantCtx, type Role } from "@/kernel/context";
-import { channelTypeLabel, CHANNEL_TYPES, MANAGE, NotificationsPage, VIEW, type Channel, type Delivery } from "./notifications";
+import { channelTypeLabel, CHANNEL_TYPES, MANAGE, NotificationsPage, parseHeaders, VIEW, type Channel, type Delivery } from "./notifications";
+import { AGENT_GUARD, agentPrompt } from "./agent-setup";
 import { SILENCES, type Silence } from "./silences";
 
 configure({ asyncUtilTimeout: 5000 });
@@ -87,9 +90,12 @@ describe("notification channels", () => {
     expect(CHANNEL_TYPES.map((t) => t.label)).toEqual([
       "Generic webhook",
       "Alphorn",
+      "Claude Code",
       "Discord",
       "Email",
+      "GitHub Actions (Codex, Gemini)",
       "Google Chat",
+      "Grok Build",
       "Microsoft Teams",
       "ntfy",
       "PagerDuty",
@@ -114,6 +120,54 @@ describe("notification channels", () => {
     expect(await within(dialog).findByText("Ada")).toBeTruthy(); // the creator is preselected
     await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "Phones", type: "push", enabled: true, members: ["u1"] }));
+  });
+
+  it("sets up a coding agent: the prompt for this organization, the Fire URL and the token", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`POST ${BASE}/channels`]: [201, { channel: { ...channel, type: "claude" } }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=new", [VIEW, MANAGE]);
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Claude");
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Type" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Claude Code" }));
+    expect(within(dialog).getByText(/with the organization "acme"/)).toBeTruthy();
+    const url = "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire";
+    await userEvent.type(within(dialog).getByLabelText("Fire URL"), url);
+    await userEvent.type(within(dialog).getByPlaceholderText("sk-ant-oat01-…"), "sk-ant-oat01-x");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "Claude", type: "claude", enabled: true, url, secret: "sk-ant-oat01-x" }));
+  });
+
+  it("documents the same agent prompt", () => {
+    const docs = readFileSync(join(process.cwd(), "../../docs/ai/automatic-fixes.md"), "utf8");
+    expect(docs).toContain(agentPrompt("claude", "acme"));
+    expect(docs.split(AGENT_GUARD)).toHaveLength(4); // the workflow, the scheduled check and the prompt
+    expect(agentPrompt("grok", "acme")).toContain(AGENT_GUARD);
+  });
+
+  it("keeps, replaces and removes a Generic webhook's headers", async () => {
+    expect(parseHeaders("Authorization: Bearer a:b\n\nX-Version: 1")).toEqual({ Authorization: "Bearer a:b", "X-Version": "1" });
+    expect(parseHeaders("no colon")).toBeNull();
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [{ ...channel, headers: ["Authorization"] }] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      [`PUT ${BASE}/channels/c1`]: [200, { channel }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=c1", [VIEW, MANAGE]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Saved: Authorization. Leave empty to keep them.")).toBeTruthy();
+    const input = within(dialog).getByLabelText("Headers");
+    await userEvent.type(input, "nonsense");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    expect(await within(dialog).findByText(/one "Name: value" per line, each name once/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    await userEvent.clear(input);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove the saved headers" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ name: "Ops hook", type: "webhook", enabled: true, headers: {} }));
   });
 
   it("lists channels with counts linking to the filtered delivery log", async () => {
