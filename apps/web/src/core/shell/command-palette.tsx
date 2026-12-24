@@ -385,7 +385,7 @@ export function CommandPalette() {
       >
         <Search aria-hidden className="size-4" />
         <span className="hidden lg:inline">Jump to…</span>
-        <Kbd className="hidden sm:inline">{shortcut}</Kbd>
+        <Kbd className="hidden lg:inline">{shortcut}</Kbd>
       </button>
       <Dialog
         open={open}

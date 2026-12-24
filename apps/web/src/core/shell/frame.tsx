@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
 import { useParam } from "@/kernel/url-state";
-import { RailShell } from "@a31labs/rax/rail-shell";
+import { ChevronDown } from "lucide-react";
+import { Button } from "@a31labs/rax/button";
+import { RailShell, type RailSubnavItem } from "@a31labs/rax/rail-shell";
 import { Select } from "@a31labs/rax/select";
 import { TenantCtx, useSession } from "@/kernel/context";
 import { modules } from "@/modules";
 import { InterfaceSettings, SidebarFooter } from "./about";
 import { ProductDisabled } from "./disabled";
+import { NavSheet } from "./nav-sheet";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
 import { Brand, phoneRail, railNav, TopBar, TopBarActions } from "./sidebar";
@@ -18,7 +21,8 @@ import { ScopeCtx } from "./scope";
 /**
  * The signed-in frame (rax RailShell): a top bar with the context pickers (organization / scope (all projects or one) /
  * product / page) and the user menu, a rail with overview, connect, the products and settings (a bottom tab bar on
- * phones), the current section's pages beside it (a row above the page below 1024px), and the page.
+ * phones), the current section's pages beside it (a row above the page below 1024px, a button with a sheet on phones),
+ * and the page.
  * `children` replaces the routed page (loading and error states).
  */
 export function Frame({ children }: { children?: ReactNode }) {
@@ -28,6 +32,15 @@ export function Frame({ children }: { children?: ReactNode }) {
   const { pathname } = useLocation();
   const [collapsed, setCollapsed] = useCollapsed();
   const phone = usePhone();
+  // The scrolling row of pages (640 to 1023px) starts at the current one; only sideways, so the page never jumps.
+  useEffect(() => {
+    const link = document.querySelector("[data-subnav-current]");
+    const row = link?.closest("nav");
+    if (!link || !row) return;
+    const l = link.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    row.scrollLeft += l.left - r.left - (r.width - l.width) / 2;
+  }, [pathname, tenant?.org.slug]);
   // Signed out (only /invite/:token gets here): the page without navigation.
   if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
 
@@ -48,15 +61,30 @@ export function Frame({ children }: { children?: ReactNode }) {
     ) : undefined);
   const nav = railNav(tenant, scope, pathname, user?.instanceAdmin);
   const { railEnd } = phoneRail(nav, phone);
+  // Phones: a button for the section's pages. The overview's (untitled) only repeat the projects of the top bar.
+  const pages = phone && nav.subnav?.title ? [{ items: nav.subnav.items ?? [] }, ...(nav.subnav.groups ?? [])] : undefined;
+  const environment = module && tenant && scope;
+  const mark = (items: RailSubnavItem[] = []) => items.map((i) => (i.current ? { ...i, attrs: { "data-subnav-current": "" } } : i));
   // The version line sits at the bottom of the section's pages.
-  const subnav = nav.subnav && { ...nav.subnav, footer: <SidebarFooter />, collapsedFooter: <InterfaceSettings /> };
+  const subnav = !phone && nav.subnav && { ...nav.subnav, items: mark(nav.subnav.items), groups: nav.subnav.groups?.map((g) => ({ ...g, items: mark(g.items) })), footer: <SidebarFooter />, collapsedFooter: <InterfaceSettings /> };
 
   return (
-    <RailShell className="bg-bg" brand={<Brand />} context={<TopBar />} actions={<TopBarActions />} rail={nav.rail} railEnd={railEnd} subnav={subnav} subnavCollapsible subnavCollapsed={collapsed} onSubnavCollapsedChange={setCollapsed}>
-      {/* The top bar has the environment from 768px; below, it sits above the page. */}
-      {module && tenant && scope && (
-        <div className="mb-4 md:hidden">
-          <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
+    <RailShell className="bg-bg" brand={<Brand />} context={<TopBar />} actions={<TopBarActions />} rail={nav.rail} railEnd={railEnd} subnav={subnav || undefined} subnavCollapsible subnavCollapsed={collapsed} onSubnavCollapsedChange={setCollapsed}>
+      {/* The top bar has the environment from 1024px; below, it sits above the page, on phones beside the pages. */}
+      {(pages || environment) && (
+        <div className="mb-4 grid auto-cols-fr grid-flow-col gap-2 lg:hidden">
+          {pages && (
+            <NavSheet
+              title={nav.subnav!.title!}
+              groups={pages.map((g) => ({ ...g, items: g.items.map((i) => ({ label: i.label, to: i.href, icon: i.icon, current: i.current })) }))}
+              trigger={(open) => <PagesButton current={pages.flatMap((g) => g.items).find((i) => i.current)} title={nav.subnav!.title!} onClick={open} />}
+            />
+          )}
+          {environment && (
+            <div className="min-w-0">
+              <EnvironmentSelect environments={scope.environments} current={tenant.environment} />
+            </div>
+          )}
         </div>
       )}
       {page ?? <Outlet />}
@@ -65,6 +93,17 @@ export function Frame({ children }: { children?: ReactNode }) {
         <SidebarFooter />
       </footer>
     </RailShell>
+  );
+}
+
+/** Names the current page of the section; opens the sheet with all of them. */
+function PagesButton({ current, title, onClick }: { current?: RailSubnavItem; title: string; onClick: () => void }) {
+  return (
+    <Button variant="secondary" className="min-w-0" aria-haspopup="dialog" aria-label={`${title} pages: ${current?.label ?? title}`} onClick={onClick}>
+      {current?.icon}
+      <span className="min-w-0 flex-1 truncate text-left">{current?.label ?? title}</span>
+      <ChevronDown aria-hidden />
+    </Button>
   );
 }
 

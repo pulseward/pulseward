@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-24
+
 ### Added
 
 - Security > Findings: the search also finds text in the title, the rule, the finding ID and parts of an IP (`GET /findings?q=`).
@@ -12,9 +14,11 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 - Security: findings whose IP or account was blocked automatically show as **Auto-handled** instead of Open and leave the open counts and the Inbox (`status` `auto_handled` in the API). They are open again when someone revokes the block or the activity goes on after it expired. Account takeover, sign-in after an attack and reused session tokens stay open, because a block does not undo them.
 - Security > Findings: the filter dropdowns are sorted alphabetically.
+- Dashboard on phones: one button in the top bar names the organization and project and opens a sheet to switch either, and a product's pages open from a button that names the current one, instead of a row to scroll sideways. The environment sits beside it; the light/dark switch is in the user menu, with Connect and Settings first when the bottom bar is full.
 
 ### Fixed
 
+- Dashboard: the organization and project names in the top bar are no longer cut to a few letters on phones and tablets, and on tablets the row of pages starts at the current one.
 - Security Actions tables (the Actions page, findings, profiles, the policy's blocklist) no longer scroll sideways at desktop widths and are about a third narrower on phones: the finding link moved under the action, on phones the blocked value too.
 - Security: the page of an account or IP no longer says "Not blocked" while the app's SDK blocks it on its own or a new sign-in is required; it shows what applies and until when (`appBlockedUntil` in the API).
 - Security: a finding whose attacker the app blocked shows the action of the SDK rule that did it under "Rule action now", not that of "Detected by the SDK".

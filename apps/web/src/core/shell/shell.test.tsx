@@ -117,6 +117,27 @@ describe("navigation", () => {
     await waitFor(() => expect(screen.getByRole("link", { name: "Monitors" }).getAttribute("aria-current")).toBe("page"));
   });
 
+  it("on phones names project and organization in one button and lists a product's pages in a sheet", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {} }));
+    mockApi(acme(["errors.overview.view", "observe.overview.view", "errors.settings.manage"]));
+    const at = open("/beta/errors/issues?project=web&env=prod");
+    // The pages: a button naming the current one instead of the scrolling row.
+    await userEvent.click(await screen.findByRole("button", { name: "Errors pages: Issues" }));
+    expect(screen.queryByRole("navigation", { name: "Errors" })).toBeNull();
+    let sheet = within(await screen.findByRole("dialog", { name: "Errors" }));
+    expect(sheet.getByRole("link", { name: "Issues" }).getAttribute("aria-current")).toBe("page");
+    expect(within(sheet.getByRole("list", { name: "Configure" })).getByRole("link", { name: "Privacy" })).toBeTruthy();
+    await userEvent.click(sheet.getByRole("link", { name: "Events" }));
+    await waitFor(() => expect(at()).toBe("/beta/errors/events?project=web&env=prod"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The context: switching the project keeps page and environment; the other organizations are in the same sheet.
+    await userEvent.click(await screen.findByRole("button", { name: "Project: Web, organization: Beta" }));
+    sheet = within(await screen.findByRole("dialog", { name: "Switch project" }));
+    expect(sheet.getByRole("link", { name: "Acme" }).getAttribute("href")).toBe("/acme");
+    await userEvent.click(sheet.getByRole("link", { name: "Api" }));
+    await waitFor(() => expect(at()).toBe("/beta/errors/events?project=api&env=prod"));
+  });
+
   it("lists a product's pages, then Configure, then Connect, and project settings only under Settings", async () => {
     mockApi(acme(["errors.overview.view", "errors.settings.manage", "tenancy.keys.manage", "tenancy.members.view"]));
     open("/beta/errors/issues?project=web");
