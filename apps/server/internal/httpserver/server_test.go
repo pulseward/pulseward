@@ -19,6 +19,8 @@ import (
 func TestSPA(t *testing.T) {
 	h := spa(fstest.MapFS{
 		"index.html":       {Data: []byte("index")},
+		"sw.js":            {Data: []byte("sw")},
+		"badge-96.png":     {Data: []byte("png")},
 		"assets/app.js":    {Data: []byte("js")},
 		"assets/sub/x.css": {Data: []byte("css")},
 	})
@@ -29,6 +31,8 @@ func TestSPA(t *testing.T) {
 		{"/", "index", "no-cache", 200},
 		{"/security/findings/42", "index", "no-cache", 200}, // client route deep link
 		{"/assets/app.js", "js", "public, max-age=31536000, immutable", 200},
+		{"/sw.js", "sw", "no-cache", 200}, // a cached old service worker would keep running on devices
+		{"/badge-96.png", "png", "public, max-age=86400", 200},
 		{"/assets/missing.js", "404 page not found\n", "", 404}, // chunk of an older build
 		{"/assets", "index", "no-cache", 200},                   // directory, never a listing
 		{"/../etc/passwd", "invalid URL path\n", "", 400},       // stdlib rejects traversal outright (and drops cache headers on errors)

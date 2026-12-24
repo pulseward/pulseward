@@ -4,6 +4,16 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.25.2] - 2026-12-24
+
+### Changed
+
+- The icon of the installed app has more space around the logo. Phones that keep the old one show it after installing the app again.
+
+### Fixed
+
+- The service worker is served with `Cache-Control: no-cache`. Behind a CDN such as Cloudflare, phones could keep the old one for hours after an update, for example without the Pulseward mark on notifications.
+
 ## [0.25.1] - 2026-12-24
 
 ### Changed
