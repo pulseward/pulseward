@@ -15,6 +15,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test && (set -a; [ ! -f .env ] || . ./.env; set +a; go test -p 1 ./...)",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",
+    "release": "bash scripts/release.sh",
     "server:dev": "go run ./apps/server/cmd/pulseward",
     "db:migrate": "set -a; . ./.env; set +a; go run ./apps/server/cmd/pulseward migrate"
   }

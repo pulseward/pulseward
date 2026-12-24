@@ -46,7 +46,7 @@ Nested `AGENTS.md` files hold the routes, tables, limits and gotchas of their ar
 | Product UI: `ModuleDef`, org-wide pages, Connect pages, integration prompts | `apps/web/src/modules/AGENTS.md`, then `apps/web/src/modules/<id>/AGENTS.md` |
 | Security SDK `@pulseward/security` (MIT) | `packages/security-sdk/AGENTS.md` |
 | User docs, README screenshots | `docs/AGENTS.md` |
-| CI, releases, Docker image, Coolify | `RELEASING.md` |
+| CI, releases (`pnpm run release`), Docker image, Coolify | `RELEASING.md` |
 | Railway template | `deploy/railway/README.md` |
 
 ## Access and data rules
