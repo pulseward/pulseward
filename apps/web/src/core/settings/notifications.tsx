@@ -24,7 +24,7 @@ import { TagInput } from "@a31labs/rax/tag-input";
 import { useToast } from "@a31labs/rax/toast";
 import { useUnsaved } from "@/kernel/unsaved";
 import { api, orgPath } from "@/kernel/api";
-import { useTenant } from "@/kernel/context";
+import { useSession, useTenant } from "@/kernel/context";
 import { modules } from "@/modules";
 import { visibleModules } from "@/core/shell/routing";
 import type { Channel as ChannelItem } from "@/kernel/channels";
@@ -440,6 +440,7 @@ function ChannelDrawer({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = useAction();
   const tester = useAction();
+  const { user } = useSession();
   const { org, can, moduleEnabled } = useTenant();
   // New channels only: products that can put the channel to use at once (e.g. Uptime's default alerts).
   const uses = channel ? [] : visibleModules(modules, can, moduleEnabled).filter((m) => m.channelDefaults && can(m.channelDefaults.permission));
@@ -458,6 +459,11 @@ function ChannelDrawer({
   // Email needs SMTP on the instance; an existing Email channel keeps its type either way.
   const types = CHANNEL_TYPES.filter((t) => t.value !== "email" || mailEnabled || channel?.type === "email");
 
+  const pickType = (v: ChannelType) => {
+    setType(v);
+    // Most push channels are for whoever creates them.
+    if (v === "push" && members.length === 0 && user && can("tenancy.members.view")) setMembers([user.id]);
+  };
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
     setTest(null);
@@ -527,7 +533,7 @@ function ChannelDrawer({
           <Input value={name} onChange={(ev) => setName(ev.target.value)} maxLength={100} placeholder="#ops-alerts" autoFocus />
         </Field>
         <Field label="Type" error={save.field("type")}>
-          <Select value={type} onValueChange={(v) => setType(v)} items={types.map(({ value, label }) => ({ value, label }))} />
+          <Select value={type} onValueChange={pickType} items={types.map(({ value, label }) => ({ value, label }))} />
         </Field>
         {!mailEnabled && !channel && (
           <p className="-mt-3 text-sm text-ink-2">
@@ -635,8 +641,12 @@ function ChannelDrawer({
           </div>
         ))}
         {test && (
-          <Alert tone={test.ok ? "ok" : "danger"} title={test.ok ? "Test delivered" : "Test failed"}>
-            {test.ok ? "Check the channel for the test notification." : test.error}
+          <Alert tone={test.ok ? "ok" : "danger"} title={!test.ok ? "Test failed" : push ? "Accepted by the push service" : "Test delivered"}>
+            {!test.ok
+              ? test.error
+              : push
+                ? "The test is on its way to the members' devices. If one shows nothing, check Do Not Disturb there, then use Send test under Account > Notifications on that device: it tells whether the push arrives."
+                : "Check the channel for the test notification."}
           </Alert>
         )}
         <ErrorAlert message={tester.message} />

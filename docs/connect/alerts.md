@@ -72,6 +72,7 @@ Pulseward can notify your phone or computer while it is closed. Turn it on per d
 - **HTTPS** is required (`localhost` works for testing), and `PULSEWARD_BASE_URL` should be the public address. The server needs outbound access to the push services of the browsers (Google, Apple, Mozilla, Microsoft).
 - **Push ends with the session.** Signing a device out, or revoking a lost phone under **Account > Sessions**, stops it at once. It also stops after 7 days without opening Pulseward on that device, and 30 days after signing in there. Signing in again on the same device resumes it. For on-call duty keep a second channel (for example PagerDuty, ntfy or email).
 - **Lock screen**: titles and text show by default; **Hide details on the lock screen** replaces them with "New alert in Pulseward" on that device.
+- **Nothing shows up?** **Send test** on the device itself says whether the push arrived there. If it did, the system hides it: Android and iOS can hide notifications completely during Do Not Disturb or a focus mode, and Android has separate notification permissions for the browser and the installed app. If it did not, check the connection and the battery saver.
 - **Privacy**: messages are end-to-end encrypted from your server to the browser. The push service sees that and when a device gets a message, and the address of your Pulseward instance, not the content.
 - After a change of `PULSEWARD_SECRET_KEY`, turn push on again on every device.
 

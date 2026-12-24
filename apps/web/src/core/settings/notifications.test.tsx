@@ -111,9 +111,7 @@ describe("notification channels", () => {
     await userEvent.type(within(dialog).getByLabelText("Name"), "Phones");
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Type" }));
     await userEvent.click(await screen.findByRole("option", { name: "Push" }));
-    await userEvent.click(within(dialog).getByRole("combobox", { name: "Members" }));
-    await userEvent.click(await screen.findByRole("option", { name: "Ada" }));
-    await userEvent.keyboard("{Escape}"); // the list stays open for more
+    expect(await within(dialog).findByText("Ada")).toBeTruthy(); // the creator is preselected
     await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "Phones", type: "push", enabled: true, members: ["u1"] }));
   });

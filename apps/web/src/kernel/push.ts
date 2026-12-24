@@ -42,6 +42,20 @@ export async function disablePush() {
   await (await (await registration())?.pushManager.getSubscription())?.unsubscribe();
 }
 
+/** Resolves true once this browser showed a push, false after ms. Start it before sending. */
+export function pushShown(ms = 15_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const done = (shown: boolean) => {
+      clearTimeout(timer);
+      navigator.serviceWorker.removeEventListener("message", onMessage);
+      resolve(shown);
+    };
+    const onMessage = (e: MessageEvent) => e.data === "push-shown" && done(true);
+    const timer = setTimeout(() => done(false), ms);
+    navigator.serviceWorker.addEventListener("message", onMessage);
+  });
+}
+
 /** After sign-in: binds this browser's subscription, if the user turned one on here, to the new session. */
 export async function renewPush() {
   try {

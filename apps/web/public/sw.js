@@ -28,12 +28,17 @@ self.addEventListener("push", (e) => {
     // Browsers require a visible notification for every push, readable or not.
   }
   e.waitUntil(
-    self.registration.showNotification(n.title || "New notification in Pulseward", {
-      body: n.body,
-      icon: "/icon-192.png",
-      data: { path: n.path },
-      ...(n.tag && { tag: n.tag, renotify: true }), // a repeat replaces its predecessor and rings again
-    }),
+    (async () => {
+      await self.registration.showNotification(n.title || "New notification in Pulseward", {
+        body: n.body,
+        icon: "/icon-192.png",
+        badge: "/badge-96.png", // Android's status bar uses only its shape; without it the browser's logo
+        data: { path: n.path },
+        ...(n.tag && { tag: n.tag, renotify: true }), // a repeat replaces its predecessor and rings again
+      });
+      // Tells an open page that the push arrived ("Send test" in src/kernel/push.ts waits for it).
+      for (const c of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) c.postMessage("push-shown");
+    })(),
   );
 });
 

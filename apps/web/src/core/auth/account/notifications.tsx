@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
@@ -13,7 +14,7 @@ import { useToast } from "@a31labs/rax/toast";
 import { NotificationRow, type NotificationItem } from "@/core/shell/notifications";
 import { api } from "@/kernel/api";
 import { ListSkeleton, LoadError, useAction, useApi, useCursorList } from "@/kernel/data";
-import { disablePush, enablePush, pushUnsupported } from "@/kernel/push";
+import { disablePush, enablePush, pushShown, pushUnsupported } from "@/kernel/push";
 import { useParam } from "@/kernel/url-state";
 
 type Device = { id: string; label: string; hideDetails: boolean; createdAt: string; lastSentAt: string | null; current: boolean };
@@ -99,6 +100,7 @@ function PushDevices() {
   const res = useApi<{ publicKey: string; devices: Device[] }>(PUSH);
   const act = useAction();
   const toast = useToast();
+  const [arrived, setArrived] = useState<boolean | null>(null); // the test sent to this device
   const unsupported = pushUnsupported();
   const devices = res.data?.devices ?? [];
   const run = (key: string, fn: () => Promise<unknown>) =>
@@ -108,9 +110,12 @@ function PushDevices() {
     }, key);
   const test = (d: Device) =>
     run(`test:${d.id}`, async () => {
+      setArrived(null);
+      const shown = d.current && !unsupported ? pushShown() : null;
       const r = await api<{ ok: boolean; error?: string }>(`${PUSH}/${d.id}/test`, { method: "POST" });
       if (!r.ok) throw new Error(`Test failed: ${r.error}`);
-      toast.show({ title: "Test notification sent", tone: "ok", duration: 4000 });
+      if (shown) setArrived(await shown);
+      else toast.show({ title: `Test accepted by the push service, on its way to ${d.label}`, tone: "ok", duration: 6000 });
     });
   const remove = (d: Device) =>
     run(`remove:${d.id}`, async () => {
@@ -165,6 +170,16 @@ function PushDevices() {
                     Turn off
                   </Button>
                 </div>
+                {d.current && arrived && (
+                  <Alert tone="ok" title="The test arrived on this device">
+                    You see no notification? Then the system hides it: turn off Do Not Disturb or focus mode, and allow notifications in the system settings for your browser and for the installed Pulseward app.
+                  </Alert>
+                )}
+                {d.current && arrived === false && (
+                  <Alert tone="warn" title="The test has not arrived yet">
+                    The push service accepted it, but this device did not get it within 15 seconds. Check the connection and the battery saver (allow your browser to run in the background), or turn push off and on again.
+                  </Alert>
+                )}
               </li>
             ))}
           </ul>
