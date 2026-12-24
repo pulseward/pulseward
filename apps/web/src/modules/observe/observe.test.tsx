@@ -665,3 +665,18 @@ describe("privacy page", () => {
     );
   });
 });
+
+it("links rules and service cards to exactly what they show", async () => {
+  const base = { project: "api", enabled: true, signal: "logs", filters: "attr=http.route%3D%2Fcart&attr=tenant%3Dacme&severity=error", metric: "", agg: "count", op: ">", threshold: 1, critical: null, level: "", windowMinutes: 5, cooldownMinutes: 30, noData: "ok", channels: [], groupBy: "", groups: [], groupsOver: 0, state: "ok", lastValue: null, lastError: "", lastEvalAt: null, lastFiredAt: null, createdAt: "2026-11-22T10:00:00Z", updatedAt: "2026-11-22T10:00:00Z" };
+  mockApi({ [`${API}/alerts`]: { rules: [{ ...base, id: "r1", name: "First rule" }] }, "/api/v1/orgs/acme/notify/channels": { channels: [] }, [`${API}/services`]: { services: [{ project: "api", name: "web", requests: 5, errors: 0, errorRate: 0, rate: 1, p95Ms: 1, spans: 1, logs: 1 }, { project: "shop", name: "web", requests: 5, errors: 0, errorRate: 0, rate: 1, p95Ms: 1, spans: 1, logs: 1 }] }, [`${API}/dashboards`]: { dashboards: [] } });
+  open("/acme/observe/alerts", null);
+  const href = (await screen.findByRole("link", { name: /count of logs/, hidden: true })).getAttribute("href")!;
+  const q = new URL(href, "http://x").searchParams;
+  expect(q.getAll("attr")).toEqual(["http.route=/cart", "tenant=acme"]);
+  expect(q.get("project")).toBe("api");
+  cleanup();
+  open("/acme/observe/dashboards", null);
+  await screen.findByText("Service · api");
+  const cards = screen.getAllByRole("link").map((a) => a.getAttribute("href")).filter((h) => h?.includes("/services/"));
+  expect(cards.map((h) => new URL(h!, "http://x").searchParams.get("project"))).toEqual(["api", "shop"]);
+});

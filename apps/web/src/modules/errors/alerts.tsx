@@ -22,6 +22,7 @@ import { Panel } from "@a31labs/rax/panel";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
+import { useUnsaved } from "@/kernel/unsaved";
 import { api, ApiError, orgPath } from "@/kernel/api";
 import { numOrNull, numText } from "@/kernel/format";
 import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } from "@/kernel/channels";
@@ -178,7 +179,7 @@ export function AlertsPage() {
   const e = useErrors();
   const { params, set } = useParam();
   const can = e.can(MANAGE);
-  const rules = useApi<{ rules: AlertRule[] }>(can ? e.api("/alerts/rules") : null);
+  const rules = useApi<{ rules: AlertRule[]; issueHourlyCap: number }>(can ? e.api("/alerts/rules") : null);
   const channels = useChannels();
   const open = params.get("rule");
   const editing = open === "new" ? null : rules.data?.rules.find((r) => r.id === open);
@@ -291,6 +292,7 @@ export function AlertsPage() {
           key={open}
           rule={editing ?? null}
           channels={channels}
+          issueHourlyCap={rules.data?.issueHourlyCap ?? 0}
           onClose={() => setOpen(null)}
           onSaved={(id) => {
             rules.reload();
@@ -321,6 +323,13 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** Per-issue triggers count stored events, of which an issue gets at most `cap` per hour (0 = no cap). */
+export function capHint(type: TriggerType, d: { count: string; minutes: string }, cap: number): string | undefined {
+  if (!cap || !["frequency", "users", "escalating"].includes(type)) return undefined;
+  if (Number(d.count) < cap * Math.max(1, Number(d.minutes) / 60)) return undefined;
+  return `This may never fire: at most ${cap.toLocaleString("en")} events per issue are stored each hour (PULSEWARD_ERRORS_ISSUE_HOURLY_CAP).`;
+}
+
 type TriggerDraft = Record<TriggerType, { on: boolean; count: string; minutes: string; factor: string; hours: string }>;
 
 /** The form's trigger state for the given triggers (the rest off, with their defaults). */
@@ -341,12 +350,14 @@ const ADVANCED_FIELDS = ["assignTo", "issueCooldownMinutes", "cooldownMinutes"];
 function RuleDrawer({
   rule,
   channels,
+  issueHourlyCap,
   onClose,
   onSaved,
   onDeleted,
 }: {
   rule: AlertRule | null;
   channels: Channels;
+  issueHourlyCap: number;
   onClose: () => void;
   onSaved: (id: string) => void;
   onDeleted: () => void;
@@ -455,6 +466,7 @@ function RuleDrawer({
     setPicking(false);
   };
   const activeFilters = filterText(body().filters);
+  const dirty = useUnsaved(body(), picking ? "template" : "form") && !picking;
 
   const mutePanel = rule && (
     <div className="flex flex-wrap items-center gap-2" aria-live="polite">
@@ -492,6 +504,7 @@ function RuleDrawer({
     <Drawer
       size="lg"
       open
+      dirty={dirty}
       onOpenChange={(o) => !o && onClose()}
       title={rule ? "Edit alert rule" : "New alert rule"}
       description={picking ? "Start from a template; every setting can be changed next." : "Triggers are alternatives; filters must all match."}
@@ -541,7 +554,12 @@ function RuleDrawer({
                 {triggers[t.type].on && t.params.length > 0 && (
                   <div className="grid grid-cols-1 gap-3 pl-7 sm:grid-cols-2">
                     {t.params.map((p) => (
-                      <Field key={p} label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]} error={triggerError(t.type, p)}>
+                      <Field
+                        key={p}
+                        label={t.type === "spike" && p === "count" ? "At least (events)" : PARAM_LABEL[p]}
+                        hint={p === "count" ? capHint(t.type, triggers[t.type], issueHourlyCap) : undefined}
+                        error={triggerError(t.type, p)}
+                      >
                         {numberInput(triggers[t.type][p], (v) => setTrigger(t.type, { [p]: v }), p === "factor" ? { min: 1.1, step: 0.1 } : { min: 1 })}
                       </Field>
                     ))}

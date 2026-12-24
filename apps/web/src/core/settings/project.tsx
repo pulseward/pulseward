@@ -127,6 +127,7 @@ export function ProjectGeneralPage() {
             confirmLabel="Delete project"
             onConfirm={async () => {
               await api(path, { method: "DELETE" });
+              refresh(); // else the project pickers keep it
               navigate(`/${org.slug}`);
             }}
           />
@@ -137,7 +138,7 @@ export function ProjectGeneralPage() {
 }
 
 export function EnvironmentsPage() {
-  const { org, can } = useTenant();
+  const { org, can, refresh } = useTenant();
   const project = useProject();
   const base = `${projectPath(org.slug, project.slug)}/environments`;
   const res = useApi<{ environments: Environment[] }>(base);
@@ -194,6 +195,7 @@ export function EnvironmentsPage() {
           onSubmit={async (v) => {
             await api(base, { method: "POST", body: v });
             res.reload();
+            refresh();
           }}
         />
       )}
@@ -207,6 +209,7 @@ export function EnvironmentsPage() {
           onSubmit={async (v) => {
             await api(`${base}/${renaming.id}`, { method: "PATCH", body: v });
             res.reload();
+            refresh();
           }}
         />
       )}
@@ -221,6 +224,7 @@ export function EnvironmentsPage() {
           await api(`${base}/${deleting.id}`, { method: "DELETE" });
           setDeleting(null);
           res.reload();
+            refresh();
         }}
       />
     </>

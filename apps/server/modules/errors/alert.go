@@ -104,13 +104,14 @@ type alertRule struct {
 	RuleCooldown  int
 	MutedUntil    *time.Time
 	LastFiredAt   *time.Time
-	Legacy        int // webhook targets not yet moved into channels
+	TriggerFired  map[string]time.Time // aggregate triggers: when each last fired
+	Legacy        int                  // webhook targets not yet moved into channels
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
 
 const ruleCols = `id::text, name, enabled, org_id::text, project_ids::text[], triggers, filters, channel_ids::text[], assign_to::text,
-	cooldown_minutes, rule_cooldown_minutes, muted_until, last_fired_at, jsonb_array_length(targets), created_at, updated_at`
+	cooldown_minutes, rule_cooldown_minutes, muted_until, last_fired_at, trigger_fired, jsonb_array_length(targets), created_at, updated_at`
 
 // activeRules is the WHERE part selecting rules that may fire now.
 const activeRules = `enabled AND org_id IS NOT NULL AND cardinality(channel_ids) > 0 AND (muted_until IS NULL OR muted_until <= now())`
@@ -315,7 +316,7 @@ func (m *Module) eval(ctx context.Context, tx pgx.Tx, in ingestAlert) ([]firing,
 		if !ok {
 			continue
 		}
-		claimed, err := claim(ctx, tx, &r, in.issueID, 0)
+		claimed, err := claimIssue(ctx, tx, &r, in.issueID, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -384,38 +385,35 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// claim records that r fires now, for issueID ("" for aggregate triggers), unless the issue or the
-// rule is cooling down; minRule raises the rule cooldown (aggregate triggers wait their window).
-// Atomic, so concurrent ingests and ticks cannot fire twice. A rule claim refused after a granted
-// issue claim (a race with another firing of the rule) only delays that issue's next alert.
-func claim(ctx context.Context, db execer, r *alertRule, issueID string, minRule int) (bool, error) {
-	if issueID != "" {
-		tag, err := db.Exec(ctx, `INSERT INTO errors.alert_state (rule_id, issue_id, fired_at) VALUES ($1, $2, now())
-			ON CONFLICT (rule_id, issue_id) DO UPDATE SET fired_at = now()
-			WHERE errors.alert_state.fired_at <= now() - make_interval(mins => $3)`, r.ID, issueID, max(r.IssueCooldown, minRule))
-		if err != nil {
-			return false, fmt.Errorf("claim issue cooldown: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return false, nil
-		}
+// claimIssue records that r fires now for an issue, unless the issue or the rule is cooling down;
+// minIssue raises the issue cooldown (reminders). Atomic, so concurrent ingests and ticks cannot
+// fire twice. A rule claim refused after a granted issue claim (a race with another firing of the
+// rule) only delays that issue's next alert.
+func claimIssue(ctx context.Context, db execer, r *alertRule, issueID string, minIssue int) (bool, error) {
+	tag, err := db.Exec(ctx, `INSERT INTO errors.alert_state (rule_id, issue_id, fired_at) VALUES ($1, $2, now())
+		ON CONFLICT (rule_id, issue_id) DO UPDATE SET fired_at = now()
+		WHERE errors.alert_state.fired_at <= now() - make_interval(mins => $3)`, r.ID, issueID, max(r.IssueCooldown, minIssue))
+	if err != nil {
+		return false, fmt.Errorf("claim issue cooldown: %w", err)
 	}
-	tag, err := db.Exec(ctx, `UPDATE errors.alert_rules SET last_fired_at = now() WHERE id = $1
-		AND (last_fired_at IS NULL OR last_fired_at <= now() - make_interval(mins => GREATEST(rule_cooldown_minutes, $2::int)))`,
-		r.ID, ruleMin(issueID, minRule))
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return claimRule(ctx, db, r, "", 0)
+}
+
+// claimRule records that r fires now, unless the rule is cooling down or, for an aggregate trigger
+// (trig, else ""), that trigger fired within its window.
+func claimRule(ctx context.Context, db execer, r *alertRule, trig string, window int) (bool, error) {
+	tag, err := db.Exec(ctx, `UPDATE errors.alert_rules SET last_fired_at = now(),
+			trigger_fired = CASE WHEN $2 = '' THEN trigger_fired ELSE trigger_fired || jsonb_build_object($2::text, now()) END
+		WHERE id = $1 AND (last_fired_at IS NULL OR last_fired_at <= now() - make_interval(mins => rule_cooldown_minutes))
+			AND (trigger_fired->>$2 IS NULL OR (trigger_fired->>$2)::timestamptz <= now() - make_interval(mins => $3))`,
+		r.ID, trig, window)
 	if err != nil {
 		return false, fmt.Errorf("claim rule cooldown: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
-}
-
-// ruleMin: minRule widens the rule cooldown only for aggregate triggers; for an issue it widened
-// that issue's cooldown instead (reminders).
-func ruleMin(issueID string, minRule int) int {
-	if issueID != "" {
-		return 0
-	}
-	return minRule
 }
 
 // --- notifications ---
@@ -594,7 +592,7 @@ func (m *Module) notifyFeedback(ctx context.Context, id string) {
 	}
 	var fired []firing
 	for _, r := range rules {
-		ok, err := claim(ctx, m.deps.Pool, &r, "", 0)
+		ok, err := claimRule(ctx, m.deps.Pool, &r, "", 0)
 		if err != nil {
 			m.deps.Log.Error("feedback alerts", "rule", r.ID, "err", err)
 			continue

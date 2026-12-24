@@ -12,7 +12,7 @@ Running a Pulseward installation: backups, restores, upgrades, disk usage, Postg
 | GeoIP databases | `/var/lib/pulseward/geoip` (downloaded), or the files of `PULSEWARD_GEOIP_DB` | optional, re-downloadable |
 | Your configuration (environment, Compose overrides) | your files | yes |
 
-The secret key encrypts two-factor secrets, notification channel URLs and secrets, uptime monitor credentials and header values, and keys the IP hashes of security events. A database restored without its key works, but every one of those secrets is unreadable: users must set up 2FA again, channels and monitor credentials must be re-entered. Keep a copy of the key apart from the database dumps (for example in a password manager).
+The secret key encrypts two-factor secrets, notification channel URLs and secrets, uptime monitor credentials and header values, and keys the IP hashes of security events. A database restored without its key works, but every one of those secrets is unreadable: users must set up 2FA again, channels and monitor credentials must be re-entered, push notifications turned on again on every device. Keep a copy of the key apart from the database dumps (for example in a password manager).
 
 ## Backup
 
@@ -62,7 +62,14 @@ A backup you never restored is a hope. Every few months, restore into a throwawa
 
 ```sh
 export COMPOSE_PROJECT_NAME=pulseward-restore-test PULSEWARD_PORT=8099
-# run the fresh-install restore steps above, then:
+# run the fresh-install restore steps above; before the last one (`up`), stop the copy from alerting people
+# and checking your services a second time:
+docker compose exec -T postgres psql -U pulseward -d pulseward <<'SQL'
+UPDATE notify.channels SET enabled = false;
+UPDATE mail.outbox SET status = 'failed' WHERE status = 'pending';
+UPDATE uptime.monitors SET paused = true;
+SQL
+# then the last step, and:
 curl -fsS http://127.0.0.1:8099/readyz && echo ready
 # sign in at http://127.0.0.1:8099 and open a notification channel or a monitor with credentials:
 # if they load, the key matches the dump
@@ -83,7 +90,7 @@ Migrations run on every start and are forward-only: there is no downgrade.
 
 ### Update check
 
-Pulseward has no telemetry. The one outbound request to the Pulseward project is the update check: once a day (first a few minutes after start) the server sends `GET https://api.github.com/repos/pulseward/pulseward/releases/latest` with the header `User-Agent: pulseward/<version>` and nothing else (no instance ID, no query, no cookies, no usage data). When a newer release exists, instance admins see "Update" next to the version in the sidebar and a notice under Account > Instance admin. Development builds (no release version) never ask. Turn it off with `PULSEWARD_UPDATE_CHECK=false`; the startup log says whether it is on.
+Pulseward has no telemetry. The one outbound request to the Pulseward project is the update check: once a day (first a few minutes after start) the server sends `GET https://api.github.com/repos/pulseward/pulseward/releases/latest` with the header `User-Agent: pulseward/<version>` and nothing else (no instance ID, no query, no cookies, no usage data). When a newer release exists, instance admins see "Update" next to the version in the sidebar and a notice under Account > Instance admin. Development builds (no release version) never ask. Turn it off with `PULSEWARD_UPDATE_CHECK=false` (with Compose in a [`compose.override.yaml`](operations/configuration.md)); the startup log says whether it is on.
 
 ### Other outbound requests
 
@@ -99,6 +106,8 @@ PostgreSQL major versions (for example 19 to 20) cannot open an older data volum
 ## Retention and disk growth
 
 Old data is removed automatically. Observe, Uptime and Security drop whole day partitions, which frees disk at once; the other stores delete rows (space is reused, not returned to the OS).
+
+With Compose, set these in a [`compose.override.yaml`](operations/configuration.md): `.env` alone does not reach the container.
 
 | Variable | Default | What |
 | --- | --- | --- |

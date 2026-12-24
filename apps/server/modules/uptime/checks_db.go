@@ -94,7 +94,8 @@ func (c *checker) postgres(ctx context.Context, m monitor) result {
 	if err != nil {
 		return down("Connection string: %v", err)
 	}
-	cfg.Password = pass // never a password from ~/.pgpass of the server
+	cfg.MaxProtocolMessageBodyLen = 64 << 10 // pgx allocates what the server announces, by default up to 1 GiB
+	cfg.Password = pass                      // never a password from ~/.pgpass of the server
 	cfg.DialFunc = c.dialFor(m.Config)
 	cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) { return []string{host}, nil } // the guarded dialer resolves
 	cfg.RuntimeParams = map[string]string{"application_name": "pulseward-uptime", "default_transaction_read_only": "on"}

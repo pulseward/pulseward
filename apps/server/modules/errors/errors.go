@@ -99,12 +99,10 @@ func (m *Module) Register(r *kernel.Router) error {
 // Run deletes events and source maps past the retention period, evaluates periodic alerts,
 // unignores issues whose ignore time is up, resolves inactive ones and writes the inbound filter, release and session counts.
 func (m *Module) Run(ctx context.Context) error {
-	go m.runAlerts(ctx)
-	go m.runUnignore(ctx)
-	go m.runAutoResolve(ctx)
-	go m.runSourcemapRetention(ctx)
-	go m.runFilterStats(ctx)
-	go m.runReleaseCounts(ctx)
-	go m.runSessions(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait() // the last flushes finish before the process ends
+	for _, run := range []func(context.Context){m.runAlerts, m.runUnignore, m.runAutoResolve, m.runSourcemapRetention, m.runFilterStats, m.runReleaseCounts, m.runSessions} {
+		wg.Go(func() { run(ctx) })
+	}
 	return m.runRetention(ctx)
 }

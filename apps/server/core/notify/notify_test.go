@@ -86,8 +86,8 @@ func golden(t *testing.T, path string, b []byte) {
 // TestFormatGolden pins every channel type's body (go test ./core/notify -run Golden -update rewrites them).
 func TestFormatGolden(t *testing.T) {
 	for _, typ := range channelTypes {
-		if typ == "email" {
-			continue // TestFormatEmailGolden
+		if typ == "email" || typ == "push" {
+			continue // TestFormatEmailGolden, TestPushChannel
 		}
 		rq, err := build(typ, testSecrets[typ], &sample, "0195f000-0000-7000-8000-00000000d001")
 		if err != nil {
@@ -1116,6 +1116,10 @@ func TestTelegramDelivery(t *testing.T) {
 		e.rc.mu.Lock()
 		e.rc.codes, e.rc.replies, e.rc.paths, e.rc.bodies = []int{code}, []string{reply}, nil, nil
 		e.rc.mu.Unlock()
+		// One still waiting for its retry would hold back the next about the same thing.
+		if _, err := e.pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'failed' WHERE status = 'pending'`); err != nil {
+			t.Fatal(err)
+		}
 		if err := e.m.Notify(ctx, o.Org, []string{tg.ID}, sample.Notification); err != nil {
 			t.Fatal(err)
 		}

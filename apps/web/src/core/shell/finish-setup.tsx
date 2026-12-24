@@ -84,7 +84,7 @@ export function useFinishSetup(products: ModuleDef[], project: string | null) {
   }, [key]);
   const missingAlerts = status ? products.filter((m) => managed.includes(m.id) && status[m.id]?.alert === false) : [];
   const open = status
-    ? (channels.loaded && channels.list.length === 0 ? 1 : 0) + products.filter((m) => status[m.id]?.data === false).length + missingAlerts.length
+    ? (channels.loaded && !channels.list.some((c) => c.enabled) ? 1 : 0) + products.filter((m) => status[m.id]?.data === false).length + missingAlerts.length
     : 0;
   // settled: `open` is final; channels that cannot load (an error, no permission) are left out instead of waiting forever.
   const settled = !!status && (channels.loaded || !!channels.error || !can("notify.channels.view"));
@@ -134,13 +134,14 @@ export function FinishSetup({ products, project, s }: { products: ModuleDef[]; p
   const [picked, setPicked] = useState<string[] | null>(null);
   const act = useAction();
   if (!s.loaded) return <Skeleton width="100%" className="h-32" />;
-  const chosen = picked ?? (s.channels.list.length === 1 ? [s.channels.list[0]!.id] : []);
+  const enabled = s.channels.list.filter((c) => c.enabled); // a disabled channel delivers nothing
+  const chosen = picked ?? (enabled.length === 1 ? [enabled[0]!.id] : []);
   const createAll = () =>
     act.run(async () => {
       for (const m of s.missingAlerts) await m.alerts!.create(org.slug, project.slug, chosen);
       s.reload();
     });
-  const hasChannel = s.channels.list.length > 0;
+  const hasChannel = enabled.length > 0;
   return (
     <div className="flex flex-col gap-4">
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -208,11 +209,13 @@ export function FinishSetupBanner({ products, project }: { products: ModuleDef[]
 
 function Step({ done, label, children }: { done: boolean; label: string; children?: ReactNode }) {
   return (
-    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-      {done ? <CheckCircle2 aria-hidden size={18} className="text-ok" /> : <Circle aria-hidden size={18} className="text-ink-3" />}
-      <span className={done ? "text-ink-2" : "font-medium"}>{label}</span>
-      <span className="sr-only">{done ? "(done)" : "(open)"}</span>
-      {children}
+    <li className="flex items-start gap-2 text-sm">
+      {done ? <CheckCircle2 aria-hidden size={18} className="shrink-0 text-ok" /> : <Circle aria-hidden size={18} className="shrink-0 text-ink-3" />}
+      <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-1">
+        <span className={done ? "text-ink-2" : "font-medium"}>{label}</span>
+        <span className="sr-only">{done ? "(done)" : "(open)"}</span>
+        {children}
+      </span>
     </li>
   );
 }

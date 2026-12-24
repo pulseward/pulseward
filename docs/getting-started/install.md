@@ -5,7 +5,7 @@ description: Two containers, PostgreSQL and Pulseward. Nothing to configure for 
 order: 10
 ---
 
-Requirements: Docker with Compose v2. Download `compose.yaml` into an empty directory and start it:
+Requirements: Docker Engine 25 or newer with Compose 2.23.1 or newer. Download `compose.yaml` into an empty directory and start it:
 
 ```sh
 mkdir pulseward && cd pulseward
@@ -56,7 +56,7 @@ PULSEWARD_BUILD_CONTEXT='https://github.com/pulseward/pulseward.git#vX.Y.Z' dock
 
 ## Email (optional)
 
-Without email Pulseward works, but cannot send invitations, password reset links or email alerts. Enter your provider's SMTP server under **Account > Admin > Email** and send a test email. For automated rollouts set the `PULSEWARD_SMTP_*` variables in `.env` instead (see [Configuration](../operations/configuration.md#email-smtp)); the page is then read-only.
+Without email Pulseward works, but cannot send invitations, password reset links or email alerts. Enter your provider's SMTP server under **Account > Instance admin** and send a test email. For automated rollouts set the `PULSEWARD_SMTP_*` variables in `.env` instead (see [Configuration](../operations/configuration.md#email-smtp)); the page is then read-only.
 
 With email, new accounts verify their address before they can accept invitations.
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,8 +79,7 @@ func (s Set) Ensure(ctx context.Context, tx pgx.Tx, first, last time.Time) (int,
 }
 
 // Drop drops the partitions of days before cutoff.
-// ponytail: DROP takes a short exclusive lock on the parent, waiting for running queries; switch
-// to DETACH PARTITION CONCURRENTLY first if that wait ever shows up in ingest latency.
+// DROP takes a short exclusive lock on the parent and waits for running queries, at most lockWait.
 func (s Set) Drop(ctx context.Context, tx pgx.Tx, cutoff time.Time) (int, error) {
 	have, err := s.Existing(ctx, tx)
 	if err != nil {
@@ -100,11 +100,18 @@ func (s Set) Drop(ctx context.Context, tx pgx.Tx, cutoff time.Time) (int, error)
 	return dropped, nil
 }
 
+const lockWait = 2 * time.Second
+
 // locked runs fn in a transaction holding the set's advisory lock.
 func (s Set) locked(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) (int, error)) (int, error) {
 	n := 0
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", s.Lock); err != nil {
+			return err
+		}
+		// Creating and dropping wait for the queries running on the parent, and every insert waits behind
+		// them: give up early and try again on the next tick.
+		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = "+strconv.FormatInt(lockWait.Milliseconds(), 10)); err != nil {
 			return err
 		}
 		var err error
@@ -134,11 +141,11 @@ func (s Set) Run(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, ever
 	defer t.Stop()
 	for {
 		first, last := bounds(time.Now())
+		// Dropping comes first and either runs without the other: on a full disk creating fails, and
+		// only dropping frees space.
+		dropped, dropErr := s.DropLocked(ctx, pool, first)
 		created, err := s.EnsureLocked(ctx, pool, first, last)
-		var dropped int
-		if err == nil {
-			dropped, err = s.DropLocked(ctx, pool, first)
-		}
+		err = errors.Join(dropErr, err)
 		if ctx.Err() != nil {
 			return nil
 		}

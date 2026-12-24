@@ -11,11 +11,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/pulseward/pulseward/apps/server/internal/safehttp"
 )
@@ -48,6 +52,9 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 	}
 	if ch.Type == "email" {
 		return m.sendEmail(ctx, deliveryID, sec.Recipients, msg)
+	}
+	if ch.Type == "push" {
+		return m.sendPush(ctx, deliveryID, sec.Members, msg)
 	}
 	rq, err := build(ch.Type, sec, msg, deliveryID)
 	if err != nil {
@@ -115,7 +122,7 @@ func (m *Module) send(ctx context.Context, ch channel, msg *message, deliveryID 
 	return fmt.Errorf("HTTP %d", res.StatusCode)
 }
 
-// partialError: some recipients of an email channel accepted the message and others did not.
+// partialError: some recipients of an email or push channel accepted the message and others did not.
 // retry: some failures were temporary. The delivery counts as sent once nothing is left to retry.
 type partialError struct {
 	msg   string
@@ -134,14 +141,40 @@ type retryLater struct {
 func (e *retryLater) Error() string { return e.msg }
 
 // sendEmail delivers msg over SMTP right away (core/mail SendEach), one message per recipient, so
-// recipients never see each other and one bad address does not fail the rest. Recipients that
-// accepted are remembered (email_done, keyed hashes) and skipped on retries. Outcome: nil when all
-// accepted; partialError when some did (retried while a failure is temporary); otherwise the
-// failure, permanent only when every failure is. Mail errors carry no addresses.
+// recipients never see each other and one bad address does not fail the rest. Mail errors carry no
+// addresses.
 func (m *Module) sendEmail(ctx context.Context, deliveryID string, to []string, msg *message) error {
 	if !m.mailEnabled() {
 		return fmt.Errorf("%w: email is not configured on this instance (PULSEWARD_SMTP_HOST)", errPermanent)
 	}
+	return m.sendEach(ctx, deliveryID, to, func(pending []string) []error {
+		return m.mail.SendEach(ctx, formatEmail(msg, pending))
+	})
+}
+
+// sendPush delivers msg to the devices of the members (user IDs) with push turned on.
+func (m *Module) sendPush(ctx context.Context, deliveryID string, members []string, msg *message) error {
+	if m.push == nil {
+		return fmt.Errorf("%w: push notifications are not available", errPermanent)
+	}
+	n := msg.Notification
+	n.Title = headline(msg)
+	return m.sendEach(ctx, deliveryID, members, func(pending []string) []error {
+		errs := make([]error, len(pending))
+		var wg sync.WaitGroup
+		for i, id := range pending {
+			wg.Go(func() { errs[i] = m.push.PushAlert(ctx, id, msg.Org, n) })
+		}
+		wg.Wait()
+		return errs
+	})
+}
+
+// sendEach sends a delivery to each recipient (send returns one error per pending one). Recipients
+// that accepted are remembered (email_done, keyed hashes) and skipped on retries. Outcome: nil when
+// all accepted; partialError when some did (retried while a failure is temporary); otherwise the
+// failure, permanent only when every failure is.
+func (m *Module) sendEach(ctx context.Context, deliveryID string, to []string, send func(pending []string) []error) error {
 	var done []string
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT email_done FROM notify.deliveries WHERE id = $1`, deliveryID).Scan(&done); err != nil {
 		return fmt.Errorf("load delivery: %w", err)
@@ -158,7 +191,7 @@ func (m *Module) sendEmail(ctx context.Context, deliveryID string, to []string, 
 	var accepted []string
 	var first error
 	failed, temporary := 0, false
-	for i, err := range m.mail.SendEach(ctx, formatEmail(msg, pending)) {
+	for i, err := range send(pending) {
 		if err == nil {
 			accepted = append(accepted, m.recipientKey(pending[i]))
 			continue
@@ -194,8 +227,8 @@ func (m *Module) sendEmail(ctx context.Context, deliveryID string, to []string, 
 	return fmt.Errorf("%w: %s", errPermanent, text)
 }
 
-// recipientKey is what email_done stores of an address: an HMAC under the channel key, not the
-// address itself.
+// recipientKey is what email_done stores of an address (or a Push member's ID): an HMAC under the
+// channel key, not the address itself.
 func (m *Module) recipientKey(addr string) string {
 	h := hmac.New(sha256.New, m.key)
 	h.Write([]byte("recipient:" + strings.ToLower(addr)))
@@ -226,44 +259,74 @@ func (m *Module) runWorker(ctx context.Context) {
 	}
 }
 
-// deliverDue claims due deliveries in batches (lease: the claim pushes next_attempt_at out, so a
-// crashed worker's rows come back) and sends each batch concurrently.
-func (m *Module) deliverDue(ctx context.Context) error {
-	for {
-		rows, _ := m.deps.Pool.Query(ctx, `UPDATE notify.deliveries d SET attempts = d.attempts + 1, next_attempt_at = now() + $1::interval
+type job struct {
+	id, org  string
+	ch       channel
+	msg      message
+	attempts int
+}
+
+// claim takes up to n due deliveries (lease: the claim pushes next_attempt_at out, so a crashed
+// worker's rows come back). The organization with the fewest running deliveries comes first, so one
+// whose endpoints hang delays only itself. Deliveries about the same thing (DedupKey) to a channel go
+// out in order: a recovery waits for the retries of its alert.
+func (m *Module) claim(ctx context.Context, n int, running map[string]int) ([]job, error) {
+	orgs := slices.Collect(maps.Keys(running))
+	counts := make([]int, len(orgs))
+	for i, org := range orgs {
+		counts[i] = running[org]
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `WITH pending AS (
+			SELECT x.id, x.org_id, x.next_attempt_at, row_number() OVER (
+				PARTITION BY x.channel_id, coalesce(nullif(x.payload->>'DedupKey', ''), x.id::text) ORDER BY x.created_at, x.id) AS pos
+			FROM notify.deliveries x JOIN notify.channels c ON c.id = x.channel_id WHERE c.enabled AND x.status = 'pending'),
+		due AS (
+			SELECT p.id, p.next_attempt_at, coalesce(b.n, 0) + row_number() OVER (PARTITION BY p.org_id ORDER BY p.next_attempt_at) AS turn
+			FROM pending p LEFT JOIN unnest($3::uuid[], $4::int[]) AS b(org, n) ON b.org = p.org_id WHERE p.pos = 1 AND p.next_attempt_at <= now())
+		UPDATE notify.deliveries d SET attempts = d.attempts + 1, next_attempt_at = now() + $1::interval
 			FROM (SELECT x.id, c.type, c.secret FROM notify.deliveries x JOIN notify.channels c ON c.id = x.channel_id
-				WHERE c.enabled AND x.status = 'pending' AND x.next_attempt_at <= now() ORDER BY x.next_attempt_at LIMIT $2 FOR UPDATE OF x SKIP LOCKED) c
-			WHERE d.id = c.id RETURNING d.id::text, d.channel_id::text, c.type, c.secret, d.payload, d.attempts`, lease, batchSize)
-		type job struct {
-			id       string
-			ch       channel
-			msg      message
-			attempts int
-		}
-		var jobs []job
-		for rows.Next() {
-			var j job
-			if err := rows.Scan(&j.id, &j.ch.ID, &j.ch.Type, &j.ch.Sealed, &j.msg, &j.attempts); err != nil {
-				rows.Close()
-				return fmt.Errorf("scan delivery: %w", err)
+				WHERE x.id IN (SELECT id FROM due ORDER BY turn, next_attempt_at LIMIT $2) AND x.status = 'pending' AND x.next_attempt_at <= now()
+				FOR UPDATE OF x SKIP LOCKED) c
+			WHERE d.id = c.id RETURNING d.id::text, d.org_id::text, d.channel_id::text, c.type, c.secret, d.payload, d.attempts`, lease, n, orgs, counts)
+	jobs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (job, error) {
+		var j job
+		err := row.Scan(&j.id, &j.org, &j.ch.ID, &j.ch.Type, &j.ch.Sealed, &j.msg, &j.attempts)
+		return j, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("claim deliveries: %w", err)
+	}
+	return jobs, nil
+}
+
+// deliverDue sends what is due, at most batchSize at once, and returns when nothing is left.
+func (m *Module) deliverDue(ctx context.Context) error {
+	running := map[string]int{} // per org
+	done := make(chan string, batchSize)
+	busy := 0
+	var failed error
+	for {
+		// Not for every single free slot: a claim looks at all pending deliveries.
+		if failed == nil && ctx.Err() == nil && batchSize-busy >= batchSize/4 {
+			jobs, err := m.claim(ctx, batchSize-busy, running)
+			failed = err
+			for _, j := range jobs {
+				busy++
+				running[j.org]++
+				go func() {
+					defer func() { done <- j.org }()
+					m.finish(ctx, j.id, j.attempts, m.send(ctx, j.ch, &j.msg, j.id))
+				}()
 			}
-			jobs = append(jobs, j)
 		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("claim deliveries: %w", err)
+		if busy == 0 {
+			return failed
 		}
-		done := make(chan struct{}, len(jobs))
-		for _, j := range jobs {
-			go func() {
-				defer func() { done <- struct{}{} }()
-				m.finish(ctx, j.id, j.attempts, m.send(ctx, j.ch, &j.msg, j.id))
-			}()
-		}
-		for range jobs {
-			<-done
-		}
-		if len(jobs) < batchSize || ctx.Err() != nil {
-			return nil
+		select {
+		case org := <-done:
+			busy--
+			running[org]--
+		case <-time.After(pollEvery): // what became due meanwhile
 		}
 	}
 }

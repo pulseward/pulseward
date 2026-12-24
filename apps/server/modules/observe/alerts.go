@@ -751,9 +751,18 @@ func lockUnchanged(ctx context.Context, tx pgx.Tx, rule AlertRule) error {
 	return err
 }
 
+// alertLag is how far before now the window of a log or span rule ends: exporters send in batches,
+// and what arrives after an evaluation would lie before the next one's window. A span counts by its
+// start time, so one longer than the window plus this never counts.
+var alertLag = 30 * time.Second
+
 func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time) {
 	ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	vals, total, err := m.evaluateGroups(ectx, rule, now, false)
+	end := now
+	if rule.Signal != "metrics" {
+		end = now.Add(-alertLag)
+	}
+	vals, total, err := m.evaluateGroups(ectx, rule, end, false)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {

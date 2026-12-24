@@ -437,6 +437,25 @@ func TestAlertPeriodic(t *testing.T) {
 	a.expect(t, "reminded already")
 }
 
+// The window of volume and spike runs per trigger: an alert about one issue does not hold them back.
+func TestAlertCombinedTriggers(t *testing.T) {
+	a := newAlertEnv(t)
+	ctx := context.Background()
+	r := a.createRule(a.o, rule("Combined", a.ch, trig("new_issue"), trig("volume", "count", 1, "minutes", 60), trig("spike", "count", 2, "minutes", 60, "factor", 2)))
+	a.ingest(a.key, ev("ComboError", "v", nil))
+	a.expect(t, "new", "issue.new_issue")
+	a.ingest(a.key, ev("ComboError", "v", nil))
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "both", "errors.volume", "errors.spike")
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "each waits its window")
+
+	// The rule cooldown still covers every trigger.
+	a.exec(`UPDATE errors.alert_rules SET trigger_fired = '{}', rule_cooldown_minutes = 60 WHERE id = $1`, r.ID)
+	_ = a.m.tickAlerts(ctx)
+	a.expect(t, "rule cooldown")
+}
+
 func TestAlertDryRun(t *testing.T) {
 	a := newAlertEnv(t)
 	for range 3 {

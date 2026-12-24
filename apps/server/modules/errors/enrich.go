@@ -4,11 +4,11 @@ package errors
 
 import (
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 )
 
 // Enrichment adds what Sentry derives server-side: the client IP, geolocation and parsed user
@@ -19,7 +19,7 @@ const autoIP = "{{auto}}"
 
 // storeIP: PULSEWARD_ERRORS_STORE_IP=false keeps only what is derived from the IP (country),
 // never the IP itself.
-var storeIP = os.Getenv("PULSEWARD_ERRORS_STORE_IP") != "false"
+var storeIP = config.On("PULSEWARD_ERRORS_STORE_IP")
 
 // enrich completes ev. raw is the event payload as sent (for request.env, which ev does not keep);
 // requestIP and requestUA come from the ingest request;

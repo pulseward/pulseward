@@ -140,7 +140,9 @@ func (m *Module) serve(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return fmt.Errorf("mcp authenticate: %w", err)
 	}
+	read := kernel.BodyTimeout(w, r)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	read()
 	if err != nil {
 		return kernel.Errorf(http.StatusRequestEntityTooLarge, "too_large", "Request body over 1 MB.")
 	}

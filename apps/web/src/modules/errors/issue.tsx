@@ -159,7 +159,7 @@ export function IssuePage() {
       </StatGrid>
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-3">
-        {/* phones: one column ordered chart, assignee, activity, event, the rest (the columns are display: contents) */}
+        {/* phones: one column ordered chart, assignee, event, the rest (the columns are display: contents) */}
         <div className="contents lg:col-span-2 lg:flex lg:min-w-0 lg:flex-col lg:gap-6">
           <Panel icon={<Activity />} title="Events, last 30 days">
             <EventsChart buckets={daily} unit="day" label="Events, last 30 days" />
@@ -172,11 +172,11 @@ export function IssuePage() {
           <Panel icon={<UserRound />} title="Assignee">
             <AssigneeSelect issue={issue} issueId={number} onChanged={res.reload} />
           </Panel>
+          <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none">
           <LinksPanel issue={issue} issueId={number} onChanged={res.reload} />
           <Panel icon={<ListChecks />} title="Activity">
             {detail.activity.length ? <Timeline items={detail.activity.map(activityItem)} /> : <p className="m-0 text-ink-2">No status changes yet.</p>}
           </Panel>
-          <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none">
           {event.data?.suspectCommits && <SuspectCommitsPanel suspects={event.data.suspectCommits} project={issue.project} />}
           <CommentsPanel path={e.issueApi(number, "/comments")} canWrite={e.canIn(issue.project, "errors.issues.manage")} canModerate={e.canIn(issue.project, "errors.settings.manage")} />
           <IssueFeedbackPanel issueId={number} />

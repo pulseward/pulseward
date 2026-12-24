@@ -241,8 +241,23 @@ func (m *Module) loadMonitors(ctx context.Context, where string, args ...any) ([
 	if err != nil {
 		return nil, err
 	}
+	// The push URL is a write credential (it can report the job up or down, without signing in):
+	// only for those who manage the monitor.
+	manage := map[string]bool{}
+	if pr, ok := kernel.PrincipalFrom(ctx); ok && m.tenancy != nil && slices.ContainsFunc(list, func(j monitorJSON) bool { return j.PushToken != "" }) {
+		projects, err := m.tenancy.ProjectsWith(ctx, pr, "uptime.monitors.manage", kernel.OrgFrom(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("managed projects: %w", err)
+		}
+		for _, p := range projects {
+			manage[p.ID] = true
+		}
+	}
 	slugs := kernel.ProjectSlugs(ctx)
 	for i := range list {
+		if !manage[list[i].Project] {
+			list[i].PushPath, list[i].PushToken, list[i].KumaPushPath = "", "", ""
+		}
 		list[i].Project = slugs[list[i].Project]
 		for j := range list[i].Tags {
 			list[i].Tags[j].Color = colorOf(colors, list[i].Tags[j].Name)
@@ -1073,7 +1088,7 @@ func (m *Module) create(ctx context.Context, in monitorInput, src *monitor, push
 		return monitorJSON{}, 0, fmt.Errorf("insert monitor: %w", err)
 	}
 	if mon.ParentID != nil {
-		if err := rollup(ctx, m.deps.Pool, *mon.ParentID); err != nil {
+		if err := m.rollupGroup(ctx, *mon.ParentID); err != nil {
 			return monitorJSON{}, 0, err
 		}
 	}
@@ -1205,7 +1220,7 @@ func (m *Module) deleteOne(ctx context.Context, cur monitor) error {
 		return fmt.Errorf("delete monitor: %w", err)
 	}
 	if cur.ParentID != nil {
-		if err := rollup(ctx, m.deps.Pool, *cur.ParentID); err != nil {
+		if err := m.rollupGroup(ctx, *cur.ParentID); err != nil {
 			return err
 		}
 	}
@@ -1333,6 +1348,12 @@ func (m *Module) testMonitor(w http.ResponseWriter, r *http.Request) error {
 	if cur != nil { // the run may use the monitor's stored secrets
 		m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.monitor.tested", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: cur.ProjectID,
 			TargetType: "uptime_monitor", TargetID: cur.ID, Meta: map[string]any{"name": mon.Name, "target": target(mon)}})
+	}
+	select {
+	case m.tests <- struct{}{}:
+		defer func() { <-m.tests }()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	res := m.checks.run(ctx, mon)
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"result": resultJSON{CheckedAt: time.Now(), Status: statusCode[res.Status], ResponseMs: res.Ms, Message: res.Msg, TLS: res.TLS, Body: strings.ToValidUTF8(string(res.body), "\uFFFD")}})

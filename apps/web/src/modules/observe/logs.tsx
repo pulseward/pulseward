@@ -261,7 +261,7 @@ export function LogsPage() {
         <TimeRangePicker range={o.range} paused={live} />
         <Select
           aria-label="Minimum severity"
-          className="w-full sm:w-36"
+          className="w-[calc(50%-6px)] sm:w-36"
           value={severity}
           onValueChange={(v) => set({ severity: v || null })}
           items={[
@@ -274,7 +274,7 @@ export function LogsPage() {
         />
         <Select
           aria-label="Service"
-          className="w-full sm:w-36"
+          className="w-[calc(50%-6px)] sm:w-36"
           value={service}
           onValueChange={(v) => set({ service: v || null })}
           items={serviceItems(services.stale?.services, service)}

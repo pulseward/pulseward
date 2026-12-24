@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { Inbox } from "lucide-react";
+import { Button } from "@a31labs/rax/button";
 import { Alert } from "@a31labs/rax/alert";
 import { Badge } from "@a31labs/rax/badge";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -31,7 +32,8 @@ function useInbox(mine: boolean) {
   const products = visibleModules(modules, can, moduleEnabled).filter((m) => m.inbox);
   const ids = products.map((m) => m.id).join(",");
   const [state, setState] = useState<{ key: string; loaded: Loaded[] } | null>(null);
-  const key = `${org.slug}/${project?.slug ?? ""}/${mine}/${ids}`;
+  const [tick, setTick] = useState(0);
+  const key = `${org.slug}/${project?.slug ?? ""}/${mine}/${ids}/${tick}`;
   useEffect(() => {
     const ac = new AbortController();
     void Promise.all(
@@ -45,9 +47,9 @@ function useInbox(mine: boolean) {
       if (!ac.signal.aborted) setState({ key, loaded });
     });
     return () => ac.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers org, project, mine and the products
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers org, project, mine, the products and the reload tick
   }, [key]);
-  return state?.key === key ? state.loaded : null;
+  return { loaded: state?.key === key ? state.loaded : null, reload: () => setTick((n) => n + 1) };
 }
 
 /** /:org/inbox: what needs attention in every product, or what is assigned to me, newest first. */
@@ -57,7 +59,7 @@ export function InboxPage() {
   const [params, setParams] = useSearchParams();
   const mine = params.get("view") === "mine";
   const [query, setQuery, applied] = useDebouncedParam("q");
-  const loaded = useInbox(mine);
+  const { loaded, reload } = useInbox(mine);
   const href = (m: ModuleDef, path: string) => summaryHref(org.slug, m.id, path, project?.slug ?? null);
 
   const rows: Row[] = (loaded ?? [])
@@ -141,6 +143,11 @@ export function InboxPage() {
           {l.error}
         </Alert>
       ))}
+      {failed.length > 0 && (
+        <Button className="self-start" onClick={reload}>
+          Retry
+        </Button>
+      )}
       <DataTable
         label="Inbox"
         rows={rows}
@@ -151,7 +158,7 @@ export function InboxPage() {
         pageSize={50}
         rowHref={(r) => href(r.module, r.path)}
         onRowNavigate={(h) => navigate(h)}
-        empty={{
+        empty={failed.length > 0 ? { title: "Not everything could be loaded", description: "There may be open work in the products named above." } : {
           title: mine ? "Nothing assigned to you" : "Nothing needs attention",
           description: mine ? "Issues, findings and incidents assigned to you show up here while they are open." : "Regressed and new issues, high and critical findings, unacknowledged open incidents and firing alerts show up here.",
         }}

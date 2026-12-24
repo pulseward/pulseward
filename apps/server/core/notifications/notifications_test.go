@@ -32,7 +32,7 @@ func (testAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
 	if id == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
-	p := kernel.Principal{Kind: kernel.PrincipalUser, UserID: id}
+	p := kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, SessionID: r.Header.Get("X-Test-Session")}
 	if r.Header.Get("X-Test-Token") != "" {
 		p.TokenID, p.Scopes = "t1", []string{"*"}
 	}
@@ -376,7 +376,7 @@ func TestPreferences(t *testing.T) {
 	}
 
 	// Retention: old items go.
-	if _, err := e.pool.Exec(ctx, `UPDATE notifications.items SET created_at = now() - interval '91 days' WHERE user_id = $1`, alice); err != nil {
+	if _, err := e.pool.Exec(ctx, `UPDATE notifications.items SET updated_at = now() - interval '91 days' WHERE user_id = $1`, alice); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.m.prune(ctx); err != nil {

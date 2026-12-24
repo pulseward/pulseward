@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"time"
 )
 
 // APIError is the one error format of every JSON endpoint:
@@ -48,8 +50,22 @@ func WriteError(w http.ResponseWriter, err error) {
 // MaxBody is the default request body limit for JSON endpoints.
 const MaxBody = 1 << 20
 
+// BodyTimeout makes the request body arrive within 30 seconds, so a client that stalls cannot hold the
+// connection open. The returned function ends the limit once the body is read, before slow work.
+func BodyTimeout(w http.ResponseWriter, r *http.Request) (done func()) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(30 * time.Second)) // unsupported only by test recorders
+	return func() {
+		// The rest first: the server would wait for it without a limit. On an error the deadline stays.
+		if _, err := io.CopyN(io.Discard, r.Body, MaxBody); err == nil || errors.Is(err, io.EOF) {
+			_ = rc.SetReadDeadline(time.Time{})
+		}
+	}
+}
+
 // DecodeJSON reads a JSON body into v: size-limited, unknown fields rejected.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	defer BodyTimeout(w, r)()
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

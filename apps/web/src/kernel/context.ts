@@ -58,6 +58,8 @@ export type TenantContext = {
    * (triage a finding of project "api") in an unfiltered view. Only for hiding UI, like `can`.
    */
   canIn?: (project: string, permission: string) => boolean;
+  /** Held for the whole organization, not through a grant for a project: what org-wide actions need. */
+  canOrg?: (permission: string) => boolean;
   /**
    * The organization's projects the user is a member of (the project filter's choices before the
    * per-module permission narrows them), e.g. for a project select on a create form.
@@ -94,10 +96,10 @@ export function useSession(): Session {
  * are optional in TenantContext only so hand-built contexts (tests) stay valid, and default here to
  * `can`, the selected project and those of the projects where `canIn` holds.
  */
-export function useTenant(): TenantContext & Required<Pick<TenantContext, "canIn" | "projects" | "projectsWith">> {
+export function useTenant(): TenantContext & Required<Pick<TenantContext, "canIn" | "canOrg" | "projects" | "projectsWith">> {
   const t = useContext(TenantCtx);
   if (!t) throw new Error("useTenant outside an /:org route");
   const canIn = t.canIn ?? ((_: string, p: string) => t.can(p));
   const projects = t.projects ?? (t.project ? [t.project] : []);
-  return { ...t, canIn, projects, projectsWith: t.projectsWith ?? ((p) => projects.filter((x) => canIn(x.slug, p))) };
+  return { ...t, canIn, canOrg: t.canOrg ?? t.can, projects, projectsWith: t.projectsWith ?? ((p) => projects.filter((x) => canIn(x.slug, p))) };
 }

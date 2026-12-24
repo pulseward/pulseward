@@ -112,8 +112,8 @@ export function IssuesPage() {
   const total = list.data?.total as number | undefined; // first page: matches up to MAX_BULK + 1
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [allMatching, setAllMatching] = useState(false);
-  // A new filter, search or scope clears the selection, so bulk actions never hit hidden issues.
-  const selectKey = e.api("/issues", filter);
+  // A new filter, search, sorting or scope clears the selection, so bulk actions never hit hidden issues.
+  const selectKey = e.api("/issues", { ...filter, sort, order });
   const [selectedFor, setSelectedFor] = useState(selectKey);
   if (selectedFor !== selectKey) {
     setSelectedFor(selectKey);

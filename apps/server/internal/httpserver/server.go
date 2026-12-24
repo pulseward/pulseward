@@ -50,7 +50,7 @@ func New(log *slog.Logger, pool *pgxpool.Pool, mux *http.ServeMux, cfg config.Co
 	for _, f := range wrap {
 		h = f(h)
 	}
-	return securityHeaders(h, contentSecurityPolicy(webui.FS))
+	return securityHeaders(compress(h), contentSecurityPolicy(webui.FS))
 }
 
 // securityTxt serves RFC 9116 security.txt when the operator configured a contact (validated by

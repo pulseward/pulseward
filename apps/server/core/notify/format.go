@@ -21,12 +21,12 @@ import (
 
 // Channel types. "webhook" is the Generic webhook (always called that in the UI and docs).
 // "email" sends through core/mail (formatEmail) instead of an HTTP request; pagerduty, ntfy and
-// telegram are built in vendors.go.
-var channelTypes = []string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn", "email", "pagerduty", "ntfy", "telegram"}
+// telegram are built in vendors.go. "push" goes to members' devices through core/notifications.
+var channelTypes = []string{"slack", "discord", "teams", "googlechat", "webhook", "alphorn", "email", "pagerduty", "ntfy", "telegram", "push"}
 
 var typeLabels = map[string]string{"slack": "Slack", "discord": "Discord", "teams": "Microsoft Teams", "googlechat": "Google Chat",
 	"webhook": "Generic webhook", "alphorn": "Alphorn", "email": "Email",
-	"pagerduty": "PagerDuty", "ntfy": "ntfy", "telegram": "Telegram"}
+	"pagerduty": "PagerDuty", "ntfy": "ntfy", "telegram": "Telegram", "push": "Push"}
 
 func validType(t string) bool { return slices.Contains(channelTypes, t) }
 

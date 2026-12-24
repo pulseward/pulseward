@@ -5,10 +5,12 @@
 // to you, a comment on it, an @mention, a security change of your account). Recipients must hold
 // the source's view permission at send time, and the inbox re-checks it whenever it is read, so an
 // item of a project the user can no longer see disappears. Routes are session-only: an API token
-// never reads a user's notifications. Alert rules keep using org channels (core/notify).
+// never reads a user's notifications. Alert rules keep using org channels (core/notify). Users can
+// have both pushed to their devices (push.go).
 package notifications
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -19,9 +21,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -41,23 +46,36 @@ const (
 
 // tenancyCore is what the inbox needs of core/tenancy (wired by SetCore in cmd/pulseward).
 type tenancyCore interface {
+	Can(ctx context.Context, p kernel.Principal, perm string, org kernel.Org, project *kernel.Project) (bool, error)
 	ProjectsWith(ctx context.Context, p kernel.Principal, perm string, org kernel.Org) ([]kernel.Project, error)
 	UserCan(ctx context.Context, userID, perm string, org kernel.Org, project *kernel.Project) (bool, error)
 	MembersSince(ctx context.Context, orgID string) (map[string]time.Time, error)
 	OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.Project, error)
 }
 
-type Module struct {
-	deps kernel.Deps
-	dir  kernel.Directory
-	ten  tenancyCore
+// authCore is what this module needs of core/auth: users for mention handles, and the live sessions
+// behind push devices.
+type authCore interface {
+	kernel.Directory
+	SessionPrincipals(ctx context.Context, ids []string) (map[string]kernel.Principal, error)
 }
 
-func New(deps kernel.Deps) *Module { return &Module{deps: deps} }
+type Module struct {
+	deps    kernel.Deps
+	auth    authCore
+	ten     tenancyCore
+	push    pusher
+	pushes  *ratelimit.Window // personal pushes and tests per user
+	baseURL string            // PULSEWARD_BASE_URL: the contact push services see
+}
 
-// SetCore wires the user directory (mention handles) and tenancy (permission checks); called once
-// at startup. Without it NotifyUsers only delivers account notifications.
-func (m *Module) SetCore(dir kernel.Directory, ten tenancyCore) { m.dir, m.ten = dir, ten }
+func New(deps kernel.Deps) *Module {
+	return &Module{deps: deps, push: newPusher(), pushes: ratelimit.NewWindow(), baseURL: config.BaseURL()}
+}
+
+// SetCore wires auth and tenancy (permission checks); called once at startup. Without it
+// NotifyUsers only delivers account notifications.
+func (m *Module) SetCore(auth authCore, ten tenancyCore) { m.auth, m.ten = auth, ten }
 
 func (*Module) Info() kernel.Info {
 	return kernel.Info{ID: "notifications", Label: "Personal notifications", Core: true}
@@ -158,7 +176,7 @@ func (m *Module) NotifyUsers(ctx context.Context, org *kernel.Org, users []strin
 		// Preference off and the hourly cap are checked in the same statement (account items are
 		// exempt from the cap, so other members cannot crowd out a security warning); a repeat of an
 		// unread item (same dedup key) bumps it instead of adding one.
-		if _, err := m.deps.Pool.Exec(ctx, `INSERT INTO notifications.items
+		tag, err := m.deps.Pool.Exec(ctx, `INSERT INTO notifications.items
 				(user_id, org_id, project_id, source, event, category, severity, title, body, path, dedup_key, actor_id)
 			SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($13, '')::uuid
 			WHERE NOT EXISTS (SELECT 1 FROM notifications.preferences WHERE user_id = $1::uuid AND category = $6 AND mode = 'off')
@@ -167,8 +185,18 @@ func (m *Module) NotifyUsers(ctx context.Context, org *kernel.Org, users []strin
 				count = notifications.items.count + 1, severity = EXCLUDED.severity, title = EXCLUDED.title,
 				body = EXCLUDED.body, path = EXCLUDED.path, actor_id = EXCLUDED.actor_id, updated_at = now()`,
 			u, orgID, projectID, n.Source, n.Event, cat, string(n.Severity), clip(n.Title, maxTitle), clip(n.Body, maxBody),
-			pathOf(n.URL), key, hourlyCap, actor); err != nil {
+			pathOf(n.URL), key, hourlyCap, actor)
+		if err != nil {
 			return fmt.Errorf("notifications: insert: %w", err)
+		}
+		// Repeats of one unread item do not count towards the cap above, but each would ring.
+		if tag.RowsAffected() > 0 && (org == nil || m.pushes.Allow(u, hourlyCap, time.Hour)) {
+			body := n.Body
+			if org != nil {
+				body = strings.TrimSuffix(cmp.Or(n.Project.Name, n.Project.Slug)+": "+n.Body, ": ")
+			}
+			m.enqueue(pushJob{user: u, org: org, proj: n.Project, perm: n.Source + ".overview.view", msg: newPush(n, body, key),
+				hidden: "New notification in Pulseward", urgent: org == nil})
 		}
 	}
 	return nil
@@ -196,14 +224,14 @@ func handles(text string) []string {
 // ponytail: loads every member of the org per comment containing "@"; a handle index if orgs grow to many thousands.
 func (m *Module) Mentioned(ctx context.Context, org kernel.Org, text string) ([]string, error) {
 	hs := handles(text)
-	if len(hs) == 0 || m.ten == nil || m.dir == nil {
+	if len(hs) == 0 || m.ten == nil || m.auth == nil {
 		return nil, nil
 	}
 	members, err := m.ten.MembersSince(ctx, org.ID)
 	if err != nil {
 		return nil, fmt.Errorf("mentions: members: %w", err)
 	}
-	users, err := m.dir.Users(ctx, slices.Collect(maps.Keys(members)))
+	users, err := m.auth.Users(ctx, slices.Collect(maps.Keys(members)))
 	if err != nil {
 		return nil, fmt.Errorf("mentions: users: %w", err)
 	}
@@ -232,8 +260,14 @@ func (m *Module) Mentioned(ctx context.Context, org kernel.Org, text string) ([]
 	return out, nil
 }
 
-// Run prunes the inboxes: items older than the retention, and beyond keepItems per user.
+// Run sends personal pushes and prunes the inboxes: items older than the retention, and beyond
+// keepItems per user.
 func (m *Module) Run(ctx context.Context) error {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for range pushWorkers {
+		wg.Go(func() { m.pushWorker(ctx) })
+	}
 	t := time.NewTicker(pruneEvery)
 	defer t.Stop()
 	for {
@@ -250,7 +284,7 @@ func (m *Module) Run(ctx context.Context) error {
 
 // ponytail: the per-user cap ranks the whole table hourly; bounded by keepItems per user.
 func (m *Module) prune(ctx context.Context) error {
-	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM notifications.items WHERE created_at < $1`, time.Now().Add(-retention)); err != nil {
+	if _, err := m.deps.Pool.Exec(ctx, `DELETE FROM notifications.items WHERE updated_at < $1`, time.Now().Add(-retention)); err != nil {
 		return err
 	}
 	_, err := m.deps.Pool.Exec(ctx, `DELETE FROM notifications.items i USING (

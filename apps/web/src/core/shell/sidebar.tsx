@@ -60,7 +60,7 @@ export function railNav(tenant: TenantContext | null, scope: Scope | null, pathn
 
   // The project settings the user may open: environments or keys, as on the settings pages.
   const settingsProjects = (scope?.projects ?? []).filter((p) => ["tenancy.environments.manage", "tenancy.keys.manage"].some((k) => scope!.permissions.includes(k) || scope!.projectPermissions[p.slug]?.includes(k)));
-  const orgSettings = can("tenancy.members.view");
+  const orgSettings = can("tenancy.org.view");
   const settingsHref = orgSettings ? `${base}/settings` : settingsProjects[0] && `${base}/${(settingsProjects.find((p) => p.slug === project?.slug) ?? settingsProjects[0]).slug}/settings`;
 
   const rail: RailItem[] = [

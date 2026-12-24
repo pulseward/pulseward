@@ -144,7 +144,7 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
                     key={i.label}
                     href={summaryHref(org, module.id, i.path, project)}
                     label={i.label}
-                    value={i.value.toLocaleString()}
+                    value={i.value < 10_000 ? i.value.toLocaleString() : i.value.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 })}
                     tone={attention}
                     className="px-3 py-2.5"
                   />

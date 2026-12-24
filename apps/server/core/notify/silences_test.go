@@ -204,3 +204,61 @@ func TestSilences(t *testing.T) {
 		}
 	}
 }
+
+type fakeDir map[string]kernel.UserInfo
+
+func (d fakeDir) Users(context.Context, []string) (map[string]kernel.UserInfo, error) { return d, nil }
+
+func TestSilenceHidesFormerMembers(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	gone := e.user()
+	e.m.SetCore(fakeDir{o.owner: {ID: o.owner, Name: "Olga"}, gone: {ID: gone, Name: "Gina"}}, e.ten, nil)
+	sl := e.silence(o, map[string]any{"name": "Deploy", "endsAt": time.Now().Add(time.Hour)})
+	if sl.CreatedBy == nil || sl.CreatedBy.Name != "Olga" {
+		t.Fatalf("created by %+v", sl.CreatedBy)
+	}
+	if _, err := e.pool.Exec(context.Background(), `UPDATE notify.silences SET created_by = $2 WHERE id = $1`, sl.ID, gone); err != nil {
+		t.Fatal(err)
+	}
+	if b := string(e.want("GET", base(o)+"/silences", o.owner, nil, 200)); strings.Contains(b, "Gina") || !strings.Contains(b, `"former":true`) {
+		t.Errorf("former member: %s", b)
+	}
+}
+
+// A silence holds back alerts, but not the recovery of an alert that went out before it: an
+// incident at the receiver would stay open.
+func TestSilenceLetsRecoveriesThrough(t *testing.T) {
+	e := setup(t)
+	e.m.SetCore(nil, e.ten, []kernel.Module{e.m, product("uptime")})
+	o := e.org()
+	hook := e.create(o, map[string]any{"name": "Hook", "type": "webhook", "url": "https://hooks.example.com/in"})
+	send := func(key string, sev kernel.Severity) string {
+		t.Helper()
+		n := sample.Notification
+		n.Source, n.Project, n.DedupKey, n.Severity = "uptime", nil, key, sev
+		if err := e.m.Notify(context.Background(), o.Org, []string{hook.ID}, n); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := e.lastDelivery(hook.ID)
+		return st
+	}
+	send("before", kernel.SeverityCritical)
+	e.silence(o, map[string]any{"endsAt": time.Now().Add(time.Hour)})
+	for _, c := range []struct {
+		key  string
+		sev  kernel.Severity
+		want string
+	}{
+		{"before", kernel.SeverityCritical, "silenced"}, // a repeat
+		{"before", kernel.SeverityResolved, "pending"},
+		{"before", kernel.SeverityResolved, "silenced"}, // already resolved
+		{"during", kernel.SeverityCritical, "silenced"},
+		{"during", kernel.SeverityResolved, "silenced"}, // nobody heard of the alert
+		{"", kernel.SeverityResolved, "silenced"},
+	} {
+		if got := send(c.key, c.sev); got != c.want {
+			t.Errorf("%q %s: %s, want %s", c.key, c.sev, got, c.want)
+		}
+	}
+}

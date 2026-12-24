@@ -74,3 +74,14 @@ describe("account profile", () => {
     expect(calls).toHaveLength(2);
   });
 });
+
+it("shows why the confirmed change was refused", async () => {
+  const calls = open({ "DELETE /api/v1/account": [[403, error("reauth_required", "x")], [409, error("last_owner", "You are the only owner of Acme.")]], "POST /api/v1/account/reauth": [[200, {}]] });
+  await userEvent.click(screen.getByRole("button", { name: "Delete account" }));
+  await userEvent.type(await screen.findByLabelText("Type ann@example.com to confirm"), "ann@example.com");
+  await userEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+  await userEvent.type(await screen.findByLabelText("Password"), "secret");
+  await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  await waitFor(() => expect(calls).toHaveLength(3));
+  expect(await screen.findByText("You are the only owner of Acme.")).toBeTruthy();
+});

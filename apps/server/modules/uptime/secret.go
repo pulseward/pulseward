@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -72,4 +73,9 @@ func cut(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n-1]) + "…"
+}
+
+// cleanText drops what Postgres rejects in text and jsonb: NUL and invalid UTF-8.
+func cleanText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
 }

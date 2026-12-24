@@ -20,6 +20,7 @@ import { Field } from "@a31labs/rax/field";
 import { IconButton } from "@a31labs/rax/icon-button";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
+import { useUnsaved } from "@/kernel/unsaved";
 import { api } from "@/kernel/api";
 import { DurationField } from "@/kernel/duration-field";
 import { fmtDateTime, fromLocalInput, numOrNull, numText, toLocalInput } from "@/kernel/format";
@@ -197,6 +198,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
   const [duration, setDuration] = useState(String(w?.durationMinutes || 60));
   const [active, setActive] = useState(w?.mode === "manual" ? w.active : true);
   const [ids, setIds] = useState<string[]>(w?.monitorIds ?? []);
+  const dirty = useUnsaved({ title, description, mode, project, start, end, until, repeat, time, days, dom, cron, timezone, duration, active, ids });
   const act = useAction();
   const { busy } = act;
   const [confirm, setConfirm] = useState(false);
@@ -222,6 +224,7 @@ function WindowDrawer({ window: w, monitors, onClose, onSaved }: { window: Maint
     <Drawer
       size="lg"
       open
+      dirty={dirty}
       onOpenChange={(o) => !o && onClose()}
       title={w ? "Edit maintenance window" : "New maintenance window"}
       description="Checks keep running and incidents are recorded, but only recoveries of earlier alerts are sent. Status pages show the title."

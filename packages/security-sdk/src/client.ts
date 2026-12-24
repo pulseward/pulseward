@@ -145,6 +145,7 @@ const MAX_EMAIL = 320;
  * these come from requests of any size and are kept in the windows and the queue.
  */
 function cap(s: string, n: number): string {
+  s = String(s); // a numeric user ID from an untyped req.user must not switch the checks off
   return s.length <= n ? s : (JSON.parse(JSON.stringify(s.slice(0, n))) as string);
 }
 
@@ -428,7 +429,7 @@ export function createSecurity(options: SecurityOptions = {}) {
   }
 
   function accountId(o: CheckOptions): string | undefined {
-    const id = o.userId ?? (o.account && !o.account.includes("@") ? o.account : undefined);
+    const id = o.userId ?? (o.account && !String(o.account).includes("@") ? o.account : undefined);
     return id && cap(id, MAX_ACCOUNT);
   }
 
@@ -548,7 +549,7 @@ export function createSecurity(options: SecurityOptions = {}) {
 
   async function accountIds(o: CheckOptions): Promise<string[]> {
     const ids: string[] = [];
-    const email = o.email ?? (o.account?.includes("@") ? o.account : undefined);
+    const email = o.email ?? (o.account && String(o.account).includes("@") ? o.account : undefined);
     const userId = accountId(o);
     if (userId) ids.push(userId);
     if (email) ids.push(await hash(email));

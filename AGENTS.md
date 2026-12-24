@@ -94,6 +94,7 @@ Pairs no compiler connects. Change both sides in the same commit. "Test" names w
 | `modules/errors` `search.go` | `search-help.tsx` `SEARCH_SYNTAX` | - |
 | `modules/observe/INTEGRATION_PROMPT.md` step 4 | `modules/observe/connect.tsx` `snippets` | - |
 | A product's ingest, env vars or setup | its `INTEGRATION_PROMPT.md` (Security: the SDK's) and Connect page | - |
+| `core/notifications/push.go` `pushMessage` | `apps/web/public/sw.js` `push` handler | - |
 | `core/notify/testdata/{alphorn,webhook}.json` | Alphorn's test fixture (other repo) | golden files here only |
 | `.env.example` | `docs/operations/configuration.md` | `TestConfigurationDocs` |
 | `internal/clientinfo` `Info` | web `kernel/geo.tsx` `GeoLocation`/`ClientInfo` | - |

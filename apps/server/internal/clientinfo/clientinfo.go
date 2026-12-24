@@ -284,3 +284,11 @@ func (c *lru) put(k string, v Info) {
 		delete(c.items, old.Value.(*entry).key)
 	}
 }
+
+// Device names the browser and system for people: "Chrome on Android"; "" when neither is known.
+func (i Info) Device() string {
+	if i.Browser == "" || i.OS == "" {
+		return i.Browser + i.OS
+	}
+	return i.Browser + " on " + i.OS
+}

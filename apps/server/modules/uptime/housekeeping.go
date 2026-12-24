@@ -40,6 +40,10 @@ func (m *Module) runHousekeeping(ctx context.Context) {
 }
 
 func (m *Module) housekeep(ctx context.Context) {
+	// In a transaction of its own, before anything is created: on a full disk only this frees space.
+	if _, err := checkResults.DropLocked(ctx, m.deps.Pool, m.cutoff(time.Now())); err != nil && ctx.Err() == nil {
+		m.deps.Log.Error("uptime partitions", "err", err)
+	}
 	cleaned := false
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var ok bool
@@ -97,14 +101,12 @@ func day(t time.Time) time.Time {
 	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC)
 }
 
-var checkResults = partition.Set{Schema: "uptime", Tables: []string{"check_results"}}
+var checkResults = partition.Set{Schema: "uptime", Tables: []string{"check_results"}, Lock: 7_311_045}
 
-// partitions creates missing day partitions up to two days ahead and drops those before the cutoff.
+func (m *Module) cutoff(now time.Time) time.Time { return day(now).AddDate(0, 0, -m.retention) }
+
+// partitions creates missing day partitions up to two days ahead.
 func (m *Module) partitions(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	cutoff := day(now).AddDate(0, 0, -m.retention)
-	if _, err := checkResults.Ensure(ctx, tx, cutoff, day(now).AddDate(0, 0, partitionsAhead)); err != nil {
-		return err
-	}
-	_, err := checkResults.Drop(ctx, tx, cutoff)
+	_, err := checkResults.Ensure(ctx, tx, m.cutoff(now), day(now).AddDate(0, 0, partitionsAhead))
 	return err
 }

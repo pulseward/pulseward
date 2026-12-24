@@ -36,7 +36,7 @@ Caddy listens on ports 80 and 443. It also issues certificates on demand for the
 ## Option 2: your own proxy
 
 - Forward to `127.0.0.1:8080` (or your `PULSEWARD_PORT`).
-- Set `PULSEWARD_TRUST_PROXY=true` only with exactly one proxy in front that appends `X-Forwarded-For`. Without a proxy, or with more than one, leave it `false`, or clients can spoof their IP.
+- Set `PULSEWARD_TRUST_PROXY` to the number of proxies in front that append `X-Forwarded-For`: `true` (= 1) for one, `2` for Cloudflare in front of your own. Without a proxy leave it `false`. A wrong number shows the proxy's address (too low) or lets clients choose theirs (too high).
 - OTLP/gRPC needs HTTP/2 all the way: forward HTTP/2 to the app as cleartext h2c. OTLP over HTTP works through any proxy.
 - Allow request bodies up to 20 MB (nginx: `client_max_body_size 20m`) for Sentry envelopes and source map uploads.
 
@@ -52,8 +52,8 @@ With nginx, send the gRPC paths (`/opentelemetry.proto.collector.`) with `grpc_p
 
 ## Sign-up
 
-By default, sign-up needs an invitation. `PULSEWARD_OPEN_SIGNUP=true` lets anyone register. Do not combine open sign-up with an instance without SMTP: without email nothing can verify addresses, so anyone could register someone else's address and accept the invitations sent to it.
+By default, sign-up needs an invitation. `PULSEWARD_OPEN_SIGNUP=true` lets anyone register (with Compose, set it in a [`compose.override.yaml`](../operations/configuration.md)). Do not combine open sign-up with an instance without SMTP: without email nothing can verify addresses, so anyone could register someone else's address and accept the invitations sent to it.
 
 ## Security contact
 
-Set `PULSEWARD_SECURITY_CONTACT` (a `mailto:` or `https:` URI) to serve `/.well-known/security.txt` for your installation.
+Set `PULSEWARD_SECURITY_CONTACT` (a `mailto:` or `https:` URI) to serve `/.well-known/security.txt` for your installation (with Compose, in a [`compose.override.yaml`](../operations/configuration.md)).

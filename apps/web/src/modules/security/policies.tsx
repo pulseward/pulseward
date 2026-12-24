@@ -49,8 +49,15 @@ export function PoliciesPage() {
   const res = useApi<PolicyResponse>(s.projectApi(project.slug, "/policy"));
   const entries = useCursorList<Action>(s.api("/actions", { active: "true" }), "actions");
   const [draft, setDraft] = useState<ActionDraft | null>(null);
-  const [discards, setDiscards] = useState(0); // Discard remounts Settings with the saved values
-  if (res.error) return <LoadError title="Could not load the policy" error={res.error} retry={res.reload} />;
+  // Remounts Settings with the loaded values: on Discard and once a save has reloaded. A block added
+  // below changes the version too, and must not take unsaved edits with it.
+  const [mount, setMount] = useState(0);
+  const [savedVersion, setSavedVersion] = useState<number | null>(null); // the version a save replaced
+  if (savedVersion !== null && res.data && res.data.settings.version !== savedVersion) {
+    setSavedVersion(null);
+    setMount((n) => n + 1);
+  }
+  if (res.error && !res.data) return <LoadError title="Could not load the policy" error={res.error} retry={res.reload} />;
   if (!res.data) return <Skeleton width="100%" className="h-64" />;
   return (
     <div className="flex flex-col gap-6">
@@ -65,13 +72,17 @@ export function PoliciesPage() {
           )
         }
       />
+      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
       <Settings
-        key={`${res.data.settings.version}.${discards}`}
+        key={mount}
         s={s}
         slug={project.slug}
         data={res.data}
-        onSaved={res.reload}
-        onDiscard={() => setDiscards((n) => n + 1)}
+        onSaved={() => {
+          setSavedVersion(res.data!.settings.version);
+          res.reload();
+        }}
+        onDiscard={() => setMount((n) => n + 1)}
       />
       <DataTable
         label="Active lists"
@@ -417,7 +428,7 @@ function Settings({ s, slug, data, onSaved, onDiscard }: { s: ReturnType<typeof 
         ]}
       />
       {dirty && (
-        <div className="sticky bottom-0 z-1 flex flex-col gap-2 rounded-panel border border-line bg-surface-2 px-4 py-2">
+        <div className="sticky bottom-(--rax-shell-bottom,0px) z-1 flex flex-col gap-2 rounded-panel border border-line bg-surface-2 px-4 py-2">
           {(act.message || ruleErrors.length > 0) && (
             <Alert tone="danger" title="Could not save">
               {act.message ?? ruleErrors.map(([k, v]) => `${k.replace(/^rules\./, "")}: ${v}`).join("; ")}

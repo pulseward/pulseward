@@ -65,7 +65,7 @@ export const observe: ModuleDef = {
         .map((a) => ({
           id: a.id,
           title: a.name,
-          detail: a.state === "no_data" ? "No data" : `${a.signal}: value ${a.lastValue ?? "–"}`,
+          detail: a.state === "no_data" ? "No data" : `${a.signal}: value ${a.lastValue?.toLocaleString(undefined, { maximumFractionDigits: 3 }) ?? "–"}`,
           project: a.project,
           label: a.state === "no_data" ? "No data" : a.level === "critical" ? "Critical" : "Warning",
           tone: a.level === "critical" ? "danger" : "warn",

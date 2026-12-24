@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"sync"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
@@ -59,7 +60,7 @@ func New(deps kernel.Deps) *Module {
 	m := &Module{
 		deps:      deps,
 		retention: config.Int("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention, 1),
-		storeIP:   os.Getenv("PULSEWARD_SECURITY_STORE_IP") != "false",
+		storeIP:   config.On("PULSEWARD_SECURITY_STORE_IP"),
 		limits:    ratelimit.New(float64(config.Int("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate, 1))),
 	}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the variable at startup.
@@ -110,16 +111,14 @@ func (m *Module) Register(r *kernel.Router) error {
 
 // Run keeps the event partitions and evaluates the detection queue; it returns once both stopped.
 func (m *Module) Run(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() {
-		m.runDetect(ctx)
-		close(done)
-	}()
-	go m.runReputation(ctx)
-	go partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "security", m.retention, "project_id = ANY($1::uuid[])")
-	err := m.runPartitions(ctx)
-	<-done
-	return err
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { m.runDetect(ctx) })
+	wg.Go(func() { m.runReputation(ctx) })
+	wg.Go(func() {
+		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "security", m.retention, "project_id = ANY($1::uuid[])")
+	})
+	return m.runPartitions(ctx)
 }
 
 // ipHash is the keyed hash an IP is stored and looked up by (32 hex). IPv6 is hashed by its /64

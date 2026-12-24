@@ -232,6 +232,23 @@ func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) 
 	return p, nil
 }
 
+// SessionPrincipals returns the principals of those of the given sessions that are still signed in
+// (the conditions of authenticateSession), for core/notifications: a push device lives as long as its session.
+func (m *Module) SessionPrincipals(ctx context.Context, ids []string) (map[string]kernel.Principal, error) {
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.method,
+			s.two_factor AND EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
+		WHERE s.id = ANY($1::uuid[]) AND s.revoked_at IS NULL AND u.disabled_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
+		ids, sessionIdle.Seconds())
+	out := map[string]kernel.Principal{}
+	p := kernel.Principal{Kind: kernel.PrincipalUser}
+	_, err := pgx.ForEachRow(rows, []any{&p.SessionID, &p.UserID, &p.InstanceAdmin, &p.Method, &p.TwoFactor}, func() error {
+		out[p.SessionID] = p
+		return nil
+	})
+	return out, err
+}
+
 // Users implements kernel.Directory.
 func (m *Module) Users(ctx context.Context, ids []string) (map[string]kernel.UserInfo, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT u.id::text, u.email, u.name, coalesce(u.avatar_url, ''),

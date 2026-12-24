@@ -246,3 +246,32 @@ func TestIngestAfterUnmerge(t *testing.T) {
 		t.Fatalf("original event_count %d", n)
 	}
 }
+
+func TestMergeKeepsHighestLevel(t *testing.T) {
+	a := newAlertEnv(t)
+	for range 3 {
+		a.ingest(a.key, ev("W", "w", map[string]any{"level": "warning"}))
+	}
+	a.ingest(a.key, ev("F", "f", map[string]any{"level": "fatal"}))
+	a.want("POST", a.o.base("web")+"/issues/merge", a.o.owner, map[string]any{"issues": []string{"WEB-1", "WEB-2"}}, 200)
+	var level string
+	if err := a.pool.QueryRow(t.Context(), `SELECT level FROM errors.issues WHERE project_id = $1`, a.webID).Scan(&level); err != nil || level != "fatal" {
+		t.Errorf("level %q %v", level, err)
+	}
+}
+
+func TestKeepUserID(t *testing.T) {
+	for payload, want := range map[string]string{
+		`{"user":{"id":1234567890123456789}}`: "1234567890123456789",
+		`{"user":{"id":42}}`:                  "42",
+		`{"user":{"id":"a"}}`:                 "a",
+		`{"user":{}}`:                         "",
+	} {
+		var raw map[string]any
+		_ = json.Unmarshal([]byte(payload), &raw)
+		keepUserID(raw, []byte(payload))
+		if got := prim(raw["user"].(map[string]any)["id"]); got != want {
+			t.Errorf("%s: %q", payload, got)
+		}
+	}
+}

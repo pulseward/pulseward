@@ -106,16 +106,15 @@ func (m *Module) countEvents(ctx context.Context, projs []string, from, to time.
 func (m *Module) evalPeriodic(ctx context.Context, r *alertRule, t trigger, org kernel.Org, projs []kernel.Project) ([]firing, error) {
 	now := time.Now()
 	w := time.Duration(t.Minutes) * time.Minute
-	cooling := func(minutes int) bool {
-		return r.LastFiredAt != nil && time.Since(*r.LastFiredAt) < time.Duration(max(r.RuleCooldown, minutes))*time.Minute
-	}
+	cooling := r.LastFiredAt != nil && now.Sub(*r.LastFiredAt) < time.Duration(r.RuleCooldown)*time.Minute ||
+		now.Sub(r.TriggerFired[t.Type]) < w
 	f := firing{rule: *r, trig: t, org: org, projs: projs}
 	if len(projs) == 1 {
 		f.proj = &projs[0]
 	}
 	switch t.Type {
 	case trigVolume:
-		if cooling(t.Minutes) {
+		if cooling {
 			return nil, nil
 		}
 		n, err := m.countEvents(ctx, ids(projs), now.Add(-w), now, &r.Filters, t.Count+1)
@@ -124,7 +123,7 @@ func (m *Module) evalPeriodic(ctx context.Context, r *alertRule, t trigger, org 
 		}
 		f.count = n
 	case trigSpike:
-		if cooling(t.Minutes) {
+		if cooling {
 			return nil, nil
 		}
 		cur, err := m.countEvents(ctx, ids(projs), now.Add(-w), now, &r.Filters, maxCount)
@@ -141,7 +140,7 @@ func (m *Module) evalPeriodic(ctx context.Context, r *alertRule, t trigger, org 
 	default:
 		return nil, nil
 	}
-	ok, err := claim(ctx, m.deps.Pool, r, "", t.Minutes)
+	ok, err := claimRule(ctx, m.deps.Pool, r, t.Type, t.Minutes)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -171,7 +170,7 @@ func (m *Module) reminders(ctx context.Context, r *alertRule, t trigger, org ker
 	for i := range issues {
 		iss := &issues[i]
 		pi := slices.IndexFunc(projs, func(p kernel.Project) bool { return p.ID == iss.ProjectID })
-		ok, err := claim(ctx, m.deps.Pool, r, iss.ID, every)
+		ok, err := claimIssue(ctx, m.deps.Pool, r, iss.ID, every)
 		if err != nil {
 			return fired, err
 		}

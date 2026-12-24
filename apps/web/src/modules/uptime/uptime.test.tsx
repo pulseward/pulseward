@@ -106,6 +106,26 @@ const upMonitor: Monitor = { ...monitor, id: "0195f000-0000-7000-8000-0000000000
 const counts = { up: 4, down: 1, degraded: 0, pending: 0, paused: 2, maintenance: 0 };
 
 describe("uptime", () => {
+  it("does not offer to replace a metrics token whose state failed to load", async () => {
+    const P = "/api/v1/orgs/acme/projects/web/uptime";
+    const calls = mockApi({ [`GET ${P}/metrics-token`]: { status: 500, body: { error: { code: "internal", message: "boom" } } }, [`POST ${P}/metrics-token`]: { status: 201, body: { secret: "pwm_new", prefix: "pwm_new" } } });
+    open("/acme/uptime/alerts", ["uptime.settings.manage"], { id: "p1", slug: "web", name: "Web" });
+    expect(await screen.findByText("boom")).toBeTruthy();
+    expect(screen.queryByText(/No token yet/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Create token" }));
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("keeps a heartbeat's grace period of 0 when its name changes", async () => {
+    const path = `${API}/monitors/${monitor.id}`;
+    const job: Monitor = { ...monitor, type: "heartbeat", target: "", config: {}, headers: [] };
+    const calls = mockApi({ [`GET ${path}`]: { body: { monitor: job } }, [`PUT ${path}`]: { body: { monitor: job } }, [`GET ${API}/monitors`]: { body: { monitors: [], counts } } });
+    open(`/acme/uptime/monitors/${monitor.id}/edit`);
+    await userEvent.type(await screen.findByDisplayValue("API health"), "2");
+    await userEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ config: { graceSeconds: 0 } }));
+  });
+
   it("moves between monitors with the arrow keys from anywhere on the page, x selects", async () => {
     mockApi({ [`GET ${API}/monitors`]: { body: { monitors: [monitor, upMonitor], counts } } });
     open("/acme/uptime");

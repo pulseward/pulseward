@@ -124,13 +124,15 @@ func merge(ctx context.Context, tx pgx.Tx, projectID string, numbers []int64) (p
 		`UPDATE errors.issue_aliases SET issue_id = $1 WHERE issue_id = ANY($2::uuid[])`,
 		`INSERT INTO errors.issue_aliases (project_id, fingerprint, issue_id) SELECT project_id, fingerprint, $1 FROM errors.issues
 			WHERE id = ANY($2::uuid[]) ON CONFLICT (project_id, fingerprint) DO UPDATE SET issue_id = $1`,
-		`UPDATE errors.issues i SET event_count = a.n, first_seen = a.f, last_seen = a.l,
+		`UPDATE errors.issues i SET event_count = a.n, sampled_events = a.s, first_seen = a.f, last_seen = a.l,
+				level = COALESCE((ARRAY['debug','info','warning','error','fatal'])[a.level], i.level),
 				user_count = (SELECT count(*) FROM errors.issue_users WHERE issue_id = $1),
 				first_release = COALESCE((SELECT first_release FROM errors.issues WHERE (id = $1 OR id = ANY($2::uuid[])) AND first_release <> ''
 					ORDER BY first_seen LIMIT 1), ''),
 				last_release = COALESCE((SELECT last_release FROM errors.issues WHERE (id = $1 OR id = ANY($2::uuid[])) AND last_release <> ''
 					ORDER BY last_seen DESC LIMIT 1), '')
-			FROM (SELECT sum(event_count) AS n, min(first_seen) AS f, max(last_seen) AS l FROM errors.issues
+			FROM (SELECT sum(event_count) AS n, sum(sampled_events) AS s,
+					max(array_position(ARRAY['debug','info','warning','error','fatal'], level)) AS level, min(first_seen) AS f, max(last_seen) AS l FROM errors.issues
 				WHERE id = $1 OR id = ANY($2::uuid[])) a
 			WHERE i.id = $1`,
 		`DELETE FROM errors.issues WHERE project_id = $3 AND id = ANY($2::uuid[]) AND id <> $1`,

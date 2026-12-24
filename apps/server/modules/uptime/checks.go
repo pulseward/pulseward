@@ -3,6 +3,7 @@
 package uptime
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -439,7 +440,7 @@ func (c *checker) httpClient(m monitor) (*http.Client, error) {
 	if cfg.FollowRedirects {
 		redirects = cmpInt(cfg.MaxRedirects, 10)
 	}
-	var names []string // write-only values: not for the hosts a redirect leads to
+	names := []string{"Authorization"} // write-only values: not for the hosts a redirect leads to (Go keeps it for another port or scheme)
 	for _, h := range cfg.Headers {
 		names = append(names, h.Name)
 	}
@@ -601,37 +602,87 @@ func statusOK(code int, ranges []string) bool {
 
 // jsonPath reads a dotted path ("data.items[0].state", optional "$." prefix) from a JSON body and
 // returns the value as text: strings as they are, numbers, booleans and null as JSON, objects and
-// arrays as compact JSON.
+// arrays as compact JSON. Only the value itself is ever decoded, and only up to maxDecoded: decoding
+// a hostile body into maps takes 60 times its size.
 func jsonPath(body []byte, path string) (string, error) {
-	var v any
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		return "", errors.New("the response is not JSON")
+	errNotJSON := errors.New("the response is not JSON")
+	var v json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&v); err != nil {
+		return "", errNotJSON
 	}
 	for _, key := range pathKeys(path) {
-		switch x := v.(type) {
-		case map[string]any:
-			next, ok := x[key]
-			if !ok {
-				return "", fmt.Errorf("%q not found", key)
-			}
-			v = next
-		case []any:
-			i, err := strconv.Atoi(key)
-			if err != nil || i < 0 || i >= len(x) {
-				return "", fmt.Errorf("index %q out of range", key)
-			}
-			v = x[i]
-		default:
-			return "", fmt.Errorf("%q not found", key)
+		next, err := jsonChild(v, key)
+		if err != nil {
+			return "", err
 		}
+		v = next
 	}
-	if s, ok := v.(string); ok {
+	const maxDecoded = 1 << 20
+	if len(v) > maxDecoded {
+		var out bytes.Buffer
+		if err := json.Compact(&out, v); err != nil {
+			return "", errNotJSON
+		}
+		return out.String(), nil
+	}
+	var x any
+	dec := json.NewDecoder(bytes.NewReader(v))
+	dec.UseNumber()
+	if err := dec.Decode(&x); err != nil {
+		return "", errNotJSON
+	}
+	if s, ok := x.(string); ok {
 		return s, nil
 	}
-	out, _ := json.Marshal(v)
+	out, _ := json.Marshal(x)
 	return string(out), nil
+}
+
+// jsonChild returns the member key of the object v (the last of duplicates) or the element key of the array v.
+func jsonChild(v json.RawMessage, key string) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(v))
+	open, err := dec.Token()
+	if err != nil {
+		return nil, errors.New("the response is not JSON")
+	}
+	object := open == json.Delim('{')
+	if !object && open != json.Delim('[') {
+		return nil, fmt.Errorf("%q not found", key)
+	}
+	want := -1
+	if !object {
+		if i, err := strconv.Atoi(key); err == nil {
+			want = i
+		}
+	}
+	var found, skipped json.RawMessage
+	for i := 0; dec.More(); i++ {
+		match := i == want
+		if object {
+			name, err := dec.Token()
+			if err != nil {
+				return nil, errors.New("the response is not JSON")
+			}
+			match = name == key
+		}
+		dst := &skipped
+		if match {
+			found, dst = nil, &found
+		}
+		if err := dec.Decode(dst); err != nil {
+			return nil, errors.New("the response is not JSON")
+		}
+		if match && !object {
+			break
+		}
+	}
+	switch {
+	case found != nil:
+		return found, nil
+	case object:
+		return nil, fmt.Errorf("%q not found", key)
+	}
+	return nil, fmt.Errorf("index %q out of range", key)
 }
 
 func pathKeys(path string) []string {

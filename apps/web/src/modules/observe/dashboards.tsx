@@ -152,7 +152,7 @@ export function DashboardsPage() {
               key={`svc/${s.project}/${s.name}`}
               title={s.name}
               description={o.allProjects ? `Service · ${s.project}` : "Service"}
-              href={o.href(`/services/${encodeURIComponent(s.name)}`)}
+              href={o.href(`/services/${encodeURIComponent(s.name)}`, { project: s.project })}
               meta={
                 <div className="flex w-full flex-col gap-3">
                   <FigureRow label="Requests" value={`${num(s.rate)}/s`} />

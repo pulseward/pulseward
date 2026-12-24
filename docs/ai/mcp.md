@@ -52,7 +52,7 @@ The API tokens page shows both snippets with your instance's URL. Restart the cl
 
 ## 3. Use it
 
-In your app's repository, ask the assistant to "set up Pulseward for this app". It reads the setup guide, proposes a plan and asks before it creates anything: project, environments, API keys, uptime monitors, a notification channel and alert rules. It never switches Security to enforce mode.
+In your app's repository, ask the assistant to "set up Pulseward for this app". It reads the setup guide, proposes a plan and asks before it creates anything: project, environments, API keys, uptime monitors, a notification channel and alert rules. It never switches a Security rule or list to Block.
 
 The server also offers four prompts (in Claude Code as slash commands):
 

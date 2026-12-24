@@ -79,7 +79,7 @@ export function filterMonitors(all: Monitor[], f: ListFilters) {
   return all.filter(
     (m) =>
       (!q || [m.name, m.target, m.description, ...m.tags.map((t) => t.name)].some((s) => s.toLowerCase().includes(q))) &&
-      (f.status.length === 0 || f.status.includes(chipOf(m)) || (f.status.includes("maintenance") && m.inMaintenance)) &&
+      (f.status.length === 0 || f.status.includes(chipOf(m)) || f.status.includes(shownStatus(m)) || (f.status.includes("maintenance") && m.inMaintenance)) &&
       (!f.type || m.type === f.type) &&
       f.tags.every((t) => m.tags.some((x) => x.name === t)) &&
       (!f.tls || !!m.tlsFindings?.some((x) => f.tls === "any" || x.level === "problem")),

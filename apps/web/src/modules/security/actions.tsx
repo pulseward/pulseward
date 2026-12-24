@@ -28,12 +28,12 @@ import type { Action } from "./types";
 type ActionType = Action["type"];
 type Kind = Action["kind"];
 
-const TYPES: { value: ActionType; label: string; kinds: Kind[] }[] = [
-  { value: "block", label: "Block (a blocked account is also signed out)", kinds: ["ip", "cidr", "account"] },
-  { value: "allow", label: "Allow (exempt from rules)", kinds: ["ip", "cidr", "account"] },
-  { value: "step_up", label: "Require new sign-in (signs out current sessions)", kinds: ["account"] },
-  { value: "lock_suggested", label: "Suggest locking the account (recorded only)", kinds: ["account"] },
-  { value: "clear", label: "Lift local blocks (the SDKs drop their rule blocks and counters)", kinds: ["ip", "account"] },
+const TYPES: { value: ActionType; label: string; hint?: string; kinds: Kind[] }[] = [
+  { value: "block", label: "Block", hint: "A blocked account is also signed out.", kinds: ["ip", "cidr", "account"] },
+  { value: "allow", label: "Allow", hint: "Exempt from the rules.", kinds: ["ip", "cidr", "account"] },
+  { value: "step_up", label: "Require new sign-in", hint: "Signs out current sessions.", kinds: ["account"] },
+  { value: "lock_suggested", label: "Suggest locking the account", hint: "Only recorded for your team.", kinds: ["account"] },
+  { value: "clear", label: "Lift local blocks", hint: "The SDKs drop their rule blocks and counters.", kinds: ["ip", "account"] },
 ];
 const DURATIONS = [
   { value: "15", label: "15 minutes" },
@@ -64,7 +64,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
   const [project, setProject] = useState(projects[0] ?? (orgWide ? ALL : ""));
   const act = useAction();
   const { busy, error: err } = act;
-  const kinds = TYPES.find((t) => t.value === type)!.kinds;
+  const { kinds, hint } = TYPES.find((t) => t.value === type)!;
   const submit = () =>
     act.run(async () => {
     const res = await api<{ action: Action }>(project === ALL ? s.entityApi("/actions") : s.projectApi(project, "/actions"), {
@@ -110,7 +110,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
             />
           </Field>
         )}
-        <Field label="Action" error={err?.fields.type}>
+        <Field label="Action" hint={hint} error={err?.fields.type}>
           <Select
             value={type}
             onValueChange={(v) => {

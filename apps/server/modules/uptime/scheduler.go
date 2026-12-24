@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 
 const (
 	maxConcurrent = 64
+	maxTests      = 8
 	schedulerTick = time.Second
 	retryDelay    = 20 * time.Second
 	lateAfter     = 10 * time.Second // a check starting later than this past its due time is logged (warnLate)
@@ -62,15 +64,21 @@ func (m *Module) runScheduler(ctx context.Context) {
 	}
 }
 
-// dispatch claims due monitors for the free worker slots and starts their checks.
+const isDue = `NOT paused AND type <> 'group' AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())`
+
+// dispatch claims due monitors for the free worker slots and starts their checks. The organization
+// with the fewest running checks comes first, so one with many timing-out targets delays only itself.
 func (m *Module) dispatch(ctx context.Context) error {
 	free := cap(m.slots) - len(m.slots)
 	if free <= 0 {
 		return nil
 	}
 	rows, _ := m.deps.Pool.Query(ctx, `UPDATE uptime.monitors m SET lease_until = now() + make_interval(secs => m.timeout_s + 30)
-		FROM (SELECT id, next_check_at FROM uptime.monitors WHERE NOT paused AND type <> 'group' AND next_check_at <= now() AND (lease_until IS NULL OR lease_until < now())
-			ORDER BY next_check_at LIMIT $1 FOR UPDATE SKIP LOCKED) c
+		FROM (SELECT id, next_check_at FROM uptime.monitors WHERE `+isDue+` AND id IN (SELECT id FROM (
+				SELECT m.id, m.next_check_at, coalesce(b.n, 0) + row_number() OVER (PARTITION BY m.org_id ORDER BY m.next_check_at) AS turn
+				FROM uptime.monitors m LEFT JOIN (SELECT org_id, count(*) AS n FROM uptime.monitors WHERE lease_until > now() GROUP BY org_id) b ON b.org_id = m.org_id
+				WHERE `+isDue+`) q ORDER BY turn, next_check_at LIMIT $1)
+			FOR UPDATE SKIP LOCKED) c
 		WHERE m.id = c.id RETURNING `+monitorCols+`, extract(epoch FROM now() - c.next_check_at)::float8, c.next_check_at, m.updated_at`, free)
 	claimed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
 		monitor
@@ -81,6 +89,11 @@ func (m *Module) dispatch(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("claim monitors: %w", err)
 	}
+	now := time.Now()
+	if now.Sub(m.lastClaim) > lateAfter {
+		m.resumedAt = now
+	}
+	m.lastClaim = now
 	late, worst := 0, 0.0
 	for _, c := range claimed {
 		if c.Late > lateAfter.Seconds() {
@@ -88,6 +101,7 @@ func (m *Module) dispatch(ctx context.Context) error {
 		}
 	}
 	m.warnLate(late, worst)
+	resumed := m.resumedAt
 	for _, c := range claimed {
 		mon := c.monitor
 		mon.claimedDue, mon.claimedSaved = c.Due, c.Saved
@@ -100,10 +114,23 @@ func (m *Module) dispatch(ctx context.Context) error {
 				default:
 				}
 			}()
+			if mon.Type == "heartbeat" && mon.claimedDue.Before(resumed) {
+				m.excuse(ctx, mon)
+				return
+			}
 			m.process(ctx, mon)
 		})
 	}
 	return nil
+}
+
+// excuse gives a heartbeat a new deadline: its last one passed while Pulseward (or its database) was
+// down, when no ping could arrive, so a missing one says nothing about the job.
+func (m *Module) excuse(ctx context.Context, mon monitor) {
+	if _, err := m.deps.Pool.Exec(context.WithoutCancel(ctx), `UPDATE uptime.monitors SET lease_until = NULL, next_check_at = $2
+		WHERE id = $1 AND next_check_at = $3`, mon.ID, heartbeatDeadline(mon, time.Now()), mon.claimedDue); err != nil {
+		m.deps.Log.Error("excuse heartbeat", "monitor", mon.ID, "err", err)
+	}
 }
 
 // warnLate logs, at most once a minute, that claimed checks started more than lateAfter past their
@@ -211,6 +238,16 @@ const inMaintenance = `EXISTS (SELECT 1 FROM uptime.maintenance_windows w WHERE 
 
 // record stores a result and applies the state machine, incidents and alerts in one transaction.
 func (m *Module) record(ctx context.Context, mon monitor, r result, src string) error {
+	// What the target sent must not fail the statements below: the failure would never be recorded.
+	r.Msg = cleanText(r.Msg)
+	if r.TLS != nil {
+		t := *r.TLS
+		t.Subject, t.Issuer, t.Error, t.DNSNames = cleanText(t.Subject), cleanText(t.Issuer), cleanText(t.Error), slices.Clone(t.DNSNames)
+		for i := range t.DNSNames {
+			t.DNSNames[i] = cleanText(t.DNSNames[i])
+		}
+		r.TLS = &t
+	}
 	var alerts []pendingAlert
 	var checked, statusChanged bool // a result row was stored; the monitor's status changed
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
@@ -256,7 +293,7 @@ func (m *Module) record(ctx context.Context, mon monitor, r result, src string) 
 			msg = &r.Msg
 		}
 		stored := r.Status
-		if r.Status == resDown && newStreak <= mon.Retries {
+		if r.Status == resDown && newStreak <= mon.Retries && status != "down" {
 			stored = resPending // tolerated by the retries: not down (in uptime, bars and charts)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO uptime.check_results (monitor_id, checked_at, status, response_ms, message) VALUES ($1, $2, $3, $4, $5)`,

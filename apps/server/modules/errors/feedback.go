@@ -363,7 +363,10 @@ func (m *Module) errorPage(w http.ResponseWriter, r *http.Request) error {
 // errorPagePost receives the dialog's form (name, email, comments) for eventId.
 func (m *Module) errorPagePost(w http.ResponseWriter, r *http.Request) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if err := r.ParseForm(); err != nil {
+	read := kernel.BodyTimeout(w, r)
+	err := r.ParseForm()
+	read()
+	if err != nil {
 		return kernel.Errorf(http.StatusBadRequest, "bad_form", "Could not read the form.")
 	}
 	in := feedbackIn{eventID: eventID(r.URL.Query().Get("eventId")), name: r.PostForm.Get("name"), email: r.PostForm.Get("email"),

@@ -14,11 +14,12 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 )
 
 const latestURL = "https://api.github.com/repos/pulseward/pulseward/releases/latest"
@@ -36,7 +37,7 @@ func Latest() *Release { return latest.Load() }
 
 // Enabled reports whether the check runs for this build and configuration.
 func Enabled(version string) bool {
-	return os.Getenv("PULSEWARD_UPDATE_CHECK") != "false" && parse(version) != nil
+	return config.On("PULSEWARD_UPDATE_CHECK") && parse(version) != nil
 }
 
 // Run checks a few minutes after start and then every 24 hours (with jitter, so instances started

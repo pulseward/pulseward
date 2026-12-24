@@ -100,6 +100,15 @@ func TestRollups(t *testing.T) {
 				}
 			}
 		}
+		// The overview counts all kinds.
+		o := get[Overview](e, web, "/overview")
+		var spans, failed int64
+		if err := e.pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE status_code = 2) FROM observe.spans WHERE project_id = $1`, web.id).Scan(&spans, &failed); err != nil {
+			t.Fatal(err)
+		}
+		if o.SpanCount != spans || o.ErrorSpans != failed {
+			t.Errorf("%s: overview %d spans, %d errors, want %d, %d", label, o.SpanCount, o.ErrorSpans, spans, failed)
+		}
 		d := get[ServiceDetail](e, web, "/services/shop")
 		var req, errs int64
 		for _, b := range d.Buckets {

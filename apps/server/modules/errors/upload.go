@@ -244,7 +244,10 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 		Dist     string   `json:"dist"`
 	}
 	// Not kernel.DecodeJSON: unknown fields from newer clients are ignored, not rejected.
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, kernel.MaxBody)).Decode(&in); err != nil {
+	read := kernel.BodyTimeout(w, r)
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, kernel.MaxBody)).Decode(&in)
+	read()
+	if err != nil {
 		return kernel.Errorf(http.StatusBadRequest, "bad_json", "Request body is not valid JSON: %v", err)
 	}
 	ctx := r.Context()

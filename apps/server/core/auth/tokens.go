@@ -163,7 +163,7 @@ func (m *Module) createToken(w http.ResponseWriter, r *http.Request) error {
 	}
 	meta := map[string]any{"name": t.Name, "prefix": t.Prefix, "scopes": t.Scopes, "expiresInDays": in.ExpiresInDays}
 	if orgID != nil {
-		meta["org"] = in.Org
+		meta["oneOrg"] = true // not which: every org of the user shows this event
 	}
 	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.token.created", TargetType: "token", TargetID: t.ID, Meta: meta})
 	m.securityMail(ctx, p.UserID, "A new Pulseward API token was created", "A new API token named \""+oneLine(t.Name)+"\" (prefix "+t.Prefix+") was created")

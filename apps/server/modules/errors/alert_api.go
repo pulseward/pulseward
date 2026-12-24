@@ -169,7 +169,8 @@ func (m *Module) listRules(w http.ResponseWriter, r *http.Request) error {
 		}
 		out = append(out, s.json(x))
 	}
-	kernel.WriteJSON(w, http.StatusOK, map[string]any{"rules": out})
+	// issueHourlyCap: per-issue triggers count stored events, so the form warns about counts above it.
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"rules": out, "issueHourlyCap": issueHourlyCap})
 	return nil
 }
 

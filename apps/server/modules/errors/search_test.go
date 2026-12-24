@@ -113,5 +113,6 @@ func TestAPIIssueSearch(t *testing.T) {
 	defer func(d time.Duration) { listTimeout = d }(listTimeout)
 	listTimeout = time.Nanosecond // a search that runs out of time answers 422, not 500
 	e.want("GET", b+url.QueryEscape("function:x"), o.owner, nil, 422)
+	e.want("GET", o.base("web")+"/events?ip=203.0.113.9", o.owner, nil, 422)
 	e.want("PATCH", o.base("web")+"/issues?all=true&q="+url.QueryEscape("function:x"), o.owner, map[string]any{"status": "resolved"}, 422) // bulk by filter too
 }

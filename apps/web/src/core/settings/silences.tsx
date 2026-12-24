@@ -12,6 +12,7 @@ import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { MultiSelect } from "@a31labs/rax/select";
 import { useToast } from "@a31labs/rax/toast";
+import { useUnsaved } from "@/kernel/unsaved";
 import { api } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { textLink } from "@/kernel/entity-link";
@@ -225,6 +226,7 @@ export function SilenceDrawer({ base, onClose, onSaved }: { base: string; onClos
   const [end, setEnd] = useState(() => toLocalInput(new Date(Date.now() + HOUR).toISOString()));
   const [sources, setSources] = useState<string[]>([]);
   const [projectIds, setProjectIds] = useState<string[]>([]);
+  const dirty = useUnsaved({ name, start, end, sources, projectIds });
   const save = useAction();
   const quick = (until: Date) => {
     setStart("");
@@ -242,6 +244,7 @@ export function SilenceDrawer({ base, onClose, onSaved }: { base: string; onClos
   return (
     <Drawer
       open
+      dirty={dirty}
       onOpenChange={(o) => !o && onClose()}
       title="New silence"
       description="Notifications matching it are recorded as silenced instead of being sent. At most 30 days."

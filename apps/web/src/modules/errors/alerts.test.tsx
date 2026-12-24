@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { errors } from "./index";
-import { filterText, MANAGE, triggerText, type AlertRule } from "./alerts";
+import { filterText, MANAGE, triggerText, type AlertRule, capHint } from "./alerts";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -211,4 +211,12 @@ describe("alerts", () => {
     expect(await screen.findByText("No access to alerts")).toBeTruthy();
     expect(calls).toHaveLength(0);
   });
+});
+
+it("warns about per-issue counts above what is stored", () => {
+  expect(capHint("frequency", { count: "1000", minutes: "60" }, 1000)).toContain("at most 1,000 events");
+  expect(capHint("users", { count: "999", minutes: "5" }, 1000)).toBeUndefined();
+  expect(capHint("frequency", { count: "1500", minutes: "120" }, 1000)).toBeUndefined();
+  expect(capHint("volume", { count: "5000", minutes: "60" }, 1000)).toBeUndefined();
+  expect(capHint("frequency", { count: "5000", minutes: "60" }, 0)).toBeUndefined();
 });

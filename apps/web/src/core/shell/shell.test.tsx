@@ -78,7 +78,7 @@ describe("navigation", () => {
 
   it("opens the account pages inside the last org's Settings, keeping its navigation", async () => {
     localStorage.setItem(lastOrgKey, "beta");
-    mockApi(acme(["tenancy.members.view"]));
+    mockApi(acme(["tenancy.org.view", "tenancy.members.view"]));
     const at = open("/account/tokens?x=1");
     await waitFor(() => expect(at()).toBe("/beta/settings/account/tokens?x=1"));
     const settings = within(await screen.findByRole("navigation", { name: "Settings" }));
@@ -154,7 +154,7 @@ describe("navigation", () => {
   });
 
   it("lists a product's pages, then Configure, then Connect, and project settings only under Settings", async () => {
-    mockApi(acme(["errors.overview.view", "errors.settings.manage", "tenancy.keys.manage", "tenancy.members.view"]));
+    mockApi(acme(["errors.overview.view", "errors.settings.manage", "tenancy.keys.manage", "tenancy.org.view", "tenancy.members.view"]));
     open("/beta/errors/issues?project=web");
     const sub = within(await screen.findByRole("navigation", { name: "Errors" }));
     // The subnav's own pages; its footer links out (website, release notes, GitHub).

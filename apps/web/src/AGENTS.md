@@ -7,6 +7,7 @@ What every dashboard page follows. Read `apps/web/node_modules/@a31labs/rax/DESI
 - **Icons**: `lucide-react` only (one exception: the GitHub mark in `core/shell/about.tsx`, as lucide has no brand icons).
 - **rax** comes from npm (a caret range in `apps/web/package.json`). A fix needed before the next rax release goes into rax first and, until it is published, as a marked override in `src/app.css` ("remove with rax > x.y.z").
 - **Styling**: Tailwind for layout only. `src/app.css` imports `@a31labs/rax/styles.css` first, then `tailwindcss`, then `@a31labs/rax/tailwind.css`. Do not reorder. No CSS-in-JS, no other component libraries.
+- **Phones**: what sticks to the bottom needs `bottom-(--rax-shell-bottom,0px)` (the height of rax's tab bar).
 - **Dark mode**: rax `data-mode` on `<html>`, toggled by rax `ThemeToggle`.
 - **State**: React state and hooks plus router loaders. No Redux, Zustand or React Query unless agreed.
 - **Forms**: validation errors from the server (`ApiError.fields`) show next to the field via rax `Field`. Pages and sections that are only forms or settings panels (General settings, Repository, Privacy, the admin page's Email and IP geolocation, Uptime alerts, account pages) stay within `max-w-3xl`; tables and lists use the full width.

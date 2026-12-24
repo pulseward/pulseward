@@ -7,6 +7,7 @@ import { Button } from "@a31labs/rax/button";
 import { Spinner } from "@a31labs/rax/spinner";
 import { api, onSignedOut } from "@/kernel/api";
 import { SessionCtx, useSession, type Session } from "@/kernel/context";
+import { renewPush } from "@/kernel/push";
 import { guardRedirect } from "./routing";
 
 type Loaded = Omit<Session, "refresh">;
@@ -44,6 +45,10 @@ export function RequireUser() {
   const session = useSession();
   const { pathname, search } = useLocation();
   const to = guardRedirect(session, pathname, search);
+  const userId = session.user?.id;
+  useEffect(() => {
+    if (userId) void renewPush();
+  }, [userId]);
   return to ? <Navigate to={to} replace /> : <Outlet />;
 }
 

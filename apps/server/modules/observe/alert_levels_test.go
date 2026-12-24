@@ -85,7 +85,7 @@ func TestAlertLevels(t *testing.T) {
 		t.Fatalf("escalated %+v", got)
 	}
 	// The first two leave the window: back to warning, quietly; then all leave: resolved.
-	if got := eval(now.Add(4*time.Minute + 15*time.Second)); len(got) != 0 {
+	if got := eval(now.Add(4*time.Minute + 45*time.Second)); len(got) != 0 {
 		t.Fatalf("deescalation notified %+v", got)
 	}
 	var level string

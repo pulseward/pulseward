@@ -24,6 +24,12 @@ import (
 //	POST /notifications/read {ids} | {all: true}  -> {updated}
 //	GET  /notifications/preferences               -> {categories: [{key, label, description, enabled}]}
 //	PUT  /notifications/preferences {categories: {<key>: bool}} -> same
+//	GET    /notifications/push                    -> {publicKey, devices: [{id, label, hideDetails, createdAt, lastSentAt, current}]}  signed-in devices only
+//	POST   /notifications/push {endpoint, keys: {p256dh, auth}} -> 201 {id}       this browser (a PushSubscription), audited
+//	POST   /notifications/push/renew (same body)  -> {renewed}                    binds a known browser to the current session
+//	PUT    /notifications/push/{id} {hideDetails} -> 204
+//	DELETE /notifications/push/{id}               -> 204                          audited
+//	POST   /notifications/push/{id}/test          -> {ok, error?}
 //
 // Preferences are the user's own settings and reading is triage: neither is audited.
 
@@ -33,6 +39,12 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("POST", "/notifications/read", m.markRead)
 	r.User("GET", "/notifications/preferences", m.preferences)
 	r.User("PUT", "/notifications/preferences", m.savePreferences)
+	r.User("GET", "/notifications/push", m.listDevices)
+	r.User("POST", "/notifications/push", m.addDevice)
+	r.User("POST", "/notifications/push/renew", m.renewDevice)
+	r.User("PUT", "/notifications/push/{id}", m.updateDevice)
+	r.User("DELETE", "/notifications/push/{id}", m.removeDevice)
+	r.User("POST", "/notifications/push/{id}/test", m.testDevice)
 	return nil
 }
 
@@ -224,7 +236,7 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 // (left the org or deleted), without name or avatar.
 // ponytail: loads each org's member list per page; a batch membership check if orgs grow large.
 func (m *Module) actors(ctx context.Context, orgOf map[*kernel.Person]string) error {
-	if len(orgOf) == 0 || m.ten == nil || m.dir == nil {
+	if len(orgOf) == 0 || m.ten == nil || m.auth == nil {
 		return nil
 	}
 	members := map[string]map[string]time.Time{}
@@ -244,7 +256,7 @@ func (m *Module) actors(ctx context.Context, orgOf map[*kernel.Person]string) er
 	if len(ids) == 0 {
 		return nil
 	}
-	users, err := m.dir.Users(ctx, ids)
+	users, err := m.auth.Users(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("actors: users: %w", err)
 	}

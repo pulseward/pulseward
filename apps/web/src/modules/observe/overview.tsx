@@ -86,7 +86,7 @@ export function OverviewPage() {
           error={services.error?.message}
           onRetry={services.reload}
           pageSize={1000}
-          rowHref={(s) => o.href(`/services/${encodeURIComponent(s.name)}`)}
+          rowHref={(s) => o.href(`/services/${encodeURIComponent(s.name)}`, { project: s.project })}
           onRowNavigate={(h) => navigate(h)}
           empty={{ title: "No services yet", description: "Services appear once they send spans or logs." }}
         />

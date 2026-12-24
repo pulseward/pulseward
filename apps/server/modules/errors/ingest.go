@@ -397,6 +397,7 @@ func (m *Module) ingestEvent(w http.ResponseWriter, r *http.Request, payload []b
 	if err := json.Unmarshal(payload, &raw); err != nil || raw == nil {
 		return "", errBadEvent
 	}
+	keepUserID(raw, payload)
 	n := normalize(raw, fallbackID, now)
 	meta := kernel.MetaFrom(r.Context())
 	f, err := m.projectFilters(r.Context(), proj.ID)

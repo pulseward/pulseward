@@ -74,7 +74,7 @@ Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTel
 - **One binary, one database.** The Go server embeds the dashboard and runs on PostgreSQL 19. Day-partitioned tables keep retention cheap.
 - **Open protocols in.** Sentry and OpenTelemetry SDKs as they are; only the DSN or endpoint changes.
 - **Org-wide views.** Every product shows the whole organization with projects as a filter, and shared entity pages for an IP or an end user across products.
-- **Alerts everywhere, defined once.** Slack, Discord, Teams, Google Chat, email, PagerDuty, ntfy, Telegram, Alphorn and signed generic webhooks, with retries and a delivery log.
+- **Alerts everywhere, defined once.** Slack, Discord, Teams, Google Chat, email, PagerDuty, ntfy, Telegram, push notifications to phones and browsers, Alphorn and signed generic webhooks, with retries and a delivery log.
 - **Secure by default.** Roles plus fine-grained grants, 2FA, OAuth/OIDC sign-in, org sign-in policies, scoped API tokens, an audit log and an SSRF guard on every outbound check.
 - **AI-ready.** Every product has a copyable integration prompt for your coding assistant, and an MCP endpoint lets the assistant create projects, keys, monitors and alert rules for you.
 
@@ -102,7 +102,7 @@ To build the image from source instead, run `docker compose up -d --build --wait
 
 All settings are environment variables, documented in [`.env.example`](.env.example).
 
-Email is optional: enter your provider's SMTP server under Account > Admin > Email (Resend, Brevo, Postmark, Amazon SES or your own server) and send a test email. For automated rollouts set `PULSEWARD_SMTP_HOST`, `PULSEWARD_SMTP_FROM` and the credentials instead (with Compose, in a `.env` file next to `compose.yaml`); the page is then read-only. Pulseward then emails invitations and password reset links ("Forgot password?") and offers Email notification channels. With email, new accounts verify their address (a link mailed at sign-up, or a sign-in provider that vouches for it) before they can accept invitations. Without email, addresses cannot be verified: do not combine `PULSEWARD_OPEN_SIGNUP=true` with an instance that has no SMTP, or anyone can register someone else's address and accept the invitations sent to it.
+Email is optional: enter your provider's SMTP server under Account > Instance admin (Resend, Brevo, Postmark, Amazon SES or your own server) and send a test email. For automated rollouts set `PULSEWARD_SMTP_HOST`, `PULSEWARD_SMTP_FROM` and the credentials instead (with Compose, in a `.env` file next to `compose.yaml`); the page is then read-only. Pulseward then emails invitations and password reset links ("Forgot password?") and offers Email notification channels. With email, new accounts verify their address (a link mailed at sign-up, or a sign-in provider that vouches for it) before they can accept invitations. Without email, addresses cannot be verified: do not combine `PULSEWARD_OPEN_SIGNUP=true` with an instance that has no SMTP, or anyone can register someone else's address and accept the invitations sent to it.
 
 ## Limits
 

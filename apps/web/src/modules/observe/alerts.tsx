@@ -22,6 +22,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TileGroup } from "@a31labs/rax/tile-group";
 import { useToast } from "@a31labs/rax/toast";
+import { useUnsaved } from "@/kernel/unsaved";
 import { api, ApiError, projectPath } from "@/kernel/api";
 import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
@@ -145,12 +146,15 @@ function FiringGroups({ rule }: { rule: AlertRule }) {
 }
 
 /** The list page of the rule's signal with its filters, optionally over [from, to]. */
-const listHref = (o: ReturnType<typeof useObserve>, r: AlertRule, extra: Record<string, string | null> = {}) =>
-  o.href(`/${page[r.signal]}`, {
-    ...Object.fromEntries(new URLSearchParams(r.filters)),
+const listHref = (o: ReturnType<typeof useObserve>, r: AlertRule, extra: Record<string, string | null> = {}) => {
+  const filters = new URLSearchParams(r.filters); // `attr` may repeat
+  return o.href(`/${page[r.signal]}`, {
+    ...Object.fromEntries([...new Set(filters.keys())].map((k) => [k, filters.getAll(k)])),
+    project: r.project,
     ...(r.signal === "metrics" ? { name: r.metric, agg: r.agg } : {}),
     ...extra,
   });
+};
 
 const fmtNum = (v: number | null) => (v === null ? "–" : v.toLocaleString(undefined, { maximumFractionDigits: 3 }));
 
@@ -246,22 +250,6 @@ export function AlertsPage() {
   const columns: Column<AlertRule>[] = withProject(o, [
     { id: "name", header: "Rule", sortValue: (r) => r.name, cell: (r) => <span className="block max-w-56 truncate" title={r.name}>{r.name}</span> },
     {
-      id: "condition",
-      header: "Condition",
-      hideBelow: "md",
-      hideable: true,
-      sortValue: (r) => condition(r),
-      cell: (r) => (
-        <Link
-          to={listHref(o, r)}
-          className="block max-w-80 truncate font-mono text-sm text-accent-text hover:underline"
-          title={condition(r)}
-        >
-          {condition(r)}
-        </Link>
-      ),
-    },
-    {
       id: "state",
       header: "State",
       hideable: true,
@@ -287,6 +275,22 @@ export function AlertsPage() {
             {r.pendingSince && <span className="text-sm text-ink-2">Condition holds since <RelativeTime date={r.pendingSince} />, fires after {r.forMinutes} min</span>}
           </span>
         ),
+    },
+    {
+      id: "condition",
+      header: "Condition",
+      hideBelow: "md",
+      hideable: true,
+      sortValue: (r) => condition(r),
+      cell: (r) => (
+        <Link
+          to={listHref(o, r)}
+          className="block max-w-80 truncate font-mono text-sm text-accent-text hover:underline"
+          title={condition(r)}
+        >
+          {condition(r)}
+        </Link>
+      ),
     },
     { id: "channels", header: "Channels", hideBelow: "lg", hideable: true, sortValue: (r) => r.channels.map(channelName).join(", "), cell: (r) => <span className="block max-w-48 truncate" title={r.channels.map(channelName).join(", ")}>{r.channels.map(channelName).join(", ")}</span> },
     { id: "value", header: "Last value", hideBelow: "lg", numeric: true, hideable: true, sortValue: (r) => r.lastValue, firstSort: "desc", cell: (r) => (r.lastValue === null ? (r.lastEvalAt ? <span className="text-ink-2">No data</span> : "–") : r.lastValue.toLocaleString(undefined, { maximumFractionDigits: 3 })) },
@@ -415,6 +419,7 @@ function RuleDrawer({
 }) {
   const [draft, setDraft] = useState(initial);
   const [picking, setPicking] = useState(template);
+  const dirty = useUnsaved(draft, picking ? "template" : "form") && !picking;
   const act = useAction();
   const errors = act.fields;
   const [sections, setSections] = useState<string[]>([]);
@@ -471,6 +476,7 @@ function RuleDrawer({
     <Drawer
       size="lg"
       open
+      dirty={dirty}
       onOpenChange={(v) => !v && onClose()}
       title={draft.id ? `Edit ${initial.name}` : "New alert rule"}
       description={
