@@ -7,7 +7,7 @@ import { Avatar } from "@a31labs/rax/avatar";
 import { Button } from "@a31labs/rax/button";
 import { Menu } from "@a31labs/rax/menu";
 import type { RailItem, RailShellProps } from "@a31labs/rax/rail-shell";
-import { ThemeToggle } from "@a31labs/rax/theme-toggle";
+import { ThemeToggle, useMode } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useApi } from "@/kernel/data";
 import { usePhone } from "@/kernel/media";
@@ -16,6 +16,7 @@ import { modules } from "@/modules";
 import { accountPages } from "./account-nav";
 import { CommandPalette } from "./command-palette";
 import { LogoMark } from "./logo";
+import { NavSheet } from "./nav-sheet";
 import { NotificationBell } from "./notifications";
 import { activeModule, visibleModules, visibleNav, withFilters } from "./routing";
 import { projectsWith, ScopeCtx, type Scope } from "./scope";
@@ -123,11 +124,14 @@ export function phoneRail(nav: Nav, phone: boolean): { railEnd: RailItem[]; move
   return { railEnd: nav.railEnd.filter((i) => i.current), moved: nav.railEnd.filter((i) => !i.current) };
 }
 
-/** The path Organization / Scope / Product / Page as pickers. */
+/** The path Organization / Scope / Product / Page as pickers; on phones one button with a sheet for project and organization. */
 export function TopBar() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
   const { pathname, search } = useLocation();
+  const phone = usePhone();
+  // ponytail: the picker just stays empty on errors; the page itself reports load errors
+  const orgs = useApi<{ orgs: Tenant[] }>("/api/v1/orgs").data?.orgs ?? [];
   const org = tenant?.org;
   const project = tenant?.project ?? null;
   const env = tenant?.environment ?? null;
@@ -149,12 +153,16 @@ export function TopBar() {
   else if (pathname === `/${org.slug}/inbox`) page = "Inbox";
   else page = "Overview";
 
-  const crumbs: ReactNode[] = [<OrgPicker key="org" current={org ?? null} />];
+  const orgItems: PickerItem[] = [
+    ...orgs.map((o) => ({ label: o.name, icon: <Building2 aria-hidden />, current: o.slug === org?.slug, to: `/${o.slug}` })),
+    { label: "Create organization", to: "/new" },
+  ];
+  let scopeItems: PickerItem[] = [];
+  const crumbs: ReactNode[] = [];
   // The scope (all projects or one) comes right after the org, so the path reads Org / Scope / Product / Page.
   // It is shown wherever a page can show either: overviews, products, project settings.
   const orgOverview = !!org && pathname.replace(/\/+$/, "") === `/${org.slug}`;
   const inbox = !!org && pathname === `/${org.slug}/inbox`;
-  let scopeCrumb = -1;
   if (org && scope && (active.module || projectPage || orgOverview || inbox)) {
     const m = active.module;
     let to: (slug: string | null) => string;
@@ -180,7 +188,16 @@ export function TopBar() {
       // Overviews: "All projects" is the org overview, a project its overview (or its settings from there).
       to = (slug) => (slug ? `/${org.slug}/${slug}${projectSettings ? "/settings" : ""}` : `/${org.slug}`);
     }
-    scopeCrumb = crumbs.length;
+    scopeItems = [
+      { label: "All projects", description: `Everything in ${org.name}`, icon: <Layers aria-hidden />, current: !project, to: to(null) },
+      ...(m ? projectsWith(scope, m.viewPermission) : scope.projects).map((p) => ({
+        label: p.name,
+        icon: <FolderKanban aria-hidden />,
+        current: p.slug === project?.slug,
+        to: to(p.slug),
+      })),
+      ...(can("tenancy.projects.manage") ? [{ label: "Create project", to: `/${org.slug}/settings/projects?new` }] : []),
+    ];
     crumbs.push(
       <Picker
         key="project"
@@ -189,17 +206,36 @@ export function TopBar() {
         selected={!!project}
         icon={project ? <FolderKanban aria-hidden /> : <Layers aria-hidden />}
         value={project?.name ?? "All projects"}
-        items={[
-          { label: "All projects", description: `Everything in ${org.name}`, icon: <Layers aria-hidden />, current: !project, to: to(null) },
-          ...(m ? projectsWith(scope, m.viewPermission) : scope.projects).map((p) => ({
-            label: p.name,
-            icon: <FolderKanban aria-hidden />,
-            current: p.slug === project?.slug,
-            to: to(p.slug),
-          })),
-          ...(can("tenancy.projects.manage") ? [{ label: "Create project", to: `/${org.slug}/settings/projects?new` }] : []),
-        ]}
+        items={scopeItems}
       />,
+    );
+  }
+  if (phone) {
+    const scopeName = scopeItems.length ? (project?.name ?? "All projects") : undefined;
+    const orgName = org?.name ?? "Organizations";
+    return (
+      <NavSheet
+        title={scopeName ? "Switch project" : "Switch organization"}
+        groups={[
+          { label: "Projects", items: scopeItems },
+          { label: "Organizations", items: orgItems },
+        ]}
+        trigger={(open) => (
+          <button
+            type="button"
+            onClick={open}
+            aria-haspopup="dialog"
+            aria-label={scopeName ? `Project: ${scopeName}, organization: ${orgName}` : `Organization: ${orgName}`}
+            className="flex min-h-11 min-w-0 items-center gap-2 rounded-ctl pr-2 text-left hover:bg-surface-2"
+          >
+            <span className="grid min-w-0 leading-tight">
+              {scopeName && <span className="truncate text-xs text-ink-2">{orgName}</span>}
+              <span className="truncate text-sm font-semibold text-ink">{scopeName ?? orgName}</span>
+            </span>
+            <ChevronDown aria-hidden className="size-4 shrink-0 text-ink-2" />
+          </button>
+        )}
+      />
     );
   }
   // Entity pages (IP, user) span the products; overviews and settings list the products in the sidebar.
@@ -222,17 +258,16 @@ export function TopBar() {
       />,
     );
   }
-  // Below 768px one picker stays: the scope where there is one, else the innermost; the rail covers the rest.
-  // The organization stays too, as its icon alone when another picker stands next to it.
-  const mobileCrumb = scopeCrumb >= 0 ? scopeCrumb : crumbs.length - 1;
-  crumbs[0] = <OrgPicker key="org" current={org ?? null} short={mobileCrumb !== 0} />;
+  // Below 1280px the product picker gives its room to the names before it; the rail switches products.
+  // Below 1024px the organization is its icon alone when the scope picker stands next to it.
+  crumbs.unshift(<Picker key="org" name="Organization" short={scopeItems.length > 0} icon={<Building2 aria-hidden />} value={org?.name ?? "Organizations"} items={orgItems} />);
 
   return (
     <>
       {crumbs.map((c, i) => (
-        <span key={i} className={i === 0 || i === mobileCrumb ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 md:flex"}>
+        <span key={i} className={i < 2 ? "flex min-w-0 items-center gap-1" : "hidden min-w-0 items-center gap-1 xl:flex"}>
           {i > 0 && (
-            <span aria-hidden className="hidden text-ink-3 md:inline">
+            <span aria-hidden className="hidden text-ink-3 lg:inline">
               /
             </span>
           )}
@@ -253,17 +288,17 @@ export function TopBar() {
   );
 }
 
-/** The logo, leading home. */
+/** The logo, leading home; phones leave its room to the context button (the tab bar has Overview). */
 export function Brand() {
   return (
-    <Link to="/" className="flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2" aria-label="Pulseward home">
+    <Link to="/" className="flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2 max-sm:hidden" aria-label="Pulseward home">
       <LogoMark className="text-accent" />
-      <span className="hidden sm:inline">Pulseward</span>
+      <span className="hidden lg:inline">Pulseward</span>
     </Link>
   );
 }
 
-/** Right side of the top bar: the environment on product pages (from 768px), the quick menu, theme and the user menu. */
+/** Right side of the top bar: the environment on product pages (from 1024px), the quick menu, theme (phones: in the user menu) and the user menu. */
 export function TopBarActions() {
   const tenant = useContext(TenantCtx);
   const scope = useContext(ScopeCtx);
@@ -273,19 +308,21 @@ export function TopBarActions() {
   return (
     <>
       {product && scope && (
-        <span className="hidden md:flex">
+        <span className="hidden lg:flex">
           <EnvironmentPicker environments={scope.environments} current={tenant.environment} pathname={pathname} search={search} />
         </span>
       )}
       <CommandPalette />
       <NotificationBell />
-      <ThemeToggle />
+      <span className="contents max-sm:hidden">
+        <ThemeToggle />
+      </span>
       <UserMenu />
     </>
   );
 }
 
-/** The environment filter of a product page (the `env` query parameter); on phones the sidebar has it. */
+/** The environment filter of a product page (the `env` query parameter); below 1024px it sits above the page. */
 function EnvironmentPicker({ environments, current, pathname, search }: { environments: { slug: string; name: string }[]; current: string | null; pathname: string; search: string }) {
   const to = (slug: string | null) => {
     const q = new URLSearchParams(search);
@@ -309,26 +346,9 @@ function EnvironmentPicker({ environments, current, pathname, search }: { enviro
   );
 }
 
-function OrgPicker({ current, short }: { current: Tenant | null; short?: boolean }) {
-  // ponytail: the picker just stays empty on errors; the page itself reports load errors
-  const orgs = useApi<{ orgs: Tenant[] }>("/api/v1/orgs").data?.orgs ?? [];
-  return (
-    <Picker
-      name="Organization"
-      short={short}
-      icon={<Building2 aria-hidden />}
-      value={current?.name ?? "Organizations"}
-      items={[
-        ...orgs.map((o) => ({ label: o.name, icon: <Building2 aria-hidden />, current: o.slug === current?.slug, to: `/${o.slug}` })),
-        { label: "Create organization", to: "/new" },
-      ]}
-    />
-  );
-}
-
 type PickerItem = { label: string; to: string; icon?: ReactNode; description?: string; current?: boolean };
 
-/** A ghost button showing the current choice; the menu switches to another one. `short`: its icon alone below 768px. */
+/** A ghost button showing the current choice; the menu switches to another one. `short`: its icon alone below 1024px. */
 function Picker({ name, icon, value, items, selected, short }: { name: string; icon: ReactNode; value: string; items: PickerItem[]; selected?: boolean; short?: boolean }) {
   return (
     <Menu
@@ -336,9 +356,8 @@ function Picker({ name, icon, value, items, selected, short }: { name: string; i
       items={items.map(({ to, ...i }) => ({ ...i, href: to }))}
       trigger={
         <Button variant="ghost" size="sm" aria-label={`${name}: ${value}`} className={selected ? "min-w-0 bg-surface-2 text-ink" : "min-w-0"}>
-          {/* The icon gives way on phones, so "All projects" fits next to the other top bar buttons. */}
-          <span className={short ? "contents" : "contents max-sm:hidden"}>{icon}</span>
-          <span className={short ? "max-w-48 truncate max-md:hidden" : "max-w-48 truncate"} title={value}>
+          {icon}
+          <span className={short ? "max-w-48 truncate max-lg:hidden" : "max-w-48 truncate"} title={value}>
             {value}
           </span>
           <ChevronDown aria-hidden />
@@ -355,7 +374,9 @@ function UserMenu() {
   const scope = useContext(ScopeCtx);
   const { pathname } = useLocation();
   const user = session.user;
-  const moved = phoneRail(railNav(tenant, scope, pathname, user?.instanceAdmin), usePhone()).moved;
+  const phone = usePhone();
+  const { resolved, setMode } = useMode();
+  const moved = phoneRail(railNav(tenant, scope, pathname, user?.instanceAdmin), phone).moved;
   if (!user) return null;
   const signOut = async () => {
     await api("/api/v1/auth/logout", { method: "POST" }).catch(() => {}); // signed out either way
@@ -367,12 +388,13 @@ function UserMenu() {
       align="end"
       className="min-w-56"
       items={[
+        // Phones with a full bottom bar: Connect and Settings live here, first, as they are main navigation.
+        ...moved.map((i) => ({ label: i.label, icon: i.icon, href: i.href })),
         // Who is signed in (the email under Profile), then the account pages people open most.
         { label: "Profile", description: user.email, icon: <UserRound aria-hidden />, href: "/account/profile" },
         { label: "Security", href: "/account/security" },
         { label: "API tokens", href: "/account/tokens" },
-        // Phones with a full bottom bar: Connect and Settings live here.
-        ...moved.map((i) => ({ label: i.label, icon: i.icon, href: i.href })),
+        ...(phone ? [{ label: resolved === "dark" ? "Light mode" : "Dark mode", onSelect: () => setMode(resolved === "dark" ? "light" : "dark") }] : []),
         { label: "Sign out", onSelect: () => void signOut() },
       ]}
       trigger={

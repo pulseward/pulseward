@@ -2,8 +2,8 @@
 
 Layout, navigation, overviews, Connect, Inbox, entity pages, quick menu, router assembly. Which products are visible: `apps/web/src/modules/AGENTS.md` (Disabled products).
 
-- Layout, top bar (Org / scope: All projects or a project, a soft fill when filtered, the one picker kept on mobile / Product / page), rax `RailShell` (`frame.tsx`; `sidebar.tsx` `railNav`): the rail holds Overview (the filtered project's or the org's), Inbox and, after a `divider`, the visible products, with Connect and Settings at the bottom (`railEnd`), a bottom tab bar on phones (with more than 6 rail items, Connect and Settings move into the user menu there unless current: `phoneRail` in `sidebar.tsx`)
-- The subnav column beside it lists the current section's pages with their icons, a row above the page below 1024px.
+- Layout, top bar (Org / scope: All projects or a project, a soft fill when filtered / Product, from 1280px / page, from 1024px; below 1024px the org is its icon, on phones org and scope are one button with a `NavSheet` (`nav-sheet.tsx`), and logo and theme toggle leave the bar), rax `RailShell` (`frame.tsx`; `sidebar.tsx` `railNav`): the rail holds Overview (the filtered project's or the org's), Inbox and, after a `divider`, the visible products, with Connect and Settings at the bottom (`railEnd`), a bottom tab bar on phones (with more than 6 rail items, Connect and Settings move to the top of the user menu there unless current: `phoneRail` in `sidebar.tsx`)
+- The subnav column beside it lists the current section's pages with their icons, a row above the page below 1024px (scrolled to the current page), on phones a button with a `NavSheet` of the pages; the overview has none there, its projects are in the top bar's sheet.
   - Product: its `nav` in one order for every product: data pages, then the group Configure (entries with `settings: true`), then the `connect` entry last.
   - Overview: "All projects" and the group Projects.
   - Settings (in the rail for everyone): "Organization", the group Projects (project settings, only there, for projects where environments or keys may be managed) and the group Account (`accountNav`).
@@ -11,7 +11,7 @@ Layout, navigation, overviews, Connect, Inbox, entity pages, quick menu, router 
 - The version line (`about.tsx` `SidebarFooter`: version, website, GitHub, interface settings; logo and name are in the top bar) is the subnav's `footer` from 1024px, else (and on pages without a subnav, e.g. Connect) at the end of the page
 - The subnav and the rail collapse to their icons (`subnavCollapsible`, the button before the version, kept per browser in localStorage `pulseward:subnav-collapsed`, the interface settings button as `collapsedFooter`)
 - The notification bell in the top bar (`notifications.tsx`, see core/notifications)
-- Environment picker in the top bar on product pages (`EnvironmentPicker`, from 768px; below, a select above the page)
+- Environment picker in the top bar on product pages (`EnvironmentPicker`, from 1024px; below, a select above the page, on phones beside the pages button)
 - Org and project overviews (product panels from `ModuleDef.summary`)
 - The Inbox (`inbox.tsx`, `/:org/inbox?view=mine&project=`): one table of `ModuleDef.inbox(org, signal, {mine, project})` sections of the visible products, newest first, with each product's links to its full filtered lists.
   - Open = Errors regressed or first seen in 24 h (escalating is no stored state), Security open high/critical findings, Uptime open unacknowledged incidents, Observe firing/no-data alert rules. Mine = assigned to the user (Observe returns null).
