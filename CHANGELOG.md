@@ -4,6 +4,15 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.25.3] - 2026-12-24
+
+### Changed
+
+- Phones: lists show only the search and a Filters button that opens the other filters, with a count of the active ones.
+- Phones: the Pulseward logo is in the top bar.
+- Phones: narrower spacing, the figures on the overview stay on one line, and the product pages show two figures per row instead of one.
+- The compact density also narrows the spacing of pages, panels and figures, on touch screens too. Before, it changed only controls and table rows, so nothing on the overview.
+
 ## [0.25.2] - 2026-12-24
 
 ### Changed

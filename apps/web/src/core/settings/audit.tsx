@@ -200,7 +200,7 @@ export function AuditPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <FilterBar query={action} onQueryChange={setAction} placeholder="Filter by action, e.g. tenancy.member">
+      <FilterBar query={action} onQueryChange={setAction} placeholder="Filter by action, e.g. tenancy.member" active={[params.get("actor"), params.get("from"), params.get("to")].filter(Boolean).length}>
         {members.data && (
           <div className="w-full sm:w-48">
             <Select aria-label="Actor" value={params.get("actor") ?? ""} onValueChange={(v) => setFilter("actor", v || null)} items={actors} />

@@ -155,7 +155,7 @@ export function MetricsPage() {
           />
         </Field>
       </div>
-      <FilterBar query={text} onQueryChange={setText} placeholder="Search the catalog">
+      <FilterBar query={text} onQueryChange={setText} placeholder="Search the catalog" active={o.range.param || o.range.absolute ? 1 : 0}>
         <TimeRangePicker range={o.range} />
         <Select
           aria-label="Service"

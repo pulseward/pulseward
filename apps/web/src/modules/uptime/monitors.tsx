@@ -273,7 +273,7 @@ export function MonitorsPage() {
         }
       />
       {/* On phones the filters pair up: half the row minus half of FilterBar's 12px gap. */}
-      <FilterBar query={f.q} onQueryChange={(v) => set("q", v)} placeholder="Search monitors">
+      <FilterBar query={f.q} onQueryChange={(v) => set("q", v)} placeholder="Search monitors" active={[f.status.length, f.type, f.tls, f.tags.length].filter(Boolean).length}>
         <MultiSelect
           aria-label="Status"
           className="w-[calc(50%-6px)] sm:w-40"

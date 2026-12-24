@@ -88,7 +88,7 @@ export function IncidentsPage() {
           </>
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search monitors">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search monitors" active={[status !== "all", mine, ack !== "all"].filter(Boolean).length}>
         <SegmentedControl
           label="Status"
           value={status}

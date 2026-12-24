@@ -256,6 +256,7 @@ export function LogsPage() {
         onQueryChange={setText}
         placeholder='Search: words, "phrase", -word, a OR b, key=value'
         searchLabel="Search logs"
+        active={[o.range.param || o.range.absolute, severity, service].filter(Boolean).length}
       >
         <SearchHelp />
         <TimeRangePicker range={o.range} paused={live} />

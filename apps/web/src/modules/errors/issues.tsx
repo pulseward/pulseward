@@ -152,7 +152,7 @@ export function IssuesPage() {
           </>
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} inputRef={inputRef} placeholder="Search text, is:resolved, release:1.2, browser.name:Chrome">
+      <FilterBar query={query} onQueryChange={setQuery} inputRef={inputRef} placeholder="Search text, is:resolved, release:1.2, browser.name:Chrome" active={[status !== defaultStatus, level].filter(Boolean).length}>
         <SearchHelp query={query} onQueryChange={setQuery} inputRef={inputRef} />
         <SavedSearches />
         <SegmentedControl

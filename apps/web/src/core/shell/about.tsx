@@ -90,7 +90,7 @@ export function InterfaceSettings() {
               ]}
             />
           </FieldGroup>
-          <FieldGroup label="Density" hint="Compact fits more rows and smaller controls on screen. Touch screens keep the larger sizes.">
+          <FieldGroup label="Density" hint="Compact narrows the spacing and fits more rows and smaller controls on screen. Touch screens keep the larger controls.">
             <SegmentedControl
               label="Density"
               value={density}

@@ -345,7 +345,7 @@ export function AlertsPage() {
       />
       <SilenceHint source="observe" />
       {canCreate && <NoChannels channels={channels} />}
-      <FilterBar query={text} onQueryChange={setText} placeholder="Search rules">
+      <FilterBar query={text} onQueryChange={setText} placeholder="Search rules" active={[stateFilter, typeFilter].filter(Boolean).length}>
         <Select aria-label="State" className="w-full sm:w-36" value={stateFilter} onValueChange={(v) => setParam({ state: v || null })} items={STATES} />
         <Select aria-label="Signal" className="w-full sm:w-36" value={typeFilter} onValueChange={(v) => setParam({ type: v || null })} items={[{ value: "", label: "All signals" }, ...SIGNALS]} />
         <FilterChips items={ruleFilter ? [{ value: "rule", label: clip(`Rule: ${ruleName ?? ruleFilter}`) }] : []} onRemove={() => setParam({ rule: null })} />

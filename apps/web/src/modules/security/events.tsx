@@ -149,7 +149,7 @@ export function EventsPage() {
           </>
         }
       />
-      <FilterBar query={filters.ip || filters.account} onQueryChange={(v) => set(subjectQuery(v), true)} placeholder="IP, user ID, email or email hash">
+      <FilterBar query={filters.ip || filters.account} onQueryChange={(v) => set(subjectQuery(v), true)} placeholder="IP, user ID, email or email hash" active={[s.range.param || s.range.absolute, filters.type, filters.outcome, filters.reputation, filters.agent].filter(Boolean).length}>
         <RangePicker s={s} />
         <Select aria-label="Type" className="w-full sm:w-56" value={filters.type} onValueChange={(v) => set({ type: v || null })} items={typeItems} />
         <Select

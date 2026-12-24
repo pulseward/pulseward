@@ -122,6 +122,7 @@ export function FindingsPage() {
         query={query}
         onQueryChange={setQuery}
         placeholder="Title, rule, ID, IP, user ID or email"
+        active={[params.get("status"), severity, rule, assignee, response].filter(Boolean).length}
       >
         <MultiSelect
           aria-label="Status"
