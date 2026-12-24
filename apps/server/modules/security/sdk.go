@@ -25,7 +25,7 @@ import (
 
 // sdkLatest is the version of packages/security-sdk this build ships (TestSDKLatest keeps it equal
 // to package.json, so bump both together).
-const sdkLatest = "0.6.1"
+const sdkLatest = "0.6.2"
 
 // sdkFeatures: what an update brings, by the SDK version that introduced it (oldest first).
 var sdkFeatures = []struct{ Since, Feature string }{
