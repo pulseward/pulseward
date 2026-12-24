@@ -16,6 +16,11 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Fixed
 
 - Security Actions tables (the Actions page, findings, profiles, the policy's blocklist) no longer scroll sideways at desktop widths and are about a third narrower on phones: the finding link moved under the action, on phones the blocked value too.
+- Security: the page of an account or IP no longer says "Not blocked" while the app's SDK blocks it on its own or a new sign-in is required; it shows what applies and until when (`appBlockedUntil` in the API).
+- Security: a finding whose attacker the app blocked shows the action of the SDK rule that did it under "Rule action now", not that of "Detected by the SDK".
+- Security overview: the table of the five newest open findings is called **Latest open findings**, so its "5 of 5" no longer reads as the total.
+- Security: words in detail lists no longer break in the middle, counts of one are singular, and the message after an action shortens long account hashes.
+- Security docs: denied requests an SDK adapter already reports must not be reported again with `accessDenied`, or they count twice.
 
 ## [0.23.0] - 2026-12-21
 

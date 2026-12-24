@@ -64,10 +64,10 @@ export function OverviewPage() {
           <VolumeChart data={d} />
         </Panel>
         <DataTable
-          label="Open findings"
+          label="Latest open findings"
           icon={<TriangleAlert />}
           iconTone="danger"
-          title="Open findings"
+          title="Latest open findings"
           description={
             d && Object.keys(d.openBySeverity).length > 0
               ? (["critical", "high", "medium", "low", "info"] as const)

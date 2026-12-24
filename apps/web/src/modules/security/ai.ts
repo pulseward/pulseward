@@ -2,7 +2,7 @@
 
 import { commentsMarkdown, type Comment } from "@/kernel/comments";
 import { md } from "@/kernel/copy-for-ai";
-import { ACTION_TEXT, sdkUpdateText } from "./lib";
+import { ACTION_TEXT, count, sdkUpdateText } from "./lib";
 import type { AccountProfile, Action, Finding, IpProfile, Overview, SecurityEvent } from "./types";
 
 // "Copy for AI" texts: self-contained Markdown with the data and a request for analysis. Account
@@ -67,7 +67,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
       ["Subject", `${f.subjectKind} ${f.subjectKind === "ip" ? f.ip || f.subject : f.subject}`],
       ["Country", f.country],
       ["Projects", f.projects.join(", ")],
-      ["Measured", f.details.measured !== undefined ? `${f.details.measured} ${f.details.unit ?? ""} (limit ${f.details.limit} in ${f.details.windowSeconds} s)` : undefined],
+      ["Measured", f.details.measured !== undefined ? `${count(f.details.measured, f.details.unit ?? "")} (limit ${f.details.limit} in ${f.details.windowSeconds} s)` : undefined],
       ["Would have blocked", f.details.wouldBlock ? `${f.details.wouldBlock.kind} ${f.details.wouldBlock.value} for ${f.details.wouldBlock.seconds} s (rule on Block)` : undefined],
       ["Events", f.eventCount],
       ["First seen", f.firstSeen],
@@ -77,7 +77,7 @@ export function findingMarkdown(f: Finding, evidence: SecurityEvent[], actions: 
     actions.length
       ? md.table(["Action", "Value", "Active", "Expires", "Automatic", "Refused requests", "Reason"], actions.map((a) => [`${a.type} ${a.kind}`, a.value, a.active ? "yes" : "no", a.expiresAt ?? "never", a.automatic ? "yes" : "no", a.refused ?? "", a.reason]))
       : "None yet.",
-    md.heading(2, `Evidence (${evidence.length} events)`),
+    md.heading(2, `Evidence (${count(evidence.length, "events")})`),
     evidence.length ? eventRows(evidence) : "No evidence kept.",
     commentsMarkdown(ctx.comments),
     md.heading(2, "Request"),
@@ -91,6 +91,7 @@ export function profileMarkdown(kind: "IP" | "account", id: string, p: IpProfile
     md.heading(1, `Security profile of ${kind} ${id}`),
     md.kv([
       ["IP reputation", "reputation" in p && p.reputation.length ? `${p.reputation.join(", ")} (public lists: Tor exit nodes, Spamhaus DROP, abuse.ch Feodo Tracker botnet C2; datacenter = a hosting network's ASN)` : undefined],
+      ["Blocked by the app's SDK until", p.appBlockedUntil ?? undefined],
       ["First seen", st.firstSeen],
       ["Last seen", st.lastSeen],
       ["Events", st.events],

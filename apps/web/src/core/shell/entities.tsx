@@ -119,7 +119,7 @@ export function IpPage({ modules = allModules }: { modules?: ModuleDef[] }) {
         <Panel title="Summary">
           <div className="flex flex-col gap-3">
             <KeyValueList
-              className="break-all"
+              className="[overflow-wrap:anywhere]"
               items={[
                 { key: "IP address", value: <Copyable value={ip} what="IP address" mono /> },
                 {
@@ -152,7 +152,7 @@ export function UserPage({ modules = allModules }: { modules?: ModuleDef[] }) {
       aiSummary={() => md.kv([[email ? "Email" : "User ID", user]])}
       summary={
         <Panel title="Summary" description="A user of your apps, as your SDKs report them (user ID or email).">
-          <KeyValueList className="break-all" items={[{ key: email ? "Email" : "User ID", value: <Copyable value={user} what={email ? "email" : "user ID"} mono /> }]} />
+          <KeyValueList className="[overflow-wrap:anywhere]" items={[{ key: email ? "Email" : "User ID", value: <Copyable value={user} what={email ? "email" : "user ID"} mono /> }]} />
         </Panel>
       }
     />

@@ -17,7 +17,7 @@ function Profile({ s, p, filter, profileHref, reload }: { s: Sec; p: IpProfile |
   return (
     <>
       <div className="flex flex-wrap items-center gap-3">
-        <BlockStatus actions={p.actions} />
+        <BlockStatus p={p} />
         <ButtonLink href={profileHref} size="sm">
           Full security profile
         </ButtonLink>

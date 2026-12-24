@@ -115,7 +115,7 @@ describe("IP reputation", () => {
   });
 
   it("names the reputation in Copy for AI", () => {
-    const p = { ip: "203.0.113.66", ipHash: "b".repeat(32), reputation: ["tor", "datacenter"], accounts: [], findings: [], actions: [], stats: { firstSeen: null, lastSeen: null, events: 1, failedAuth: 1, logins: 0, denied: 0, blocked: 0, types: [], countries: [], projects: [], client: null } } as IpProfile;
+    const p = { ip: "203.0.113.66", ipHash: "b".repeat(32), reputation: ["tor", "datacenter"], appBlockedUntil: null, accounts: [], findings: [], actions: [], stats: { firstSeen: null, lastSeen: null, events: 1, failedAuth: 1, logins: 0, denied: 0, blocked: 0, types: [], countries: [], projects: [], client: null } } as IpProfile;
     const text = profileMarkdown("IP", p.ip, p, [event]);
     expect(text).toContain("**IP reputation**: tor, datacenter");
     expect(text).toMatch(/\| tor \|/);

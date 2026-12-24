@@ -15,7 +15,7 @@ import { AiActions } from "@/kernel/ai-actions";
 import { GeoAttribution } from "@/kernel/geo";
 import { Copyable } from "@/kernel/copy";
 import { eventMarkdown, eventsMarkdown } from "./ai";
-import { AccountLink, capitalize, countryName, FAILED_AUTH_TYPES, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, subjectQuery, useCursorList, useParam, useSecurity } from "./lib";
+import { AccountLink, capitalize, count, countryName, FAILED_AUTH_TYPES, FilterLink, fmtTime, IpLink, LoadError, LoadMore, OutcomeBadge, RangePicker, type Sec, subjectQuery, useCursorList, useParam, useSecurity } from "./lib";
 import { clip } from "@/kernel/format";
 import { AGENT_CATEGORIES, type SecurityEvent } from "./types";
 import { REPUTATION, ReputationBadges } from "./reputation";
@@ -76,7 +76,7 @@ export function EventRow({ s, e, open, onToggle, ai = true }: { s: Sec; e: Secur
             </div>
           )}
           <KeyValueList
-            className="break-all"
+            className="[overflow-wrap:anywhere]"
             items={[
               { key: "Time", value: fmtTime(e.timestamp) },
               { key: "Event ID", value: <Copyable value={e.id} what="event ID" mono /> },
@@ -176,7 +176,7 @@ export function EventsPage() {
         <FilterChips items={chips.map((k) => ({ value: k, label: `${k}: ${clip(k === "country" ? countryName(filters[k]) : filters[k], 24)}` }))} onRemove={(k) => set({ [k]: null })} />
       </FilterBar>
       {list.error && <LoadError title="Could not load events" error={list.error} retry={list.reload} />}
-      <Panel flush title={`${list.rows.length}${list.next ? "+" : ""} events`}>
+      <Panel flush title={list.next ? `${list.rows.length}+ events` : count(list.rows.length, "events")}>
         {list.state === "loading" && list.rows.length === 0 ? (
           <ListSkeleton />
         ) : list.rows.length === 0 ? (

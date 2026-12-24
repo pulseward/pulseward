@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"testing"
+	"time"
 )
 
 // A finding says what was done about it (response), block actions count the requests the SDKs
@@ -86,6 +87,13 @@ func TestFindingResponse(t *testing.T) {
 	app := get[struct{ AppRefused *int64 }](e, p.api("/findings/"+sf[0].ShortID), p.owner)
 	if app.AppRefused == nil || *app.AppRefused != 4 {
 		t.Errorf("appRefused: %v", app.AppRefused)
+	}
+	// "Rule action now" is the action of the SDK rule that blocked, not of sdk_detection (monitor here).
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 30, "rules": blockRules("scanner", "bot_traffic", "brute_force_ip")}); code != 200 {
+		t.Fatalf("policy: %d %s", code, b)
+	}
+	if d := get[struct{ Policy struct{ Action string } }](e, p.api("/findings/"+sf[0].ShortID), p.owner); d.Policy.Action != "block" {
+		t.Errorf("rule action now: %q", d.Policy.Action)
 	}
 
 	// Filter and 422.
@@ -169,5 +177,40 @@ func TestAutoHandledAndSearch(t *testing.T) {
 	want("revoked", 1, "status=open")
 	if n := openCount(); n != 1 {
 		t.Errorf("open count after revoke: %d", n)
+	}
+}
+
+// A profile says until when the app's SDK blocks its subject locally: only while the rule is on block,
+// only for the kind of subject the rule blocks, until the blocks are lifted, and only in its own org.
+func TestProfileAppBlock(t *testing.T) {
+	e := newEnv(t)
+	p, q := e.project("", ""), e.project("", "")
+	const ip, user = "203.0.113.190", "usr_probe"
+	until := func(p proj, path string) *time.Time {
+		return get[struct{ AppBlockedUntil *time.Time }](e, p.api(path), p.owner).AppBlockedUntil
+	}
+	detection := func(seconds any) map[string]any {
+		return ev("detection.authz_probe", map[string]any{"ip": ip, "actor": map[string]any{"id": user}, "outcome": "blocked", "severity": "high",
+			"attributes": map[string]any{"rule": "authz_probe", "subjectKind": "account", "blockSeconds": seconds}})
+	}
+	e.send(p, detection(3600), detection("forged"), detection(1e300))
+	if got := until(p, "/accounts/"+user); got != nil {
+		t.Errorf("rule on monitor: blocked until %v", got)
+	}
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 30, "rules": blockRules("authz_probe")}); code != 200 {
+		t.Fatalf("policy: %d %s", code, b)
+	}
+	if got := until(p, "/accounts/"+user); got == nil || time.Until(*got) < 59*time.Minute {
+		t.Errorf("account: blocked until %v", got)
+	}
+	if got := until(p, "/ips/"+ip); got != nil {
+		t.Errorf("the IP is not what the rule blocked: %v", got)
+	}
+	if got := until(q, "/accounts/"+user); got != nil {
+		t.Errorf("other tenant: %v", got)
+	}
+	e.post(p.papi("/actions"), p.owner, map[string]any{"type": "clear", "kind": "account", "value": user})
+	if got := until(p, "/accounts/"+user); got != nil {
+		t.Errorf("after lifting local blocks: %v", got)
 	}
 }

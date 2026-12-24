@@ -22,17 +22,24 @@ import { findingColumns } from "./findings";
 import { Badge } from "@a31labs/rax/badge";
 import { EmptyState } from "@a31labs/rax/empty-state";
 import { AccountLink, countryName, FAILED_AUTH_TYPES, FilterLink, fmt, fmtTime, IpLink, ipTarget, LoadError, useApi, useSecurity, type Sec } from "./lib";
-import type { AccountProfile, AccountRow, Action, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
+import type { AccountProfile, AccountRow, IpProfile, IpRow, ProfileStats, SecurityEvent } from "./types";
 import { ReputationBadges } from "./reputation";
 
-/** Blocked, allowed or neither, from the active actions. */
-export function BlockStatus({ actions }: { actions: Action[] }) {
-  const active = actions.filter((a) => a.active && (a.type === "block" || a.type === "allow"));
+/** Blocked (by an action or by the app's own SDK), allowed, or neither, and whether a new sign-in is required. */
+export function BlockStatus({ p: { actions, appBlockedUntil } }: { p: IpProfile | AccountProfile }) {
+  const active = actions.filter((a) => a.active);
   const block = active.find((a) => a.type === "block");
   const allow = active.find((a) => a.type === "allow");
   if (block) return <Badge tone="danger">{`Blocked${block.kind === "cidr" ? ` (range ${block.value})` : ""} ${block.expiresAt ? `until ${fmtTime(block.expiresAt)}` : "until revoked"}`}</Badge>;
   if (allow) return <Badge tone="ok">Allowed (exempt from rules)</Badge>;
-  return <Badge tone="idle">Not blocked</Badge>;
+  const stepUp = active.find((a) => a.type === "step_up");
+  if (!appBlockedUntil && !stepUp) return <Badge tone="idle">Not blocked</Badge>;
+  return (
+    <span className="flex flex-wrap gap-1">
+      {appBlockedUntil && <Badge tone="danger">{`Blocked in app until ${fmtTime(appBlockedUntil)}`}</Badge>}
+      {stepUp && <Badge tone="warn">{`New sign-in required ${stepUp.expiresAt ? `until ${fmtTime(stepUp.expiresAt)}` : "until revoked"}`}</Badge>}
+    </span>
+  );
 }
 
 const failedAuth = { type: FAILED_AUTH_TYPES, outcome: "failed" }; // exactly the counted failed sign-ins
@@ -86,7 +93,7 @@ export function Summary({ s, st, extra, filter }: { s: Sec; st: ProfileStats; ex
   return (
     <Panel title="Summary">
       <KeyValueList
-        className="break-all"
+        className="[overflow-wrap:anywhere]"
         items={[
           ...extra,
           { key: "First seen", value: st.firstSeen ? <RelativeTime date={st.firstSeen} /> : "–" },
@@ -134,7 +141,7 @@ export function IpPage() {
       <PageHeader
         icon={<Network />}
         title={`IP ${label}`}
-        description={<BlockStatus actions={p.actions} />}
+        description={<BlockStatus p={p} />}
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
@@ -213,7 +220,7 @@ export function AccountPage() {
       <PageHeader
         icon={<KeyRound />}
         title={`Account ${shortAccount}`}
-        description={<BlockStatus actions={p.actions} />}
+        description={<BlockStatus p={p} />}
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">

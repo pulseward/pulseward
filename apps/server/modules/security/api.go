@@ -792,9 +792,14 @@ func (m *Module) getFinding(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// An app block came from an SDK rule: that rule's action, not the one of sdk_detection.
+	rules, acting := ps.effectiveRules(), f.Rule
+	if _, ok := rules[resp.AppBlocked]; ok {
+		acting = resp.AppBlocked
+	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"finding": f, "evidence": evidence, "actions": actions, "appRefused": appRefused,
 		"rule":   map[string]string{"name": f.Rule, "title": ri.Title, "description": ri.Description},
-		"policy": map[string]any{"action": ps.effectiveRules()[f.Rule].Action}})
+		"policy": map[string]any{"action": rules[acting].Action}})
 	return nil
 }
 
@@ -1043,6 +1048,49 @@ func (m *Module) stats(ctx context.Context, where string, value string, b *pgx.B
 	})
 }
 
+// appBlockedUntil is when the last local block of the subject ends that an app's SDK reported
+// (detection.<rule>, outcome blocked), nil without one in force. A block ends early when its rule
+// leaves block or when someone lifts the subject's local blocks (a clear, or revoking a block).
+func (m *Module) appBlockedUntil(ctx context.Context, where, value, kind string, actions []actionJSON) (*time.Time, error) {
+	var lifted time.Time
+	for _, a := range actions {
+		if a.Type == "clear" && a.CreatedAt.After(lifted) {
+			lifted = a.CreatedAt
+		}
+		if a.Type == "block" && a.RevokedAt != nil && a.RevokedAt.After(lifted) {
+			lifted = *a.RevokedAt
+		}
+	}
+	// The attributes come from the app: only numbers count, capped at the longest block a rule may have.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT project_id::text, type,
+			max(timestamp + make_interval(secs => LEAST(GREATEST((attributes->>'blockSeconds')::numeric, 0), 2592000)::float8))
+		FROM security.events WHERE org_id = $2 AND project_id = ANY($1) AND `+where+` AND type LIKE 'detection.%' AND outcome = 'blocked'
+		AND attributes->>'subjectKind' = $4 AND jsonb_typeof(attributes->'blockSeconds') = 'number' AND timestamp > $5
+		GROUP BY 1, 2`, kernel.ProjectIDs(ctx), kernel.OrgFrom(ctx).ID, value, kind, lifted)
+	type block struct {
+		Project, Type string
+		Until         time.Time
+	}
+	blocks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[block])
+	if err != nil {
+		return nil, fmt.Errorf("local blocks: %w", err)
+	}
+	var last *time.Time
+	for _, b := range blocks {
+		if !b.Until.After(time.Now()) || (last != nil && !b.Until.After(*last)) {
+			continue
+		}
+		ps, err := m.settings(ctx, m.deps.Pool, b.Project)
+		if err != nil {
+			return nil, err
+		}
+		if ps.effectiveRules()[strings.TrimPrefix(b.Type, "detection.")].Action == "block" {
+			last = &b.Until
+		}
+	}
+	return last, nil
+}
+
 func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	hash, ip := m.ipFilter(r.PathValue("ip"))
@@ -1059,6 +1107,8 @@ func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 		// Reputation: tags the IP's events got at ingest plus, when a project in view has reputation
 		// on, what the lists say now (datacenter by the latest event's ASN).
 		Reputation []string `json:"reputation"`
+		// AppBlockedUntil: see appBlockedUntil.
+		AppBlockedUntil *time.Time `json:"appBlockedUntil"`
 	}
 	out.IPHash = hash
 	var stored []string
@@ -1109,6 +1159,9 @@ func (m *Module) ipProfile(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	if out.AppBlockedUntil, err = m.appBlockedUntil(ctx, `ip_hash = $3`, hash, "ip", out.Actions); err != nil {
+		return err
+	}
 	kernel.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
@@ -1144,6 +1197,8 @@ func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 		Findings    []findingJSON `json:"findings"`
 		Actions     []actionJSON  `json:"actions"`
 		UserLinks   []userLink    `json:"userLinks"` // the user's page in each app that set a user link
+		// AppBlockedUntil: see appBlockedUntil.
+		AppBlockedUntil *time.Time `json:"appBlockedUntil"`
 	}
 	acc = accountKey(acc)
 	out.Account = acc
@@ -1187,6 +1242,9 @@ func (m *Module) accountProfile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if out.Actions, _, err = m.actions(ctx, `kind = 'account' AND value = ANY($2)`, []any{keys}, 50); err != nil {
+		return err
+	}
+	if out.AppBlockedUntil, err = m.appBlockedUntil(ctx, where, acc, "account", out.Actions); err != nil {
 		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, out)

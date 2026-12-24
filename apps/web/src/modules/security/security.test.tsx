@@ -328,7 +328,7 @@ describe("security UI", () => {
       ["POST /api/v1/orgs/acme/projects/web/security/actions"]: { action: { id: "a1", project: "web", type: "block", kind: "ip", value: "203.0.113.9", active: true } },
     });
     open(`/acme/security/findings/${finding.id}?project=hub`);
-    expect(await screen.findByText("Evidence (1 events)")).toBeTruthy();
+    expect(await screen.findByText("Evidence (1 event)")).toBeTruthy();
     // Evidence outlives retention: no per-event Analyze with AI there (the finding has its own).
     await userEvent.click(screen.getByRole("button", { name: /auth\.login\.failed/ }));
     expect(screen.getByText("Event ID")).toBeTruthy();
@@ -393,6 +393,34 @@ describe("security UI", () => {
     open(`/acme/security/findings/${finding.id}`);
     expect(await screen.findByText("The app's SDK blocked the IP locally (rule brute_force_ip). No refused requests reported yet (needs SDK 0.6.0).")).toBeTruthy();
     expect(screen.getAllByText("Blocked in app").length).toBeGreaterThan(0);
+  });
+
+  it("finding detail: one of something is singular", async () => {
+    const one = (unit: string) => ({ ...finding, details: { measured: 1, limit: 1, windowSeconds: 3600, unit } });
+    for (const [unit, text] of [["successful sign-ins", "1 successful sign-in (limit 1 in"], ["SDK detections", "1 SDK detection (limit 1 in"], ["countries", "1 country (limit 1 in"], ["new country", "1 new country (limit 1 in"]] as const) {
+      mockApi({ [`GET ${ORG}/findings/${finding.id}`]: { finding: one(unit), evidence: [], actions: [] } });
+      open(`/acme/security/findings/${finding.id}`);
+      expect(await screen.findByText((t) => t.startsWith(text))).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("account profile: says when a new sign-in is required and when the app blocks it", async () => {
+    const until = "2099-01-01T10:00:00Z";
+    const stats = { firstSeen: null, lastSeen: null, events: 1, failedAuth: 0, logins: 0, denied: 0, blocked: 0, types: [], countries: [], projects: ["web"], client: null };
+    const profile = { account: "u1", actorIds: ["u1"], emailHashes: [], stats, ips: [], findings: [], actions: [], userLinks: [], appBlockedUntil: null };
+    const stepUp = { id: "a1", project: "web", type: "step_up", kind: "account", value: "u1", active: true, expiresAt: until, createdAt: until, reason: "" };
+    const show = async (extra: object, text: RegExp) => {
+      mockApi({ [`GET ${ORG}/accounts/u1`]: { ...profile, ...extra }, [`GET ${ORG}/events`]: { events: [], nextCursor: null } });
+      open("/acme/security/accounts/u1");
+      expect(await screen.findByText(text)).toBeTruthy();
+      const none = screen.queryByText("Not blocked");
+      cleanup();
+      return none;
+    };
+    expect(await show({}, /^Not blocked$/)).toBeTruthy();
+    expect(await show({ actions: [stepUp] }, /^New sign-in required until /)).toBeNull();
+    expect(await show({ appBlockedUntil: until }, /^Blocked in app until /)).toBeNull();
   });
 
   it("findings: the response filter goes to the server", async () => {
