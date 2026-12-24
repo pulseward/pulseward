@@ -289,10 +289,10 @@ export function TopBar() {
   );
 }
 
-/** The logo, leading home; phones leave its room to the context button (the tab bar has Overview). */
+/** The logo, leading home; below 1024px the mark alone. */
 export function Brand() {
   return (
-    <Link to="/" className="flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2 max-sm:hidden" aria-label="Pulseward home">
+    <Link to="/" className="flex shrink-0 items-center gap-2 rounded-ctl p-1 font-bold text-ink hover:bg-surface-2 max-sm:min-h-11" aria-label="Pulseward home">
       <LogoMark className="text-accent" />
       <span className="hidden lg:inline">Pulseward</span>
     </Link>

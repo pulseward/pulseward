@@ -121,7 +121,7 @@ export function InboxPage() {
           </>
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="Search" active={mine ? 1 : 0}>
         <SegmentedControl
           label="View"
           value={mine ? "mine" : "open"}

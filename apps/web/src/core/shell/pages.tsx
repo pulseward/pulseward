@@ -67,6 +67,8 @@ export function RootRedirect() {
   return <div className="grid place-items-center py-16"><Spinner /></div>;
 }
 
+const DAY = " (24 h)";
+
 /** A product's live figures (ModuleDef.summary), each with its trend and linking to the rows it counts. */
 
 function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org: string; project: string | null; onData: OnData }) {
@@ -108,7 +110,7 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
     <Panel
       // the body (last child) fills the row's height, so "Start setup" sits in its middle in a shorter panel too
       className="flex flex-col *:last:flex-1"
-      title={module.label}
+      title={phone && items?.some((i) => i.label.endsWith(DAY)) ? `${module.label} · 24 h` : module.label}
       // Phones: no description, so a panel is a glance (name, figures, recent checks or shares).
       description={phone ? undefined : module.description}
       icon={<module.icon aria-hidden />}
@@ -134,19 +136,20 @@ function ProductPanel({ module, org, project, onData }: { module: ModuleDef; org
           href={withFilters(`/${org}/${module.id}${connect ? "/connect" : ""}`, { project })}
           prompt={module.setupPrompt && (() => setupPrompt([module], { origin: window.location.origin, org: tenant.org, project: tenant.project }))}
         >
-          {/* Phones: the figures compact, two or three per row so none is left alone. */}
+          {/* Phones: the figures compact, two or three per row so none is left alone. Three share the width by
+              their content and leave "(24 h)" to the title, so label and figure stay on one line. */}
           {phone ? (
-            <StatGrid className={items.length === 1 ? "grid-cols-1" : items.length % 3 === 0 || items.length > 4 ? "grid-cols-3" : "grid-cols-2"}>
+            <StatGrid className={items.length === 1 ? "grid-cols-1" : items.length % 3 === 0 || items.length > 4 ? "grid-cols-[repeat(3,auto)]" : "grid-cols-2"}>
               {items.map((i) => {
                 const attention = i.value > 0 && (i.tone === "danger" || i.tone === "warn") ? i.tone : undefined;
                 return (
                   <Stat
                     key={i.label}
                     href={summaryHref(org, module.id, i.path, project)}
-                    label={i.label}
+                    label={i.label.replace(DAY, "")}
                     value={i.value < 10_000 ? i.value.toLocaleString() : i.value.toLocaleString(undefined, { notation: "compact", maximumFractionDigits: 1 })}
                     tone={attention}
-                    className="px-3 py-2.5"
+                    size="sm"
                   />
                 );
               })}

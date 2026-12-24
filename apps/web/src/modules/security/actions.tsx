@@ -307,7 +307,7 @@ export function ActionsPage() {
           </div>
         }
       />
-      <FilterBar query={query} onQueryChange={setQuery} placeholder="IP, account, or text in value or reason">
+      <FilterBar query={query} onQueryChange={setQuery} placeholder="IP, account, or text in value or reason" active={active || blocks ? 1 : 0}>
         <SegmentedControl
           label="Show"
           value={blocks ? "blocks" : active ? "active" : "all"}

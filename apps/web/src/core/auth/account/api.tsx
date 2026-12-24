@@ -130,7 +130,7 @@ export function ApiReferencePage() {
         onRetry={ref.reload}
         pageSize={50}
         toolbar={
-          <FilterBar query={query} onQueryChange={setQuery} placeholder="Search path or permission">
+          <FilterBar query={query} onQueryChange={setQuery} placeholder="Search path or permission" active={module ? 1 : 0}>
             <Select value={module} onValueChange={setModule} aria-label="Module" items={[{ value: "", label: "All modules" }, ...modules.map((m) => ({ value: m, label: m }))]} />
           </FilterBar>
         }

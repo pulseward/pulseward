@@ -106,7 +106,7 @@ export function TracesPage() {
           </div>
         }
       />
-      <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names">
+      <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names" active={[o.range.param || o.range.absolute, service, status, minText].filter(Boolean).length}>
         <TimeRangePicker range={o.range} />
         <Select aria-label="Service" className="w-[calc(50%-6px)] sm:w-48" value={service} onValueChange={(v) => set({ service: v || null })} items={serviceItems(services.stale?.services, service)} />
         <Select
