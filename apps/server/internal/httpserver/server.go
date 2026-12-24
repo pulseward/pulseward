@@ -121,9 +121,15 @@ func spa(fsys fs.FS) http.Handler {
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if name != "" {
 			if st, err := fs.Stat(fsys, name); err == nil && !st.IsDir() {
+				// Always say how long: without the header a CDN picks its own time (Cloudflare: hours for
+				// .js), and devices would keep running the old service worker after an update.
+				cache := "no-cache"
 				if strings.HasPrefix(name, "assets/") { // Vite content-hashes these
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					cache = "public, max-age=31536000, immutable"
+				} else if strings.HasSuffix(name, ".png") { // icons; push notifications load them when they arrive
+					cache = "public, max-age=86400"
 				}
+				w.Header().Set("Cache-Control", cache)
 				files.ServeHTTP(w, r)
 				return
 			}
