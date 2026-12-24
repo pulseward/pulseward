@@ -134,6 +134,10 @@ describe("notification channels", () => {
     await userEvent.click(within(dialog).getByRole("combobox", { name: "Type" }));
     await userEvent.click(await screen.findByRole("option", { name: "Claude Code" }));
     expect(within(dialog).getByText(/with the organization "acme"/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Assess findings" }));
+    expect(within(dialog).getByText(/The assessment is the only change you may make/)).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("switch", { name: /May also block/ }));
+    expect(within(dialog).getByText(/you may block its source once/)).toBeTruthy();
     const url = "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire";
     await userEvent.type(within(dialog).getByLabelText("Fire URL"), url);
     await userEvent.type(within(dialog).getByPlaceholderText("sk-ant-oat01-…"), "sk-ant-oat01-x");
@@ -144,7 +148,9 @@ describe("notification channels", () => {
   it("documents the same agent prompt", () => {
     const docs = readFileSync(join(process.cwd(), "../../docs/ai/automatic-fixes.md"), "utf8");
     expect(docs).toContain(agentPrompt("claude", "acme"));
-    expect(docs.split(AGENT_GUARD)).toHaveLength(4); // the workflow, the scheduled check and the prompt
+    expect(docs).toContain(agentPrompt("claude", "acme", "assess"));
+    expect(docs.split(AGENT_GUARD)).toHaveLength(6); // the workflow, the scheduled check and the three prompts
+    expect(docs).toContain(agentPrompt("claude", "acme", "contain"));
     expect(agentPrompt("grok", "acme")).toContain(AGENT_GUARD);
   });
 

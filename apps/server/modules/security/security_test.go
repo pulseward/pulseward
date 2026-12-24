@@ -44,7 +44,11 @@ func (testAuth) Authenticate(r *http.Request) (kernel.Principal, error) {
 	if id == "" {
 		return kernel.Principal{}, kernel.ErrUnauthenticated
 	}
-	return kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: true, Method: "oauth:google"}, nil
+	pr := kernel.Principal{Kind: kernel.PrincipalUser, UserID: id, TwoFactor: true, Method: "oauth:google"}
+	if s := r.Header.Get("X-Test-Scopes"); s != "" { // an API token with these scopes
+		pr.TokenID, pr.Scopes = "00000000-0000-0000-0000-000000000001", strings.Fields(s)
+	}
+	return pr, nil
 }
 
 type recAudit struct {

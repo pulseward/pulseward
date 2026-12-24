@@ -28,6 +28,12 @@ export const SETUP_SCOPES = [
 export const TRIAGE_SCOPES = ["*.*.view", "errors.issues.manage", "security.findings.manage", "uptime.incidents.manage"];
 
 /**
+ * "Security agent": read everything, assess findings, and block a finding's IP or account for a limited time in
+ * projects whose Security policy allows it (server: modules/security/contain.go). It cannot close findings.
+ */
+export const SECURITY_AGENT_SCOPES = ["*.*.view", "security.findings.comment", "security.actions.contain"];
+
+/**
  * "AI assistant": `SETUP_SCOPES` plus the manage scopes of `TRIAGE_SCOPES`, for a setup token whose
  * assistant also maintains the apps afterwards (the fix and check prompts of core/mcp/debug.md; analyze only reads).
  */

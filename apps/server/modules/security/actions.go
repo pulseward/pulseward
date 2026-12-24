@@ -35,7 +35,7 @@ import (
 //
 //	GET  /policy -> {settings, rules, catalog, document, orgAutoBlock, instanceStoreIp, reputationSources}
 //	PUT  /policy {rules, autoBlockMinutes, userLink, blockCountries, storeIp?, allowCountries?, countriesAction?, reputation?, reputationBlock?,
-//	              reputationMonitor?, blockAgents?, monitorAgents?} -> same   audit security.policy.updated
+//	              reputationMonitor?, blockAgents?, monitorAgents?, agentBlocks?} -> same   audit security.policy.updated
 //
 // Every rule in rules carries its action (off | monitor | block); rules left out keep their
 // defaults (monitor). The list settings marked ? are unchanged when absent.
@@ -57,6 +57,7 @@ func (m *Module) registerActions(r *kernel.Router) {
 	r.Project("POST", "/actions/{id}/revoke", "security.actions.manage", m.revokeAction)
 	r.Org("POST", "/actions", "security.actions.manage", m.createAction)
 	r.Org("POST", "/actions/{id}/revoke", "security.actions.manage", m.revokeAction)
+	r.Project("POST", "/findings/{id}/contain", "security.actions.contain", m.containFinding)
 	r.Project("GET", "/policy", "security.overview.view", m.getPolicy)
 	r.Project("PUT", "/policy", "security.settings.manage", m.putPolicy)
 	r.Org("PUT", "/org-policy", "security.settings.manage", m.putOrgPolicy)
@@ -73,6 +74,7 @@ type actionJSON struct {
 	Value     string         `json:"value"`
 	Reason    string         `json:"reason"`
 	Automatic bool           `json:"automatic"`
+	ByAgent   bool           `json:"byAgent"` // created with an API token through contain.go
 	ExpiresAt *time.Time     `json:"expiresAt"`
 	CreatedBy *kernel.Person `json:"createdBy"`
 	CreatedAt time.Time      `json:"createdAt"`
@@ -86,12 +88,12 @@ type actionJSON struct {
 }
 
 const actionCols = `id::text, COALESCE(project_id::text, ''), finding_id::text, type, kind, value, reason, automatic, expires_at, created_by::text,
-	created_at, revoked_at, revoked_by::text, revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())`
+	created_at, revoked_at, revoked_by::text, revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()), token_id IS NOT NULL`
 
 func scanAction(row pgx.CollectableRow) (actionJSON, error) {
 	var a actionJSON
 	err := row.Scan(&a.ID, &a.ProjectID, &a.FindingID, &a.Type, &a.Kind, &a.Value, &a.Reason, &a.Automatic, &a.ExpiresAt, &a.creator,
-		&a.CreatedAt, &a.RevokedAt, &a.revoker, &a.Active)
+		&a.CreatedAt, &a.RevokedAt, &a.revoker, &a.Active, &a.ByAgent)
 	return a, err
 }
 
@@ -507,6 +509,7 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		ReputationMonitor *[]string `json:"reputationMonitor"`
 		BlockAgents       *[]string `json:"blockAgents"`
 		MonitorAgents     *[]string `json:"monitorAgents"`
+		AgentBlocks       *bool     `json:"agentBlocks"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -535,6 +538,9 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 	}
 	if in.MonitorAgents == nil {
 		in.MonitorAgents = &cur.MonitorAgents
+	}
+	if in.AgentBlocks == nil {
+		in.AgentBlocks = &cur.AgentBlocks
 	}
 	bad := map[string]string{}
 	if *in.CountriesAction != "monitor" && *in.CountriesAction != "block" {
@@ -628,14 +634,14 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		// Every action is stored with the rules now: mode and auto block go back to their neutral
 		// values, so the defaults left out of rules read as monitor (legacyAction).
 		if err := tx.QueryRow(ctx, `INSERT INTO security.policies (project_id, mode, rules, auto_block, auto_block_minutes, user_link, block_countries, store_ip,
-			allow_countries, countries_action, reputation, reputation_block, reputation_monitor, block_agents, monitor_agents)
-			VALUES ($1, 'monitor', $2, false, $3, $4, $5, COALESCE($6, true), $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (project_id) DO UPDATE SET
+			allow_countries, countries_action, reputation, reputation_block, reputation_monitor, block_agents, monitor_agents, agent_blocks)
+			VALUES ($1, 'monitor', $2, false, $3, $4, $5, COALESCE($6, true), $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (project_id) DO UPDATE SET
 			mode = 'monitor', rules = $2, auto_block = false, auto_block_minutes = $3, user_link = $4, block_countries = $5,
 			store_ip = COALESCE($6, security.policies.store_ip), allow_countries = $7, countries_action = $8, reputation = $9, reputation_block = $10,
-			reputation_monitor = $11, block_agents = $12, monitor_agents = $13,
+			reputation_monitor = $11, block_agents = $12, monitor_agents = $13, agent_blocks = $14,
 			version = security.policies.version + 1, updated_at = now() RETURNING store_ip`,
 			p.ID, in.Rules, in.AutoBlockMinutes, in.UserLink, in.BlockCountries, in.StoreIP, *in.AllowCountries, *in.CountriesAction,
-			*in.Reputation, *in.ReputationBlock, *in.ReputationMonitor, *in.BlockAgents, *in.MonitorAgents).Scan(&storeIP); err != nil {
+			*in.Reputation, *in.ReputationBlock, *in.ReputationMonitor, *in.BlockAgents, *in.MonitorAgents, *in.AgentBlocks).Scan(&storeIP); err != nil {
 			return fmt.Errorf("save policy: %w", err)
 		}
 		if storeIP {
@@ -655,7 +661,7 @@ func (m *Module) putPolicy(w http.ResponseWriter, r *http.Request) error {
 		TargetID: p.ID, Meta: map[string]any{"autoBlockMinutes": in.AutoBlockMinutes, "userLink": in.UserLink, "countriesAction": *in.CountriesAction,
 			"blockCountries": in.BlockCountries, "storeIp": in.StoreIP, "overrides": slices.Sorted(maps.Keys(in.Rules)),
 			"allowCountries": *in.AllowCountries, "reputation": *in.Reputation, "reputationBlock": *in.ReputationBlock,
-			"reputationMonitor": *in.ReputationMonitor, "blockAgents": *in.BlockAgents, "monitorAgents": *in.MonitorAgents,
+			"reputationMonitor": *in.ReputationMonitor, "blockAgents": *in.BlockAgents, "monitorAgents": *in.MonitorAgents, "agentBlocks": *in.AgentBlocks,
 			"actions": ruleActionsOf(in.Rules)}})
 	if *in.Reputation && !cur.Reputation {
 		m.rep.wake() // first download soon after it is first turned on

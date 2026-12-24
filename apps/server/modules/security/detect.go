@@ -304,6 +304,12 @@ func (c *check) victim() bool {
 	return c.kind == "account" && (c.rule.Victim || c.ev.Type == "detection.brute_force_account")
 }
 
+// flood: strangers can cause the rule's events for any account or from a shared IP (see evaluate).
+func (r *platformRule) flood() bool { return r.Name == "signup_flood" || r.Name == "reset_flood" }
+
+// neverBlocks: no finding of the rule may block its subject, whatever the policy says.
+func (r *platformRule) neverBlocks() bool { return r.ReportOnly || r.flood() }
+
 type check struct {
 	rule                  *platformRule
 	kind, subject, column string
@@ -514,8 +520,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	// would have blocked; with the SDK's severity only high and critical detections do either. Sign-up
 	// and reset floods do neither (like the SDK's OPT_IN_RULES): strangers can cause them for any
 	// account, or from a shared IP, and must not lock anyone out of signing in.
-	flood := c.rule.Name == "signup_flood" || c.rule.Name == "reset_flood"
-	acts := !flood && (!fromSDK || severityRank(sev) >= severityRank("high"))
+	acts := !c.rule.flood() && (!fromSDK || severityRank(sev) >= severityRank("high"))
 	title := c.rule.Title
 	if c.rule.Name == "sdk_detection" {
 		title = "SDK: " + strings.ReplaceAll(strings.TrimPrefix(c.ev.Type, "detection."), "_", " ")
@@ -645,6 +650,19 @@ func blockMinutes(s policySettings, cfg ruleConfig, r *platformRule) int {
 	return s.AutoBlockMinutes
 }
 
+// blockTarget is what a block of c's subject names: the account, or its IP.
+func blockTarget(c *check, ip string) (kind, value string) {
+	if c.kind != "ip" {
+		return "account", c.subject
+	}
+	// IPv6 is grouped by /64 (ipGroup), so the block covers the /64 too: else the attacker's
+	// next address in it walks past.
+	if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().Is6() {
+		return "cidr", netip.PrefixFrom(a.Unmap(), 64).Masked().String()
+	}
+	return "ip", ip
+}
+
 // autoBlock blocks the subject of a finding for minutes when block (the rule's action in the
 // project that raised it is block). Otherwise (monitor) it records in the finding's details what it
 // would have blocked (wouldBlock: kind, value, seconds) and creates no action. Temporary and revocable by
@@ -654,18 +672,10 @@ func blockMinutes(s policySettings, cfg ruleConfig, r *platformRule) int {
 // every project's SDK enforces the block list.
 func (m *Module) autoBlock(ctx context.Context, tx pgx.Tx, block bool, org kernel.Org, proj kernel.Project, findingID string, minutes int, title string,
 	c *check, ip string, orgWide bool) (*autoBlock, error) {
-	kind, value := "account", c.subject
-	if c.kind == "ip" {
-		if ip == "" {
-			return nil, nil
-		}
-		kind, value = "ip", ip
-		// IPv6 is grouped by /64 (ipGroup), so the block covers the /64 too: else the attacker's
-		// next address in it walks past.
-		if a, err := netip.ParseAddr(ip); err == nil && a.Unmap().Is6() {
-			kind, value = "cidr", netip.PrefixFrom(a.Unmap(), 64).Masked().String()
-		}
+	if c.kind == "ip" && ip == "" {
+		return nil, nil
 	}
+	kind, value := blockTarget(c, ip)
 	if !block {
 		if _, err := tx.Exec(ctx, `UPDATE security.findings SET details = details || jsonb_build_object('wouldBlock', $2::jsonb) WHERE id = $1`,
 			findingID, map[string]any{"kind": kind, "value": value, "seconds": minutes * 60}); err != nil {

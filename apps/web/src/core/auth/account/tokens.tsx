@@ -20,7 +20,7 @@ import { useAction, useApi } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { McpSnippets } from "@/kernel/mcp-snippets";
 import { useReauth } from "./reauth";
-import { MAINTAIN_SCOPES, SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
+import { MAINTAIN_SCOPES, SECURITY_AGENT_SCOPES, SETUP_SCOPES, TRIAGE_SCOPES } from "./scopes";
 
 type Token = {
   id: string;
@@ -35,7 +35,7 @@ type Token = {
 type Org = { id: string; slug: string; name: string };
 type Catalog = { modules: { id: string; label: string }[]; permissions: { key: string; label: string; module: string }[] };
 
-export type Access = "ai" | "setup" | "triage" | "read" | "full" | "custom";
+export type Access = "ai" | "setup" | "triage" | "security" | "read" | "full" | "custom";
 export type ModuleAccess = "none" | "read" | "full";
 
 /** The scope patterns for the form's choice (server: kernel.ScopeMatch); `exact` adds single permissions to Custom. */
@@ -45,6 +45,7 @@ export function scopesFor(access: Access, perModule: Record<string, ModuleAccess
   if (access === "ai") return MAINTAIN_SCOPES;
   if (access === "setup") return SETUP_SCOPES;
   if (access === "triage") return TRIAGE_SCOPES;
+  if (access === "security") return SECURITY_AGENT_SCOPES;
   const areas = Object.entries(perModule).flatMap(([id, a]) => (a === "full" ? [`${id}.*`] : a === "read" ? [`${id}.*.view`] : []));
   return [...areas, ...exact.filter((k) => !areas.includes(k))];
 }
@@ -66,6 +67,7 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
 export function accessLabels(scopes: string[]): string[] {
   if (sameSet(scopes, SETUP_SCOPES)) return ["App setup"];
   if (sameSet(scopes, TRIAGE_SCOPES)) return ["Triage"];
+  if (sameSet(scopes, SECURITY_AGENT_SCOPES)) return ["Security agent"];
   if (sameSet(scopes, MAINTAIN_SCOPES)) return ["AI assistant"];
   return scopes.map(scopeLabel);
 }
@@ -256,6 +258,7 @@ function CreateTokenDialog({ orgs, onClose }: { orgs: Org[]; onClose: () => void
               { value: "ai", label: "AI assistant", description: "An assistant setting up and maintaining your apps: App setup plus resolving and commenting on issues, triaging findings and incidents. No security actions, Security policy, members or project deletion." },
               { value: "setup", label: "App setup", description: "An assistant setting up an app: projects, keys, channels, monitors, alert rules. No security actions, Security policy, members or project deletion." },
               { value: "triage", label: "Triage", description: "Read everything; resolve and comment on issues, triage findings, assign incidents." },
+              { value: "security", label: "Security agent", description: "An agent that assesses security findings: read everything, comment on findings, and block their IP or account for up to 24 hours where the Security policy allows it." },
               { value: "read", label: "Read only", description: "View data and settings, change nothing." },
               { value: "full", label: "Full access", description: "Everything you may do, including deletes, members and security actions." },
               { value: "custom", label: "Custom", description: "Choose per area or single permissions." },

@@ -7,6 +7,9 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Added
 
 - Notification channels that start a coding agent: **Claude Code** (scheduled task), **Grok Build** (automation) and **GitHub Actions** (Codex, Gemini). The agent reads the problem over MCP and opens a pull request; the channel dialog has the steps and the prompt. Guide: `docs/ai/automatic-fixes.md`.
+- A second prompt for these channels, **Assess findings**: the agent comments on a Security finding with its verdict and a recommended action.
+- Security: agents can block, within limits the server enforces. With **Agents may block** in the project's policy (off by default) an agent's API token can block a finding's own IP or account for up to 24 hours, at most 10 times an hour, never an allowlisted one or an IP someone signed in from in the last 30 days. New permissions `security.actions.contain` and `security.findings.comment`, token access **Security agent**.
+- The setup guides for AI assistants (MCP and copied prompt) mention that alerts can start a coding agent.
 - Generic webhook: request headers of your choice (for example `Authorization`), stored encrypted, and a `text` field with the whole alert as plain text.
 
 ## [0.25.3] - 2026-12-24

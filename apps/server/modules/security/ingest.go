@@ -269,6 +269,7 @@ type policySettings struct {
 	ReputationMonitor []string   `json:"reputationMonitor"`
 	BlockAgents       []string   `json:"blockAgents"`   // AI agent categories (agentCategories) the SDKs refuse
 	MonitorAgents     []string   `json:"monitorAgents"` // AI agent categories the SDKs only report
+	AgentBlocks       bool       `json:"agentBlocks"`   // agents' API tokens may block a finding's subject (contain.go)
 	Version           int64      `json:"version"`
 	UpdatedAt         *time.Time `json:"updatedAt"`
 }
@@ -292,9 +293,9 @@ func (m *Module) settings(ctx context.Context, q interface {
 		AllowCountries: []string{}, CountriesAction: "monitor", StoreIP: true, ReputationBlock: []string{}, ReputationMonitor: slices.Sorted(slices.Values(repBlockable)),
 		BlockAgents: []string{}, MonitorAgents: slices.Clone(agentCategories)}
 	err := q.QueryRow(ctx, `SELECT mode, rules, auto_block, auto_block_minutes, user_link, block_countries, allow_countries, countries_action, store_ip,
-		reputation, reputation_block, reputation_monitor, block_agents, monitor_agents, version, updated_at FROM security.policies WHERE project_id = $1`,
+		reputation, reputation_block, reputation_monitor, block_agents, monitor_agents, agent_blocks, version, updated_at FROM security.policies WHERE project_id = $1`,
 		projectID).Scan(&s.Mode, &s.Rules, &s.AutoBlock, &s.AutoBlockMinutes, &s.UserLink, &s.BlockCountries, &s.AllowCountries, &s.CountriesAction,
-		&s.StoreIP, &s.Reputation, &s.ReputationBlock, &s.ReputationMonitor, &s.BlockAgents, &s.MonitorAgents, &s.Version, &s.UpdatedAt)
+		&s.StoreIP, &s.Reputation, &s.ReputationBlock, &s.ReputationMonitor, &s.BlockAgents, &s.MonitorAgents, &s.AgentBlocks, &s.Version, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
