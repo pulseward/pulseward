@@ -4,6 +4,17 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-24
+
+### Changed
+
+- Push: **Send test** on a device tells whether the notification arrived there and what may hide it (Do Not Disturb, system permissions). The test of a Push channel says "Accepted by the push service" instead of "Test delivered".
+- A new Push channel starts with you as its member.
+
+### Fixed
+
+- Push notifications on Android show the Pulseward mark in the status bar instead of the browser's logo.
+
 ## [0.25.0] - 2026-12-24
 
 ### Added

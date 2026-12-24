@@ -49,13 +49,17 @@ describe("account notifications", () => {
         return new Response(JSON.stringify({ publicKey: "BKey", devices: on ? [device] : [] }));
       }
       if (init?.method === "PUT") return new Response(null, { status: 204 });
+      if (url.endsWith("/test")) {
+        navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: "push-shown" })); // from public/sw.js
+        return new Response(JSON.stringify({ ok: true }));
+      }
       return new Response(JSON.stringify({ categories: [], items: [], nextCursor: null, unread: 0 }));
     });
     const sub = { endpoint: "https://push.example.com/x", keys: { p256dh: "p", auth: "a" } };
     const subscribe = vi.fn(async () => ({ toJSON: () => sub }));
     vi.stubGlobal("PushManager", class {});
     vi.stubGlobal("Notification", { requestPermission: async () => "granted" });
-    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => ({ pushManager: { subscribe } }) } });
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: Object.assign(new EventTarget(), { getRegistration: async () => ({ pushManager: { subscribe } }) }) });
     render(
       <ToastProvider>
         <MemoryRouter>
@@ -73,6 +77,8 @@ describe("account notifications", () => {
       ]),
     );
     expect(screen.queryByRole("button", { name: "Turn on for this device" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Send test" }));
+    expect(await screen.findByText("The test arrived on this device")).toBeTruthy();
     Reflect.deleteProperty(navigator, "serviceWorker");
   });
 });
