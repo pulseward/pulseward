@@ -3,7 +3,8 @@
 // Mirrors apps/server/modules/security (api.go, actions.go, alert.go).
 
 export type Severity = "info" | "low" | "medium" | "high" | "critical";
-export type FindingStatus = "open" | "acknowledged" | "resolved" | "false_positive" | "dismissed";
+/** auto_handled: open, but blocked automatically (the server's statusSQL); derived, triage cannot set it. */
+export type FindingStatus = "open" | "auto_handled" | "acknowledged" | "resolved" | "false_positive" | "dismissed";
 
 /** Stored with each event at ingestion (server clientinfo); without the raw IP. */
 import type { ClientInfo as GeoClientInfo } from "@/kernel/geo";

@@ -177,6 +177,20 @@ describe("security UI", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/acme/security/findings"));
   });
 
+  it("searches findings as text and sorts the filter options", async () => {
+    const calls = mockApi({
+      [`GET ${ORG}/findings`]: { findings: [{ ...finding, status: "auto_handled" }], nextCursor: null },
+      [`GET ${ORG}/detection-rules`]: { rules: [{ name: "scanner", title: "Vulnerability scanner" }, { name: "enumeration", title: "Account enumeration" }] },
+    });
+    open("/acme/security/findings?status=all&ip=203.0.113.9", { project: false });
+    expect(await screen.findByText("Auto-handled")).toBeTruthy();
+    expect(screen.getByText("IP 203.0.113.9")).toBeTruthy(); // a linked IP filter stays visible and removable
+    await userEvent.type(screen.getByRole("searchbox"), "brute");
+    await waitFor(() => expect(calls.some((c) => c.url === `${ORG}/findings?status=all&q=brute&ip=203.0.113.9`)).toBe(true));
+    await userEvent.click(screen.getByRole("combobox", { name: "Rule" }));
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["All rules", "Account enumeration", "Vulnerability scanner"]);
+  });
+
   it("sends the project filter when one is selected", async () => {
     const calls = mockApi({ [`GET ${ORG}/findings`]: { findings: [], nextCursor: null } });
     open("/acme/security/findings?status=resolved");

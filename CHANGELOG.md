@@ -4,6 +4,15 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security > Findings: the search also finds text in the title, the rule, the finding ID and parts of an IP (`GET /findings?q=`).
+
+### Changed
+
+- Security: findings whose IP or account was blocked automatically show as **Auto-handled** instead of Open and leave the open counts and the Inbox (`status` `auto_handled` in the API). They are open again when someone revokes the block or the activity goes on after it expired. Account takeover, sign-in after an attack and reused session tokens stay open, because a block does not undo them.
+- Security > Findings: the filter dropdowns are sorted alphabetically.
+
 ### Fixed
 
 - Security Actions tables (the Actions page, findings, profiles, the policy's blocklist) no longer scroll sideways at desktop widths and are about a third narrower on phones: the finding link moved under the action, on phones the blocked value too.

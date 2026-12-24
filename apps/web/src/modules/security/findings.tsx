@@ -17,6 +17,7 @@ import { MultiSelect, Select } from "@a31labs/rax/select";
 import { useToast } from "@a31labs/rax/toast";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { api, withQuery } from "@/kernel/api";
+import { useDebouncedParam } from "@/kernel/url-state";
 import { DetailFallback, useAction } from "@/kernel/data";
 import { CommentsPanel, type Comment } from "@/kernel/comments";
 import { CopyForAI } from "@/kernel/copy-for-ai";
@@ -25,7 +26,7 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, ipTarget, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, subjectQuery, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
+import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, ipTarget, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
 import type { Finding, FindingDetail, FindingResponse, FindingStatus, RuleInfo } from "./types";
 
 
@@ -74,10 +75,13 @@ export function findingColumns(s: Sec): Column<Finding>[] {
   ];
 }
 
+const byLabel = (a: { label: string }, b: { label: string }) => a.label.localeCompare(b.label);
+
 export function FindingsPage() {
   const s = useSecurity();
   const navigate = useNavigate();
   const { params, set } = useParam();
+  const [query, setQuery, applied] = useDebouncedParam("q");
   // ponytail: the default is "open" (needs action); "active" (older links) means open + acknowledged, "all" means no filter.
   const status = params.get("status") ?? "open";
   const statuses = (status === "active" ? "open,acknowledged" : status === "all" ? "" : status).split(",").filter(Boolean) as FindingStatus[];
@@ -88,11 +92,12 @@ export function FindingsPage() {
   const wouldBlock = params.get("wouldBlock") === "true";
   // from/to: created in that range (the overview's would-block link).
   const created = params.get("from") || params.get("to") ? { from: params.get("from"), to: params.get("to") } : null;
-  const listPath = s.api("/findings", { status, severity, rule, assignee, response, ip: params.get("ip"), account: params.get("account"), wouldBlock: wouldBlock ? "true" : null, ...created });
+  const listPath = s.api("/findings", { status, severity, rule, assignee, response, q: applied.trim() || null, ip: params.get("ip"), account: params.get("account"), wouldBlock: wouldBlock ? "true" : null, ...created });
   const list = useCursorList<Finding>(listPath, "findings");
   const catalog = useApi<{ rules: RuleInfo[] }>(s.entityApi("/detection-rules"));
-  const ruleItems = [{ value: "", label: "All rules" }, ...(catalog.data?.rules ?? []).map((r) => ({ value: r.name, label: r.title }))];
-  if (rule && !ruleItems.some((r) => r.value === rule)) ruleItems.push({ value: rule, label: capitalize(rule) });
+  const rules = (catalog.data?.rules ?? []).map((r) => ({ value: r.name, label: r.title }));
+  if (rule && !rules.some((r) => r.value === rule)) rules.push({ value: rule, label: capitalize(rule) });
+  const ruleItems = [{ value: "", label: "All rules" }, ...rules.sort(byLabel)];
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // A new filter or scope clears the selection, so bulk actions never hit hidden findings.
   const [selectedFor, setSelectedFor] = useState(listPath);
@@ -108,15 +113,15 @@ export function FindingsPage() {
         actions={
           <>
             <AiActions org={s.org.slug} prompt="analyze" />
-            <CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, response, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />
+            <CopyForAI getText={() => findingsMarkdown(list.rows, { scope: s.scopeName, filters: { status, severity, rule, assignee, response, search: applied, ip: params.get("ip") ?? "", account: params.get("account") ?? "" } })} />
           </>
         }
       />
       {/* On phones the filters pair up: half the row minus half of FilterBar's 12px gap. */}
       <FilterBar
-        query={params.get("ip") ?? params.get("account") ?? ""}
-        onQueryChange={(v) => set(subjectQuery(v), true)} // typing replaces the history entry
-        placeholder="IP, user ID, email or email hash"
+        query={query}
+        onQueryChange={setQuery}
+        placeholder="Title, rule, ID, IP, user ID or email"
       >
         <MultiSelect
           aria-label="Status"
@@ -124,14 +129,14 @@ export function FindingsPage() {
           value={statuses}
           onValueChange={(v) => set({ status: v.length ? v.join(",") : "all" })}
           placeholder="All statuses"
-          items={(Object.keys(STATUS_LABEL) as FindingStatus[]).map((k) => ({ value: k, label: STATUS_LABEL[k] }))}
+          items={(Object.keys(STATUS_LABEL) as FindingStatus[]).map((k) => ({ value: k, label: STATUS_LABEL[k] })).sort(byLabel)}
         />
         <Select
           aria-label="Severity"
           className="w-[calc(50%-6px)] sm:w-40"
           value={severity}
           onValueChange={(v) => set({ severity: v || null })}
-          items={[{ value: "", label: "All severities" }, ...["critical", "high", "medium", "low"].map((v) => ({ value: v, label: capitalize(v) }))]}
+          items={[{ value: "", label: "All severities" }, ...["critical", "high", "low", "medium"].map((v) => ({ value: v, label: capitalize(v) }))]}
         />
         <Select aria-label="Rule" className="w-[calc(50%-6px)] sm:w-48" value={rule} onValueChange={(v) => set({ rule: v || null })} items={ruleItems} />
         <Select
@@ -149,11 +154,11 @@ export function FindingsPage() {
           className="w-[calc(50%-6px)] sm:w-44"
           value={response}
           onValueChange={(v) => set({ response: v || null })}
-          items={[{ value: "", label: "Any response" }, ...(Object.keys(RESPONSE_LABEL) as FindingResponse[]).map((k) => ({ value: k, label: RESPONSE_LABEL[k] }))]}
+          items={[{ value: "", label: "Any response" }, ...(Object.keys(RESPONSE_LABEL) as FindingResponse[]).map((k) => ({ value: k, label: RESPONSE_LABEL[k] })).sort(byLabel)]}
         />
         <FilterChips
-          items={[...(wouldBlock ? [{ value: "wouldBlock", label: "Would have been blocked" }] : []), ...(created ? [{ value: "created", label: "Created in the selected range" }] : [])]}
-          onRemove={(k) => set(k === "created" ? { from: null, to: null } : { wouldBlock: null })}
+          items={[...(["ip", "account"] as const).flatMap((k) => (params.get(k) ? [{ value: k, label: `${k === "ip" ? "IP" : "Account"} ${params.get(k)}` }] : [])), ...(wouldBlock ? [{ value: "wouldBlock", label: "Would have been blocked" }] : []), ...(created ? [{ value: "created", label: "Created in the selected range" }] : [])]}
+          onRemove={(k) => set(k === "created" ? { from: null, to: null } : { [k]: null })}
         />
       </FilterBar>
       <DataTable
@@ -366,7 +371,7 @@ export function FindingPage() {
                 {status("resolved", "Resolve")}
                 {status("dismissed", "Dismiss")}
                 {status("false_positive", "False positive")}
-                {status("open", "Reopen")}
+                {f.status !== "auto_handled" && status("open", "Reopen")}
                 <Button size="sm" variant="ghost" loading={busy === "me"} onClick={() => void patch("me", { assignee: "me" })}>
                   Assign to me
                 </Button>
