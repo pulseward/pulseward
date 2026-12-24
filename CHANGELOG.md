@@ -8,6 +8,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ### Added
 
+- The dashboard can be installed as an app on phones and computers (user menu > **Install app**, on iPhones Share > Add to Home Screen; needs HTTPS). Without a connection it says so instead of showing the browser's error page; no data is stored on the device for offline use.
 - Security > Findings: the search also finds text in the title, the rule, the finding ID and parts of an IP (`GET /findings?q=`).
 
 ### Changed
