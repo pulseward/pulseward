@@ -11,7 +11,7 @@ import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
 import { useAction, useApi } from "@/kernel/data";
 
-type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; method: string };
+type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; device: string; method: string };
 
 /** "password" / "oauth:google" as shown to people; "" for sessions from before methods were recorded. */
 const methodLabel = (m: string) => (m === "password" ? "Password" : m.startsWith("oauth:") ? m.slice(6) : "Unknown");
@@ -49,11 +49,11 @@ export function SessionsPage() {
       wrap: true,
       cell: (r) => (
         <span className="flex flex-wrap items-center gap-2">
-          <span className="break-all">{r.userAgent || "Unknown device"}</span>
+          <span title={r.userAgent || undefined}>{r.device || "Unknown device"}</span>
           {r.current && <Badge tone="accent">This device</Badge>}
         </span>
       ),
-      sortValue: (r) => r.userAgent,
+      sortValue: (r) => r.device,
     },
     { id: "method", header: "Signed in with", cell: (r) => methodLabel(r.method), sortValue: (r) => methodLabel(r.method), hideable: true, hideBelow: "md" },
     { id: "lastSeen", header: "Last active", cell: (r) => <RelativeTime date={r.lastSeenAt} />, sortValue: (r) => r.lastSeenAt, firstSort: "desc", hideable: true },

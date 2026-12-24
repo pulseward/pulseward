@@ -14,7 +14,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const other = { id: "s2", current: false, createdAt: "2026-11-01T00:00:00Z", lastSeenAt: "2026-11-02T00:00:00Z", userAgent: "Firefox", method: "password" };
+const other = { id: "s2", current: false, createdAt: "2026-11-01T00:00:00Z", lastSeenAt: "2026-11-02T00:00:00Z", userAgent: "Firefox", device: "Firefox", method: "password" };
 
 describe("sessions", () => {
   it("shows the error when revoking fails", async () => {

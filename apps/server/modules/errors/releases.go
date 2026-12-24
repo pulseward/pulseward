@@ -113,6 +113,7 @@ func (m *Module) registerReleases(at func(method, path string, h kernel.HandlerF
 
 // decodeSentry decodes a Sentry API body, ignoring fields this server does not use.
 func decodeSentry(w http.ResponseWriter, r *http.Request, v any) error {
+	defer kernel.BodyTimeout(w, r)()
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, kernel.MaxBody)).Decode(v); err != nil {
 		return kernel.Errorf(http.StatusBadRequest, "bad_json", "Request body is not valid JSON: %v", err)
 	}

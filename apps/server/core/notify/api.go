@@ -38,7 +38,8 @@ import (
 // configured; recipients are personal data: only in the manage routes, counted in audit meta.
 // PagerDuty takes region (us|eu) and no url, its routing key as required secret; Telegram takes the
 // bot token as required secret, chatId and an optional topicId (forum topic, 0 = none); ntfy's url
-// is the topic URL (https://ntfy.sh/<topic>) with an optional access token as secret. Changing the
+// is the topic URL (https://ntfy.sh/<topic>) with an optional access token as secret. Push takes
+// members (1-20 user IDs of the org, kept when absent on update) and no url. Changing the
 // type needs the secret again: to a type with an optional secret, an update without secret while one
 // is stored answers 422 on secret (send it again or "" to clear it).
 func (m *Module) registerAPI(r *kernel.Router) {
@@ -91,6 +92,7 @@ type channelJSON struct {
 	HasSecret bool   `json:"hasSecret"`
 	// Recipients of an Email channel (personal data: manage routes only).
 	Recipients []string  `json:"recipients,omitempty"`
+	Members    []string  `json:"members,omitempty"` // Push: user IDs (manage routes only)
 	ChatID     string    `json:"chatId,omitempty"`  // Telegram (manage routes only)
 	TopicID    int64     `json:"topicId,omitempty"` // Telegram forum topic (manage routes only)
 	Region     string    `json:"region,omitempty"`  // PagerDuty: "us" or "eu"
@@ -131,15 +133,15 @@ func (m *Module) loadChannel(ctx context.Context, id string) (channelJSON, error
 	return c, nil
 }
 
-// addDetails fills an Email channel's recipients and a Telegram channel's chat and topic from the
+// addDetails fills an Email channel's recipients, a Push channel's members and a Telegram channel's chat and topic from the
 // sealed settings, and the region of PagerDuty channels.
 func (m *Module) addDetails(c *channelJSON) {
 	c.Region = regionOf(c.Type, c.Host)
-	if c.Type != "email" && c.Type != "telegram" {
+	if c.Type != "email" && c.Type != "telegram" && c.Type != "push" {
 		return
 	}
 	if sec, err := m.open(c.sealed); err == nil {
-		c.Recipients, c.ChatID, c.TopicID = sec.Recipients, sec.ChatID, sec.TopicID
+		c.Recipients, c.Members, c.ChatID, c.TopicID = sec.Recipients, sec.Members, sec.ChatID, sec.TopicID
 	}
 }
 
@@ -164,6 +166,7 @@ type channelInput struct {
 	URL        string    `json:"url"`
 	Secret     *string   `json:"secret"`
 	Recipients *[]string `json:"recipients"`
+	Members    *[]string `json:"members"` // Push: user IDs
 	Region     string    `json:"region"`  // PagerDuty: "us" (default) or "eu"; kept when absent on update
 	ChatID     *string   `json:"chatId"`  // Telegram
 	TopicID    *int64    `json:"topicId"` // Telegram: 0 = none; kept when absent on update
@@ -176,6 +179,9 @@ func meta(c *channelJSON) map[string]any {
 	am := map[string]any{"name": c.Name, "type": c.Type, "host": c.Host, "enabled": c.Enabled, "hasSecret": c.HasSecret}
 	if c.Type == "email" {
 		am["recipients"] = len(c.Recipients)
+	}
+	if c.Type == "push" {
+		am["members"] = len(c.Members)
 	}
 	return am
 }
@@ -205,6 +211,34 @@ func cleanRecipients(list []string) ([]string, string) {
 	return out, ""
 }
 
+// checkMembers dedupes a Push channel's user IDs and returns a validation message, or "". Someone in
+// keep may have left the org since: saving again must not fail on them (they get nothing anyway).
+func (m *Module) checkMembers(ctx context.Context, org kernel.Org, ids, keep []string) ([]string, string, error) {
+	if m.orgs == nil {
+		return nil, "are not available", nil
+	}
+	members, err := m.orgs.MembersSince(ctx, org.ID)
+	if err != nil {
+		return nil, "", fmt.Errorf("check members: %w", err)
+	}
+	out := []string{}
+	for _, id := range ids {
+		if _, ok := members[id]; !ok && !slices.Contains(keep, id) {
+			return nil, "must be members of the organization", nil
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	switch {
+	case len(out) == 0:
+		return nil, "pick at least one member", nil
+	case len(out) > maxRecipients:
+		return nil, fmt.Sprintf("at most %d members", maxRecipients), nil
+	}
+	return out, "", nil
+}
+
 // saveChannel creates a channel (POST) or replaces channel {id} (PUT).
 func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -226,17 +260,17 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	} else if utf8.RuneCountInString(in.Name) > 100 {
 		bad["name"] = "must be at most 100 characters"
 	}
-	email := in.Type == "email"
+	email, push := in.Type == "email", in.Type == "push"
 	if !validType(in.Type) {
-		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn, email, pagerduty, ntfy or telegram"
+		bad["type"] = "must be slack, discord, teams, googlechat, webhook (Generic webhook), alphorn, email, pagerduty, ntfy, telegram or push"
 	} else if email && !m.mailEnabled() && cur.Type != "email" {
 		bad["type"] = "email needs an SMTP server: set PULSEWARD_SMTP_HOST (see .env.example)"
 	}
 	in.URL = strings.TrimSpace(in.URL)
 	vendor := vendorType(in.Type)
-	var recipients []string
+	var recipients, members []string
 	switch {
-	case (email || vendor) && in.URL != "":
+	case (email || push || vendor) && in.URL != "":
 		bad["url"] = "is not used by " + typeLabels[in.Type] + " channels"
 	case vendor:
 		// The vendor's API at a fixed host; PagerDuty's region picks it (kept when absent on update).
@@ -254,8 +288,18 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 		if recipients, msg = cleanRecipients(*in.Recipients); msg != "" {
 			bad["recipients"] = msg
 		}
-	case email:
-	case in.URL == "" && (cur.ID == "" || cur.Type == "email" || vendorType(cur.Type) || (cur.Type == "ntfy") != (in.Type == "ntfy")):
+	case push && in.Members == nil && cur.Type != "push":
+		bad["members"] = "pick at least one member"
+	case push && in.Members != nil:
+		list, msg, err := m.checkMembers(ctx, kernel.OrgFrom(ctx), *in.Members, cur.Members)
+		if err != nil {
+			return err
+		}
+		if members = list; msg != "" {
+			bad["members"] = msg
+		}
+	case email, push:
+	case in.URL == "" && (cur.ID == "" || cur.Type == "email" || cur.Type == "push" || vendorType(cur.Type) || (cur.Type == "ntfy") != (in.Type == "ntfy")):
 		// A webhook URL is no ntfy topic and the other way round; vendor and email channels had none.
 		bad["url"] = "is required"
 	case len(in.URL) > 2048:
@@ -313,7 +357,9 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 		var err error
 		if sec, err = m.open(cur.sealed); err != nil && email && recipients == nil {
 			return kernel.Invalid(map[string]string{"recipients": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): enter the addresses again"})
-		} else if err != nil && !email && (in.URL == "" || in.Secret == nil && cur.HasSecret || in.Type == "telegram" && in.ChatID == nil) {
+		} else if err != nil && push && members == nil {
+			return kernel.Invalid(map[string]string{"members": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): pick the members again"})
+		} else if err != nil && !email && !push && (in.URL == "" || in.Secret == nil && cur.HasSecret || in.Type == "telegram" && in.ChatID == nil) {
 			return kernel.Invalid(map[string]string{"url": "cannot read the saved settings (was PULSEWARD_SECRET_KEY changed?): enter the URL and secret again"})
 		}
 	}
@@ -342,13 +388,18 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	} else {
 		sec.ChatID, sec.TopicID = "", 0
 	}
-	if email {
+	if email || push {
 		sec.URL = ""
-		if recipients != nil {
-			sec.Recipients = recipients
-		}
-	} else {
+	}
+	if !email {
 		sec.Recipients = nil
+	} else if recipients != nil {
+		sec.Recipients = recipients
+	}
+	if !push {
+		sec.Members = nil
+	} else if members != nil {
+		sec.Members = members
 	}
 	sealed, err := m.seal(sec)
 	if err != nil {
@@ -386,6 +437,9 @@ func (m *Module) saveChannel(w http.ResponseWriter, r *http.Request) error {
 	am := meta(&c)
 	if email && cur.Type == "email" && recipients != nil && !slices.Equal(recipients, cur.Recipients) {
 		am["recipientsChanged"] = true
+	}
+	if push && cur.Type == "push" && members != nil && !slices.Equal(members, cur.Members) {
+		am["membersChanged"] = true
 	}
 	if urlChanged {
 		am["urlChanged"], am["previousHost"] = true, cur.Host

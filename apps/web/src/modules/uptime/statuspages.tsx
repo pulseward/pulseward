@@ -21,6 +21,7 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { Textarea } from "@a31labs/rax/textarea";
 import { useToast } from "@a31labs/rax/toast";
+import { useLeaveGuard, useUnsaved } from "@/kernel/unsaved";
 import { api, ApiError, withQuery } from "@/kernel/api";
 import { withProjectColumn } from "@/kernel/project-column";
 import { DetailFallback, useAction, useCursorList } from "@/kernel/data";
@@ -136,10 +137,10 @@ export function StatusPageEditorPage() {
         back={{ label: "Back to status pages", href: u.href("/status-pages") }}
       />
     );
-  return <Editor key={res.data?.page.id ?? "new"} page={res.data?.page ?? null} mailEnabled={res.data?.mailEnabled ?? false} reload={res.reload} />;
+  return <Editor key={res.data?.page.id ?? "new"} page={res.data?.page ?? null} mailEnabled={res.data?.mailEnabled} reload={res.reload} />;
 }
 
-function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEnabled: boolean; reload: () => void }) {
+function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEnabled?: boolean; reload: () => void }) {
   const u = useUptime();
   const navigate = useNavigate();
   const can = page ? u.canIn(page.project, MANAGE_PAGES) : u.can(MANAGE_PAGES);
@@ -159,6 +160,8 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
   const [access, setAccess] = useState<StatusPage["access"]>(page?.access ?? "public");
   const [password, setPassword] = useState("");
   const [picked, setPicked] = useState<PageMonitor[]>(page?.monitors ?? []);
+  const [saves, setSaves] = useState(0);
+  const guard = useLeaveGuard(useUnsaved({ project, title, slug, description, logoUrl, footer, showCert, published, domain, subscriptions, access, password, picked }, saves));
   const act = useAction();
   const { busy } = act;
   const [confirm, setConfirm] = useState(false);
@@ -177,14 +180,16 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
         const body = { ...(!page && { project }), title, slug, description, logoUrl, footer, showCertExpiry: showCert, published, domain, access, ...(access === "password" && password && { password }), subscriptions: access !== "members" && subscriptions, monitors: picked };
         const r = await api<{ page: StatusPage }>(page ? `${u.apiBase}/status-pages/${page.id}` : `${u.apiBase}/status-pages`, { method: page ? "PUT" : "POST", body });
         setPassword("");
+        setSaves((n) => n + 1);
         toast.show({ title: page ? "Status page saved" : "Status page created", tone: "ok", duration: 4000 });
         if (page) reload();
-        else navigate(u.href(`/status-pages/${r.page.id}`));
+        else guard.leave(() => navigate(u.href(`/status-pages/${r.page.id}`)));
     });
   };
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">
+      {guard.dialog}
       <PageHeader
         icon={<Globe />}
         title={page?.title ?? "New status page"}
@@ -211,7 +216,7 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
         </div>
       )}
       <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
-        <fieldset disabled={!can} className="m-0 flex flex-col gap-6 border-0 p-0">
+        <fieldset disabled={!can} className="m-0 flex min-w-0 flex-col gap-6 border-0 p-0">
           <Panel title="Page">
             <div className="flex flex-col gap-5">
               {!page && <ProjectField value={project} onChange={(p) => (setProject(p), p !== project && setPicked([]))} permission="uptime.statuspages.manage" error={f.project} />}
@@ -264,7 +269,7 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
                 </Field>
               )}
               {access !== "members" && <Checkbox label="Visitors can subscribe to email updates (incident posts and status changes)" checked={subscriptions} onCheckedChange={(v) => setSubscriptions(v)} />}
-              {access !== "members" && subscriptions && !mailEnabled && (
+              {access !== "members" && subscriptions && mailEnabled === false && (
                 <p className="m-0 text-sm text-ink-2">Email is not set up on this instance yet, so the page shows no subscribe form until an admin configures SMTP.</p>
               )}
             </div>
@@ -365,7 +370,7 @@ function Editor({ page, mailEnabled, reload }: { page: StatusPage | null; mailEn
           confirmLabel="Delete page"
           onConfirm={async () => {
             await api(`${u.apiBase}/status-pages/${page.id}`, { method: "DELETE" });
-            navigate(u.href("/status-pages"));
+            guard.leave(() => navigate(u.href("/status-pages")));
           }}
         />
       )}
@@ -660,7 +665,7 @@ https:// {
             <Globe aria-hidden size={16} /> Check domain
           </Button>
           {result && <Alert tone={result.ok ? "ok" : "warn"}>{result.message}</Alert>}
-          {act.message && <Alert tone="danger">{act.field("domain") ?? act.message}</Alert>}
+          {act.error && <Alert tone="danger">{act.field("domain") ?? act.error.message}</Alert>}
         </li>
       </ol>
     </Panel>

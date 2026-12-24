@@ -80,4 +80,9 @@ describe("FinishSetup", () => {
     expect(await screen.findByRole("link", { name: "Add a channel" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Create the recommended alerts/ })).toBeNull();
   });
+
+  it("does not count a disabled channel, which delivers nothing", async () => {
+    renderSetup([product("errors", true, false, [])], undefined, [{ id: "c1", name: "#ops", type: "slack", enabled: false }]);
+    expect(await screen.findByRole("link", { name: "Add a channel" })).toBeTruthy();
+  });
 });

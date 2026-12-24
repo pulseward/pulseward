@@ -17,12 +17,18 @@ import (
 
 const maxDepth = 5
 
-type querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+// rollupGroup is rollup in a transaction of its own.
+func (m *Module) rollupGroup(ctx context.Context, groupID string) error {
+	return pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error { return rollup(ctx, tx, groupID) })
 }
 
-func rollup(ctx context.Context, q querier, groupID string) error {
+func rollup(ctx context.Context, q pgx.Tx, groupID string) error {
 	for range maxDepth {
+		// Locked in a statement of its own: the next one then sees what a rollup that held the lock (a
+		// sibling changing at the same moment) committed.
+		if _, err := q.Exec(ctx, `SELECT 1 FROM uptime.monitors WHERE id = $1 FOR UPDATE`, groupID); err != nil {
+			return fmt.Errorf("lock group: %w", err)
+		}
 		var parent *string
 		err := q.QueryRow(ctx, `UPDATE uptime.monitors g SET status = x.s, status_since = CASE WHEN g.status <> x.s THEN now() ELSE g.status_since END,
 				last_check_at = now()

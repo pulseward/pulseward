@@ -401,7 +401,7 @@ export function MonitorPage() {
                 data={chart.stale}
                 loaded={!!chart.data}
               />
-              {m.type === "heartbeat" && m.pushPath && <PushPanel m={m} />}
+              {m.type === "heartbeat" && <PushPanel m={m} />}
               {m.type === "change" && <ChangesPanel monitor={m} />}
               {m.tlsInfo && <CertPanel m={m} />}
               <Panel
@@ -902,6 +902,7 @@ function PushPanel({ m }: { m: Monitor }) {
   const origin = window.location.origin;
   const url = `${origin}${m.pushPath}`;
   const pings = useApi<{ pings: Ping[] }>(u.api(`/monitors/${m.id}/pings`));
+  usePoll(pings.reload);
   const columns: Column<Ping>[] = [
     {
       id: "t",
@@ -970,7 +971,7 @@ function PushPanel({ m }: { m: Monitor }) {
   ];
   return (
     <>
-      <Panel
+      {m.pushPath && <Panel
         title="Push URL"
         description="Call it when the job succeeds. Healthchecks.io style actions and Uptime Kuma's ?status=up|down&msg=&ping= both work; a POST body is kept (first 10 KB)."
       >
@@ -994,7 +995,7 @@ function PushPanel({ m }: { m: Monitor }) {
             value={`${origin}/ingest/uptime/v1/heartbeat/${m.id}`}
           />
         </div>
-      </Panel>
+      </Panel>}
       <DataTable
         title="Ping log"
         description="Every received start, success, failure and log ping (kept for the retention period, at most 1000)."

@@ -120,8 +120,10 @@ func (m *Module) read(h kernel.HandlerFunc) kernel.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*queryTimeout)
 		defer cancel()
-		// One round trip for both statements (pgx sends a BeginQuery without arguments as a simple query).
-		tx, err := m.deps.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: fmt.Sprintf("BEGIN READ ONLY; SET LOCAL statement_timeout = %d", queryTimeout.Milliseconds())})
+		// Custom plans: from a statement's sixth run on a connection Postgres may switch to a generic plan,
+		// which misjudges project_id = ANY(...) with a time range (up to 12 times slower).
+		// One round trip for all statements (pgx sends a BeginQuery without arguments as a simple query).
+		tx, err := m.deps.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: fmt.Sprintf("BEGIN READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL statement_timeout = %d", queryTimeout.Milliseconds())})
 		if err != nil {
 			return fmt.Errorf("begin read: %w", err)
 		}
@@ -462,7 +464,11 @@ func (q *query) bin(a *args, col string) string {
 
 // volume counts rows of table t (time column col, error condition errCond) per bucket.
 func (m *Module) volume(ctx context.Context, q *query, table, col, errCond, cond string, a args) ([]VolumeBucket, int64, int64, error) {
-	sql := "SELECT " + q.bin(&a, "t."+col) + ", count(*), count(*) FILTER (WHERE " + errCond + ") FROM observe." + table + " t WHERE " + cond +
+	return m.volumeOf(ctx, q, table, col, "count(*)", "count(*) FILTER (WHERE "+errCond+")", cond, a)
+}
+
+func (m *Module) volumeOf(ctx context.Context, q *query, table, col, count, errCount, cond string, a args) ([]VolumeBucket, int64, int64, error) {
+	sql := "SELECT " + q.bin(&a, "t."+col) + ", " + count + ", " + errCount + " FROM observe." + table + " t WHERE " + cond +
 		" GROUP BY 1"
 	rows, _ := m.db(ctx).Query(ctx, sql, a...)
 	got := map[int64][2]int64{}
@@ -486,6 +492,22 @@ func (m *Module) volume(ctx context.Context, q *query, table, col, errCond, cond
 	return out, total, errs, nil
 }
 
+// spanVolume is volume for all spans, from the rollups where they cover the range (up to a minute
+// beyond each edge, as red's span counts), else from the raw spans.
+func (m *Module) spanVolume(ctx context.Context, q *query) ([]VolumeBucket, int64, int64, error) {
+	var a args
+	_, _, roll, err := m.rollupRange(ctx, q, true)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if !roll {
+		return m.volume(ctx, q, "spans", "start_time", "t.status_code = 2", q.base(&a, "start_time"), a)
+	}
+	qq := *q
+	qq.from = q.from.Truncate(time.Minute)
+	return m.volumeOf(ctx, q, "span_rollups", "minute", "sum(t.count)::bigint", "sum(t.errors)::bigint", qq.base(&a, "minute"), a)
+}
+
 // base is the project, time range and environment condition on alias t.
 func (q *query) base(a *args, col string) string {
 	c := "t.project_id = ANY(" + a.add(q.projects) + "::uuid[]) AND t." + col + " >= " + a.add(q.from) + " AND t." + col + " < " + a.add(q.to)
@@ -506,8 +528,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	if o.Logs, o.LogCount, o.ErrorLogs, err = m.volume(r.Context(), q, "logs", "timestamp", "t.severity_number >= 17", q.base(&a, "timestamp"), a); err != nil {
 		return err
 	}
-	a = nil
-	if o.Spans, o.SpanCount, o.ErrorSpans, err = m.volume(r.Context(), q, "spans", "start_time", "t.status_code = 2", q.base(&a, "start_time"), a); err != nil {
+	if o.Spans, o.SpanCount, o.ErrorSpans, err = m.spanVolume(r.Context(), q); err != nil {
 		return err
 	}
 	// ponytail: within retention only; a project silent for longer than the retention counts as not set up again.

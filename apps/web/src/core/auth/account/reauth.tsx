@@ -15,33 +15,37 @@ import { oauthStart, useAction, type Provider } from "../lib";
  * Sensitive account changes (authenticator, recovery codes, linked accounts) answer 403
  * `reauth_required` when the session did not sign in or confirm in the last minutes.
  * `guard(fn)` runs fn; on that error it asks to confirm (2FA code, else password, else a new
- * sign-in with a linked account) and runs fn again. Render `dialog` once.
+ * sign-in with a linked account) and runs fn again. It settles with that second run, so its error
+ * shows where the first one's would; cancelling ends it quietly. Render `dialog` once.
  */
 export function useReauth() {
   const [open, setOpen] = useState(false);
-  const pending = useRef<(() => Promise<unknown>) | null>(null);
+  const settle = useRef<((confirmed: boolean) => void) | null>(null);
 
+  const ask = async (retry: () => Promise<unknown>) => {
+    const confirmed = await new Promise<boolean>((resolve) => {
+      settle.current = resolve;
+      setOpen(true);
+    });
+    if (confirmed) await retry();
+  };
   const guard = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
     } catch (e) {
       if (!(e instanceof ApiError && e.code === "reauth_required")) throw e;
-      pending.current = fn;
-      setOpen(true);
+      await ask(fn);
     }
   };
-  const ask = (retry: () => Promise<unknown>) => {
-    pending.current = retry;
-    setOpen(true);
+  const close = (confirmed: boolean) => {
+    setOpen(false);
+    settle.current?.(confirmed);
   };
   const dialog = (
     <ReauthDialog
       open={open}
-      onClose={() => setOpen(false)}
-      onConfirmed={async () => {
-        setOpen(false);
-        await pending.current?.();
-      }}
+      onClose={() => close(false)}
+      onConfirmed={() => close(true)}
     />
   );
   return { guard, ask, dialog };
@@ -55,7 +59,7 @@ export function returnPath({ pathname, search }: { pathname: string; search: str
   return s ? `${pathname}?${s}` : pathname;
 }
 
-function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
+function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: () => void; onConfirmed: () => void }) {
   const { user } = useSession();
   const [value, setValue] = useState("");
   const a = useAction();
@@ -68,7 +72,7 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
     void a.run(async () => {
       await api("/api/v1/account/reauth", { method: "POST", body: byCode ? { code: value } : { password: value } });
       setValue("");
-      await onConfirmed();
+      onConfirmed();
     });
   }
 

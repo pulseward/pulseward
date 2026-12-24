@@ -308,7 +308,7 @@ export function FindingPage() {
         }
       />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <Panel title="Details" className="xl:col-span-2">
+        <Panel title="Details" className="order-1 xl:order-none xl:col-span-2">
           <KeyValueList
             className="[overflow-wrap:anywhere]"
             items={[
@@ -363,7 +363,8 @@ export function FindingPage() {
             ]}
           />
         </Panel>
-        <div className="flex flex-col gap-6">
+        {/* one column: triage and respond, details, comments (the column is display: contents) */}
+        <div className="contents xl:flex xl:flex-col xl:gap-6">
           {triage && (
             <Panel icon={<ListChecks />} title="Triage" description="Dismiss: real, but no action needed. False positive: the detection was wrong. Both keep the rule quiet for this subject for 24 hours, resolved findings for 30 minutes.">
               <div className="flex flex-wrap gap-2">
@@ -414,7 +415,9 @@ export function FindingPage() {
               </div>
             </Panel>
           )}
-          <CommentsPanel path={s.entityApi(`/findings/${f.id}/comments`)} canWrite={triage} canModerate={s.canIn(f.project, "security.settings.manage")} />
+          <div className="order-2 min-w-0 xl:order-none">
+            <CommentsPanel path={s.entityApi(`/findings/${f.id}/comments`)} canWrite={triage} canModerate={s.canIn(f.project, "security.settings.manage")} />
+          </div>
         </div>
       </div>
       {d.actions.length > 0 && (

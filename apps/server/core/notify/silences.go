@@ -87,9 +87,20 @@ func (m *Module) people(ctx context.Context, list []silenceJSON) error {
 	if err != nil {
 		return fmt.Errorf("load users: %w", err)
 	}
+	var members map[string]time.Time
+	if m.orgs != nil {
+		if members, err = m.orgs.MembersSince(ctx, kernel.OrgFrom(ctx).ID); err != nil {
+			return fmt.Errorf("load members: %w", err)
+		}
+	}
 	for i := range list {
 		for _, p := range []*kernel.Person{list[i].CreatedBy, list[i].EndedBy} {
-			if p != nil {
+			if p == nil {
+				continue
+			}
+			if _, ok := members[p.ID]; !ok {
+				p.Former = true
+			} else {
 				u := users[p.ID]
 				p.Name, p.AvatarURL = cmp.Or(u.Name, "Unnamed member"), u.AvatarURL
 			}

@@ -173,7 +173,11 @@ func (m *Module) bulk(w http.ResponseWriter, r *http.Request) error {
 				skipped++
 				continue
 			}
-			_, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET notify_mode = $2, channel_ids = $3, updated_at = now() WHERE id = $1`, cur.ID, mode, ids)
+			if _, err = m.deps.Pool.Exec(ctx, `UPDATE uptime.monitors SET notify_mode = $2, channel_ids = $3, updated_at = now() WHERE id = $1`, cur.ID, mode, ids); err == nil {
+				m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "uptime.monitor.updated", OrgID: kernel.OrgFrom(ctx).ID, ProjectID: cur.ProjectID,
+					TargetType: "uptime_monitor", TargetID: cur.ID, Meta: map[string]any{"name": cur.Name, "type": cur.Type, "target": target(cur),
+						"bulk": true, "changes": map[string]any{"notifyMode": mode, "channelIds": ids}}})
+			}
 		case "edit":
 			var ok bool
 			if ok, err = m.bulkEdit(ctx, cur, in.Settings); err == nil && !ok {
@@ -657,7 +661,10 @@ func (m *Module) importMonitors(w http.ResponseWriter, r *http.Request) error {
 		Data    json.RawMessage `json:"data"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20))
-	if err := dec.Decode(&in); err != nil {
+	read := kernel.BodyTimeout(w, r)
+	err := dec.Decode(&in)
+	read()
+	if err != nil {
 		return kernel.Errorf(http.StatusBadRequest, "bad_json", "Request body is not valid JSON (at most 5 MB): %v", err)
 	}
 	var data struct {

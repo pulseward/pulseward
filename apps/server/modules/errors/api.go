@@ -500,7 +500,7 @@ func filterFrom(a *args, env string) string {
 // total of maxBulkFilter+1 and need another run of the action.
 const maxBulkFilter = 10000
 
-// listTimeout bounds the issue list's queries: stack frame terms (filename:, function:, module:)
+// listTimeout bounds the queries of the issue and event lists: stack frame terms (filename:, function:, module:)
 // walk the frames of every stored event in scope, which no index serves.
 var listTimeout = 15 * time.Second // a var for the test
 
@@ -816,8 +816,12 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		sql += " AND e.release = " + a.add(rel)
 	}
 	if u := qs.Get("user"); u != "" {
-		p := a.add(u)
-		sql += " AND (e.data->'user'->>'id' = " + p + " OR e.data->'user'->>'email' = " + p + " OR e.data->'user'->>'username' = " + p + ")"
+		var or []string
+		for _, f := range []string{"id", "email", "username"} { // @> as in the search: events_user_idx
+			b, _ := json.Marshal(map[string]string{f: u})
+			or = append(or, "e.data->'user' @> "+a.add(string(b))+"::jsonb")
+		}
+		sql += " AND (" + strings.Join(or, " OR ") + ")"
 	}
 	order := fmt.Sprintf(" ORDER BY e.timestamp DESC, e.id DESC LIMIT %d", limit+1)
 	page := "SELECT e.*, i.number, i.title FROM errors.events e JOIN errors.issues i ON i.id = e.issue_id WHERE " + sql + keyset(&a, "e.timestamp", "e.id", after) + order
@@ -836,7 +840,9 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		COALESCE(NULLIF(e.data->'user'->>'id', ''), NULLIF(e.data->'user'->>'email', ''), NULLIF(e.data->'user'->>'username', ''), NULLIF(e.data->'user'->>'ip_address', '')),
 		e.id::text, e.project_id::text, e.number, e.title FROM ` + from + order
 
-	rows, _ := m.deps.Pool.Query(r.Context(), sql, a...)
+	ctx, cancel := context.WithTimeout(r.Context(), listTimeout) // text, tag and IP filters walk unindexed
+	defer cancel()
+	rows, _ := m.deps.Pool.Query(ctx, sql, a...)
 	events := []ProjectEvent{}
 	var ids []string
 	var e ProjectEvent
@@ -849,7 +855,9 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request, issueID stri
 		ids = append(ids, id)
 		e.User = nil // the next row must not scan into this row's string
 		return nil
-	}); err != nil {
+	}); err != nil && ctx.Err() == context.DeadlineExceeded {
+		return errListTooSlow
+	} else if err != nil {
 		return fmt.Errorf("query events: %w", err)
 	}
 	var next *string

@@ -171,15 +171,38 @@ func (m *Module) decorateActions(ctx context.Context, list []actionJSON) error {
 	if err != nil {
 		return fmt.Errorf("action users: %w", err)
 	}
-	who := func(id *string) *kernel.Person {
+	org := kernel.OrgFrom(ctx)
+	see := map[string]bool{} // user and project: may (still) see it
+	who := func(id *string, project string) (*kernel.Person, error) {
 		if id == nil {
-			return nil
+			return nil, nil
 		}
 		u, ok := users[*id]
-		return &kernel.Person{ID: *id, Name: u.Name, AvatarURL: u.AvatarURL, Former: !ok}
+		if ok && m.tenancy != nil {
+			key := *id + project
+			if _, done := see[key]; !done {
+				var proj *kernel.Project
+				if project != "" {
+					proj = &kernel.Project{ID: project, OrgID: org.ID}
+				}
+				if see[key], err = m.tenancy.UserCan(ctx, *id, "security.overview.view", org, proj); err != nil {
+					return nil, fmt.Errorf("action user access: %w", err)
+				}
+			}
+			ok = see[key]
+		}
+		if !ok {
+			return &kernel.Person{ID: *id, Former: true}, nil
+		}
+		return &kernel.Person{ID: *id, Name: u.Name, AvatarURL: u.AvatarURL}, nil
 	}
 	for i := range list {
-		list[i].CreatedBy, list[i].RevokedBy = who(list[i].creator), who(list[i].revoker)
+		if list[i].CreatedBy, err = who(list[i].creator, list[i].ProjectID); err != nil {
+			return err
+		}
+		if list[i].RevokedBy, err = who(list[i].revoker, list[i].ProjectID); err != nil {
+			return err
+		}
 	}
 	return nil
 }

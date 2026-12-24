@@ -100,7 +100,8 @@ export function toHeaders(h: NodeHeaders): Headers {
 export function fieldsOf(security: Security, headers: Headers, url: string | undefined, method: string | undefined, runtimeIp?: string): RequestFields {
   let route = "";
   try {
-    route = new URL(url ?? "", "http://localhost").pathname;
+    // A path starting with "//" would be read as a host name, and hide what follows from the rules.
+    route = new URL((url ?? "").replace(/^\/{2,}/, "/"), "http://localhost").pathname;
   } catch {
     // invalid URL: leave the route out
   }

@@ -93,9 +93,29 @@ describe("notification channels", () => {
       "Microsoft Teams",
       "ntfy",
       "PagerDuty",
+      "Push",
       "Slack",
       "Telegram",
     ]);
+  });
+
+  it("creates a push channel for members", async () => {
+    const calls = mockApi({
+      [`GET ${BASE}/channels/details`]: [200, { channels: [] }],
+      [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }],
+      ["GET /api/v1/orgs/acme/members"]: [200, { members: [{ userId: "u1", name: "Ada", email: "ada@example.com", role: "admin", twoFactorEnabled: true, joinedAt: "2026-11-22T10:00:00Z" }] }],
+      [`POST ${BASE}/channels`]: [201, { channel: { ...channel, type: "push" } }],
+    });
+    renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=new", [VIEW, MANAGE, "tenancy.members.view"]);
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Phones");
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Type" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Push" }));
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Members" }));
+    await userEvent.click(await screen.findByRole("option", { name: "Ada" }));
+    await userEvent.keyboard("{Escape}"); // the list stays open for more
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "Phones", type: "push", enabled: true, members: ["u1"] }));
   });
 
   it("lists channels with counts linking to the filtered delivery log", async () => {
@@ -217,7 +237,7 @@ describe("notification channels", () => {
     mockApi({ [`GET ${BASE}/channels/details`]: [200, { channels: [], mailEnabled: false }], [`GET ${BASE}/deliveries`]: [200, { deliveries: [] }] });
     renderPage(<NotificationsPage />, "/acme/settings/notifications?edit=new", [VIEW, MANAGE]);
     let dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/Email channels need an SMTP server/)).toBeTruthy();
+    expect(within(dialog).getByText(/Email is offered once an instance admin/)).toBeTruthy();
     await userEvent.click(within(dialog).getByLabelText("Type"));
     expect(screen.queryByRole("option", { name: "Email" })).toBeNull();
     cleanup();

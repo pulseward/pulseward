@@ -21,6 +21,7 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { Textarea } from "@a31labs/rax/textarea";
+import { useLeaveGuard, useUnsaved } from "@/kernel/unsaved";
 import { api, ApiError } from "@/kernel/api";
 import { ChannelPicker, useChannels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
@@ -190,7 +191,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     method: "GET",
     followRedirects: !base,
     recordType: "A",
-    graceSeconds: 300,
+    graceSeconds: base ? 0 : 300, // the server leaves out a 0
     cron: "0 3 * * *",
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
     ...(base?.config ?? {}),
@@ -205,6 +206,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
   const monitors = useApi<{ monitors: Monitor[] }>(u.api("/monitors", { type: "group" }));
   const knownTags = useApi<{ tags: Tag[] }>(u.api("/tags"));
   const channels = useChannels();
+  const guard = useLeaveGuard(useUnsaved({ type, project, name, description, parentId, tags, interval, timeout, retries, retryInterval, resendEvery, upsideDown, notifyMode, channelIds, c, headers, schedule }));
   const fs = fieldsFor(type);
   const secrets = base?.secrets ?? {};
 
@@ -299,7 +301,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
     void run(async () => {
       const r = await api<{ monitor: Monitor }>(monitor ? `${u.apiBase}/monitors/${monitor.id}` : `${u.apiBase}/monitors`, { method: monitor ? "PUT" : "POST", body: input() });
       // A new monitor goes back to the list, an edited one or a new heartbeat (its push URL) to its page.
-      navigate(u.href(monitor || r.monitor.type === "heartbeat" ? `/monitors/${r.monitor.id}` : ""));
+      guard.leave(() => navigate(u.href(monitor || r.monitor.type === "heartbeat" ? `/monitors/${r.monitor.id}` : "")));
     }, "save");
   };
 
@@ -332,6 +334,7 @@ function MonitorForm({ monitor, cloneOf }: { monitor: Monitor | null; cloneOf: M
 
   return (
     <div className="flex max-w-3xl min-w-0 flex-col gap-6">
+      {guard.dialog}
       <PageHeader icon={<Radio />} title={title} breadcrumbs={[{ label: "Monitors", href: u.href("") }, { label: title }]} />
       <form onSubmit={(ev) => void save(ev)} noValidate className="flex flex-col gap-6">
         <Panel title="General">

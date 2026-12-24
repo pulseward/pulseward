@@ -29,7 +29,7 @@ const RANGES = [
  * with the selected project as filter; `projectApi` the per-project routes (actions, policy, alerts).
  */
 export function useSecurity() {
-  const { org, project, environment, can, canIn, projects } = useTenant();
+  const { org, project, environment, can, canIn, canOrg, projects } = useTenant();
   const range = useTimeRange(RANGES, "24h");
   const query = (p: Record<string, string | null | undefined>, filter = true) => withQuery("", { project: filter && project?.slug, env: environment, ...p });
   return {
@@ -40,10 +40,8 @@ export function useSecurity() {
     canIn,
     /** Of `among` (default: the filter, else every project), those where the user holds `permission`. */
     projectsWith: (permission: string, among?: string[]) => (among ?? (project ? [project.slug] : projects.map((p) => p.slug))).filter((p) => canIn(p, permission)),
-    // ponytail: held in every project stands in for held org-wide (what org-wide actions need); grants on
-    // each single project pass here too, and the server then answers 404.
     /** Whether the user may act org-wide with `permission` (org-wide actions). */
-    canAll: (permission: string) => projects.length > 0 && projects.every((p) => canIn(p.slug, permission)),
+    canAll: canOrg,
     /** What the view covers, for texts. */
     scopeName: project?.name ?? `${org.name} (all projects)`,
     range,
@@ -189,7 +187,7 @@ export function FilterLink({ to, children }: { to: string; children: ReactNode }
 export const count = (n: number, plural: string) => `${fmt(n)} ${n === 1 ? plural.replace(/ies$/, "y").replace(/s$/, "") : plural}`;
 
 export const describeAction = (a: { type: string; kind: string }) =>
-  ({ block: "Block", allow: "Allow", step_up: "Require new sign-in of", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + (a.kind === "cidr" ? "range" : a.kind);
+  ({ block: "Block", allow: "Allow", step_up: "Require new sign-in of", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + ({ cidr: "range", ip: "IP" }[a.kind] ?? a.kind);
 
 /** What a rule or list action does, one line each. */
 export const ACTION_TEXT = {

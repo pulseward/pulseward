@@ -47,6 +47,9 @@ type Module struct {
 	sealer      sealer
 	checks      *checker
 	slots       chan struct{}
+	lastClaim   time.Time      // of the scheduler; only its goroutine uses these two
+	resumedAt   time.Time      // when claiming (re)started after nobody did: see excuse
+	tests       chan struct{}  // running /monitors/test checks: each may read httpMaxBody
 	wg          sync.WaitGroup // running checks and subscriber mails
 	lateWarn    atomic.Int64   // unix time of the last "checks run late" warning
 	freed       chan struct{}  // signalled when a check's slot is free again
@@ -97,6 +100,7 @@ func New(deps kernel.Deps) *Module {
 		sealer:         s,
 		checks:         newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
 		slots:          make(chan struct{}, maxConcurrent),
+		tests:          make(chan struct{}, maxTests),
 		freed:          make(chan struct{}, 1),
 	}
 }

@@ -37,14 +37,14 @@ Paths are below `/api/v1` (read with `api_get`, change with `api_request`; pass 
 ## Notification channels
 
 - `GET /orgs/{org}/notify/channels` - `{channels: [{id, name, type, enabled}]}`; use the IDs in alert rules.
-- `POST /orgs/{org}/notify/channels` `{name, type: slack|discord|teams|googlechat|webhook|alphorn, url, secret?, enabled?}` or `{name, type: email, recipients: [1-20 addresses]}` (email only when the instance has SMTP), `{name, type: pagerduty, secret: <integration key>, region?: us|eu}`, `{name, type: ntfy, url: <topic URL>, secret?: <access token>}`, `{name, type: telegram, secret: <bot token>, chatId, topicId?}` (admin). Only with a webhook URL, key, token or addresses the user gave you; never invent one.
+- `POST /orgs/{org}/notify/channels` `{name, type: slack|discord|teams|googlechat|webhook|alphorn, url, secret?, enabled?}` or `{name, type: email, recipients: [1-20 addresses]}` (email only when the instance has SMTP), `{name, type: pagerduty, secret: <integration key>, region?: us|eu}`, `{name, type: ntfy, url: <topic URL>, secret?: <access token>}`, `{name, type: telegram, secret: <bot token>, chatId, topicId?}`, `{name, type: push, members: [1-20 user IDs of the org]}` (their devices with push turned on) (admin). Only with a webhook URL, key, token or addresses the user gave you; never invent one.
 - `POST /orgs/{org}/notify/channels/{id}/test` sends a test message.
 
 ## Errors alert rules (org-wide)
 
 - `GET|POST /orgs/{org}/errors/alerts/rules`, `PUT|DELETE .../rules/{id}`.
 - Body: `{name, enabled, projects: [slug] (empty = all), triggers: [{type, count?, minutes?, factor?, hours?}], filters: {environment?, minLevel?, release? ("latest"), tags?: [{key, value}], contains?, issueType?, assigned?: assigned|unassigned}, channels: [channel ID], assignTo?, cooldownMinutes?, issueCooldownMinutes?}`.
-- Trigger types: `new_issue`, `regression` (a new event reopens a resolved issue, or an ignored issue's ignore condition is met), `escalating`, `new_release`, `frequency` (more than `count` events in `minutes`), `users` (more than `count` users in `minutes`), `volume`, `spike` (`factor` x the previous window, at least `count`), `reminder` (unresolved longer than `hours`).
+- Trigger types: `new_issue`, `regression` (a new event reopens a resolved issue, or an ignored issue's ignore condition is met), `escalating`, `new_release`, `frequency` (more than `count` events in `minutes`), `users` (more than `count` users in `minutes`), `volume`, `spike` (`factor` x the previous window, at least `count`), `reminder` (unresolved longer than `hours`), `feedback` (new user feedback; a rule of its own: no other trigger, no filters).
 - `POST /orgs/{org}/errors/alerts/dry-run` (same body) shows what the rule would have sent in the last 24 h.
 
 ## Observe alert rules (per project)

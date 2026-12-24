@@ -172,7 +172,7 @@ func (m *Module) subscribe(w http.ResponseWriter, r *http.Request) error {
 		return kernel.Invalid(map[string]string{"email": "must be an email address"})
 	}
 	now := time.Now()
-	if !m.subIP.allow(kernel.MetaFrom(ctx).IP, now) || !m.subPage.allow(p.id, now) {
+	if !m.subIP.allow(ipKey(kernel.MetaFrom(ctx).IP), now) || !m.subPage.allow(p.id, now) {
 		w.Header().Set("Retry-After", "3600")
 		return kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too many subscription requests. Try again later.")
 	}
@@ -266,7 +266,10 @@ func (m *Module) unsubscribe(w http.ResponseWriter, r *http.Request) error {
 // token in the path is the authorization. Idempotent.
 func (m *Module) oneClickUnsubscribe(w http.ResponseWriter, r *http.Request) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if r.ParseForm() != nil || r.PostForm.Get("List-Unsubscribe") != "One-Click" {
+	read := kernel.BodyTimeout(w, r)
+	err := r.ParseForm()
+	read()
+	if err != nil || r.PostForm.Get("List-Unsubscribe") != "One-Click" {
 		return kernel.Errorf(http.StatusBadRequest, "bad_request", "Expected the form body List-Unsubscribe=One-Click.")
 	}
 	id := m.subID("unsubscribe", r.PathValue("token"))

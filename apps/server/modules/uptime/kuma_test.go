@@ -627,6 +627,34 @@ func TestBulkChannels(t *testing.T) {
 	}
 }
 
+// The push URL reports a job up or down without signing in, so viewers do not get it.
+func TestPushURLOnlyForManagers(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	id := e.create(p, map[string]any{"name": "job", "type": "heartbeat", "interval": 3600})["id"].(string)
+	for role, want := range map[string]bool{"viewer": false, "member": true} {
+		u := e.member(p, role)
+		one := e.must(200, "GET", p.api("/monitors/"+id), u, nil)["monitor"].(map[string]any)
+		list := e.must(200, "GET", p.api("/monitors"), u, nil)["monitors"].([]any)[0].(map[string]any)
+		for _, m := range []map[string]any{one, list} {
+			if m["pushPath"] != nil != want || m["pushToken"] != nil != want {
+				t.Errorf("%s: pushPath %v, pushToken %v", role, m["pushPath"], m["pushToken"])
+			}
+		}
+	}
+}
+
+func TestBulkChannelsAudited(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	id := e.create(p, map[string]any{"name": "a", "type": "tcp", "notifyMode": "only", "channelIds": []string{"x"}, "config": map[string]any{"host": "example.com", "port": 443}})["id"].(string)
+	n := len(e.audit.actions)
+	e.must(200, "POST", p.api("/monitors/bulk"), e.member(p, "member"), map[string]any{"ids": []string{id}, "action": "remove_channels", "channelIds": []string{"x"}})
+	if got := e.audit.actions[n:]; len(got) != 1 || got[0] != "uptime.monitor.updated" {
+		t.Errorf("audit %v", got)
+	}
+}
+
 func TestBulkEdit(t *testing.T) {
 	e := newEnv(t)
 	p := e.project()

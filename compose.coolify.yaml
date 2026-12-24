@@ -35,6 +35,8 @@ services:
   pulseward:
     # The newest release by default (pulled on every deploy); PULSEWARD_VERSION=X.Y pins a release line.
     image: pulseward/pulseward:${PULSEWARD_VERSION:-latest}
+    # Notifications, usage counts and running requests are finished on stop (Docker kills after 10 s by default).
+    stop_grace_period: 30s
     pull_policy: always
     restart: unless-stopped
     depends_on:

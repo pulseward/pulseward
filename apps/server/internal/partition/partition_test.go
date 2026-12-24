@@ -4,6 +4,7 @@ package partition
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -53,5 +54,32 @@ func TestEnsureDrop(t *testing.T) {
 	_ = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { have, err = s.Existing(ctx, tx); return err })
 	if len(have) != 2 || !have["a_p20260303"] || !have["a_p20260304"] {
 		t.Fatalf("after drop %v", have)
+	}
+
+	// A long query holds the parent: dropping gives up instead of making every insert wait behind it.
+	reader, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Exec(ctx, "SELECT count(*) FROM partition_test.a"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DropLocked(ctx, pool, d0.AddDate(0, 0, 3)); err == nil {
+		t.Fatalf("dropped %d while a query ran", n)
+	}
+	_ = reader.Rollback(ctx)
+
+	// Creating fails (as on a full disk): old partitions are dropped all the same.
+	if _, err := pool.Exec(ctx, `CREATE TABLE partition_test.a_p20260305 (x int)`); err != nil {
+		t.Fatal(err)
+	}
+	broken := Set{Schema: "partition_test", Tables: []string{"a", "missing"}, Lock: 1}
+	rctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	_ = broken.Run(rctx, pool, slog.New(slog.DiscardHandler), time.Hour, func(time.Time) (time.Time, time.Time) { return d0.AddDate(0, 0, 3), d0.AddDate(0, 0, 6) })
+	have = nil
+	_ = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { have, err = s.Existing(ctx, tx); return err })
+	if have["a_p20260303"] || !have["a_p20260304"] {
+		t.Errorf("after a failed create: %v", have)
 	}
 }

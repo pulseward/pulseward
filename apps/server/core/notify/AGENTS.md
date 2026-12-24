@@ -1,10 +1,10 @@
 # core/notify
 
-Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram), delivery outbox, per-type formatting, silences. Schema `notify`.
+Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram, Push), delivery outbox, per-type formatting, silences. Schema `notify`.
 
 ## Outbox and formatting
 
-- Secrets are encrypted. Deliveries (`notify.deliveries`): worker with `SKIP LOCKED`, backoff 30s/2m/8m/32m, 5 attempts, permanent on 401/403/404/410 and SSRF blocks (PagerDuty and ntfy also on 400/422, with a hint naming what to check, `statusHint`; Telegram by `telegramError`), 7-day history, response bodies never kept, channel URLs never logged, returned or audited. All per-type formatting is in `format.go`, golden files in `testdata/`.
+- Secrets are encrypted. Deliveries (`notify.deliveries`): worker with `SKIP LOCKED`, backoff 30s/2m/8m/32m, 5 attempts, permanent on 401/403/404/410 and SSRF blocks (PagerDuty and ntfy also on 400/422, with a hint naming what to check, `statusHint`; Telegram by `telegramError`), 7-day history, response bodies never kept, channel URLs never logged, returned or audited. All per-type formatting is in `format.go`, golden files in `testdata/`. Claims take turns across organizations and keep the order per channel and dedup key: a later delivery waits while an earlier one is retried, so a recovery never overtakes its alert.
 
 ## Channels
 
@@ -22,6 +22,7 @@ Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, 
 - **Email** (type `email`, migration 0002): 1-20 sealed `recipients` instead of a URL (host empty), offered only while SMTP is enabled (`mailEnabled` in `/channels/details`; the UI then hides the type and names the variables). Recipients appear only in the manage routes and as a count in audit meta (`recipientsChanged` on change).
   - Delivered synchronously through core/mail's `SendEach` (one message per recipient, nobody sees the others) within notify's own outbox and retries (not the mail outbox), so the delivery log shows the SMTP outcome.
   - Recipients that accepted are kept as keyed hashes in `notify.deliveries.email_done` (migration 0003) and skipped on retries. Some accepted and some failed is `sent` once no temporary failure is left to retry (or attempts ran out), with `last_error` "N of M recipients failed: ..."; none accepted is `failed` (permanent only when every failure is, e.g. 5xx) or retried.
+- **Push** (type `push`, migration 0006): 1-20 sealed `members` (user IDs of the org, checked on save; someone who left later may stay in the list and gets nothing), sent through `SetPush` (core/notifications `PushAlert`, which checks each member's permission for the project). Shares `sendEach` with Email: per-recipient outcome, `email_done` holds keyed hashes of the members that got it.
 - `formatEmail` (subject = headline, text and simple HTML with body, fields and the dashboard link), golden `testdata/email.{txt,html}`.
 - Channel tests are limited to 10 per hour per channel and per user (429).
 - Human formats (Slack, Discord, Teams, Google Chat, Email) and Alphorn's title lead with `headline` = severity emoji (🚨 critical, 🔴 error, 🟠 warning, 🟢 resolved, 🔵 info) (security adds 🛡️) + `[<project name or slug>]` + title, so module titles never name the project; their footer ends with the event time (UTC). The Generic webhook keeps the plain title.
@@ -30,7 +31,7 @@ Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, 
 
 - Silences (`silences.go`, migration 0004, `notify.silences`): the one central mute for every product
 - `Notify` checks for an active silence of the org (`starts_at <= now() < ends_at`, not `ended_at`; `sources` empty or containing `Notification.Source`; `project_ids` empty or containing `Notification.Project`, so project-less notifications match only org-wide silences) inside its enqueue INSERT (no cache, so it applies on every instance at once) and records matching deliveries as status `silenced` with `silence_id` (never sent, shown in `/deliveries?status=silenced` with `silenceName`).
-  - Events `test` (rule tests) and channel tests are never silenced.
+  - Events `test` (rule tests) and channel tests are never silenced, nor is a `resolved` notification when the channel's last pending or sent delivery with its `DedupKey` is an alert (an incident would stay open at the receiver).
 - API `GET /notify/silences` (`notify.channels.view`: every member sees why alerts are quiet; active and upcoming, then the last 20 ended), `POST /notify/silences {name?, startsAt?, endsAt, sources?, projectIds?}` (end at most 30 days ahead, an earlier start counts as now, sources = product module IDs and projects of the org via `SetCore(dir, tenancy, modules)` wired in `cmd/pulseward`), `POST /silences/{id}/end` (active only) and `DELETE /silences/{id}` (upcoming only), 409 otherwise.
   - These need `notify.silences.manage` (admin), audited `notify.silence.created|ended|deleted` (name, window, sources, project count).
 - UI: Organization settings > Notifications (`core/settings/notifications.tsx`, silences in `silences.tsx` with a notice while one is active); the kernel's `SilenceHint({source})` (every product's alert page) reads `GET /notify/silences` and warns while an active silence covers that product and project, else points there.

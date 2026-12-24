@@ -228,6 +228,7 @@ func (e *env) tick(id string) {
 	if _, err := e.pool.Exec(ctx, `UPDATE uptime.monitors SET next_check_at = now() - interval '1 second' WHERE id = $1`, id); err != nil {
 		e.t.Fatal(err)
 	}
+	e.mod.lastClaim = time.Now() // not the first round after an outage
 	if err := e.mod.dispatch(ctx); err != nil {
 		e.t.Fatal(err)
 	}

@@ -41,6 +41,16 @@ export function Frame({ children }: { children?: ReactNode }) {
     const r = row.getBoundingClientRect();
     row.scrollLeft += l.left - r.left - (r.width - l.width) / 2;
   }, [pathname, tenant?.org.slug]);
+  const nav = railNav(tenant, scope, pathname, user?.instanceAdmin);
+  // "WEB-12 - Issues - Errors - Acme - Pulseward": tabs, history and screen readers tell the pages apart.
+  const pageName = [...(nav.subnav?.items ?? []), ...(nav.subnav?.groups ?? []).flatMap((g) => g.items)].find((i) => i.current)?.label;
+  const section = nav.subnav?.title ?? [...nav.rail, ...nav.railEnd].find((i) => i.current)?.label;
+  const shortId = /\/([A-Z0-9-]+-\d+)$/.exec(pathname)?.[1];
+  const title = [...new Set([shortId, pageName, section, tenant?.org.name, "Pulseward"])].filter(Boolean).join(" - ");
+  useEffect(() => {
+    document.title = title;
+    return () => void (document.title = "Pulseward");
+  }, [title]);
   // Signed out (only /invite/:token gets here): the page without navigation.
   if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;
 
@@ -59,7 +69,6 @@ export function Frame({ children }: { children?: ReactNode }) {
     ) : module && tenant && scope && !tenant.project && (!module.orgWide || entry?.project) ? (
       <ChooseProject module={module} />
     ) : undefined);
-  const nav = railNav(tenant, scope, pathname, user?.instanceAdmin);
   const { railEnd } = phoneRail(nav, phone);
   // Phones: a button for the section's pages. The overview's (untitled) only repeat the projects of the top bar.
   const pages = phone && nav.subnav?.title ? [{ items: nav.subnav.items ?? [] }, ...(nav.subnav.groups ?? [])] : undefined;
@@ -69,7 +78,12 @@ export function Frame({ children }: { children?: ReactNode }) {
   const subnav = !phone && nav.subnav && { ...nav.subnav, items: mark(nav.subnav.items), groups: nav.subnav.groups?.map((g) => ({ ...g, items: mark(g.items) })), footer: <SidebarFooter />, collapsedFooter: <InterfaceSettings /> };
 
   return (
+    <>
+    <Button className="fixed top-2 left-2 z-30 not-focus-visible:sr-only" onClick={() => document.getElementById("content")?.focus()}>
+      Skip to content
+    </Button>
     <RailShell className="bg-bg" brand={<Brand />} context={<TopBar />} actions={<TopBarActions />} rail={nav.rail} railEnd={railEnd} subnav={subnav || undefined} subnavCollapsible subnavCollapsed={collapsed} onSubnavCollapsedChange={setCollapsed}>
+      <div id="content" tabIndex={-1} className="outline-none">
       {/* The top bar has the environment from 1024px; below, it sits above the page, on phones beside the pages. */}
       {(pages || environment) && (
         <div className="mb-4 grid auto-cols-fr grid-flow-col gap-2 lg:hidden">
@@ -88,11 +102,13 @@ export function Frame({ children }: { children?: ReactNode }) {
         </div>
       )}
       {page ?? <Outlet />}
+      </div>
       {/* Without a subnav, and below 1024px where the subnav is a row, the page ends with it. */}
       <footer className={subnav ? "mt-12 border-t border-line pt-3 lg:hidden" : "mt-12 border-t border-line pt-3"}>
         <SidebarFooter />
       </footer>
     </RailShell>
+    </>
   );
 }
 

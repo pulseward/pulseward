@@ -118,6 +118,7 @@ func run(log *slog.Logger) error {
 	aud.SetDirectory(au)
 	aud.SetMembers(ten.MembersSince)
 	inb.SetCore(au, ten)
+	ntf.SetPush(inb)
 	p.SetCore(au, ten, ten)
 	use.SetTenancy(ten)
 	errs := errorsmodule.New(deps)
@@ -172,7 +173,9 @@ func run(log *slog.Logger) error {
 	go update.Run(ctx, log, config.Version) // daily latest-release check unless PULSEWARD_UPDATE_CHECK=false
 	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
+	background := make(chan struct{})
 	go func() {
+		defer close(background)
 		if err := p.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			errc <- err
 		}
@@ -187,14 +190,22 @@ func run(log *slog.Logger) error {
 	log.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	shutdownErr := srv.Shutdown(shutdownCtx) // a request that does not end must not cost the flushes below
+	select {
+	case <-background:
+	case <-shutdownCtx.Done():
+		log.Error("background work did not finish in time")
 	}
 	// Requests that finished during the shutdown recorded usage after Run's last flush.
-	if err := use.Flush(shutdownCtx); err != nil {
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelFlush()
+	if err := use.Flush(flushCtx); err != nil {
 		log.Error("usage flush", "err", err)
 	}
-	return nil
+	if errors.Is(shutdownErr, http.ErrServerClosed) {
+		return nil
+	}
+	return shutdownErr
 }
 
 // newServer serves HTTP/1.1 and cleartext HTTP/2 (h2c, prior knowledge), so gRPC clients such as

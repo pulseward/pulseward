@@ -10,10 +10,10 @@ import { fmtCompact } from "./format";
 /** One stacked series; "primary" is the accent, chart slot 1 in light mode (the pale accent is under 3:1 there, rax DESIGN.md, Chart). */
 export type BarSeries = { key: string; label: string; color: ChartColor | "primary" };
 
-/** Axis ticks for buckets of `interval` seconds: dates for days, date and hour for hours, else times. */
+/** Axis ticks for buckets of `interval` seconds: dates for days (UTC days, as the server counts), date and hour for hours, else times. */
 export function tickFormat(interval: number) {
   const opts: Intl.DateTimeFormatOptions =
-    interval >= 86400 ? { month: "short", day: "numeric" } : interval >= 3600 ? { month: "short", day: "numeric", hour: "numeric" } : { hour: "numeric", minute: "2-digit" };
+    interval >= 86400 ? { month: "short", day: "numeric", timeZone: "UTC" } : interval >= 3600 ? { month: "short", day: "numeric", hour: "numeric" } : { hour: "numeric", minute: "2-digit" };
   const f = new Intl.DateTimeFormat(undefined, opts);
   return (t: string | number) => f.format(new Date(t));
 }
@@ -61,7 +61,7 @@ export function TimeBars({
           <YAxis allowDecimals={false} tickLine={false} axisLine={false} width="auto" tickFormatter={fmtCompact} />
           <ChartTooltip
             cursor={!!onZoom}
-            content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? tooltipFmt.format(new Date(String(p.label))) : undefined} />}
+            content={(p) => <ChartTooltipContent active={p.active} payload={p.payload} label={p.active ? (interval >= 86400 ? tick(String(p.label)) : tooltipFmt.format(new Date(String(p.label)))) : undefined} />}
           />
           {series.map((s, i) => (
             <Bar key={s.key} dataKey={s.key} stackId="v" fill={chartVar(s.key)} radius={i === series.length - 1 ? [3, 3, 0, 0] : undefined} maxBarSize={28} />

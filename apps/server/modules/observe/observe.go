@@ -99,9 +99,13 @@ func (m *Module) Register(r *kernel.Router) error {
 
 // Run keeps partitions created ahead and drops the ones past retention, evaluates alert rules.
 func (m *Module) Run(ctx context.Context) error {
-	go m.runAlerts(ctx)
-	go m.runCompaction(ctx)
-	go partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention, "project_id = ANY($1::uuid[])")
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { m.runAlerts(ctx) })
+	wg.Go(func() { m.runCompaction(ctx) })
+	wg.Go(func() {
+		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention, "project_id = ANY($1::uuid[])")
+	})
 	return m.runPartitions(ctx)
 }
 

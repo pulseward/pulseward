@@ -14,6 +14,7 @@ import { PageHeader } from "@a31labs/rax/page-header";
 import { Select } from "@a31labs/rax/select";
 import { Switch } from "@a31labs/rax/switch";
 import { useToast } from "@a31labs/rax/toast";
+import { useUnsaved } from "@/kernel/unsaved";
 import { api } from "@/kernel/api";
 import { ChannelPicker, NoChannels, SilenceHint, useChannels, type Channels } from "@/kernel/channels";
 import { useAction } from "@/kernel/data";
@@ -131,6 +132,7 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [picked, setPicked] = useState<string[]>(rule?.channels ?? []);
   const [events, setEvents] = useState<AlertEvent[]>(rule?.events ?? ["finding.opened", "finding.escalated"]);
+  const dirty = useUnsaved({ name, minSeverity, enabled, picked, events });
   const act = useAction();
   const { busy, error: err } = act;
   const save = () =>
@@ -141,6 +143,7 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
   return (
     <Drawer
       open
+      dirty={dirty}
       onOpenChange={(o) => !o && onClose()}
       title={rule ? "Edit alert rule" : "New alert rule"}
       footer={

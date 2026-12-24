@@ -110,14 +110,16 @@ func (m *Module) ping(w http.ResponseWriter, r *http.Request, where string, args
 	}
 	var body string
 	if r.Method == http.MethodPost {
+		read := kernel.BodyTimeout(w, r)
 		b, _ := io.ReadAll(io.LimitReader(r.Body, maxPingBody))
-		body = strings.ToValidUTF8(string(b), "")
+		read()
+		body = cleanText(string(b))
 	}
 	hb, err := m.findHeartbeat(ctx, where, args...)
 	if err != nil {
 		return err
 	}
-	msg := strings.TrimSpace(q.Get("msg"))
+	msg := strings.TrimSpace(cleanText(q.Get("msg")))
 	if msg == "" && body != "" {
 		msg, _, _ = strings.Cut(strings.TrimSpace(body), "\n")
 	}

@@ -273,8 +273,11 @@ func (m *Module) listEvents(w http.ResponseWriter, r *http.Request) error {
 		}
 		where += ` AND (timestamp, id) < (` + a.add(t) + `, ` + a.add(id) + `::uuid)`
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+snapshotSQL+` FROM security.events WHERE `+where+
-		` ORDER BY timestamp DESC, id DESC LIMIT `+strconv.Itoa(pageSize+1), a...)
+	// Each project in index order (events_time_idx), a page each, then merged: with project_id = ANY(...)
+	// alone Postgres sorts every event in the range.
+	page := ` ORDER BY timestamp DESC, id DESC LIMIT ` + strconv.Itoa(pageSize+1)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+snapshotSQL+` FROM unnest(`+a.add(kernel.ProjectIDs(ctx))+`::uuid[]) p(pid),
+		LATERAL (SELECT * FROM security.events WHERE project_id = p.pid AND `+where+page+`) events`+page, a...)
 	events, err := scanEvents(rows, kernel.ProjectSlugs(ctx))
 	if err != nil {
 		return fmt.Errorf("list events: %w", err)

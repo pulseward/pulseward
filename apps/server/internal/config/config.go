@@ -6,6 +6,7 @@ package config
 
 import (
 	"errors"
+	"log/slog"
 	"net/url"
 	"os"
 	"strconv"
@@ -63,11 +64,28 @@ func Load() (Config, error) {
 
 // Int reads key as an integer: def when unset or not a number, else at least min.
 func Int(key string, def, min int) int {
-	n, err := strconv.Atoi(os.Getenv(key))
+	s := os.Getenv(key)
+	n, err := strconv.Atoi(s)
 	if err != nil {
+		if s != "" {
+			slog.Warn("setting is not a number, using the default", "variable", key, "default", def)
+		}
 		return def
 	}
 	return max(min, n)
+}
+
+// On reads key as a switch that is on by default: false, 0, f, False turn it off.
+func On(key string) bool {
+	s := os.Getenv(key)
+	on, err := strconv.ParseBool(s)
+	if err != nil {
+		if s != "" {
+			slog.Warn("setting is neither true nor false, using true", "variable", key)
+		}
+		return true
+	}
+	return on
 }
 
 // BaseURL is PULSEWARD_BASE_URL without a trailing slash, for absolute dashboard links.

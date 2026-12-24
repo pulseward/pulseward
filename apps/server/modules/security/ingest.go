@@ -58,7 +58,10 @@ func (m *Module) ingestEvents(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Events []json.RawMessage `json:"events"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&body); err != nil {
+	read := kernel.BodyTimeout(w, r)
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&body)
+	read()
+	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return errTooLarge
 		}

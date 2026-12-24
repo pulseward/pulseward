@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Package notify is the core notifications module: org-wide notification channels (Slack, Discord,
-// Microsoft Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram),
-// their encrypted secrets, the delivery outbox and its worker. It implements kernel.Notifier: product
+// Microsoft Teams, Google Chat, Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram,
+// Push to members' devices), their encrypted secrets, the delivery outbox and its worker. It implements kernel.Notifier: product
 // modules keep their own alert rules, store channel IDs and call Notify; formatting per channel type
 // happens only here (format.go, vendors.go).
 //
@@ -44,6 +44,7 @@ type Module struct {
 	client  *http.Client // safehttp
 	baseURL string       // PULSEWARD_BASE_URL, for links in test notifications
 	mail    mailer       // core/mail, for email channels; nil = no email
+	push    pusher       // core/notifications, for push channels; nil = no push
 	wake    chan struct{}
 	tests   *ratelimit.Window // channel tests per channel and per user (spam relay)
 
@@ -53,9 +54,10 @@ type Module struct {
 	products []string
 }
 
-// orgLookup is tenancy's OrgByID (not part of kernel.Tenancy): an org's projects, to validate a
-// silence's project IDs.
+// orgLookup is what notify needs of tenancy beyond kernel.Tenancy: an org's projects, to validate a
+// silence's project IDs, and its members, to validate a Push channel's.
 type orgLookup interface {
+	MembersSince(ctx context.Context, orgID string) (map[string]time.Time, error)
 	OrgByID(ctx context.Context, id string) (kernel.Org, []kernel.Project, error)
 }
 
@@ -81,6 +83,15 @@ type mailer interface {
 
 // SetMail wires core/mail; called once at startup.
 func (m *Module) SetMail(ml mailer) { m.mail = ml }
+
+// pusher sends an alert to one member's devices right away (core/notifications PushAlert), if they
+// may see its subject. Errors may implement Permanent() bool.
+type pusher interface {
+	PushAlert(ctx context.Context, userID string, org kernel.Org, n kernel.Notification) error
+}
+
+// SetPush wires core/notifications; called once at startup.
+func (m *Module) SetPush(p pusher) { m.push = p }
 
 func (m *Module) mailEnabled() bool { return m.mail != nil && m.mail.Enabled() }
 
@@ -141,6 +152,7 @@ type secrets struct {
 	Recipients []string `json:"recipients,omitempty"` // Email
 	ChatID     string   `json:"chatId,omitempty"`     // Telegram
 	TopicID    int64    `json:"topicId,omitempty"`    // Telegram forum topic (message_thread_id)
+	Members    []string `json:"members,omitempty"`    // Push: user IDs
 }
 
 func (m *Module) gcm() (cipher.AEAD, error) {
@@ -209,16 +221,21 @@ func (m *Module) Notify(ctx context.Context, org kernel.Org, ids []string, n ker
 	}
 	// An active silence of the org matching the source and project turns the deliveries into
 	// 'silenced' records. Checked in this statement (no cache), so a silence applies on every
-	// instance at once. Tests (Event "test") are never silenced.
+	// instance at once. Tests (Event "test") are never silenced, nor is the recovery of an alert
+	// sent to the channel: an incident would stay open there. (Deliveries are kept 7 days; for an
+	// older alert the recovery is silenced.)
 	tag, err := m.deps.Pool.Exec(ctx, `INSERT INTO notify.deliveries (org_id, channel_id, source, event, severity, title, url, payload, status, silence_id)
 		SELECT c.org_id, c.id, $3, $4, $5, $6, $7, $8, CASE WHEN s.id IS NULL THEN 'pending' ELSE 'silenced' END, s.id
 		FROM notify.channels c LEFT JOIN LATERAL (SELECT s.id FROM notify.silences s
 			WHERE s.org_id = $1 AND $4 <> 'test' AND s.ended_at IS NULL AND s.starts_at <= now() AND s.ends_at > now()
 				AND (cardinality(s.sources) = 0 OR $3 = ANY(s.sources))
 				AND (cardinality(s.project_ids) = 0 OR $9::uuid = ANY(s.project_ids))
+				AND NOT ($5 = 'resolved' AND $10 <> '' AND coalesce((SELECT d.severity <> 'resolved' FROM notify.deliveries d
+					WHERE d.channel_id = c.id AND d.payload->>'DedupKey' = $10 AND d.source = $3 AND d.event <> 'test' AND d.status IN ('pending', 'sent')
+					ORDER BY d.created_at DESC, d.id DESC LIMIT 1), false))
 			ORDER BY s.starts_at, s.id LIMIT 1) s ON true
 		WHERE c.org_id = $1 AND c.id = ANY($2::uuid[]) AND c.enabled`,
-		org.ID, ids, n.Source, n.Event, string(n.Severity), n.Title, n.URL, payload, project)
+		org.ID, ids, n.Source, n.Event, string(n.Severity), n.Title, n.URL, payload, project, n.DedupKey)
 	if err != nil {
 		return fmt.Errorf("enqueue notification: %w", err)
 	}

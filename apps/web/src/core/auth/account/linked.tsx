@@ -31,7 +31,7 @@ export function LinkedAccountsPage() {
   const link = (id: string) => window.location.assign(oauthStart(id, { link: "1", redirect: `/account/linked?link=${encodeURIComponent(id)}` }));
   const retry = params.get("error") === "reauth_required" ? params.get("link") : null;
   useEffect(() => {
-    if (retry) reauth.ask(async () => link(retry));
+    if (retry) void reauth.ask(async () => link(retry));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per redirect back
   }, [retry]);
 

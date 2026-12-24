@@ -65,8 +65,8 @@ func (m *Module) logFields(w http.ResponseWriter, r *http.Request) error {
 // name the traces spanFields samples.
 const traceSample = 500
 
-// newestTraces selects the traces of those spans. No index orders all spans by time, so the
-// newest ones are found through their traces (spans_red_idx, spans_root_idx, then spans_trace_idx).
+// newestTraces selects the traces of those spans, so the sample holds whole traces (spans_red_idx,
+// spans_root_idx, then spans_trace_id_idx).
 func (q *query) newestTraces(a *args) string {
 	pick := func(cond string) string {
 		c := " AND t.start_time >= " + a.add(q.from) + " AND t.start_time < " + a.add(q.to)
@@ -170,7 +170,7 @@ func (m *Module) serviceMap(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	var a args
-	// ponytail: a join of the range's spans with their parents (index spans_trace_idx); fine for
+	// ponytail: a join of the range's spans with their parents (index spans_trace_id_idx); fine for
 	// millions of spans per range, add per-minute edge rollups at ingest if it gets slow.
 	sql := `SELECT p.service, t.service, count(*), count(*) FILTER (WHERE t.status_code = 2),
 			percentile_cont(0.95) WITHIN GROUP (ORDER BY t.duration_ns) / 1e6

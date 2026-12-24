@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -514,6 +516,7 @@ func (m *Module) listSessions(w http.ResponseWriter, r *http.Request) error {
 		LastSeenAt time.Time `json:"lastSeenAt"`
 		UserAgent  string    `json:"userAgent"`
 		Method     string    `json:"method"`
+		Device     string    `json:"device" db:"-"` // "Chrome on Android"
 	}
 	rows, _ := m.deps.Pool.Query(r.Context(), `SELECT id::text, id::text = $2, created_at, last_seen_at, user_agent, method
 		FROM auth.sessions WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
@@ -522,6 +525,9 @@ func (m *Module) listSessions(w http.ResponseWriter, r *http.Request) error {
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[session])
 	if err != nil {
 		return err
+	}
+	for i := range list {
+		list[i].Device = clientinfo.Lookup(netip.Addr{}, list[i].UserAgent).Device()
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"sessions": list})
 	return nil

@@ -11,6 +11,7 @@ import { Button } from "@a31labs/rax/button";
 import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Combobox } from "@a31labs/rax/combobox";
 import { Drawer } from "@a31labs/rax/drawer";
 import { CopyForAI, md } from "@/kernel/copy-for-ai";
 import { Field } from "@a31labs/rax/field";
@@ -21,16 +22,17 @@ import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Select } from "@a31labs/rax/select";
 import { TagInput } from "@a31labs/rax/tag-input";
 import { useToast } from "@a31labs/rax/toast";
+import { useUnsaved } from "@/kernel/unsaved";
 import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { modules } from "@/modules";
 import { visibleModules } from "@/core/shell/routing";
 import type { Channel as ChannelItem } from "@/kernel/channels";
-import { ErrorAlert, useAction, useApi } from "./lib";
+import { ErrorAlert, useAction, useApi, type Member } from "./lib";
 import { SilenceNotice, Silences, type Silence } from "./silences";
 
 // Mirrors apps/server/core/notify/api.go.
-export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email" | "pagerduty" | "ntfy" | "telegram";
+export type ChannelType = "slack" | "discord" | "teams" | "googlechat" | "webhook" | "alphorn" | "email" | "pagerduty" | "ntfy" | "telegram" | "push";
 export type Channel = ChannelItem & {
   type: ChannelType;
   // Only in /channels/details (notify.channels.manage). URLs and secrets are write-only: the API
@@ -39,6 +41,8 @@ export type Channel = ChannelItem & {
   hasSecret?: boolean;
   /** Email channels: the recipient addresses (personal data, managers only). */
   recipients?: string[];
+  /** Push channels: the user IDs of the members who get it (managers only). */
+  members?: string[];
   /** Telegram channels: the chat ID (managers only). */
   chatId?: string;
   /** Telegram channels: the forum topic messages go to (managers only). */
@@ -85,6 +89,7 @@ export const CHANNEL_TYPES: { value: ChannelType; label: string; placeholder: st
   { value: "teams", label: "Microsoft Teams", placeholder: "https://….logic.azure.com/workflows/…" },
   { value: "ntfy", label: "ntfy", placeholder: "https://ntfy.sh/pulseward-alerts-x7f3" },
   { value: "pagerduty", label: "PagerDuty", placeholder: "" },
+  { value: "push", label: "Push", placeholder: "" },
   { value: "slack", label: "Slack", placeholder: "https://hooks.slack.com/services/…" },
   { value: "telegram", label: "Telegram", placeholder: "" },
 ];
@@ -117,9 +122,10 @@ export const channelTypeLabel = (t: ChannelType) => CHANNEL_TYPES.find((x) => x.
 const MAX_RECIPIENTS = 20;
 const looksLikeEmail = (v: string) => (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(v) ? undefined : "Enter an email address");
 
-/** Where a channel points, for the list: the webhook host or the number of email recipients. */
+/** Where a channel points, for the list: the webhook host or the number of recipients. */
 function destination(c: Channel) {
   if (c.type === "email") return c.recipients ? `${c.recipients.length} ${c.recipients.length === 1 ? "recipient" : "recipients"}` : "";
+  if (c.type === "push") return c.members ? `${c.members.length} ${c.members.length === 1 ? "member" : "members"}` : "";
   return c.host ?? "";
 }
 
@@ -295,7 +301,7 @@ export function NotificationsPage() {
       <SilenceNotice silences={silences.data?.silences ?? []} />
       <DataTable
         title="Notification channels"
-        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn, Email, PagerDuty, ntfy or Telegram. Alert rules pick channels by name."
+        description="Where alerts of every product go: Slack, Discord, Microsoft Teams, Google Chat, a Generic webhook, Alphorn, Email, PagerDuty, ntfy, Telegram or as push notifications to members. Alert rules pick channels by name."
         actions={
           canManage && (
             <Button variant="primary" onClick={() => setParam("edit", "new")}>
@@ -374,9 +380,10 @@ export function NotificationsPage() {
           channel={editing ?? null}
           mailEnabled={channels.data?.mailEnabled ?? false}
           onClose={() => setParam("edit", null)}
-          onSaved={() => {
+          onSaved={(id) => {
             channels.reload();
-            setParam("edit", null);
+            // A new push channel stays open for "Send test": its members may have no device with push yet.
+            setParam("edit", id);
           }}
           onDeleted={() => {
             channels.reload();
@@ -413,7 +420,7 @@ function ChannelDrawer({
   channel: Channel | null;
   mailEnabled: boolean;
   onClose: () => void;
-  onSaved: (id: string) => void;
+  onSaved: (testNext: string | null) => void;
   onDeleted: () => void;
   onTested: () => void;
 }) {
@@ -422,11 +429,13 @@ function ChannelDrawer({
   const [enabled, setEnabled] = useState(channel?.enabled ?? true);
   const [url, setUrl] = useState("");
   const [recipients, setRecipients] = useState<string[]>(channel?.recipients ?? []);
+  const [members, setMembers] = useState<string[]>(channel?.members ?? []);
   const [chatId, setChatId] = useState(channel?.chatId ?? "");
   const [topicId, setTopicId] = useState<number | null>(channel?.topicId ?? null);
   const [region, setRegion] = useState<string>(channel?.region ?? "us");
   // undefined = keep the stored secret, "" = remove it.
   const [secret, setSecret] = useState<string | undefined>(undefined);
+  const dirty = useUnsaved({ name, type, enabled, url, recipients, members, chatId, topicId, region, secret });
   const [test, setTest] = useState<{ ok: boolean; error?: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const save = useAction();
@@ -440,7 +449,12 @@ function ChannelDrawer({
   const secretMeta = SECRET[type];
   const usesSecret = !!secretMeta;
   const email = type === "email";
+  const push = type === "push";
   const vendor = VENDOR.includes(type);
+  const orgMembers = useApi<{ members: Member[] }>(push && can("tenancy.members.view") ? `${orgPath(org.slug)}/members` : null);
+  const memberItems = (orgMembers.data?.members ?? []).map((m) => ({ value: m.userId, label: m.name || m.email, keywords: [m.email] }));
+  // Someone who left stays selected until removed here; the server sends them nothing.
+  if (orgMembers.data) for (const id of members) if (!memberItems.some((m) => m.value === id)) memberItems.push({ value: id, label: "Former member", keywords: [] });
   // Email needs SMTP on the instance; an existing Email channel keeps its type either way.
   const types = CHANNEL_TYPES.filter((t) => t.value !== "email" || mailEnabled || channel?.type === "email");
 
@@ -450,15 +464,17 @@ function ChannelDrawer({
     void save.run(async () => {
       const body = email
         ? { name, type, enabled, recipients }
-        : {
-            name,
-            type,
-            enabled,
-            ...(!vendor && url.trim() && { url: url.trim() }),
-            ...(usesSecret && secret !== undefined && { secret }),
-            ...(type === "pagerduty" && { region }),
-            ...(type === "telegram" && { chatId: chatId.trim(), topicId: topicId ?? 0 }),
-          };
+        : push
+          ? { name, type, enabled, members }
+          : {
+              name,
+              type,
+              enabled,
+              ...(!vendor && url.trim() && { url: url.trim() }),
+              ...(usesSecret && secret !== undefined && { secret }),
+              ...(type === "pagerduty" && { region }),
+              ...(type === "telegram" && { chatId: chatId.trim(), topicId: topicId ?? 0 }),
+            };
       const res = await api<{ channel: Channel }>(`${base}/channels${channel ? `/${channel.id}` : ""}`, { method: channel ? "PUT" : "POST", body });
       // The channel exists now, so a failed product step is reported and the drawer moves on to it.
       for (const m of uses.filter((m) => applyTo.includes(m.id))) {
@@ -470,7 +486,7 @@ function ChannelDrawer({
         }
       }
       toast.show({ title: "Channel saved", tone: "ok", duration: 4000 });
-      onSaved(res.channel.id);
+      onSaved(push && !channel ? res.channel.id : null);
     });
   };
   const runTest = () =>
@@ -487,6 +503,7 @@ function ChannelDrawer({
     <Drawer
       size="lg"
       open
+      dirty={dirty}
       onOpenChange={(o) => !o && onClose()}
       title={channel ? "Edit channel" : "New notification channel"}
       description="Channels belong to the organization; alert rules of every product can use them."
@@ -514,7 +531,7 @@ function ChannelDrawer({
         </Field>
         {!mailEnabled && !channel && (
           <p className="-mt-3 text-sm text-ink-2">
-            Email channels need an SMTP server: the instance administrator sets PULSEWARD_SMTP_HOST and PULSEWARD_SMTP_FROM (see .env.example).
+            Email is offered once an instance admin has set up SMTP under Account {">"} Instance admin.
           </p>
         )}
         {email && (
@@ -526,8 +543,19 @@ function ChannelDrawer({
             <TagInput value={recipients} onValueChange={setRecipients} max={MAX_RECIPIENTS} validate={looksLikeEmail} placeholder="oncall@example.com" />
           </Field>
         )}
+        {push && (
+          <Field
+            label="Members"
+            hint={`Up to ${MAX_RECIPIENTS}. Each gets the alerts on the devices where they turned on push under Account > Notifications, and only for projects they can see.`}
+            error={save.field("members")}
+          >
+            <Combobox multiple value={members} onValueChange={setMembers} items={memberItems} loading={can("tenancy.members.view") && orgMembers.state === "loading"} placeholder="Pick members" />
+          </Field>
+        )}
+        {push && !can("tenancy.members.view") && <Alert tone="info">Picking members needs the permission to view the member list. Ask an admin to create this channel.</Alert>}
+        {push && orgMembers.error && <Alert tone="danger">{orgMembers.error.message}</Alert>}
         {email && !mailEnabled && channel?.type === "email" && (
-          <Alert tone="warn">Email is not configured on this instance any more: notifications to this channel fail until PULSEWARD_SMTP_HOST is set.</Alert>
+          <Alert tone="warn">Email is not configured on this instance any more: notifications to this channel fail until SMTP is set up under Account {">"} Instance admin.</Alert>
         )}
         {type === "pagerduty" && (
           <Field label="Region" hint="Where the account is hosted: EU accounts use the EU API." error={save.field("region")}>
@@ -552,7 +580,7 @@ function ChannelDrawer({
             <NumberInput min={1} step={1} controls={false} value={topicId} onValueChange={setTopicId} placeholder="None" />
           </Field>
         )}
-        {!email && !vendor && (
+        {!email && !push && !vendor && (
           <Field
             label={type === "alphorn" ? "Alphorn webhook URL" : type === "ntfy" ? "Topic URL" : "Webhook URL"}
             hint={

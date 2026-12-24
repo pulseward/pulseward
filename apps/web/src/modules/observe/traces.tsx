@@ -108,10 +108,10 @@ export function TracesPage() {
       />
       <FilterBar query={text} onQueryChange={setText} placeholder="Search root span names">
         <TimeRangePicker range={o.range} />
-        <Select aria-label="Service" className="w-full sm:w-48" value={service} onValueChange={(v) => set({ service: v || null })} items={serviceItems(services.stale?.services, service)} />
+        <Select aria-label="Service" className="w-[calc(50%-6px)] sm:w-48" value={service} onValueChange={(v) => set({ service: v || null })} items={serviceItems(services.stale?.services, service)} />
         <Select
           aria-label="Status"
-          className="w-full sm:w-36"
+          className="w-[calc(50%-6px)] sm:w-36"
           value={status}
           onValueChange={(v) => set({ status: v || null })}
           items={[

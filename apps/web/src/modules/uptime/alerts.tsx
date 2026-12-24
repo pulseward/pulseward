@@ -66,6 +66,7 @@ export function AlertsPage() {
         </section>
       )}
       {u.can(MANAGE_ALERTS) && !u.project && <Alert tone="info">Select a project in the top bar to give it its own rule or a metrics token.</Alert>}
+      {canProject && rule.error && <Alert tone="danger">{rule.error.message}</Alert>}
       {canProject && rule.data && (
         <RuleForm
           key={`p-${rule.data.rule.updatedAt ?? "new"}`}
@@ -113,7 +114,7 @@ function MetricsToken() {
         <CopyField showLabel label="Scrape URL" value={url} />
         {secret && <CopyField showLabel label="Token (shown once)" value={secret} />}
         <p className="m-0 text-sm text-ink-2">
-          {tok.data?.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
+          {!tok.data ? "" : tok.data.token ? `Token ${tok.data.token.prefix}… created ${new Date(tok.data.token.createdAt).toLocaleString()}.` : "No token yet."} Use it as{" "}
           <span className="font-mono">authorization: credentials</span> (Bearer) in the scrape config.
         </p>
         <CodeBlock
@@ -128,9 +129,9 @@ function MetricsToken() {
     static_configs:
       - targets: ["${new URL(url).host}"]`}
         />
-        {act.error && <Alert tone="danger">{act.error.message}</Alert>}
+        {(act.error ?? tok.error) && <Alert tone="danger">{(act.error ?? tok.error)!.message}</Alert>}
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => (tok.data?.token ? setConfirm("rotate") : void create())}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>
+          <Button disabled={!tok.data} onClick={() => (tok.data?.token ? setConfirm("rotate") : void create())}>{tok.data?.token ? "Rotate token" : "Create token"}</Button>
           {tok.data?.token && (
             <Button variant="danger" onClick={() => setConfirm("revoke")}>
               Revoke

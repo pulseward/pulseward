@@ -346,6 +346,15 @@ func logObject(b *batch, o map[string]any, w window, st *stream, scope string) {
 	if st == nil {
 		st = &stream{service: unknownService}
 	}
+	// ECS documents nest the fields: {"service": {"name": ...}, "log": {"level": ...}}.
+	for flat, path := range map[string][2]string{"service.name": {"service", "name"}, "log.level": {"log", "level"}} {
+		if sub, ok := o[path[0]].(map[string]any); ok && o[flat] == nil && anyText(sub[path[1]]) != "" {
+			o[flat] = sub[path[1]]
+			if delete(sub, path[1]); len(sub) == 0 {
+				delete(o, path[0])
+			}
+		}
+	}
 	service, environment, sevText := st.service, st.environment, st.level
 	own := false // the object names its own service or environment: the row gets its own resource
 	if v, ok := take(o, serviceKeys); ok && anyText(v) != "" {

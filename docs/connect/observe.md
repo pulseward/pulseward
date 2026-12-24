@@ -123,11 +123,11 @@ output.elasticsearch:
 
 ## Privacy
 
-Keep secrets out of attributes and log fields. As a safety net, **Observe > Privacy** (per project) drops attribute keys and masks emails, card numbers, IBANs, tokens and IPs at ingest. `PULSEWARD_OBSERVE_STORE_IP=false` drops client IP attributes for the whole instance.
+Keep secrets out of attributes and log fields. As a safety net, **Observe > Privacy** (per project) drops attribute keys and masks emails, card numbers, IBANs, tokens and IPs at ingest. `PULSEWARD_OBSERVE_STORE_IP=false` drops client IP attributes for the whole instance (with Compose, set it in a [`compose.override.yaml`](../operations/configuration.md)).
 
 ## Alerts
 
-Alert rules watch logs (for example a count of `severity=error`), spans (error rate, p95 latency) or metrics, per project. With **Alert per** (for example `service.name`, `http.route` or a metric attribute such as `host.name`) each value fires, notifies and resolves on its own, with its own cooldown; a rule evaluates at most 50 values (those already alerting first, then the busiest), and a value without data for a day resolves. Changing a rule's condition, disabling or deleting it resolves what was alerting first, so incidents in PagerDuty and other tools close; editing only its name, channels or cooldown keeps its state. With **For (minutes)** a rule fires only once its condition has held at every evaluation (one a minute) for that long, so short spikes stay quiet; the rule shows since when it holds. The "no data" alert does not wait.
+Alert rules watch logs (for example a count of `severity=error`), spans (error rate, p95 latency) or metrics, per project. The window of log and span rules ends 30 seconds ago, so that records apps send in batches are in it. With **Alert per** (for example `service.name`, `http.route` or a metric attribute such as `host.name`) each value fires, notifies and resolves on its own, with its own cooldown; a rule evaluates at most 50 values (those already alerting first, then the busiest), and a value without data for a day resolves. Changing a rule's condition, disabling or deleting it resolves what was alerting first, so incidents in PagerDuty and other tools close; editing only its name, channels or cooldown keeps its state. With **For (minutes)** a rule fires only once its condition has held at every evaluation (one a minute) for that long, so short spikes stay quiet; the rule shows since when it holds. The "no data" alert does not wait.
 
 See [Alerts and channels](alerts.md).
 

@@ -35,6 +35,7 @@ function open(path: string, opts: { project?: boolean; can?: boolean; canIn?: (p
     environment: null,
     can: () => opts.can ?? true,
     canIn: opts.canIn,
+    canOrg: opts.canIn && (() => false), // grants per project only
     refresh: () => {},
   } as TenantContext;
   const router = createMemoryRouter([{ path: "/:org/security", children: security.routes }], { initialEntries: [path] });
@@ -597,4 +598,26 @@ it("opens a finding's short ID from the quick menu, only in visible projects", (
   expect(security.lookup!("web-sec-3", ["web"])).toEqual([{ label: "WEB-SEC-3", hint: "Finding", path: "findings/WEB-SEC-3" }]);
   expect(security.lookup!("API-SEC-3", ["web"])).toEqual([]);
   expect(security.lookup!("WEB-3", ["web"])).toEqual([]);
+});
+
+it("keeps unsaved policy edits when a block is added", async () => {
+  let version = 1;
+  let loads = 0;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const p = url.split("?")[0];
+    if (init?.method === "POST") { version++; return new Response(JSON.stringify({ action: { id: "a", type: "block", kind: "ip", value: "203.0.113.7", project: "web" } })); }
+    if (p === "/api/v1/orgs/acme/projects/web/security/policy" && ++loads) return new Response(JSON.stringify({ settings: { rules: {}, autoBlockMinutes: 60, userLink: "", blockCountries: [], allowCountries: [], storeIp: true, reputation: false, reputationBlock: [], version, updatedAt: null }, rules: {}, catalog: [], document: {}, orgAutoBlock: false, instanceStoreIp: true, reputationSources: [] }));
+    if (p === `${ORG}/actions`) return new Response(JSON.stringify({ actions: [], nextCursor: null }));
+    return new Response(JSON.stringify({ error: { code: "not_found", message: "x" } }), { status: 404 });
+  });
+  open("/acme/security/policies");
+  const user = userEvent.setup();
+  await user.type(await screen.findByPlaceholderText("AT, DE, CH"), "AT");
+  await user.click(screen.getByRole("button", { name: "Block or allow" }));
+  await user.type(within(await screen.findByRole("dialog")).getByLabelText("Value"), "203.0.113.7");
+  await user.click(screen.getByRole("button", { name: "Save action" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(loads).toBeGreaterThan(1));
+  await new Promise((r) => setTimeout(r, 50)); // the reload renders
+  expect((screen.getByPlaceholderText("AT, DE, CH") as HTMLInputElement).value).toBe("AT");
 });

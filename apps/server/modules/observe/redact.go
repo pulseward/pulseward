@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/redact"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -39,7 +39,7 @@ import (
 //	GET /projects/{project}/observe/redaction           -> Redaction
 //	PUT /projects/{project}/observe/redaction {dropKeys, mask} -> Redaction  audit observe.redaction.updated
 
-var storeIP = os.Getenv("PULSEWARD_OBSERVE_STORE_IP") != "false"
+var storeIP = config.On("PULSEWARD_OBSERVE_STORE_IP")
 
 // ipKeys are attributes that carry the client's (or a forwarding proxy's) address.
 var ipKeys = []string{"client.address", "client.socket.address", "source.address", "net.peer.ip", "net.sock.peer.addr", "network.peer.address",

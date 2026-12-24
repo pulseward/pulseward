@@ -24,6 +24,9 @@ func URL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv("DATABASE_URL")
 	if raw == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("DATABASE_URL not set: CI would skip every database test")
+		}
 		t.Skip("DATABASE_URL not set")
 	}
 	u, err := url.Parse(raw)

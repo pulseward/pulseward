@@ -470,3 +470,20 @@ func eachFrame(ev *Event, fn func(*Frame)) {
 		visit(ev.Threads[i].Stacktrace)
 	}
 }
+
+// keepUserID restores a numeric user.id beyond 2^53 (snowflake IDs) from the payload: as a float64 it
+// is rounded, which merges neighbouring users.
+func keepUserID(raw map[string]any, payload []byte) {
+	user, _ := raw["user"].(map[string]any)
+	if f, ok := user["id"].(float64); !ok || math.Abs(f) < 1<<53 {
+		return
+	}
+	var exact struct {
+		User struct {
+			ID json.Number `json:"id"`
+		} `json:"user"`
+	}
+	if json.Unmarshal(payload, &exact) == nil && !strings.ContainsAny(exact.User.ID.String(), ".eE") {
+		user["id"] = exact.User.ID.String()
+	}
+}

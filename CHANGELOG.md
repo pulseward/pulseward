@@ -4,6 +4,47 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-24
+
+### Added
+
+- Push notifications on phones and computers, turned on per device under Account > Notifications: personal notifications arrive while Pulseward is closed. On iPhone and iPad the installed app is needed. Push ends with the device's session, and each device can hide the details on its lock screen.
+- Notification channel type Push: alerts go to the devices of selected members, only for projects they can see, with the usual retries, silences and delivery log.
+
+### Changed
+
+- The dashboard and API answers are compressed (gzip), so the first load is about a third of the size and the monitor list a fraction.
+- Observe: the window of log and span alert rules ends 30 seconds ago, so records that apps send in batches are counted.
+- Uptime: only members who may manage a monitor see its push URL (`pushPath`, `pushToken`, `kumaPushPath` in the API), because the URL alone is enough to report a status. URLs that others already know keep working.
+- `PULSEWARD_*` switches that are on by default are also turned off by `0`, `False` and the like, not only by `false`; a number that cannot be read is named in the log.
+- Account > Sessions names browser and system ("Chrome on Android") instead of the raw user agent (`device` in the API).
+- Silences: the recovery of an alert that went out before the silence is delivered, so no incident stays open at PagerDuty and the like.
+- Observe: filtering traces by service across many projects is several times faster. The first start after the upgrade rebuilds an index over the stored spans; the server starts serving only after that, with many millions of spans after some minutes.
+- Errors: the alert form warns when a count is above what is stored per issue and hour, because such a rule may never fire (`issueHourlyCap` in the API).
+- Issue and finding pages on phones: the event and the actions come before details and activity. Logs and traces show two filters per row.
+- Every page has its own browser title, and a "Skip to content" link for keyboard users.
+
+### Fixed
+
+- New alert rule in Errors and Observe: the templates react to mouse clicks.
+- Tables with row actions no longer make the whole page wider than the screen, and the actions stay in view on laptops.
+- On phones, "Save policy" and the selection bars are no longer hidden behind the tab bar, and the status page editor fits the screen.
+- Drawers with a form, the monitor form and the status page editor ask before unsaved input is lost; adding a block no longer resets unsaved policy settings.
+- Finish setup no longer counts a disabled channel as a place for alerts, and the Inbox no longer says "Nothing needs attention" when a product could not be loaded.
+- Notifications: a recovery never arrives before its alert, and one organization's slow channels or checks no longer hold up others.
+- Uptime: after a restart or an outage of Pulseward, heartbeats are no longer reported down for the time it was away; the grace period 0 survives an edit; check messages with unusual bytes are stored.
+- Observe and Security lists stay fast on busy projects; the home page's Observe figures come from rollups; the event list in Errors stops after 15 seconds instead of running on.
+- Errors: in a rule with several triggers, an alert about one issue no longer holds back "volume" and "spike" for their whole window.
+- Errors: merging issues keeps the highest level and the count of sampled events; stopping the server no longer loses usage counts and queued work.
+- Old partitions are dropped even when the disk is too full to create new ones, and maintenance no longer stalls ingestion behind a long query.
+- Uptime: changing the channels of several monitors at once is in the audit log. Former members no longer appear by name in silences and Security actions.
+- The bundled Caddy forwards HTTP/2, which OTLP over gRPC needs; Compose gives the app 30 seconds to finish on stop.
+
+### Security
+
+- Large JSON answers and protocol messages can no longer use up memory in uptime checks, and stalled request bodies are cut after 30 seconds.
+- The `Authorization` header is withheld when a monitor is redirected to another origin.
+
 ## [0.24.0] - 2026-12-24
 
 ### Added

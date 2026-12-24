@@ -9,7 +9,7 @@ Sentry-protocol error tracking. The shared module contract is in `apps/server/mo
   - `new_issue`, `regression`, `escalating`, `new_release`, `frequency`, `users`: evaluated at ingest in a savepoint with bounded index-backed window counts. `users` counts `events.user_key` (filled since migration 0020, NULL on older events: code reading any range computes `userKeySQL` from `data`).
   - `volume`, `spike`, `reminder`: every minute in `Run`.
 - Filters are AND-combined: environment, min level, release or `latest`, tags incl. derived ones, contains, issue type, assigned.
-- Throttling: per-issue cooldown (`cooldown_minutes`, default 30, `errors.alert_state`), rule cooldown (`rule_cooldown_minutes`; volume/spike wait at least their window), mute (`muted_until`).
+- Throttling: per-issue cooldown (`cooldown_minutes`, default 30, `errors.alert_state`), rule cooldown (`rule_cooldown_minutes`; volume/spike also wait their own window, `trigger_fired`, which other triggers of the rule do not start), mute (`muted_until`).
 - Dry run over the last 24 h (`POST /alerts/dry-run`, 10 s statement timeout, fixed windows).
 - Trigger `feedback` (`notifyFeedback`, after the feedback insert, event `feedback.received`, link `/{org}/errors/feedback?project=&feedback=<id>`): alone in its rule, no filters, no `assignTo` (422 otherwise; the web sends neither and hides them), only the rule cooldown throttles it; the dry run counts the reports.
 - Notifications are enqueued via `Deps.Notify` after the ingest commit.

@@ -21,7 +21,7 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 ## Storage and queries
 
 - Logs, spans, metric points and span rollups live in day-partitioned tables (`<table>_pYYYYMMDD`, UTC) that `Run` creates ahead and drops after `PULSEWARD_OBSERVE_RETENTION_DAYS`; ingest recreates a missing partition itself.
-- Every dashboard read route is wrapped in `m.read` (`api.go`): a read-only transaction with `SET LOCAL statement_timeout` (`queryTimeout`, 15 s) that the handler's queries reach through `m.db(ctx)` (the pool outside a request, e.g. alert evaluation); a cancelled query answers 422 `query_timeout` ("narrow the time range or add filters"); ingest never goes through it, so new read handlers use `m.read` and `m.db(ctx)`, never `m.deps.Pool` directly.
+- Every dashboard read route is wrapped in `m.read` (`api.go`): a read-only transaction with `SET LOCAL statement_timeout` (`queryTimeout`, 15 s) that the handler's queries reach through `m.db(ctx)` (the pool outside a request, e.g. alert evaluation); a cancelled query answers 422 `query_timeout` ("narrow the time range or add filters"); ingest never goes through it, so new read handlers use `m.read` and `m.db(ctx)`, never `m.deps.Pool` directly. It also sets `plan_cache_mode = force_custom_plan`: generic plans misjudge `project_id = ANY(...)` with a time range.
 - The dashboard API is org-wide (`OrgWide`, `/api/v1/orgs/{org}/observe/...`, rows carry `project`); a service is a name within a project, the metric catalog is merged by name across projects.
 - The log list, export and field sample read the newest logs per project in index order (`newestLogsSQL`, LATERAL over `logs_time_idx`): with `project_id = ANY(...)` alone Postgres cannot use the index order and sorted every log of the range (1 s per million). Keep `ORDER BY ... LIMIT` queries over logs, spans or events on that pattern.
 - `queryTraces` reads root spans per project in index order (LATERAL over `spans_root_idx`, n each, then merged) like the rootless candidate scan.
@@ -63,7 +63,7 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 ## Explore
 
 - Saved views (`observe.saved_views`): org-shared URL query strings, `observe.views.manage`.
-- Field list/facets: a sample of the newest 2000 matching records; spans: of the newest traces, found by their root, server and consumer spans, since no index orders all spans by time, with the whole range as fallback.
+- Field list/facets: a sample of the newest 2000 matching records; spans: of the newest traces, found by their root, server and consumer spans, with the whole range as fallback.
 - Live tail is dashboard polling every 2 s. The service map joins spans to parent spans of another service.
 - Log context (`logtools.go`, `GET /logs/context?id=&at=&before=&after=`): the record by id + timestamp (also the permalink fetch, `?log=&at=` on the logs page) and up to 100 records of the same project, service and instance (`service.instance.id`, else `host.name` + `container.name`) on each side, only within an hour of it. Filters are ignored, a project out of scope 404s.
 - Exports (`/logs/export`, `/traces/export`, `format=csv|json`): the list filters via `logFilter`/`traceFilter`, max 10000 newest first, CSV cells defused like the audit export.
@@ -72,7 +72,7 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 
 ## Alerts
 
-- Rules (`alerts.go`) are per project, on log/span/metric queries (the list page's filters), evaluated every minute by `Run`.
+- Rules (`alerts.go`) are per project, on log/span/metric queries (the list page's filters), evaluated every minute by `Run`. The window of log and span rules ends `alertLag` (30 s) ago: apps send in batches, and rows arriving after an evaluation would never count.
   - Claimed with SKIP LOCKED, `alertWorkers` = 4 at a time, each up to its own now. A rule edited or disabled since the claim writes and notifies nothing (`lockUnchanged`). Lock the rule row before its groups.
   - A failed evaluation sets `last_error` and state `error`, but a rule firing or without data keeps its state so that it still resolves.
 - States firing/cooldown/resolved (`transition`) at two levels (migration 0012): `threshold` = warning (every rule before 0012 fired as a warning), plus optional `critical` beyond it in the operator's direction; at least one set, 422 on `threshold`/`critical`.

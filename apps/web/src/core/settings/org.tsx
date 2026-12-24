@@ -277,7 +277,7 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
 }
 
 export function OrgProjectsPage() {
-  const { org, can } = useTenant();
+  const { org, can, refresh } = useTenant();
   const navigate = useNavigate();
   const res = useApi<{ projects: Project[] }>(`${orgPath(org.slug)}/projects`);
   const canManage = can("tenancy.projects.manage");
@@ -375,6 +375,7 @@ export function OrgProjectsPage() {
             const r = await api<{ project: Project }>(`${orgPath(org.slug)}/projects`, { method: "POST", body: v });
             created.current = r.project.slug;
             res.reload();
+            refresh();
           }}
         />
       )}
@@ -388,6 +389,7 @@ export function OrgProjectsPage() {
           onSubmit={async (v) => {
             await api(`${orgPath(org.slug)}/projects/${encodeURIComponent(renaming.slug)}`, { method: "PATCH", body: v });
             res.reload();
+            refresh();
           }}
         />
       )}
@@ -402,6 +404,7 @@ export function OrgProjectsPage() {
           await api(`${orgPath(org.slug)}/projects/${encodeURIComponent(deleting.slug)}`, { method: "DELETE" });
           setDeleting(null);
           res.reload();
+            refresh();
         }}
       />
     </>

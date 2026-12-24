@@ -18,6 +18,7 @@ An organization defines its channels once under **Organization settings > Notifi
 | PagerDuty | the integration key of an Events API v2 integration on a service, and the region (US or EU) |
 | ntfy | the topic URL (`https://ntfy.sh/<topic>` or your own server), optionally an access token with write access |
 | Telegram | a bot token from @BotFather and the chat ID (numeric, or a public channel's `@username`), optionally a forum topic ID; add the bot to the chat first |
+| Push | members of the organization: a push notification on every device where they turned it on (see [Push notifications](#push-notifications)) |
 
 Channel URLs and secrets are stored encrypted with the instance's secret key. Deliveries are retried, and the notifications page keeps a delivery log. Every channel has a test button. A secret stays with its destination: changing a channel's URL or type asks for the secret again (or to remove it).
 
@@ -26,6 +27,8 @@ Channel URLs and secrets are stored encrypted with the instance's secret key. De
 - **PagerDuty**: every notification triggers an event with the alert's dedup key (one per issue, monitor, finding or alert rule), so repeats land in the same incident; a resolution (monitor up again, alert resolved, finding resolved) resolves it. Severities map to PagerDuty's critical, error, warning and info; the event links to the dashboard. Custom details carry the organization, event, body and project, and the alert's fields under `fields`.
 - **ntfy**: priority 5 (critical) down to 2 (info and resolved), the severity as an emoji tag, and a tap opens the dashboard. On ntfy.sh anyone who knows a topic can read it: pick a name nobody guesses, or use a protected topic with an access token.
 - **Telegram**: an HTML-formatted message with the headline, body, fields and a dashboard link, link previews off, cut to Telegram's 4096-character limit. With a topic ID, messages go to that topic of a group with topics. When Telegram asks to slow down, the delivery waits as long as it says.
+
+- **Push**: 1 to 20 members. Each gets the alert on their own devices, only while they may see the alert's project. The delivery log names what is missing when someone got nothing, for example "1 of 3 recipients failed: no signed-in device with push notifications turned on".
 
 A PagerDuty key, Telegram token, chat or topic, or ntfy topic that the service refuses (wrong key, region or chat, bot removed from the chat, missing permission) fails the delivery at once with a hint in the delivery log instead of retrying.
 
@@ -48,16 +51,29 @@ function verify(secret, header, rawBody) {
 
 | Product | Rules | Recommended start |
 |---|---|---|
-| Errors | new issue, regression, escalating, new release, frequency, users affected, volume, spike, reminder; filters for environment, level, release, tags; a dry run over the last 24 hours | `new_issue` and `regression` for `production` |
+| Errors | new issue, regression, escalating, new release, frequency, users affected, volume, spike, reminder, user feedback (its own rule, without filters); filters for environment, level, release, tags; a dry run over the last 24 hours | `new_issue` and `regression` for `production` |
 | Observe | per project, on logs (count), spans (count, errors, error rate, p95) or metrics, with a warning and an optional critical level | request error rate (server and consumer spans) above 5 % over 5 minutes |
 | Uptime | one rule per project (else the organization default): monitor down, optionally degraded, recovered and reminders (until the incident is acknowledged) | the project's rule with recovery on |
 | Security | findings from a minimum severity: opened, escalated, resolved | severity `high` and above, findings opened and escalated |
+
+The Errors triggers frequency, escalating and users affected count stored events: of one issue at most 1,000 per hour (`PULSEWARD_ERRORS_ISSUE_HOURLY_CAP`), so a higher count per hour never fires. Volume and spike add up all matching issues.
 
 The Connect page's **Finish setup** creates the recommended rules with one click. A coding assistant can create them over [MCP](../ai/mcp.md).
 
 ## Silences
 
-A silence mutes notifications for the whole organization, for some products or for some projects, for a time window. It is the one central mute for every product. Held-back notifications show as "silenced" in the delivery log.
+A silence mutes notifications for the whole organization, for some products or for some projects, for a time window. It is the one central mute for every product. Held-back notifications show as "silenced" in the delivery log. If an alert went out before the silence, its recovery is still delivered, so no incident stays open in PagerDuty and the like.
+
+## Push notifications
+
+Pulseward can notify your phone or computer while it is closed. Turn it on per device under **Account > Notifications > Push notifications**; **Send test** shows that it works. A device then gets your personal notifications (below, following the same category switches) and the alerts of Push channels that include you.
+
+- **iPhone and iPad** (iOS 16.4 or later): only the installed app gets push. In Safari, tap Share, then **Add to Home Screen**, and turn push on in the app.
+- **HTTPS** is required (`localhost` works for testing), and `PULSEWARD_BASE_URL` should be the public address. The server needs outbound access to the push services of the browsers (Google, Apple, Mozilla, Microsoft).
+- **Push ends with the session.** Signing a device out, or revoking a lost phone under **Account > Sessions**, stops it at once. It also stops after 7 days without opening Pulseward on that device, and 30 days after signing in there. Signing in again on the same device resumes it. For on-call duty keep a second channel (for example PagerDuty, ntfy or email).
+- **Lock screen**: titles and text show by default; **Hide details on the lock screen** replaces them with "New alert in Pulseward" on that device.
+- **Privacy**: messages are end-to-end encrypted from your server to the browser. The push service sees that and when a device gets a message, and the address of your Pulseward instance, not the content.
+- After a change of `PULSEWARD_SECRET_KEY`, turn push on again on every device.
 
 ## Personal notifications
 
