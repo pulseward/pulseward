@@ -135,7 +135,7 @@ export function OutcomeBadge({ outcome }: { outcome: string }) {
 }
 
 /** Shortens a hash for display: the first 10 characters. */
-const short = (s: string) => (/^[0-9a-f]{32,}$/.test(s) ? `${s.slice(0, 10)}…` : s);
+export const short = (s: string) => (/^[0-9a-f]{32,}$/.test(s) ? `${s.slice(0, 10)}…` : s);
 
 /** An IP linking to the IP page (all products), or its hash (address not stored) to the Security profile, with copy. */
 export function IpLink({ s, ip, hash }: { s: Sec; ip: string; hash: string }) {
@@ -184,6 +184,9 @@ export function FilterLink({ to, children }: { to: string; children: ReactNode }
     </Link>
   );
 }
+
+/** A count with its plural noun, as the API's `unit` gives it: "1 SDK detection", "3 countries". */
+export const count = (n: number, plural: string) => `${fmt(n)} ${n === 1 ? plural.replace(/ies$/, "y").replace(/s$/, "") : plural}`;
 
 export const describeAction = (a: { type: string; kind: string }) =>
   ({ block: "Block", allow: "Allow", step_up: "Require new sign-in of", lock_suggested: "Lock suggested", clear: "Lift local blocks of" })[a.type] + " " + (a.kind === "cidr" ? "range" : a.kind);

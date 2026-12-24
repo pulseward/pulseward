@@ -22,7 +22,7 @@ import { useAction } from "@/kernel/data";
 import { Copyable } from "@/kernel/copy";
 import { CopyForAI } from "@/kernel/copy-for-ai";
 import { actionsMarkdown } from "./ai";
-import { AccountLink, describeAction, fmt, fmtTime, IpLink, LoadMore, personName, useCursorList, useParam, useSecurity, type Sec } from "./lib";
+import { AccountLink, describeAction, fmt, fmtTime, IpLink, LoadMore, personName, short, useCursorList, useParam, useSecurity, type Sec } from "./lib";
 import type { Action } from "./types";
 
 type ActionType = Action["type"];
@@ -71,7 +71,7 @@ export function ActionDialog({ s, projects, draft, onClose, onDone }: { s: Sec; 
       method: "POST",
       body: { type, kind, value, reason, findingId: draft?.findingId, minutes: type === "lock_suggested" || type === "clear" || minutes === "never" ? null : Number(minutes) },
     });
-    toast.show({ title: `${describeAction(res.action)}: ${res.action.value}`, description: "The SDKs pick it up within a minute.", tone: "ok" });
+    toast.show({ title: `${describeAction(res.action)}: ${short(res.action.value)}`, description: "The SDKs pick it up within a minute.", tone: "ok" });
     onDone(res.action);
     });
   return (

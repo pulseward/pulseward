@@ -26,7 +26,7 @@ import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
 import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
 import { EventList } from "./events";
-import { AccountLink, capitalize, countryName, FilterLink, fmt, fmtSeconds, IpLink, ipTarget, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
+import { AccountLink, capitalize, count, countryName, FilterLink, fmt, fmtSeconds, IpLink, ipTarget, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
 import type { Finding, FindingDetail, FindingResponse, FindingStatus, RuleInfo } from "./types";
 
 
@@ -310,7 +310,7 @@ export function FindingPage() {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <Panel title="Details" className="xl:col-span-2">
           <KeyValueList
-            className="break-all"
+            className="[overflow-wrap:anywhere]"
             items={[
               { key: "Severity", value: <Link to={s.href("/findings", { severity: f.severity, status: "all" })} title={`${f.severity} findings`}><SeverityBadge severity={f.severity} /></Link> },
               { key: "Status", value: <Link to={s.href("/findings", { status: f.status })} title="Findings with this status"><StatusBadge status={f.status} /></Link> },
@@ -337,10 +337,10 @@ export function FindingPage() {
               },
               ...(d.policy ? [{ key: "Rule action now", value: <ModeNote s={s} enforce={0} of={1} project={f.project} action={d.policy.action} /> }] : []),
               ...(f.details.measured !== undefined
-                ? [{ key: "Measured", value: `${fmt(f.details.measured)} ${f.details.unit ?? ""} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
+                ? [{ key: "Measured", value: `${count(f.details.measured, f.details.unit ?? "")} (limit ${fmt(f.details.limit ?? 0)} in ${fmtSeconds(minutes ?? 0)})` }]
                 : []),
               ...(f.details.wouldBlock
-                ? [{ key: "Would have blocked", value: `${f.details.wouldBlock.kind === "account" ? "The account" : f.details.wouldBlock.kind === "cidr" ? `The network ${f.details.wouldBlock.value}` : `The IP ${f.details.wouldBlock.value}`} for ${fmtSeconds(f.details.wouldBlock.seconds)} with the rule on Block` }]
+                ? [{ key: "Would have blocked", value: `${f.details.wouldBlock.kind === "account" ? "The account" : f.details.wouldBlock.kind === "cidr" ? `The network ${f.details.wouldBlock.value}` : `The IP ${f.details.wouldBlock.value}`} for ${fmtSeconds(f.details.wouldBlock.seconds)} with the rule “${d.rule?.title || f.rule}” on Block` }]
                 : []),
               { key: "Events", value: <FilterLink to={s.href(f.subjectKind === "ip" ? `/ips/${encodeURIComponent(f.ip || f.subject)}` : `/accounts/${encodeURIComponent(f.subject)}`)}>{fmt(f.eventCount)}</FilterLink> },
               {
@@ -420,7 +420,7 @@ export function FindingPage() {
       {d.actions.length > 0 && (
         <DataTable label="Actions on this finding" icon={<Ban />} title="Actions" rows={d.actions} columns={actionColumns(s, res.reload)} getRowId={(a) => a.id} pageSize={1000} />
       )}
-      <Panel flush title={`Evidence (${d.evidence.length} events)`} description="Snapshots of the matching events, kept with the finding.">
+      <Panel flush title={`Evidence (${count(d.evidence.length, "events")})`} description="Snapshots of the matching events, kept with the finding.">
         {d.evidence.length === 0 ? <p className="m-0 p-4 text-sm text-ink-2">No evidence kept.</p> : <EventList s={s} events={d.evidence} label="Evidence" ai={false} />}
       </Panel>
       <p className="m-0 text-sm">

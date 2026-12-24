@@ -339,7 +339,7 @@ security.tokenReused(f & { reason? })           // auth.token.reused (high): a r
 security.emailChanged(f) / passkeyAdded(f) / passkeyRemoved(f) / sessionRefreshFailed(f & { reason? })
 security.twoFactorSucceeded(f) / twoFactorFailed(f & { reason? }) / twoFactorEnabled(f) / twoFactorDisabled(f) / twoFactorLocked(f)
 security.sessionRevoked(f & { reason? })
-security.accessDenied(f & { permission? })      // access.denied, status 403
+security.accessDenied(f & { permission? })      // access.denied, status 403; not for answers an adapter already reports (see reportDenied)
 security.unauthenticated(f)                     // access.unauthenticated, status 401
 security.notFound(f)                            // access.not_found, status 404: unknown routes only
 security.rateLimited(f & { limiter? })          // rate.limited, status 429

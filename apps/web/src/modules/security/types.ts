@@ -144,10 +144,10 @@ export type ProfileStats = {
   client: ClientInfo | null;
 };
 
-/** `reputation`: tags of the IP's events plus what the lists say now. */
-export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[]; reputation: string[] };
+/** `reputation`: tags of the IP's events plus what the lists say now. `appBlockedUntil`: end of the block an app's SDK applies on its own. */
+export type IpProfile = { ip: string; ipHash: string; stats: ProfileStats; accounts: AccountRow[]; findings: Finding[]; actions: Action[]; reputation: string[]; appBlockedUntil: string | null };
 type UserLink = { project: string; userId: string; url: string };
-export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[] };
+export type AccountProfile = { account: string; actorIds: string[]; emailHashes: string[]; stats: ProfileStats; ips: IpRow[]; findings: Finding[]; actions: Action[]; userLinks: UserLink[]; appBlockedUntil: string | null };
 
 /** Off (not evaluated), Monitor (reported as would block, never blocks), Block (the SDK refuses, findings block automatically). */
 export type RuleAction = "off" | "monitor" | "block";
