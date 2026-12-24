@@ -37,7 +37,7 @@ GitHub Actions in the workflows are pinned to commit SHAs.
 
 ## Releasing the server
 
-1. `pnpm run release` on an up-to-date `main` (`scripts/release.sh`; needs `gh` and `claude`, both logged in):
+1. `pnpm run release` (`scripts/release.sh`; releases `origin/main` from a temporary worktree, so uncommitted work in the folder is neither touched nor released; needs `gh` and `claude`, both logged in):
    - Version: minor when `Unreleased` in `CHANGELOG.md` has an `### Added` part, else patch; `pnpm run release 1.0.0` sets it.
    - Writes user-friendly notes from the `Unreleased` entries with Claude (only that text is sent), the full entries folded below them, shows both and asks.
    - Moves the entries under `## [X.Y.Z] - <date>`, commits and pushes, waits for green CI on that commit, publishes the GitHub release `vX.Y.Z`, waits for the image build and checks that Docker Hub has `X.Y.Z` and `latest` for both platforms. It exits 0 only when all of that worked; CI and images take 10 to 20 minutes.

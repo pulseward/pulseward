@@ -6,6 +6,7 @@
 #   pnpm release 1.0.0        this version
 #   pnpm release --dry        only print version and notes
 #   pnpm release --yes        do not ask before pushing
+# Works on origin/main in a temporary worktree, so uncommitted work here does not matter and stays untouched.
 # Needs gh and claude, both logged in. Only the changelog section goes to Claude.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -25,12 +26,12 @@ done
 section() { awk -v h="## [$1]" 'index($0, "## [") == 1 {on = index($0, h) == 1; next} on' CHANGELOG.md | sed '/./,$!d'; }
 
 git fetch --quiet --tags origin main
-if ! $DRY; then
-  gh auth status >/dev/null 2>&1 || die "gh is not logged in."
-  [ "$(git branch --show-current)" = main ] || die "Not on main."
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main and origin/main differ: pull or push first."
-  git diff --quiet HEAD -- CHANGELOG.md || die "CHANGELOG.md has uncommitted changes."
-fi
+gh auth status >/dev/null 2>&1 || die "gh is not logged in."
+[ -z "$(git log --oneline origin/main..main)" ] || die "main has commits that are not pushed: push them first."
+REPO=$PWD TMP=$(mktemp -d)
+trap 'git -C "$REPO" worktree remove --force "$TMP/main"' EXIT
+git worktree add --quiet --detach "$TMP/main" origin/main
+cd "$TMP/main"
 
 TOP=$(grep -oPm1 '^## \[\K[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md)
 CHANGES=$(section Unreleased)
@@ -61,7 +62,6 @@ Plain, friendly English for the benefit, not the implementation. Merge entries a
 
 echo "Writing the notes for v$VERSION..." >&2
 # Outside the repo, so its AGENTS.md is not loaded; no tools needed.
-TMP=$(mktemp -d)
 # valid: only the headings, bullets and blank lines; an error text or a chatty answer is not
 valid() {
   grep -q '^- \*\*' <<<"$NOTES" || return 1
@@ -92,7 +92,7 @@ $YES || { read -rp "Push to main and publish v$VERSION? [y/N] " ok; [ "$ok" = y 
 if $MOVE; then
   sed -i "0,/^## \[Unreleased\]\$/s//&\n\n## [$VERSION] - $(date +%F)/" CHANGELOG.md
   git commit --quiet -m "Release $VERSION" -- CHANGELOG.md
-  git push --quiet origin main
+  git push --quiet origin HEAD:main
 fi
 SHA=${SHA:-$(git rev-parse HEAD)}
 
