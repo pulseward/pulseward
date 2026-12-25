@@ -969,6 +969,60 @@ func TestAlerts(t *testing.T) {
 	}
 }
 
+// A rule with skipAutoHandled is not notified of a finding that was blocked automatically, but once
+// when the subject goes on after the block was lifted; other rules hear of it right away.
+func TestAlertsSkipAutoHandled(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("", "")
+	owner := map[string]string{"X-Test-User": p.owner}
+	for _, r := range []map[string]any{
+		{"name": "All", "enabled": true, "minSeverity": "low", "channels": []string{"ch1"}},
+		{"name": "Needs me", "enabled": true, "minSeverity": "low", "channels": []string{"ch1", "ch2"}, "skipAutoHandled": true},
+	} {
+		code, _, body := e.do("POST", p.papi("/alerts/rules"), owner, r)
+		var out struct{ Rule alertRule }
+		if _ = json.Unmarshal(body, &out); code != 201 || out.Rule.SkipAutoHandled != (r["skipAutoHandled"] == true) {
+			t.Fatalf("rule: %d %s", code, body)
+		}
+	}
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 30, "rules": blockRules("scanner")}); code != 200 {
+		t.Fatalf("policy: %d %s", code, b)
+	}
+	scan := func(ip string, routes ...string) {
+		for _, r := range routes {
+			e.send(p, ev("access.scanner", map[string]any{"ip": ip, "route": r}))
+		}
+	}
+	want := func(what string, channels ...[]string) {
+		t.Helper()
+		e.notify.mu.Lock()
+		defer e.notify.mu.Unlock()
+		if !slices.EqualFunc(e.notify.channels, channels, slices.Equal[[]string]) {
+			t.Fatalf("%s: channels %v, want %v", what, e.notify.channels, channels)
+		}
+	}
+	scan("203.0.113.195", "/.env", "/.git/config", "/.aws/credentials", "/.svn/entries")
+	want("blocked", []string{"ch1"})
+
+	block := get[struct{ Actions []actionJSON }](e, p.api("/actions?active=true&type=block"), p.owner).Actions[0]
+	if code, _, b := e.do("POST", p.papi("/actions/"+block.ID+"/revoke"), owner, nil); code != 200 {
+		t.Fatalf("revoke: %d %s", code, b)
+	}
+	want("lifted, nothing new", []string{"ch1"})
+	scan("203.0.113.195", "/wp-login.php", "/phpmyadmin")
+	want("went on", []string{"ch1"}, []string{"ch1", "ch2"})
+	if n := e.notify.sent()[1]; n.Event != "finding.opened" || !strings.Contains(n.Title, "open again") {
+		t.Errorf("open again: %+v", n)
+	}
+
+	// Not blocked (rule on monitor): every rule is notified.
+	if code, b := e.putPolicy(p, map[string]any{"autoBlockMinutes": 30, "rules": map[string]any{}}); code != 200 {
+		t.Fatalf("policy: %d %s", code, b)
+	}
+	scan("203.0.113.196", "/.env", "/.git/config", "/.aws/credentials")
+	want("monitor", []string{"ch1"}, []string{"ch1", "ch2"}, []string{"ch1", "ch2"})
+}
+
 // A finding spanning several projects notifies the matching rules of every project, each channel once.
 func TestAlertsAcrossProjects(t *testing.T) {
 	e := newEnv(t)

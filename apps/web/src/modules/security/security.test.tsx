@@ -597,7 +597,7 @@ describe("integration coverage", () => {
 describe("alert rules", () => {
   it("selects the finding events a rule notifies of", async () => {
     const rules = "/api/v1/orgs/acme/projects/web/security/alerts/rules";
-    const rule = { id: "r1", name: "Pager", enabled: true, minSeverity: "high", events: ["finding.opened", "finding.escalated"], channels: ["c1"] };
+    const rule = { id: "r1", name: "Pager", enabled: true, minSeverity: "high", events: ["finding.opened", "finding.escalated"], skipAutoHandled: false, channels: ["c1"] };
     const calls = mockApi({
       [`GET ${rules}`]: { rules: [rule] },
       [`PUT ${rules}/r1`]: { rule },
@@ -607,9 +607,12 @@ describe("alert rules", () => {
     expect(await screen.findByText("Opened, Escalated")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(await screen.findByRole("checkbox", { name: "A finding is resolved" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Skip findings that were handled automatically" }));
     await userEvent.click(screen.getByRole("button", { name: "Save rule" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
-    expect(JSON.parse(calls.find((c) => c.method === "PUT")!.body!).events).toEqual(["finding.opened", "finding.escalated", "finding.resolved"]);
+    const body = JSON.parse(calls.find((c) => c.method === "PUT")!.body!);
+    expect(body.events).toEqual(["finding.opened", "finding.escalated", "finding.resolved"]);
+    expect(body.skipAutoHandled).toBe(true);
   });
 });
 

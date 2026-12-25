@@ -219,6 +219,8 @@ export type AlertRule = {
   minSeverity: Severity;
   /** Finding events the rule notifies of (default opened and escalated). */
   events: AlertEvent[];
+  /** No alert for findings with status auto_handled, unless they are open again later. */
+  skipAutoHandled: boolean;
   channels: string[];
 };
 

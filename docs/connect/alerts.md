@@ -65,6 +65,8 @@ function verify(secret, header, rawBody) {
 
 The Errors triggers frequency, escalating and users affected count stored events: of one issue at most 1,000 per hour (`PULSEWARD_ERRORS_ISSUE_HOURLY_CAP`), so a higher count per hour never fires. Volume and spike add up all matching issues.
 
+A Security rule can **skip findings that were handled automatically**: no alert, on any of its channels, when Pulseward or the app already blocked the source. If the attack goes on after the block ended or was lifted, the rule sends one alert then. Findings that suggest an attacker got in (account takeover, compromise after an attack, token reuse) are never skipped.
+
 The Connect page's **Finish setup** creates the recommended rules with one click. A coding assistant can create them over [MCP](../ai/mcp.md).
 
 ## Silences

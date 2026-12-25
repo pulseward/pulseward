@@ -80,6 +80,7 @@ Security events, detection, findings and response actions. The shared module con
 - `GET /findings?q=` (max 200): text in title, rule or IP, or an exact IP, account (emails hashed) or short ID.
 - Bulk triage (`api.go`): `PATCH /findings {ids (max 500), status?, assignee?}` -> `{updated, skipped}` (`security.findings.manage`; one personal notice for all newly assigned findings, `notifyBulkAssigned`; findings outside the permitted projects and reopenings that would duplicate an open finding are skipped; shares `checkUpdate`/`applyUpdate` with `PATCH /findings/{id}`) and `DELETE /findings?ids=` (`security.settings.manage`, audited `security.finding.deleted`; evidence goes with it, actions keep their rows, a deleted false positive no longer suppresses)
 - Alerts are rules with channel IDs (routes need `security.alerts.manage`, split off `security.settings.manage`, which keeps the policy) -> `Deps.Notify`, each selecting `events` (`finding.opened`, `finding.escalated` = severity raised in place, `finding.resolved` = set resolved in triage; default opened + escalated); a finding notifies the matching rules of every project in its `projects` (channels deduped), `Project` = the raising project.
+  - `skipAutoHandled` (migration 0018): the rule is left out of opened and escalated while `statusSQL` says `auto_handled`; `findings.alert_skipped` remembers it, and the next check that finds the finding open sends those rules one `finding.opened` ("... is open again"). Resolved is never skipped, so nothing stays open in PagerDuty.
 
 ## Read API
 

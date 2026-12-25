@@ -220,7 +220,7 @@ Every alert starts a run that costs tokens or counts against your plan.
 
 - **Errors**: start with `new_issue` and `regression` for `production`. Frequency, volume and reminder rules fire again for the same problem.
 - **Uptime and Observe**: useful when the cause is usually in the code. An agent cannot repair a server.
-- **Security**: use a [separate agent](#assess-security-findings) that assesses findings.
+- **Security**: use a [separate agent](#assess-security-findings) that assesses findings. Switch on **Skip findings that were handled automatically** in its rule to start it only when something is left to decide.
 - Recoveries and resolutions never start an agent.
 - A [silence](../connect/alerts.md#silences) also holds back these channels, for example during a deployment.
 
