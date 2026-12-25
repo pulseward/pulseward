@@ -288,6 +288,10 @@ func (e *event) refusalReport() bool {
 
 const refusalSQL = "(type = 'access.blocked' AND COALESCE(attributes->>'reason', '') IN ('blocklist', 'rule', 'country'))"
 
+// notRefusedScan leaves the SDK's refused scanner requests (access.scanner, outcome blocked) out of
+// blocked counts: access.blocked reports the same requests.
+const notRefusedScan = "type <> 'access.scanner'"
+
 // Rule actions: off (not evaluated), monitor (detects and reports what it would block, never
 // blocks) and block (the SDK blocks locally, the rule's findings block their subject automatically).
 var ruleActions = []string{"off", "monitor", "block"}

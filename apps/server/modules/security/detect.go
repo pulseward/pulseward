@@ -27,7 +27,8 @@ import (
 // hours, or resolved in the last 30 minutes, raises nothing (suppression, cooldown).
 //
 // The SDK runs its own rules in the app and blocks there in real time (model.go sdkRules); its
-// detections arrive as detection.* events and become findings through sdk_detection.
+// detections arrive as detection.* events. One of a rule that is also a platform rule joins that
+// rule's finding (sharedRule), the others become findings through sdk_detection.
 
 type platformRule struct {
 	Name, Title, Description string
@@ -310,6 +311,19 @@ func (r *platformRule) flood() bool { return r.Name == "signup_flood" || r.Name 
 // neverBlocks: no finding of the rule may block its subject, whatever the policy says.
 func (r *platformRule) neverBlocks() bool { return r.ReportOnly || r.flood() }
 
+// sharedRule is the platform rule of the same name as the SDK rule behind a detection.* event, when
+// it tracks the same subject (reset_flood: accounts here, also IPs in the SDK); else nil.
+func sharedRule(e *event, kind, subject string) *platformRule {
+	r := platformRuleByName(strings.TrimPrefix(e.Type, "detection."))
+	if r == nil {
+		return nil
+	}
+	if k, s, _ := r.subjectOf(e); k != kind || s != subject {
+		return nil
+	}
+	return r
+}
+
 type check struct {
 	rule                  *platformRule
 	kind, subject, column string
@@ -375,6 +389,12 @@ func (d *detector) add(org kernel.Org, proj kernel.Project, r *platformRule, e *
 		return
 	}
 	key := proj.ID + "|" + r.Name + "|" + kind + "|" + subject
+	if r.Name == "sdk_detection" {
+		// Per shared rule: one that joins its rule's finding must not absorb the others.
+		if sr := sharedRule(e, kind, subject); sr != nil {
+			key += "|" + sr.Name
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if j := d.pending[key]; j != nil {
@@ -471,13 +491,31 @@ func (m *Module) runCheck(ctx context.Context, j *detectJob) {
 		m.deps.Log.Error("security detection settings", "project", j.proj.ID, "err", err)
 		return
 	}
-	cfg := s.effectiveRules()[j.c.rule.Name]
-	if !cfg.Enabled || cfg.Limit < 1 || cfg.WindowSeconds < 1 {
-		return
+	rules := s.effectiveRules()
+	// run reports whether the rule reached its limit (also when its finding is suppressed).
+	run := func(c *check) bool {
+		cfg := rules[c.rule.Name]
+		if !cfg.Enabled || cfg.Limit < 1 || cfg.WindowSeconds < 1 {
+			return false
+		}
+		met, err := m.evaluate(ctx, j.org, j.proj, s, c, cfg)
+		if err != nil {
+			m.deps.Log.Error("security rule", "rule", c.rule.Name, "project", j.proj.ID, "err", err)
+		}
+		return met
 	}
-	if err := m.evaluate(ctx, j.org, j.proj, s, j.c, cfg); err != nil {
-		m.deps.Log.Error("security rule", "rule", j.c.rule.Name, "project", j.proj.ID, "err", err)
+	if j.c.rule.Name == "sdk_detection" {
+		// One attack, one finding: a detection of a shared rule joins that rule's finding. It keeps its
+		// own when the stored events do not reach the limit, or when only sdk_detection is on block.
+		if r := sharedRule(j.c.ev, j.c.kind, j.c.subject); r != nil && (rules["sdk_detection"].Action != "block" || rules[r.Name].Action == "block") {
+			c := *j.c
+			c.rule = r
+			if run(&c) {
+				return
+			}
+		}
 	}
+	run(j.c)
 }
 
 // filter is the WHERE clause selecting a check's events in its window ($1 org, $2 subject, $3 since).
@@ -493,17 +531,18 @@ func (c *check) args(orgID string, cfg ruleConfig) []any {
 	return a
 }
 
-func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Project, s policySettings, c *check, cfg ruleConfig) error {
+// evaluate measures a check and raises or updates its finding; met: the rule reached its limit.
+func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Project, s policySettings, c *check, cfg ruleConfig) (met bool, err error) {
 	var measured, count int
 	var projects []string
 	var first, last time.Time
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT `+strings.ReplaceAll(c.rule.Measure, "{col}", c.column)+`, count(*), COALESCE(array_agg(DISTINCT project_id::text), '{}'),
 		COALESCE(min(timestamp), now()), COALESCE(max(timestamp), now()) FROM security.events WHERE `+c.filter(),
 		c.args(org.ID, cfg)...).Scan(&measured, &count, &projects, &first, &last); err != nil {
-		return fmt.Errorf("measure: %w", err)
+		return false, fmt.Errorf("measure: %w", err)
 	}
 	if measured < cfg.Limit {
-		return nil
+		return false, nil
 	}
 	sev := cfg.Severity // the project's override
 	if sev == "" {
@@ -515,6 +554,11 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		if severityRank(sev) < severityRank("medium") {
 			sev = "medium"
 		}
+	}
+	// The SDK's detection of this rule (see runCheck): its severity counts when it is higher.
+	joined := c.ev.Type == "detection."+c.rule.Name
+	if joined && cfg.Severity == "" && severityRank(c.ev.Severity) > severityRank(sev) {
+		sev = c.ev.Severity
 	}
 	// A finding blocks its subject when the rule's action is block, else a new one records what it
 	// would have blocked; with the SDK's severity only high and critical detections do either. Sign-up
@@ -532,14 +576,14 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	details := map[string]any{"measured": measured, "limit": cfg.Limit, "windowSeconds": cfg.WindowSeconds, "unit": c.rule.Unit}
 	// The SDK already refused the subject locally (its rule on block): the SDK rule, so the finding
 	// can count the requests it refused since (access.blocked, reason rule).
-	if c.rule.Name == "sdk_detection" && c.ev.Outcome == "blocked" {
+	if (joined || c.rule.Name == "sdk_detection") && c.ev.Outcome == "blocked" {
 		details["appBlocked"] = strings.TrimPrefix(c.ev.Type, "detection.")
 	}
 	var findingID, prevSev string
 	var prevLast time.Time
 	var inserted bool
 	var auto *autoBlock
-	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var suppressed bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
 			AND subject = $4 AND ((status IN ('false_positive', 'dismissed') AND status_changed_at > now() - interval '24 hours')
@@ -615,7 +659,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		return err
 	})
 	if err != nil {
-		return err
+		return true, err
 	}
 	switch {
 	case inserted:
@@ -632,7 +676,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			TargetType: "action", TargetID: auto.id, Meta: map[string]any{"type": "block", "kind": auto.kind, "automatic": true,
 				"finding": findingID, "minutes": auto.minutes, "orgWide": auto.orgWide}})
 	}
-	return nil
+	return true, nil
 }
 
 type autoBlock struct {

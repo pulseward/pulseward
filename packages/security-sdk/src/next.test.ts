@@ -102,6 +102,8 @@ describe("next adapter: scanners, countries, step-up", () => {
     const scans = got.filter((e) => e.type === "access.scanner");
     expect(scans.map((e) => e.route)).toEqual(["/wp-login.php", "/wp-login.php", "/wp-login.php", "/.env", "/.git/config"]);
     expect(scans.map((e) => e.attributes?.embedded ?? false)).toEqual([true, true, true, false, false]);
+    // the refused one says so, with the status it was answered with
+    expect(scans.map((e) => [e.outcome, e.status])).toEqual([...Array(4).fill([undefined, 404]), ["blocked", 429]]);
     await s.shutdown();
   });
 

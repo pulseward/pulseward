@@ -24,6 +24,7 @@ Security events, detection, findings and response actions. The shared module con
 - `bot_traffic` (medium) counts events whose `client.deviceType` is `bot` (clientinfo's bots, plus automation user agents `enrich` marks: `automationUA` in `detect.go`) except scanner and `detection.*` events, and known crawlers (`goodCrawlerPattern`, Googlebot/Bingbot by user agent, unverified: the exemption is this rule's only) only on `auth.*`/`api.key.*` events.
   - Own services and test runs with such clients count too; no rule counts `access.would_block` (skipped in `detect`, excluded in `check.filter`), so settings on monitor raise no findings from their own reports.
   - One open finding per (org, rule, subject) via a partial unique index; false positives and dismissed findings (status `dismissed`, migration 0008: real but no action needed) suppress 24 h, resolved 30 min.
+  - A `detection.<rule>` event whose rule is also a platform rule for the same subject (`sharedRule`) joins that rule's finding (`runCheck` evaluates the platform rule with it: `appBlocked`, the higher severity). It keeps an `sdk_detection` finding when the stored events miss the limit, or when `sdk_detection` is on block and the rule is not (its block must not get lost).
   - Evidence is snapshotted (`finding_events`, max 200) so it outlives retention.
 
 ## Rules and policy
@@ -82,6 +83,7 @@ Security events, detection, findings and response actions. The shared module con
 
 ## Read API
 
+- Blocked counts (overview, IP and account profiles) leave out `access.scanner` (`notRefusedScan`): the SDK marks refused ones `blocked`, and `access.blocked` reports the same requests.
 - `/overview` adds `totals.activeBlocks` (in force now, project rows in scope plus org-wide, not bound to the range), `enforce` (slugs of projects where `blocks()` holds), `projects` and `wouldBlock {requests, findings, subjects}` (settings on monitor: the SDK's `access.would_block` events summed by `attributes.count`, findings with `details.wouldBlock` created in the range, their distinct subjects)
 - `/events` returns the applied `from`/`to` (default last 24 h; with `id=<uuid>`, one event, from defaults to the retention cutoff), takes `type` comma lists with `*` prefixes, `outcome` comma lists and `country`
 - `/events` and `/findings` answer 422 on an invalid `ip`, `severity`, `outcome` or `rule` (`checkFilters`)

@@ -489,8 +489,11 @@ export function createSecurity(options: SecurityOptions = {}) {
     return e;
   }
 
-  /** Records an event: local detection first (so a block applies at once), then the queue. */
-  function track(type: EventType, fields: Fields = {}): Promise<void> {
+  /**
+   * Records an event: counted for the local rules at once, so a block applies to the next check.
+   * @internal `settle` runs after the counting, before the event is queued, and completes it (trackScanner).
+   */
+  function track(type: EventType, fields: Fields = {}, settle?: () => Promise<Pick<WireEvent, "outcome" | "status">>): Promise<void> {
     return run(async () => {
       if (closed) return;
       if (!TYPE_RE.test(type) || type.length > 100) return warnOnce(`type:${type}`, "invalid event type ignored", { type });
@@ -502,7 +505,8 @@ export function createSecurity(options: SecurityOptions = {}) {
       const outcome = fields.outcome ?? deriveOutcome(type);
       const now = Date.now();
       const ctx = { ip, route: fields.route, method: fields.method, userAgent: fields.userAgent ?? undefined };
-      enqueue(build(type, { ...fields, outcome }, actor));
+      const event = build(type, { ...fields, outcome }, actor);
+      if (!settle) enqueue(event);
       const account = emailHash ?? fields.userId;
       const ipHit = (rule: Parameters<typeof engine.hit>[0]) => {
         const d = ip ? engine.hit(rule, { kind: "ip", id: ip }, now) : null;
@@ -539,6 +543,7 @@ export function createSecurity(options: SecurityOptions = {}) {
         accountHit("reset_flood");
       }
       if (type === "auth.login.succeeded" && ip) engine.remember([fields.userId, emailHash].filter((a): a is string => !!a), ip, now);
+      if (settle) enqueue(Object.assign(event, await settle()));
     }, undefined);
   }
 

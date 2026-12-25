@@ -7,6 +7,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Changed
 
 - Security: the SDK update notice detects the new version. It shows the update as in progress and when the notice clears, instead of warning about the old version for another day.
+- Security: one finding per attack. When the SDK trips a rule that Pulseward evaluates too (for example the vulnerability scanner), its detection joins that rule's finding instead of opening a second one named "SDK: ...". Existing findings stay as they are.
+- Security: scanner requests the app refused show as blocked in the events list. Needs security SDK 0.6.3.
 
 ## [0.26.0] - 2026-12-24
 
