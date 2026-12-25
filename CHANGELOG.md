@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- Security: the SDK update notice detects the new version. It shows the update as in progress and when the notice clears, instead of warning about the old version for another day.
+
 ## [0.26.0] - 2026-12-24
 
 ### Added

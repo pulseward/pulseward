@@ -44,6 +44,7 @@ const (
 	sdkPrefix      = "@pulseward/security/"
 	sdkWindow      = 30 * 24 * time.Hour // versions are listed this long after they were last seen
 	sdkActive      = 24 * time.Hour      // a version counts as running when seen this close to the newest sighting
+	sdkSilent      = 10 * time.Minute    // an older version this far behind the newest sighting was replaced (the SDK fetches its policy every minute or so)
 	sdkWriteLag    = time.Minute         // last_seen is written at most this often per project and version
 	sdkMaxVersions = 20                  // distinct versions kept per project within the window
 )
@@ -134,13 +135,16 @@ type sdkVersionSeen struct {
 
 // sdkStatus: a project's SDK versions of the last 30 days (newest sighting first) and whether the
 // app still runs an older SDK than this build's. Running is the oldest version still in use,
-// Missing the features it lacks.
+// Missing the features it lacks. While an update rolls out, Current is the up-to-date version that
+// reports already, and ClearsAt (once the older ones went silent) when Outdated ends.
 type sdkStatus struct {
 	Versions []sdkVersionSeen `json:"versions"`
 	Running  string           `json:"running"`
 	Latest   string           `json:"latest"`
 	Outdated bool             `json:"outdated"`
 	Missing  []string         `json:"missing"`
+	Current  string           `json:"current"`
+	ClearsAt *time.Time       `json:"clearsAt"`
 }
 
 // sdkStatuses returns the status per project ID; projects that never sent the header are absent.
@@ -166,12 +170,27 @@ func (m *Module) sdkStatuses(ctx context.Context, ids []string) (map[string]*sdk
 		// ponytail: "running" = seen within a day of the newest sighting, so a version replaced by
 		// an update stops counting after a day, while several instances on different versions all count.
 		oldest := ""
+		var lastOld time.Time // the newest sighting of any outdated version
 		for _, v := range s.Versions {
-			if s.Versions[0].LastSeen.Sub(v.LastSeen) <= sdkActive && (oldest == "" || semverLess(v.Version, oldest)) {
+			if s.Versions[0].LastSeen.Sub(v.LastSeen) > sdkActive {
+				continue
+			}
+			if oldest == "" || semverLess(v.Version, oldest) {
 				oldest = v.Version
+			}
+			if !semverLess(v.Version, sdkLatest) {
+				if s.Current == "" || semverLess(s.Current, v.Version) {
+					s.Current = v.Version
+				}
+			} else if v.LastSeen.After(lastOld) {
+				lastOld = v.LastSeen
 			}
 		}
 		s.Running, s.Outdated = oldest, semverLess(oldest, sdkLatest)
+		if s.Outdated && s.Current != "" && s.Versions[0].LastSeen.Sub(lastOld) >= sdkSilent {
+			at := lastOld.Add(sdkActive)
+			s.ClearsAt = &at
+		}
 		for _, f := range sdkFeatures {
 			if semverLess(oldest, f.Since) {
 				s.Missing = append(s.Missing, f.Feature)

@@ -228,5 +228,5 @@ export type AlertEvent = "finding.opened" | "finding.escalated" | "finding.resol
 export type CoverageCheck = { key: string; label: string; hint: string; optional: boolean; type: string; lastSeen: string | null; count: number };
 /** `testToken`: the X-Pulseward-Test value of the "Blocking works" check. Optional: hand-built fixtures. */
 export type Coverage = { since: string; projects: { project: string; checks: CoverageCheck[]; sdk: SdkStatus | null; testToken?: string }[] };
-/** SDK versions a project reported in the last 30 days (newest sighting first); `running` = the oldest still in use, outdated when older than `latest` (it lacks `missing`). */
-export type SdkStatus = { versions: { version: string; lastSeen: string }[]; running: string; latest: string; outdated: boolean; missing: string[] };
+/** SDK versions a project reported in the last 30 days (newest sighting first); `running` = the oldest still in use, outdated when older than `latest` (it lacks `missing`). `current` = an up-to-date version already reporting; `clearsAt` = when the notice ends, once the older ones are silent. */
+export type SdkStatus = { versions: { version: string; lastSeen: string }[]; running: string; latest: string; outdated: boolean; missing: string[]; current?: string; clearsAt?: string | null };

@@ -11,4 +11,4 @@ API, rules, policy and response semantics are on the server side, which applies 
 - The actions table shows `refused` under each block's status ("1,235 refused"). Org-wide actions show as "All projects"; the dialog offers that when the permission is held in every project.
 - The overview's active blocks link to `/actions?active=true&type=block`, the Actions page's "Active blocks" segment.
 - The event list shows a "bot" and an AI agent badge; the "AI agent" row links to the `agent` filter.
-- `SdkNotice` (`lib.tsx`) shows outdated SDK versions in the coverage panel and on the overview, and the overview's Copy for AI.
+- `SdkNotice` (`lib.tsx`) shows outdated SDK versions in the coverage panel and on the overview (info instead of warning once the new version reports and the old one is silent), and the overview's Copy for AI.

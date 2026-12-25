@@ -26,7 +26,7 @@ PULSEWARD_SECURITY_KEY=<security ingest key>
 
 Without both, the SDK runs local-only: detection and blocking work, events go only to your `sink`.
 
-The SDK sends its version with every request (`X-Pulseward-SDK`). When a project runs an older SDK than the one your Pulseward server ships, the Security overview and the coverage panel on **Connect > Security** say so and name the features an update brings. Update with `pnpm up @pulseward/security`.
+The SDK sends its version with every request (`X-Pulseward-SDK`). When a project runs an older SDK than the one your Pulseward server ships, the Security overview and the coverage panel on **Connect > Security** say so and name the features an update brings. Update with `pnpm up @pulseward/security`. As soon as the new version reports, the notice says the update is in progress. It disappears 24 hours after the last report from an older version, so an instance that was not updated is not missed.
 
 Events arriving prove only the reporting side: blocks reach a request only where the guard runs. The coverage panel therefore also shows **Policy picked up** (the app fetches its policy), **Requests guarded** (the SDK checked requests since its last fetch, sent as `X-Pulseward-Guarded`) and **Blocking works**, a self-test: send one request to a guarded route with the project's test token from the panel, `curl -i -H "X-Pulseward-Test: <token>" https://your-app.example.com/api/me`. The SDK answers `403` with `X-Pulseward-Test: blocked` and reports it (`access.blocked`, reason `test`), which ticks the check. Any other answer means the guard does not run on that route. The token works on every setting, even from an allowlisted IP; it only ever refuses the request that carries it.
 

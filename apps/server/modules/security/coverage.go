@@ -18,7 +18,7 @@ import (
 // has sent recently, so a user (or their coding assistant) can see what the integration still misses.
 //
 //	GET /coverage?project -> {since, projects: [{project, checks: [{key, label, hint, optional, type, lastSeen, count}],
-//	                          sdk: {versions: [{version, lastSeen}], running, latest, outdated, missing} | null}]}
+//	                          sdk: {versions: [{version, lastSeen}], running, latest, outdated, missing, current, clearsAt} | null}]}
 //
 // Every visible project is listed (in kernel.ProjectsFrom order); the environment filter is ignored,
 // because test events from development count too.

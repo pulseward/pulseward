@@ -558,6 +558,25 @@ describe("integration coverage", () => {
     expect(screen.getAllByText("Not seen in 7 days.", { exact: false })).toHaveLength(2);
   });
 
+  it("shows a detected SDK update as in progress", async () => {
+    const checks = [{ key: "events", label: "events", hint: "", optional: false, type: "", lastSeen: "2026-11-22T10:00:00Z", count: 1 }];
+    const sdk = { versions: [], running: "0.3.1", latest: "0.4.0", outdated: true, missing: ["allowed countries"], current: "0.4.0" };
+    mockApi({
+      [`GET ${ORG}/coverage`]: {
+        since: "2026-11-16T10:00:00Z",
+        projects: [
+          { project: "web", checks, sdk: { ...sdk, clearsAt: "2026-11-23T09:00:00Z" } },
+          { project: "api", checks, sdk: { ...sdk, clearsAt: null } },
+        ],
+      },
+    });
+    open("/acme/security/connect", { project: false });
+    expect(await screen.findByText(/SDK 0.4.0 detected, 0.3.1 no longer reports. This notice clears on .*2026/)).toBeTruthy();
+    expect(screen.getByText(/SDK 0.4.0 detected, but 0.3.1 reported in the last few minutes too/)).toBeTruthy();
+    expect(screen.getAllByText("Security SDK update in progress")).toHaveLength(2);
+    expect(screen.queryByText(/available/)).toBeNull();
+  });
+
   it("shows no SDK notice when up to date or unknown", async () => {
     const checks = [{ key: "events", label: "events", hint: "", optional: false, type: "", lastSeen: "2026-11-22T10:00:00Z", count: 1 }];
     mockApi({
