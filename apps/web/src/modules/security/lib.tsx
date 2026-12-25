@@ -7,7 +7,7 @@ import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { orgPath, projectPath, withQuery } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { EntityLink, textLink } from "@/kernel/entity-link";
-import { timeFmt, capitalize, fmt } from "@/kernel/format";
+import { timeFmt, capitalize, fmt, fmtDateTime } from "@/kernel/format";
 export { fmt, capitalize, personName } from "@/kernel/format";
 export { useParam } from "@/kernel/url-state";
 import { TimeRangePicker, useTimeRange } from "@/kernel/time-range";
@@ -280,8 +280,10 @@ export const countryName = (c: string) => (c === "T1" ? "Tor (T1)" : c);
 
 export const SDK_RELEASES = "https://www.npmjs.com/package/@pulseward/security?activeTab=versions";
 
-/** "SDK 0.3.1 in use, 0.4.0 available: update to get ..." for an outdated project. */
+/** "SDK 0.3.1 in use, 0.4.0 available: update to get ..." for an outdated project, or how far a detected update is. */
 export function sdkUpdateText(sdk: SdkStatus) {
+  if (sdk.clearsAt) return `SDK ${sdk.current} detected, ${sdk.running} no longer reports. This notice clears on ${fmtDateTime(sdk.clearsAt)} if no instance reports an older version until then.`;
+  if (sdk.current) return `SDK ${sdk.current} detected, but ${sdk.running} reported in the last few minutes too. The update is done once every instance runs the new version.`;
   const missing = sdk.missing.length ? `: update to get ${sdk.missing.join(", ")}` : "";
   return `SDK ${sdk.running} in use, ${sdk.latest} available${missing}.`;
 }
@@ -289,7 +291,7 @@ export function sdkUpdateText(sdk: SdkStatus) {
 export function SdkNotice({ sdk, project }: { sdk: SdkStatus | null | undefined; project?: string }) {
   if (!sdk?.outdated) return null;
   return (
-    <Alert tone="warn" title={project ? `Security SDK update for ${project}` : "Security SDK update"}>
+    <Alert tone={sdk.clearsAt ? "info" : "warn"} title={`Security SDK update${sdk.current ? " in progress" : ""}${project ? ` for ${project}` : ""}`}>
       {sdkUpdateText(sdk)}{" "}
       <a href={SDK_RELEASES} target="_blank" rel="noreferrer" className={textLink}>
         @pulseward/security releases

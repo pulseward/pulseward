@@ -121,8 +121,27 @@ func TestSDKVersions(t *testing.T) {
 		t.Errorf("written within the throttle: %v", last)
 	}
 
+	// Rolling out: the latest reports while the old version still does, then the old one is silent.
+	if s.Current != "" || s.ClearsAt != nil {
+		t.Errorf("before the update: %+v", s)
+	}
+	fetch(a, sdkPrefix+sdkLatest)
+	oldSeen := func(ago string) {
+		if _, err := e.pool.Exec(ctx, `UPDATE security.sdk_versions SET last_seen = now() - $2::interval WHERE project_id = $1 AND version = '0.3.1'`, a.id, ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldSeen("2 minutes")
+	if s := sdkOf(a, a.owner); !s.Outdated || s.Running != "0.3.1" || s.Current != sdkLatest || s.ClearsAt != nil {
+		t.Errorf("both report: %+v", s)
+	}
+	oldSeen("1 hour")
+	if s := sdkOf(a, a.owner); !s.Outdated || s.Current != sdkLatest || s.ClearsAt == nil || time.Until(*s.ClearsAt).Round(time.Hour) != 23*time.Hour {
+		t.Errorf("old one silent: %+v", s)
+	}
+
 	// Updated: the event batch reports the latest; the old version stopped a day before -> up to date.
-	if _, err := e.pool.Exec(ctx, `UPDATE security.sdk_versions SET last_seen = now() - interval '2 days' WHERE project_id = $1`, a.id); err != nil {
+	if _, err := e.pool.Exec(ctx, `UPDATE security.sdk_versions SET last_seen = now() - interval '2 days' WHERE project_id = $1 AND version = '0.3.1'`, a.id); err != nil {
 		t.Fatal(err)
 	}
 	code, _, body := e.do("POST", "/ingest/security/v1/events", map[string]string{"Authorization": "Bearer " + a.key, sdkHeader: sdkPrefix + sdkLatest},
