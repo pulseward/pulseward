@@ -136,8 +136,9 @@ export function denial(d: Decision): { status: number; headers: Record<string, s
 /**
  * Scanner tracking (/.env, /.git/, /wp-login.php, ...): reports the hit and, unless it is an
  * embedded cross-site subresource load, counts it toward the scanner block (counted before the
- * guard, so the request that trips the rule is refused). Returns the guard's decision, or
- * undefined when the path is no scanner path or the hit was embedded.
+ * guard, so the request that trips the rule is refused). A refused hit is reported with outcome
+ * blocked and the status it is answered with. Returns the guard's decision, or undefined when the
+ * path is no scanner path or the hit was embedded.
  *
  * A browser loading a subresource for another site (<img src="https://app/.env">): a page could
  * embed scanner URLs to get its visitors blocked, so such a hit is reported with
@@ -148,9 +149,16 @@ export function denial(d: Decision): { status: number; headers: Record<string, s
  */
 export async function trackScanner(security: Security, info: RequestFields, headers: Headers, rules?: LocalRule[]): Promise<Decision | undefined> {
   if (!isScannerPath(info.route)) return undefined;
-  const embedded = isEmbedded(headers);
-  await security.track("access.scanner", { ...info, status: 404, ...(embedded && { embedded }) });
-  return embedded ? undefined : guardFields(security, info, { rules });
+  if (isEmbedded(headers)) {
+    await security.track("access.scanner", { ...info, status: 404, embedded: true });
+    return undefined;
+  }
+  let d = undefined as Decision | undefined;
+  await security.track("access.scanner", { ...info, status: 404 }, async () => {
+    d = await guardFields(security, info, { rules });
+    return d.allowed ? {} : { outcome: "blocked", status: denial(d).status };
+  });
+  return d ?? guardFields(security, info, { rules }); // not tracked (shut down): still guarded
 }
 
 /** The event a handler's 401/403/429 answer is reported as (null for other statuses). */

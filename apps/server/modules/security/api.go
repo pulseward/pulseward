@@ -389,7 +389,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	t := &out.Totals
 	b := &pgx.Batch{}
 	b.Queue(`SELECT count(*), count(*) FILTER (WHERE `+failedAuthSQL+`), count(*) FILTER (WHERE type = 'auth.login.succeeded'),
-		count(*) FILTER (WHERE outcome = 'blocked'), count(*) FILTER (WHERE outcome = 'denied'),
+		count(*) FILTER (WHERE outcome = 'blocked' AND `+notRefusedScan+`), count(*) FILTER (WHERE outcome = 'denied'),
 		count(DISTINCT NULLIF(ip_hash, '')), count(DISTINCT NULLIF(COALESCE(NULLIF(email_hash, ''), actor_id), '')) `+base,
 		ids, from, to).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&t.Events, &t.FailedAuth, &t.Logins, &t.Blocked, &t.Denied, &t.IPs, &t.Accounts)
@@ -397,12 +397,12 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	b.Queue(`SELECT EXISTS (SELECT 1 FROM security.events WHERE project_id = ANY($1)) OR EXISTS (SELECT 1 FROM security.findings WHERE project_id = ANY($1))`,
 		ids).QueryRow(func(row pgx.Row) error { return row.Scan(&out.SetUp) })
 	b.Queue(`SELECT date_bin($4, timestamp, $2) AS t, count(*), count(*) FILTER (WHERE `+failedAuthSQL+`),
-		count(*) FILTER (WHERE outcome IN ('blocked', 'denied')) `+base+` GROUP BY 1 ORDER BY 1`, ids, from, to, interval).Query(func(rows pgx.Rows) error {
+		count(*) FILTER (WHERE outcome IN ('blocked', 'denied') AND `+notRefusedScan+`) `+base+` GROUP BY 1 ORDER BY 1`, ids, from, to, interval).Query(func(rows pgx.Rows) error {
 		pts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[point])
 		out.Volume = fill(pts, from, to, interval, func(t time.Time) point { return point{T: t} }, func(p point) time.Time { return p.T })
 		return err
 	})
-	b.Queue(`SELECT ip_hash, `+knownIP+`, max(country), count(*) FILTER (WHERE outcome IN ('failed', 'denied', 'blocked')) AS bad, count(*)
+	b.Queue(`SELECT ip_hash, `+knownIP+`, max(country), count(*) FILTER (WHERE outcome IN ('failed', 'denied', 'blocked') AND `+notRefusedScan+`) AS bad, count(*)
 		`+base+` AND ip_hash <> '' GROUP BY ip_hash ORDER BY bad DESC, count(*) DESC LIMIT 10`, ids, from, to, orgID).Query(func(rows pgx.Rows) error {
 		var err error
 		out.TopIPs, err = pgx.CollectRows(rows, pgx.RowToStructByPos[ipRow])
@@ -1022,7 +1022,7 @@ func (m *Module) stats(ctx context.Context, where string, value string, b *pgx.B
 	slug := kernel.ProjectSlugs(ctx)
 	b.Queue(`SELECT min(timestamp), max(timestamp), count(*), count(*) FILTER (WHERE `+failedAuthSQL+`),
 		count(*) FILTER (WHERE type = 'auth.login.succeeded'), count(*) FILTER (WHERE outcome = 'denied'),
-		count(*) FILTER (WHERE outcome = 'blocked'), COALESCE(array_agg(DISTINCT project_id::text), '{}')`+base, a...).QueryRow(func(row pgx.Row) error {
+		count(*) FILTER (WHERE outcome = 'blocked' AND `+notRefusedScan+`), COALESCE(array_agg(DISTINCT project_id::text), '{}')`+base, a...).QueryRow(func(row pgx.Row) error {
 		var ids []string
 		err := row.Scan(&s.FirstSeen, &s.LastSeen, &s.Events, &s.Failed, &s.Succeeded, &s.Denied, &s.Blocked, &ids)
 		s.Projects = []string{}
