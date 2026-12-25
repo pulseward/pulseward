@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security alert rules can **skip findings that were handled automatically**, on every channel of the rule (off by default). If the attack goes on after the block ended or was lifted, the rule sends one alert then.
+
 ## [0.26.1] - 2026-12-25
 
 ### Changed

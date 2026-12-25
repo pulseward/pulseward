@@ -581,7 +581,7 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 	}
 	var findingID, prevSev string
 	var prevLast time.Time
-	var inserted bool
+	var inserted, alertSkipped bool
 	var auto *autoBlock
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var suppressed bool
@@ -595,8 +595,8 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 			return nil
 		}
 		// The open finding's severity before this update tells an escalation (raised in place).
-		if err := tx.QueryRow(ctx, `SELECT severity, last_seen FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
-			AND subject = $4 AND status IN ('open', 'acknowledged') FOR UPDATE`, org.ID, c.rule.Name, c.kind, c.subject).Scan(&prevSev, &prevLast); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRow(ctx, `SELECT severity, last_seen, alert_skipped FROM security.findings WHERE org_id = $1 AND rule = $2 AND subject_kind = $3
+			AND subject = $4 AND status IN ('open', 'acknowledged') FOR UPDATE`, org.ID, c.rule.Name, c.kind, c.subject).Scan(&prevSev, &prevLast, &alertSkipped); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("previous severity: %w", err)
 		}
 		// An open finding grows by the window's events after its last_seen only: an earlier check may
@@ -666,6 +666,8 @@ func (m *Module) evaluate(ctx context.Context, org kernel.Org, proj kernel.Proje
 		m.notifyFinding(ctx, org, proj, findingID, "finding.opened", auto != nil)
 	case findingID != "" && prevSev != "" && severityRank(sev) > severityRank(prevSev):
 		m.notifyFinding(ctx, org, proj, findingID, "finding.escalated", auto != nil)
+	case alertSkipped:
+		m.notifyFinding(ctx, org, proj, findingID, reopenedEvent, auto != nil)
 	}
 	if auto != nil {
 		pid := proj.ID

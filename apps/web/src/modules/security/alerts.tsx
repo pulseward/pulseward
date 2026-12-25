@@ -132,12 +132,13 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
   const [picked, setPicked] = useState<string[]>(rule?.channels ?? []);
   const [events, setEvents] = useState<AlertEvent[]>(rule?.events ?? ["finding.opened", "finding.escalated"]);
-  const dirty = useUnsaved({ name, minSeverity, enabled, picked, events });
+  const [skipAutoHandled, setSkip] = useState(rule?.skipAutoHandled ?? false);
+  const dirty = useUnsaved({ name, minSeverity, enabled, picked, events, skipAutoHandled });
   const act = useAction();
   const { busy, error: err } = act;
   const save = () =>
     act.run(async () => {
-    await api(rule ? `${path}/${rule.id}` : path, { method: rule ? "PUT" : "POST", body: { name, minSeverity, enabled, events, channels: picked } });
+    await api(rule ? `${path}/${rule.id}` : path, { method: rule ? "PUT" : "POST", body: { name, minSeverity, enabled, events, skipAutoHandled, channels: picked } });
     onSaved();
     });
   return (
@@ -181,6 +182,10 @@ function RuleDialog({ rule, channels, path, onClose, onSaved }: { rule: AlertRul
         <Field label="Findings from severity" error={err?.fields.minSeverity}>
           <Select value={minSeverity} onValueChange={setMin} items={SEVERITIES.map((v) => ({ value: v, label: capitalize(v) }))} />
         </Field>
+        <div className="flex flex-col gap-1">
+          <Switch label="Skip findings that were handled automatically" checked={skipAutoHandled} onCheckedChange={setSkip} />
+          <p className="m-0 text-sm text-ink-2">No alert when Pulseward or the app already blocked the source. You are notified if it goes on after the block ended.</p>
+        </div>
         <FieldGroup label="Channels" error={err?.fields.channels}>
           <ChannelPicker channels={channels} value={picked} onChange={setPicked} />
         </FieldGroup>

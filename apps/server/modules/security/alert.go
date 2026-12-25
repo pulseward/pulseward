@@ -37,6 +37,9 @@ var (
 	defaultAlertEvents = []string{"finding.opened", "finding.escalated"}
 )
 
+// reopenedEvent is internal to notifyFinding: no rule can select it, it goes out as finding.opened.
+const reopenedEvent = "finding.reopened"
+
 func findingURL(org, project, id string) string {
 	if b := config.BaseURL(); b != "" {
 		return b + "/" + org + "/security/findings/" + id + "?project=" + url.QueryEscape(project)
@@ -46,16 +49,20 @@ func findingURL(org, project, id string) string {
 
 // notifyFinding notifies the channels of the matching rules of every project of the finding about
 // event (after commit). proj is the finding's project (the one that raised it). Failures are logged.
+// Rules with skip_auto_handled are left out while the finding is auto_handled, and notified as opened
+// once it is open again (alert_skipped); reopenedEvent checks for only that.
 func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.Project, findingID, event string, autoBlocked bool) {
 	var f struct {
 		Title, Rule, Severity, SubjectKind, Country, ProjectID string
 		EventCount                                             int
 		Number                                                 int64
 		Projects                                               []string
+		Status                                                 string
+		Skipped                                                bool
 	}
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, rule, severity, subject_kind, country, project_id::text, event_count, number, projects::text[]
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT title, rule, severity, subject_kind, country, project_id::text, event_count, number, projects::text[], `+statusSQL+`, alert_skipped
 		FROM security.findings WHERE id = $1 AND org_id = $2`, findingID, org.ID).Scan(&f.Title, &f.Rule, &f.Severity, &f.SubjectKind, &f.Country,
-		&f.ProjectID, &f.EventCount, &f.Number, &f.Projects); err != nil {
+		&f.ProjectID, &f.EventCount, &f.Number, &f.Projects, &f.Status, &f.Skipped); err != nil {
 		m.deps.Log.Error("security notify: load finding", "finding", findingID, "err", err)
 		return
 	}
@@ -68,14 +75,42 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 	if !slices.Contains(f.Projects, proj.ID) {
 		f.Projects = append(f.Projects, proj.ID)
 	}
+	reopened := false
+	if f.Skipped && f.Status == "open" && event != "finding.resolved" {
+		// Claimed, so concurrent checks notify once.
+		tag, err := m.deps.Pool.Exec(ctx, `UPDATE security.findings SET alert_skipped = false WHERE id = $1 AND alert_skipped`, findingID)
+		if err != nil {
+			m.deps.Log.Error("security notify: claim skipped alert", "finding", findingID, "err", err)
+			return
+		}
+		reopened = tag.RowsAffected() == 1
+	}
 	// The finding's projects all belong to org (events are stored per org), so these rules do too.
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT DISTINCT unnest(channels) FROM security.alert_rules
-		WHERE project_id = ANY($1::uuid[]) AND enabled AND $2 = ANY(events)
-			AND array_position($3::text[], $4) >= array_position($3::text[], min_severity)`, f.Projects, event, severities, f.Severity)
-	channels, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	// A channel is skipped when every matching rule with it skips.
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT channel, bool_and(skip_auto_handled) FROM security.alert_rules, unnest(channels) AS channel
+		WHERE project_id = ANY($1::uuid[]) AND enabled
+			AND ($2 = ANY(events) OR ($5 AND skip_auto_handled AND events && ARRAY['finding.opened', 'finding.escalated']))
+			AND array_position($3::text[], $4) >= array_position($3::text[], min_severity)
+		GROUP BY channel`, f.Projects, event, severities, f.Severity, reopened)
+	var channels []string
+	var channel string
+	var skip, skipped bool
+	_, err := pgx.ForEachRow(rows, []any{&channel, &skip}, func() error {
+		if skip && f.Status == "auto_handled" {
+			skipped = true
+		} else {
+			channels = append(channels, channel)
+		}
+		return nil
+	})
 	if err != nil {
 		m.deps.Log.Error("security notify: load rules", "finding", findingID, "err", err)
 		return
+	}
+	if skipped {
+		if _, err := m.deps.Pool.Exec(ctx, `UPDATE security.findings SET alert_skipped = true WHERE id = $1`, findingID); err != nil {
+			m.deps.Log.Error("security notify: mark skipped alert", "finding", findingID, "err", err)
+		}
 	}
 	if len(channels) == 0 {
 		return
@@ -90,6 +125,9 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 	case "finding.resolved":
 		title, sev = "Resolved: "+f.Title, kernel.SeverityResolved
 		body = fmt.Sprintf("The finding of rule %s (%d events for one %s) was resolved.", f.Rule, f.EventCount, f.SubjectKind)
+	case reopenedEvent:
+		event, title = "finding.opened", f.Title+" is open again"
+		body = fmt.Sprintf("The finding was handled automatically, but the %s went on and is no longer blocked: rule %s matched %d events.", f.SubjectKind, f.Rule, f.EventCount)
 	default:
 		title = f.Title
 		body = fmt.Sprintf("Rule %s matched %d events for one %s in %s.", f.Rule, f.EventCount, f.SubjectKind, proj.Slug)
@@ -123,7 +161,8 @@ func (m *Module) notifyFinding(ctx context.Context, org kernel.Org, proj kernel.
 //	POST   /alerts/test {channels}        -> 204            sends a test notification
 //
 // RuleInput is {name, enabled, minSeverity, events?: [finding.opened | finding.escalated |
-// finding.resolved] (default opened and escalated), channels: [channel ID]}.
+// finding.resolved] (default opened and escalated), skipAutoHandled?: bool (default false),
+// channels: [channel ID]}.
 func (m *Module) registerAlertAPI(r *kernel.Router) {
 	const perm = "security.alerts.manage"
 	r.Project("GET", "/alerts/rules", perm, m.listRules)
@@ -142,12 +181,15 @@ type alertRule struct {
 	Channels    []string  `json:"channels"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+	// SkipAutoHandled: no alert for findings that were handled automatically (status auto_handled).
+	SkipAutoHandled bool `json:"skipAutoHandled"`
 }
 
-const ruleCols = `id::text, name, enabled, min_severity, events, channels, created_at, updated_at`
+const ruleCols = `id::text, name, enabled, min_severity, events, channels, created_at, updated_at, skip_auto_handled`
 
 func (r *alertRule) meta() map[string]any {
-	return map[string]any{"name": r.Name, "enabled": r.Enabled, "minSeverity": r.MinSeverity, "events": r.Events, "channels": r.Channels}
+	return map[string]any{"name": r.Name, "enabled": r.Enabled, "minSeverity": r.MinSeverity, "events": r.Events, "channels": r.Channels,
+		"skipAutoHandled": r.SkipAutoHandled}
 }
 
 var errRuleNotFound = kernel.Errorf(http.StatusNotFound, "not_found", "Alert rule not found.")
@@ -214,6 +256,8 @@ func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 		MinSeverity string   `json:"minSeverity"`
 		Events      []string `json:"events"`
 		Channels    []string `json:"channels"`
+
+		SkipAutoHandled bool `json:"skipAutoHandled"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -250,12 +294,12 @@ func (m *Module) saveRule(w http.ResponseWriter, r *http.Request) error {
 	var rows pgx.Rows
 	action, status := "security.alert_rule.created", http.StatusCreated
 	if cur.ID == "" {
-		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO security.alert_rules (project_id, name, enabled, min_severity, channels, events)
-			VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, in.Events)
+		rows, _ = m.deps.Pool.Query(ctx, `INSERT INTO security.alert_rules (project_id, name, enabled, min_severity, channels, events, skip_auto_handled)
+			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, in.Events, in.SkipAutoHandled)
 	} else {
 		action, status = "security.alert_rule.updated", http.StatusOK
 		rows, _ = m.deps.Pool.Query(ctx, `UPDATE security.alert_rules SET name = $2, enabled = $3, min_severity = $4, channels = $5,
-			events = $7, updated_at = now() WHERE project_id = $1 AND id = $6 RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, cur.ID, in.Events)
+			events = $7, skip_auto_handled = $8, updated_at = now() WHERE project_id = $1 AND id = $6 RETURNING `+ruleCols, p.ID, in.Name, in.Enabled, in.MinSeverity, in.Channels, cur.ID, in.Events, in.SkipAutoHandled)
 	}
 	rule, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[alertRule])
 	if errors.Is(err, pgx.ErrNoRows) {
