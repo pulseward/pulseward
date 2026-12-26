@@ -222,6 +222,15 @@ describe("org deletion", () => {
 });
 
 describe("projects list", () => {
+  it.each(["/acme/settings/projects", "/acme/settings/projects?new"])("opens the new project's Connect page after creating it from %s", async (path) => {
+    mockApi({ "/api/v1/orgs/acme/projects": [200, { projects: [], project: { id: "p1", slug: "web", name: "Web" } }] });
+    const at = renderPage(<OrgProjectsPage />, path, ["tenancy.projects.manage"]);
+    if (!path.endsWith("?new")) await userEvent.click(await screen.findByRole("button", { name: "New project" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: /^Name/ }), "Web");
+    await userEvent.click(screen.getByRole("button", { name: "Create project" }));
+    await waitFor(() => expect(at()).toBe("/acme/connect?project=web"));
+  });
+
   it("shows each project's enabled products, without those the org disables, and links its settings", async () => {
     mockApi({ "/api/v1/orgs/acme/projects": [200, { projects: [{ id: "p1", slug: "web", name: "Web", disabledModules: ["uptime"] }] }] });
     const router = createMemoryRouter([{ path: "*", element: <OrgProjectsPage /> }], { initialEntries: ["/acme/settings/projects"] });

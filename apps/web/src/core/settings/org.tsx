@@ -282,7 +282,7 @@ export function OrgProjectsPage() {
   const res = useApi<{ projects: Project[] }>(`${orgPath(org.slug)}/projects`);
   const canManage = can("tenancy.projects.manage");
   const canDelete = can("tenancy.projects.delete");
-  // ?new (the top bar's "Create project") opens the dialog and goes to the new project afterwards.
+  // ?new (the top bar's "Create project") opens the dialog right away.
   const [params, setParams] = useSearchParams();
   const fromTopBar = params.has("new");
   const [creating, setCreating] = useState(fromTopBar);
@@ -365,16 +365,15 @@ export function OrgProjectsPage() {
           open
           onOpenChange={(o) => {
             setCreating(o);
-            if (o || !fromTopBar) return;
-            if (created.current) navigate(`/${org.slug}/${created.current}`);
-            else setParams({}, { replace: true });
+            if (o) return;
+            if (created.current) navigate(`/${org.slug}/connect?project=${encodeURIComponent(created.current)}`); // the next step: connect the app
+            else if (fromTopBar) setParams({}, { replace: true });
           }}
           title="New project"
           submitLabel="Create project"
           onSubmit={async (v) => {
             const r = await api<{ project: Project }>(`${orgPath(org.slug)}/projects`, { method: "POST", body: v });
             created.current = r.project.slug;
-            res.reload();
             refresh();
           }}
         />
