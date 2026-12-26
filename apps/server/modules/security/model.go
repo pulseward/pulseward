@@ -409,7 +409,8 @@ func legacyAction(s policySettings, r ruleInfo, c ruleConfig) string {
 		if sev == "" {
 			sev = r.Severity
 		}
-		on := sev == "" || severityRank(sev) >= severityRank("high")
+		on := sev == "" || severityRank(sev) >= severityRank("high") ||
+			(c.Severity == "" && r.Name == "sensitive_admin_action") // its default was high back then
 		auto = &on
 	}
 	if s.AutoBlock && *auto {
