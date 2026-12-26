@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.26.3] - 2026-12-26
+
 ### Changed
 
 - Creating a project always opens its Connect page, not only for the first project of a new organization.
