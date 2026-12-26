@@ -568,6 +568,10 @@ func TestRules(t *testing.T) {
 			if len(f) != 1 || f[0].Status != "open" || f[0].EventCount == 0 {
 				t.Fatalf("findings: %+v", f)
 			}
+			// Routine admin work: a warning, below the recommended alert rule (from high).
+			if c.rule == "sensitive_admin_action" && f[0].Severity != "medium" {
+				t.Errorf("severity: %s", f[0].Severity)
+			}
 			d := get[struct {
 				Finding  findingJSON
 				Evidence []eventJSON

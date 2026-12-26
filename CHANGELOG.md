@@ -7,6 +7,7 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Changed
 
 - Creating a project always opens its Connect page, not only for the first project of a new organization.
+- Security: **Sensitive admin action** findings are medium instead of high by default, so routine admin work no longer triggers alert rules that start at high. Set the rule's severity on the Policy page to keep high. Open findings keep their severity.
 
 ## [0.26.2] - 2026-12-25
 

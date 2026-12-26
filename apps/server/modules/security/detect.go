@@ -223,7 +223,7 @@ var platformRules = []*platformRule{
 		Default: rc(true, 20, 600, 0),
 	},
 	{
-		Name: "sensitive_admin_action", Title: "Sensitive admin action", Severity: "high", Subject: "account", Unit: "sensitive admin actions",
+		Name: "sensitive_admin_action", Title: "Sensitive admin action", Severity: "medium", Subject: "account", Unit: "sensitive admin actions",
 		Description: "An administrative action the app marked high or critical (role changes, disabling 2FA for others, bulk exports).",
 		Match: func(e *event) bool {
 			return e.Type == "admin.action" && severityRank(e.Severity) >= severityRank("high")
