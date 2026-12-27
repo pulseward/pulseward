@@ -278,7 +278,7 @@ export type DashDetail = { id: string; title: string; description: string; insta
 
 /** A project's redaction at ingest (GET/PUT /projects/{project}/observe/redaction). */
 export type Redaction = RedactionRules & {
-  /** Instance setting PULSEWARD_OBSERVE_STORE_IP; when false, `ipKeys` are dropped everywhere. */
+  /** Instance setting observe.store_ip; when false, `ipKeys` are dropped everywhere. */
   storeIp: boolean;
   ipKeys: string[];
 };

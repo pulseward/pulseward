@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
-// Retention: events older than PULSEWARD_ERRORS_RETENTION_DAYS (default 90, minimum 1) are deleted
+// Retention: events older than Module.retention (default 90 days, minimum 1) are deleted
 // hourly, then issues and releases not seen since the cutoff (issues only once no events are left)
 // and user feedback received before it, and inbound filter and session counts of older days.
 
@@ -20,13 +20,16 @@ const (
 	defaultRetention = 90
 )
 
-func retentionDays() int { return config.Int("PULSEWARD_ERRORS_RETENTION_DAYS", defaultRetention, 1) }
+// Settings implements kernel.Configurable.
+func (m *Module) Settings() []*kernel.Setting {
+	return []*kernel.Setting{m.retention, rate, issueHourlyCap, storeIP}
+}
 
 func (m *Module) runRetention(ctx context.Context) error {
-	days := retentionDays()
 	t := time.NewTicker(retentionEvery)
 	defer t.Stop()
 	for {
+		days := m.retention.Get()
 		ev, is, rel, err := m.retain(ctx, time.Now().AddDate(0, 0, -days))
 		if err == nil {
 			err = m.orgRetain(ctx, days)

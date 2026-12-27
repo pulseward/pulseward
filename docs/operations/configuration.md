@@ -1,10 +1,10 @@
 ---
 title: Configuration
-description: Every setting is an environment variable. With Docker Compose, put them in a .env file next to compose.yaml.
+description: Every environment variable. With Docker Compose, put them in a .env file next to compose.yaml.
 order: 10
 ---
 
-Every setting is an environment variable; the authoritative list with comments is [`.env.example`](https://github.com/pulseward/pulseward/blob/main/.env.example). With Docker Compose, put them in a `.env` file next to `compose.yaml` and run `docker compose up -d --wait`.
+Every setting on this page is an environment variable; some can also be changed in the dashboard (noted below). The authoritative list with comments is [`.env.example`](https://github.com/pulseward/pulseward/blob/main/.env.example). With Docker Compose, put them in a `.env` file next to `compose.yaml` and run `docker compose up -d --wait`.
 
 `compose.yaml` passes through `PULSEWARD_BASE_URL`, `PULSEWARD_TRUST_PROXY` and the `PULSEWARD_SMTP_*` variables. For any other variable, add it to the `environment:` of the `pulseward` service in a `compose.override.yaml` next to `compose.yaml` (Compose reads it automatically).
 
@@ -59,6 +59,8 @@ Any SMTP provider works (Resend, Brevo, Postmark, Amazon SES, your own server); 
 
 ## Retention
 
+Easier to set under **Account > Instance admin**, without a restart. A variable that is set wins, and the page is read-only for it. The page allows at most 365 days for Observe, Uptime and Security (one table per day and kind of data).
+
 | Variable | Default | What |
 |---|---|---|
 | `PULSEWARD_ERRORS_RETENTION_DAYS` | `90` | error events |
@@ -71,6 +73,8 @@ Instance admins can also set a shorter retention and monthly limits per organiza
 
 ## Ingest limits and privacy
 
+Except `PULSEWARD_UPTIME_ALLOW_PRIVATE`, these are also easier to set under **Account > Instance admin**, with the same rule: a variable that is set wins.
+
 | Variable | Default | What |
 |---|---|---|
 | `PULSEWARD_ERRORS_RATE_LIMIT` | `50` | error events per second and project (bursts up to 10x); above it the SDK gets `429` |
@@ -82,7 +86,7 @@ Instance admins can also set a shorter retention and monthly limits per organiza
 | `PULSEWARD_SECURITY_STORE_IP` | `true` | `false` keeps only the keyed IP hash plus country and ASN in events (findings and blocks keep the IP they act on) |
 | `PULSEWARD_UPTIME_ALLOW_PRIVATE` | `false` | `true` lets monitors check private, loopback and CGNAT addresses |
 
-IP addresses are personal data under the GDPR: set the `*_STORE_IP` variables to `false` unless you need them and have a legal basis.
+IP addresses are personal data under the GDPR: turn storing them off unless you need them and have a legal basis.
 
 ## Development only
 

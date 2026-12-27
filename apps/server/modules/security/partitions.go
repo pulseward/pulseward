@@ -25,7 +25,7 @@ func (m *Module) runPartitions(ctx context.Context) error {
 }
 
 func (m *Module) partitionBounds(now time.Time) (time.Time, time.Time) {
-	return m.cutoff(now), m.cutoff(now).AddDate(0, 0, m.retention+partitionsAhead)
+	return m.cutoff(now), now.UTC().Truncate(24*time.Hour).AddDate(0, 0, partitionsAhead)
 }
 
 func (m *Module) ensurePartitions(ctx context.Context, now time.Time) (int, error) {

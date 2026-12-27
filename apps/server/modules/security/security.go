@@ -24,7 +24,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -39,8 +39,9 @@ const (
 
 type Module struct {
 	deps      kernel.Deps
-	retention int
-	storeIP   bool
+	retention *kernel.Setting
+	rate      *kernel.Setting
+	storeIP   *kernel.Setting
 	ipKey     []byte // HMAC key for ip_hash
 	testKey   []byte // HMAC key for the block self-test token (selftest.go)
 	limits    *ratelimit.Limiter
@@ -57,11 +58,13 @@ func New(deps kernel.Deps) *Module {
 	if deps.Usage == nil {
 		deps.Usage = kernel.NopUsage{} // tests and unwired setups
 	}
+	rate := kernel.NewSetting("security.rate_limit", "Security: events per second and project", "PULSEWARD_SECURITY_RATE_LIMIT", defaultRate, 1, 1_000_000)
 	m := &Module{
 		deps:      deps,
-		retention: config.Int("PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention, 1),
-		storeIP:   config.On("PULSEWARD_SECURITY_STORE_IP"),
-		limits:    ratelimit.New(float64(config.Int("PULSEWARD_SECURITY_RATE_LIMIT", defaultRate, 1))),
+		rate:      rate,
+		retention: kernel.NewSetting("security.retention_days", "Security", "PULSEWARD_SECURITY_RETENTION_DAYS", defaultRetention, 1, partition.MaxDays),
+		storeIP:   kernel.NewSwitch("security.store_ip", "Security", "PULSEWARD_SECURITY_STORE_IP"),
+		limits:    ratelimit.NewFunc(func() float64 { return float64(rate.Get()) }),
 	}
 	// ponytail: read here because kernel.Deps carries no secret; auth validates the variable at startup.
 	master, _ := base64.StdEncoding.DecodeString(os.Getenv("PULSEWARD_SECRET_KEY"))
@@ -78,6 +81,11 @@ func New(deps kernel.Deps) *Module {
 
 // SetCore wires the user directory (auth) and tenancy for assignees; called once at startup.
 func (m *Module) SetCore(dir kernel.Directory, ten kernel.Tenancy) { m.dir, m.tenancy = dir, ten }
+
+// Settings implements kernel.Configurable.
+func (m *Module) Settings() []*kernel.Setting {
+	return []*kernel.Setting{m.retention, m.rate, m.storeIP}
+}
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "security", Label: "Security"} }
 
@@ -120,7 +128,7 @@ func (m *Module) Run(ctx context.Context) error {
 	wg.Go(func() { m.runDetect(ctx) })
 	wg.Go(func() { m.runReputation(ctx) })
 	wg.Go(func() {
-		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "security", m.retention, "project_id = ANY($1::uuid[])")
+		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "security", m.retention.Get, "project_id = ANY($1::uuid[])")
 	})
 	return m.runPartitions(ctx)
 }

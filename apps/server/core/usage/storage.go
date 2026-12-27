@@ -4,6 +4,7 @@ package usage
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -17,12 +18,33 @@ import (
 const (
 	maxAdminTables = 15
 	storageDays    = 90 // days of the per-day chart
+	historyDays    = 365
+	measureEvery   = time.Hour
 )
+
+// measure stores what every schema and the rest of the database ("pg_catalog") occupy as today's row
+// of usage.storage_daily; the last measurement of a day stays. Several instances write the same.
+func (m *Module) measure(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, flushEvery) // a table locked elsewhere must not hold up the flushes
+	defer cancel()
+	_, err := m.deps.Pool.Exec(ctx, `WITH s AS (
+			SELECT n.nspname::text AS module, coalesce(sum(pg_total_relation_size(c.oid)), 0)::bigint AS bytes
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relkind = 'r' AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\_%' GROUP BY 1),
+		old AS (DELETE FROM usage.storage_daily WHERE day <= (now() AT TIME ZONE 'UTC')::date - $1::int)
+		INSERT INTO usage.storage_daily (day, module, bytes)
+		SELECT (now() AT TIME ZONE 'UTC')::date, x.module, x.bytes FROM (SELECT * FROM s
+			UNION ALL SELECT 'pg_catalog', greatest(pg_database_size(current_database()) - (SELECT sum(bytes) FROM s), 0)::bigint) x
+		ON CONFLICT (day, module) DO UPDATE SET bytes = EXCLUDED.bytes`, historyDays)
+	if err != nil && ctx.Err() != context.Canceled {
+		m.deps.Log.Error("database size", "err", err)
+	}
+}
 
 // adminStorage: GET /usage/admin/storage - what the whole database occupies on disk, from the
 // Postgres catalog (indexes and TOAST included, no table is read): the total, per module (its
-// schema), the biggest tables (day partitions summed up), and per UTC day and module the partitions
-// of the last storageDays days. Instance-wide, so instance admins only.
+// schema), the biggest tables (day partitions summed up), per UTC day and module the partitions
+// of the last storageDays days, and the recorded history (measure). Instance-wide, so instance admins only.
 func (m *Module) adminStorage(w http.ResponseWriter, r *http.Request) error {
 	if err := requireInstanceAdmin(r); err != nil {
 		return err
@@ -89,7 +111,15 @@ func (m *Module) adminStorage(w http.ResponseWriter, r *http.Request) error {
 	slices.SortFunc(modules, func(a, b moduleJSON) int { return cmp.Compare(b.Bytes, a.Bytes) })
 	slices.SortFunc(tables, func(a, b tableJSON) int { return cmp.Compare(b.Bytes, a.Bytes) })
 	slices.SortFunc(days, func(a, b dayJSON) int { return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.Module, b.Module)) })
+	history := []dayJSON{}
+	rows, _ = m.deps.Pool.Query(ctx, `SELECT to_char(day, 'YYYY-MM-DD'), module, bytes FROM usage.storage_daily ORDER BY 1, 2`)
+	if _, err := pgx.ForEachRow(rows, []any{&day, &schema, &bytes}, func() error {
+		history = append(history, dayJSON{day, schema, bytes})
+		return nil
+	}); err != nil {
+		return fmt.Errorf("size history: %w", err)
+	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"database": database, "modules": modules,
-		"tables": tables[:min(len(tables), maxAdminTables)], "days": days})
+		"tables": tables[:min(len(tables), maxAdminTables)], "days": days, "history": history})
 	return nil
 }

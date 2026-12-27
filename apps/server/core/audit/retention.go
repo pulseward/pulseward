@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Retention: events older than PULSEWARD_AUDIT_RETENTION_DAYS (default 365, 0 = forever) are
-// deleted hourly, in batches.
+// Retention: events older than Module.retention (default 365 days, 0 = forever) are deleted hourly,
+// in batches.
 
 const (
 	defaultRetention = 365
@@ -19,13 +19,14 @@ const (
 
 // Run implements kernel.Runner.
 func (m *Module) Run(ctx context.Context) error {
-	if m.retention == 0 {
-		return nil
-	}
 	t := time.NewTicker(retentionEvery)
 	defer t.Stop()
 	for {
-		n, err := m.retain(ctx, time.Now().AddDate(0, 0, -m.retention))
+		var n int64
+		var err error
+		if days := m.retention.Get(); days > 0 {
+			n, err = m.retain(ctx, time.Now().AddDate(0, 0, -days))
+		}
 		if ctx.Err() != nil {
 			return nil
 		}

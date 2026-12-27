@@ -34,7 +34,7 @@ export type Issue = {
   assignee: Person | null;
   /** The condition of a resolved or ignored issue ({} without one); counts are what is left. */
   statusDetails: StatusDetails;
-  /** Events counted but not stored: more than the per-issue hourly cap (PULSEWARD_ERRORS_ISSUE_HOURLY_CAP). */
+  /** Events counted but not stored: more than the per-issue hourly cap (an instance setting). */
   sampledEvents?: number;
   /** Issue list with `?trend=24h|14d`: events per UTC hour (24) or day (14), oldest first. */
   trend?: number[];
@@ -90,7 +90,7 @@ export type InboundFilters = {
   releases: string[];
 };
 
-/** GET/PUT /redaction (Project route): privacy rules at ingest; storeIp = the instance setting PULSEWARD_ERRORS_STORE_IP. */
+/** GET/PUT /redaction (Project route): privacy rules at ingest; storeIp = the instance setting errors.store_ip. */
 export type Redaction = RedactionRules & { storeIp: boolean };
 
 /** GET/PUT /auto-resolve (Project route): days without an event after which an unresolved issue is resolved, 0 = off. */
@@ -243,7 +243,7 @@ export type ErrorEvent = {
 };
 
 type Client = {
-  /** Missing when the server runs with PULSEWARD_ERRORS_STORE_IP=false. */
+  /** Missing when the instance does not store client IPs. */
   ip?: string;
   country?: string;
   countryCode?: string;

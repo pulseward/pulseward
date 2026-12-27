@@ -88,7 +88,7 @@ func TestOrgRetention(t *testing.T) {
 		e.export("/v1/logs", key, logsOf("api", "prod", logRecord(time.Now(), 9, "fresh", nil)))
 	}
 	fu := &fakeUsage{rules: []kernel.Retention{{Days: 3, ProjectIDs: []string{short.id}}}}
-	n, err := partitions.OrgRetention(context.Background(), e.mod.deps.Pool, fu, "observe", e.mod.retention, "project_id = ANY($1::uuid[])", time.Now())
+	n, err := partitions.OrgRetention(context.Background(), e.mod.deps.Pool, fu, "observe", e.mod.retention.Get(), "project_id = ANY($1::uuid[])", time.Now())
 	if err != nil || n != 1 {
 		t.Fatalf("deleted %d, %v; want 1", n, err)
 	}

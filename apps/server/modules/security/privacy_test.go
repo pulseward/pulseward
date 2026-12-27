@@ -38,7 +38,7 @@ func TestStoreIPSetting(t *testing.T) {
 		t.Errorf("hash only: %d raw IPs", n)
 	}
 	put(map[string]any{"storeIp": true})
-	e.mod.storeIP = false // PULSEWARD_SECURITY_STORE_IP=false
+	e.mod.storeIP.Set(0) // PULSEWARD_SECURITY_STORE_IP=false
 	e.send(p, failedLogin("203.0.113.63", "p@x"))
 	if n := ips(); n != 0 {
 		t.Errorf("instance switch: %d raw IPs", n)

@@ -157,6 +157,9 @@ func run(log *slog.Logger) error {
 	if adminCmd {
 		return runAdmin(ctx, au, adminArgs)
 	}
+	if err := au.LoadSettings(ctx); err != nil {
+		return err // running with the defaults could delete data
+	}
 	if err := ml.Reload(ctx); err != nil {
 		log.Error("load mail settings", "err", err) // email stays off; the admin page can fix it
 	}

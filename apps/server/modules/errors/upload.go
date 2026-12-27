@@ -479,7 +479,7 @@ func (m *Module) runSourcemapRetention(ctx context.Context) {
 	t := time.NewTicker(retentionEvery)
 	defer t.Stop()
 	for {
-		cutoff := time.Now().AddDate(0, 0, -retentionDays())
+		cutoff := time.Now().AddDate(0, 0, -m.retention.Get())
 		b, err := m.deleteBatches(ctx, `DELETE FROM errors.artifact_bundles WHERE ctid = ANY(ARRAY(
 			SELECT ctid FROM errors.artifact_bundles WHERE last_used_at < $1 LIMIT $2))`, cutoff)
 		var c int64

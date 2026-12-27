@@ -118,9 +118,12 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
-// Run flushes and refreshes every flushEvery until ctx is done, then flushes once more.
+// Run flushes and refreshes every flushEvery until ctx is done, then flushes once more. Once an hour
+// it records the size of the database.
 func (m *Module) Run(ctx context.Context) error {
 	m.tick(ctx)
+	m.measure(ctx)
+	measured := time.Now()
 	t := time.NewTicker(flushEvery)
 	defer t.Stop()
 	for {
@@ -136,6 +139,10 @@ func (m *Module) Run(ctx context.Context) error {
 		case <-m.kick:
 		}
 		m.tick(ctx)
+		if time.Since(measured) >= measureEvery {
+			m.measure(ctx)
+			measured = time.Now()
+		}
 	}
 }
 

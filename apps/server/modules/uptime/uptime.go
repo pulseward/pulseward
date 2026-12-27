@@ -28,6 +28,7 @@ import (
 	"time"
 
 	envconfig "github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -40,7 +41,7 @@ type Module struct {
 	deps        kernel.Deps
 	tenancy     kernel.Tenancy   // permission checks beyond the route's (importing notification channels, assignees)
 	dir         kernel.Directory // incident assignee names
-	retention   int
+	retention   *kernel.Setting
 	orgRetainAt time.Time // last per-org retention run (housekeeping goroutine only)
 	cleanedAt   time.Time // last hourly cleanup (housekeeping goroutine only)
 	baseURL     string
@@ -95,7 +96,7 @@ func New(deps kernel.Deps) *Module {
 		unlocks:        make(chan struct{}, unlockParallel),
 		pageMails:      newWindowLimit(pageMailsPerHour, time.Hour),
 		deps:           deps,
-		retention:      envconfig.Int("PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1),
+		retention:      kernel.NewSetting("uptime.retention_days", "Uptime", "PULSEWARD_UPTIME_RETENTION_DAYS", defaultRetention, 1, partition.MaxDays),
 		baseURL:        base,
 		sealer:         s,
 		checks:         newChecker(os.Getenv("PULSEWARD_UPTIME_ALLOW_PRIVATE") == "true", s),
@@ -108,6 +109,9 @@ func New(deps kernel.Deps) *Module {
 // SetCore wires the user directory (assignee names) and the permission check; called once at
 // startup. Without it the Kuma import creates no notification channels and incidents cannot be assigned.
 func (m *Module) SetCore(dir kernel.Directory, t kernel.Tenancy) { m.dir, m.tenancy = dir, t }
+
+// Settings implements kernel.Configurable.
+func (m *Module) Settings() []*kernel.Setting { return []*kernel.Setting{m.retention} }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "uptime", Label: "Uptime"} }
 

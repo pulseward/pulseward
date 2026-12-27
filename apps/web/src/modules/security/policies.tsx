@@ -321,7 +321,7 @@ function Settings({ s, slug, data, onSaved, onDiscard }: { s: ReturnType<typeof 
                 label="Privacy"
                 hint={
                   !data.instanceStoreIp
-                    ? "This instance stores only a keyed hash of IP addresses (PULSEWARD_SECURITY_STORE_IP=false)."
+                    ? "This instance stores only a keyed hash of IP addresses (set by an instance admin)."
                     : storeIp
                       ? "Events keep the IP address in plain text. Turn off to store only a keyed hash; findings and blocks keep their IP, since blocking needs it."
                       : data.settings.storeIp

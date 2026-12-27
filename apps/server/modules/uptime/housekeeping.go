@@ -61,7 +61,7 @@ func (m *Module) housekeep(ctx context.Context) {
 			return nil
 		}
 		// Push pings: the retention period, at most 1000 per monitor.
-		if _, err := tx.Exec(ctx, `DELETE FROM uptime.pings WHERE received_at < $1`, now.AddDate(0, 0, -m.retention)); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM uptime.pings WHERE received_at < $1`, now.AddDate(0, 0, -m.retention.Get())); err != nil {
 			return fmt.Errorf("ping cleanup: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM uptime.pings p USING (SELECT id FROM (SELECT id, row_number() OVER (PARTITION BY monitor_id
@@ -103,7 +103,7 @@ func day(t time.Time) time.Time {
 
 var checkResults = partition.Set{Schema: "uptime", Tables: []string{"check_results"}, Lock: 7_311_045}
 
-func (m *Module) cutoff(now time.Time) time.Time { return day(now).AddDate(0, 0, -m.retention) }
+func (m *Module) cutoff(now time.Time) time.Time { return day(now).AddDate(0, 0, -m.retention.Get()) }
 
 // partitions creates missing day partitions up to two days ahead.
 func (m *Module) partitions(ctx context.Context, tx pgx.Tx, now time.Time) error {

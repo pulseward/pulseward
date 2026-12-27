@@ -123,6 +123,7 @@ describe("usage", () => {
           modules: [{ id: "observe", label: "Observe", bytes: 7_000_000_000 }, { id: "errors", label: "Errors", bytes: 2_000_000_000 }],
           tables: [{ name: "observe.spans", bytes: 6_000_000_000 }],
           days: [{ day: "2026-11-01", module: "observe", bytes: 3_000_000_000 }, { day: "2026-11-02", module: "observe", bytes: 4_000_000_000 }],
+          history: [{ day: "2026-11-01", module: "errors", bytes: 1 }, { day: "2026-11-02", module: "errors", bytes: 2 }, { day: "2026-11-02", module: "pg_catalog", bytes: 3 }],
         },
       ],
     });
@@ -132,6 +133,7 @@ describe("usage", () => {
     expect(products.map((p) => p.textContent)).toEqual([expect.stringMatching(/Observe.*7.00 GB/), expect.stringMatching(/Errors.*2.00 GB/), expect.stringMatching(/PostgreSQL itself.*1.00 GB/)]);
     expect(screen.getByText("observe.spans")).toBeTruthy();
     expect(screen.getByRole("figure", { name: "Stored per day: 7.00 GB from 2 days" })).toBeTruthy();
+    expect(screen.getByRole("figure", { name: "Database size over time: 2 days recorded" })).toBeTruthy();
   });
 
   it("formats bytes in decimal units", () => {

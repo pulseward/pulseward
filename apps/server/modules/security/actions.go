@@ -465,7 +465,7 @@ func (m *Module) writePolicy(w http.ResponseWriter, ctx context.Context) error {
 		return err
 	}
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"settings": s, "rules": s.effectiveRules(), "catalog": allRules(), "document": doc, "orgAutoBlock": orgAuto,
-		"instanceStoreIp": m.storeIP, "reputationSources": sources})
+		"instanceStoreIp": m.storeIP.On(), "reputationSources": sources})
 	return nil
 }
 

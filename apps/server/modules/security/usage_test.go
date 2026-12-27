@@ -78,7 +78,7 @@ func TestOrgRetention(t *testing.T) {
 		e.send(p, ev("auth.login.succeeded", map[string]any{"timestamp": old}), ev("auth.login.succeeded", nil))
 	}
 	fu := &fakeUsage{rules: []kernel.Retention{{Days: 3, ProjectIDs: []string{short.id}}}}
-	n, err := partitions.OrgRetention(context.Background(), e.pool, fu, "security", e.mod.retention, "project_id = ANY($1::uuid[])", time.Now())
+	n, err := partitions.OrgRetention(context.Background(), e.pool, fu, "security", e.mod.retention.Get(), "project_id = ANY($1::uuid[])", time.Now())
 	if err != nil || n != 1 {
 		t.Fatalf("deleted %d, %v; want 1", n, err)
 	}

@@ -21,7 +21,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/db"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -33,8 +32,8 @@ type Module struct {
 	deps    kernel.Deps
 	users   kernel.Directory
 	members func(ctx context.Context, orgID string) (map[string]time.Time, error)
-	// retention: days to keep events (PULSEWARD_AUDIT_RETENTION_DAYS, default 365); 0 keeps them forever.
-	retention int
+	// retention: days to keep events (default 365); 0 keeps them forever.
+	retention *kernel.Setting
 }
 
 // SetDirectory wires the user directory (auth); called once at startup.
@@ -47,8 +46,11 @@ func (m *Module) SetMembers(f func(ctx context.Context, orgID string) (map[strin
 }
 
 func New(deps kernel.Deps) *Module {
-	return &Module{deps: deps, retention: config.Int("PULSEWARD_AUDIT_RETENTION_DAYS", defaultRetention, 0)}
+	return &Module{deps: deps, retention: kernel.NewSetting("audit.retention_days", "Audit log", "PULSEWARD_AUDIT_RETENTION_DAYS", defaultRetention, 0, 3650)}
 }
+
+// Settings implements kernel.Configurable.
+func (m *Module) Settings() []*kernel.Setting { return []*kernel.Setting{m.retention} }
 
 func (m *Module) Info() kernel.Info { return kernel.Info{ID: "audit", Label: "Audit log", Core: true} }
 

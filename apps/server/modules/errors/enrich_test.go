@@ -17,7 +17,7 @@ const (
 func enriched(t *testing.T, raw map[string]any, requestUA string) Event {
 	t.Helper()
 	n := process(t, raw)
-	enrich(&n.Event, raw, ingestIP, requestUA, storeIP)
+	enrich(&n.Event, raw, ingestIP, requestUA, storeIP.On())
 	return n.Event
 }
 
@@ -115,8 +115,8 @@ func TestEnrichServerSDK(t *testing.T) {
 }
 
 func TestEnrichNoStoreIP(t *testing.T) {
-	storeIP = false
-	t.Cleanup(func() { storeIP = true })
+	storeIP.Set(0)
+	t.Cleanup(func() { storeIP.Set(1) })
 	raw := fixture(t, "js_browser.json")
 	raw["request"].(map[string]any)["headers"] = map[string]any{"User-Agent": iphone, "X-Forwarded-For": ingestIP, "X-Real-IP": ingestIP}
 	ev := enriched(t, raw, "")

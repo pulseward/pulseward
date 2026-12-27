@@ -61,9 +61,9 @@ func (m *Module) Gauges(ctx context.Context, orgID string) (map[string]map[strin
 }
 
 // orgRetention deletes check results and pings of projects whose org keeps fewer days than
-// PULSEWARD_UPTIME_RETENTION_DAYS (daily stats keep their 400 days, like with the global retention).
+// the instance (daily stats keep their 400 days, like with the global retention).
 func (m *Module) orgRetention(ctx context.Context, now time.Time) error {
-	rules, err := m.deps.Usage.Retention(ctx, "uptime", m.retention)
+	rules, err := m.deps.Usage.Retention(ctx, "uptime", m.retention.Get())
 	if err != nil {
 		return err
 	}

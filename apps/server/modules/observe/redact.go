@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pulseward/pulseward/apps/server/internal/config"
 	"github.com/pulseward/pulseward/apps/server/internal/redact"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -39,7 +38,7 @@ import (
 //	GET /projects/{project}/observe/redaction           -> Redaction
 //	PUT /projects/{project}/observe/redaction {dropKeys, mask} -> Redaction  audit observe.redaction.updated
 
-var storeIP = config.On("PULSEWARD_OBSERVE_STORE_IP")
+var storeIP = kernel.NewSwitch("observe.store_ip", "Observe", "PULSEWARD_OBSERVE_STORE_IP")
 
 // ipKeys are attributes that carry the client's (or a forwarding proxy's) address.
 var ipKeys = []string{"client.address", "client.socket.address", "source.address", "net.peer.ip", "net.sock.peer.addr", "network.peer.address",
@@ -74,7 +73,7 @@ func (m *Module) registerRedaction(r *kernel.Router) {
 }
 
 func loadRedaction(ctx context.Context, q querier, projectID string) (Redaction, error) {
-	x := Redaction{DropKeys: []string{}, Mask: []string{}, StoreIP: storeIP, IPKeys: ipKeys}
+	x := Redaction{DropKeys: []string{}, Mask: []string{}, StoreIP: storeIP.On(), IPKeys: ipKeys}
 	err := q.QueryRow(ctx, `SELECT drop_keys, mask FROM observe.redaction WHERE project_id = $1`, projectID).Scan(&x.DropKeys, &x.Mask)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return x, fmt.Errorf("load redaction: %w", err)
@@ -114,7 +113,7 @@ func (m *Module) putRedaction(w http.ResponseWriter, r *http.Request) error {
 	m.redactMu.Unlock()
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "observe.redaction.updated", OrgID: proj.OrgID, ProjectID: proj.ID, TargetType: "project", TargetID: proj.ID,
 		Meta: map[string]any{"dropKeys": keys, "mask": mask}})
-	kernel.WriteJSON(w, http.StatusOK, Redaction{DropKeys: keys, Mask: mask, StoreIP: storeIP, IPKeys: ipKeys})
+	kernel.WriteJSON(w, http.StatusOK, Redaction{DropKeys: keys, Mask: mask, StoreIP: storeIP.On(), IPKeys: ipKeys})
 	return nil
 }
 
@@ -137,7 +136,7 @@ func (m *Module) redactorFor(ctx context.Context, projectID string) (*redactor, 
 	if err != nil {
 		return nil, err
 	}
-	red := newRedactor(!storeIP, x.DropKeys, x.Mask)
+	red := newRedactor(!storeIP.On(), x.DropKeys, x.Mask)
 	m.redactMu.Lock()
 	if m.redactors == nil || len(m.redactors) >= maxRedactCache {
 		m.redactors = map[string]cachedRedactor{} // ponytail: full reset when full; an LRU if many active projects ever thrash it

@@ -6,14 +6,32 @@ import { Panel } from "@a31labs/rax/panel";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { useApi } from "@/kernel/data";
 import { TimeBars, type BarSeries } from "@/kernel/time-bars";
-import { fmtBytes } from "./lib";
+import { PRODUCTS, fmtBytes } from "./lib";
 
 type Storage = {
   database: number;
   modules: { id: string; label: string; bytes: number }[];
   tables: { name: string; bytes: number }[];
-  days: { day: string; module: string; bytes: number }[];
+  days: DayBytes[];
+  history: DayBytes[]; // recorded daily; "pg_catalog" is the rest of the database
 };
+type DayBytes = { day: string; module: string; bytes: number };
+
+const SERIES: BarSeries[] = [...PRODUCTS.map((p, i) => ({ key: p.id, label: p.label, color: (i + 1) as 1 | 2 | 3 | 4 })), { key: "other", label: "Everything else", color: 5 }];
+
+/** One bar per day; what is no product is "Everything else". Only the series that occur, so a product keeps its color in both charts. */
+function perDay(list: DayBytes[]) {
+  const days = new Map<string, { t: string } & Record<string, string | number>>();
+  const seen = new Set<string>();
+  for (const d of list) {
+    const key = SERIES.some((s) => s.key === d.module) ? d.module : "other";
+    const row = days.get(d.day) ?? { t: d.day };
+    row[key] = Number(row[key] ?? 0) + d.bytes;
+    days.set(d.day, row);
+    seen.add(key);
+  }
+  return { rows: [...days.values()], series: SERIES.filter((s) => seen.has(s.key)) };
+}
 
 /** Instance admin page: what the whole database occupies, by product, by table and by day of the data. */
 export function StoragePanel() {
@@ -33,11 +51,8 @@ export function StoragePanel() {
 
 function Sizes({ data }: { data: Storage }) {
   const system = data.database - data.modules.reduce((n, m) => n + m.bytes, 0);
-  const label = (id: string) => data.modules.find((m) => m.id === id)?.label ?? id;
-  const series: BarSeries[] = [...new Set(data.days.map((d) => d.module))].sort().map((id, i) => ({ key: id, label: label(id), color: ((i % 6) + 1) as 1 | 2 | 3 | 4 | 5 | 6 }));
-  const byDay = new Map<string, { t: string } & Record<string, string | number>>();
-  for (const d of data.days) byDay.set(d.day, { ...(byDay.get(d.day) ?? { t: d.day }), [d.module]: d.bytes });
-  const rows = [...byDay.values()];
+  const { rows, series } = perDay(data.days);
+  const history = perDay(data.history);
   const total = data.days.reduce((n, d) => n + d.bytes, 0);
   return (
     <div className="flex flex-col gap-6">
@@ -58,6 +73,20 @@ function Sizes({ data }: { data: Storage }) {
           <BarList label="Biggest tables" format={fmtBytes} showShare limit={6} total={data.database} items={data.tables.map((t) => ({ label: <span className="font-mono">{t.name}</span>, value: t.bytes }))} />
         </section>
       </div>
+      {history.rows.length > 0 && (
+        <section className="flex flex-col gap-2">
+          <h3 className="font-semibold">Size over time</h3>
+          <TimeBars
+            rows={history.rows}
+            series={history.series}
+            interval={86400}
+            label={`Database size over time: ${history.rows.length} ${history.rows.length === 1 ? "day" : "days"} recorded`}
+            caption="The size of the whole database, recorded every day (UTC) and kept for a year. It starts on the day this instance first ran a version that records it."
+            format={fmtBytes}
+            legend
+          />
+        </section>
+      )}
       {rows.length > 0 && (
         <section className="flex flex-col gap-2">
           <h3 className="font-semibold">Stored per day</h3>

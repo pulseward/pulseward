@@ -146,7 +146,7 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 			COALESCE((SELECT reputation FROM security.policies WHERE project_id = $1), false)`, projectID).Scan(&storeIP, &reputation); err != nil {
 			return fmt.Errorf("load ip settings: %w", err)
 		}
-		storeIP = storeIP && m.storeIP
+		storeIP = storeIP && m.storeIP.On()
 		var b pgx.Batch
 		for _, e := range events {
 			var ip *string // NULL unless raw IPs are stored
@@ -196,7 +196,7 @@ func (m *Module) store(ctx context.Context, orgID, projectID string, events []*e
 // cutoff is the oldest storable timestamp: the first day still within retention.
 func (m *Module) cutoff(now time.Time) time.Time {
 	y, mo, d := now.UTC().Date()
-	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -m.retention)
+	return time.Date(y, mo, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -m.retention.Get())
 }
 
 // Policy as the SDK pulls it (packages/security-sdk/src/types.ts mirrors it).

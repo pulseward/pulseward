@@ -11,13 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
 // issueHourlyCap: events stored per issue and UTC hour (PULSEWARD_ERRORS_ISSUE_HOURLY_CAP, default
 // 1000, 0 = no cap). Beyond it an event only counts on its issue (events, last seen, environment,
 // release, users, sampled_events) and is not stored, unless it reopens the issue.
-var issueHourlyCap = config.Int("PULSEWARD_ERRORS_ISSUE_HOURLY_CAP", 1000, 0)
+var issueHourlyCap = kernel.NewSetting("errors.issue_hourly_cap", "Errors: events stored per issue and hour", "PULSEWARD_ERRORS_ISSUE_HOURLY_CAP", 1000, 0, 1_000_000)
 
 // save stores one event and updates its issue, in one transaction. A duplicate event_id rolls
 // everything back and is not counted; the caller still answers 200. An event over its
@@ -134,7 +134,8 @@ func (m *Module) upsertIssue(ctx context.Context, tx pgx.Tx, projectID string, f
 			if reopen, err = m.reopenReason(ctx, tx, &s, ev); err != nil {
 				return "", "", "", "", false, err
 			}
-			capped = reopen == "" && issueHourlyCap > 0 && s.sameHour && s.hourEvents >= int64(issueHourlyCap)
+			hourCap := int64(issueHourlyCap.Get())
+			capped = reopen == "" && hourCap > 0 && s.sameHour && s.hourEvents >= hourCap
 			level := s.level
 			if levelRank[ev.Level] > levelRank[level] {
 				level = ev.Level
