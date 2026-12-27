@@ -35,7 +35,7 @@ const TYPES: { value: ActionType; label: string; hint?: string; kinds: Kind[] }[
   { value: "lock_suggested", label: "Suggest locking the account", hint: "Only recorded for your team.", kinds: ["account"] },
   { value: "clear", label: "Lift local blocks", hint: "The SDKs drop their rule blocks and counters.", kinds: ["ip", "account"] },
 ];
-const DURATIONS = [
+export const DURATIONS = [
   { value: "15", label: "15 minutes" },
   { value: "60", label: "1 hour" },
   { value: "1440", label: "1 day" },

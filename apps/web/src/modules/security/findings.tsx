@@ -7,7 +7,10 @@ import { SelectionBar } from "@a31labs/rax/selection-bar";
 import { Link, useNavigate, useParams } from "react-router";
 import { Ban, ListChecks, ShieldAlert, TriangleAlert } from "lucide-react";
 import { Button } from "@a31labs/rax/button";
+import { Checkbox } from "@a31labs/rax/checkbox";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
+import { Dialog } from "@a31labs/rax/dialog";
+import { Field } from "@a31labs/rax/field";
 import { FilterChips } from "@a31labs/rax/chip-group";
 import { FilterBar } from "@a31labs/rax/filter-bar";
 import { KeyValueList } from "@a31labs/rax/key-value-list";
@@ -24,7 +27,7 @@ import { CopyForAI } from "@/kernel/copy-for-ai";
 import { AiActions } from "@/kernel/ai-actions";
 import { Copyable } from "@/kernel/copy";
 import { findingMarkdown, findingsMarkdown } from "./ai";
-import { ActionDialog, actionColumns, type ActionDraft } from "./actions";
+import { ActionDialog, actionColumns, DURATIONS, type ActionDraft } from "./actions";
 import { EventList } from "./events";
 import { AccountLink, capitalize, count, countryName, FilterLink, fmt, fmtSeconds, IpLink, ipTarget, LoadMore, ModeNote, personName, RESPONSE_LABEL, ResponseBadge, responseText, SeverityBadge, severityRank, STATUS_LABEL, StatusBadge, type Sec, useApi, useCursorList, useParam, useSecurity } from "./lib";
 import type { Finding, FindingDetail, FindingResponse, FindingStatus, RuleInfo } from "./types";
@@ -186,23 +189,25 @@ export function FindingsPage() {
   );
 }
 
-/** Bulk triage of the selected findings: status, assign to me, unassign, delete. Rows of projects without the permission are skipped by the server. */
+/** Bulk triage of the selected findings: block, status, assign to me, unassign, delete. Rows of projects without the permission are skipped by the server. */
 function FindingBulkActions({ s, rows, selected, onClear, onDone }: { s: Sec; rows: Finding[]; selected: Set<string>; onClear: () => void; onDone: () => void }) {
   const act = useAction();
   const toast = useToast();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const ids = [...selected];
   const chosen = rows.filter((f) => selected.has(f.id));
+  const [blocking, setBlocking] = useState(false);
+  const blockable = chosen.filter((f) => blockProjects(s, f).length > 0);
   const canDelete = chosen.some((f) => s.canIn(f.project, "security.settings.manage"));
   const busy = act.running;
-  const patch = (key: string, body: { status?: FindingStatus; assignee?: string }) =>
-    act.run(async () => {
-      const res = await api<{ updated: number; skipped: number }>(s.entityApi("/findings"), { method: "PATCH", body: { ids, ...body } });
-      if (res.skipped > 0)
-        toast.show({ title: `${fmt(res.updated)} updated, ${fmt(res.skipped)} skipped`, description: "Skipped findings are in projects where you may not triage, or reopening them would duplicate an open finding.", tone: "warn" });
-      onClear();
-      onDone();
-    }, key);
+  const update = async (ids: string[], body: { status?: FindingStatus; assignee?: string }) => {
+    const res = await api<{ updated: number; skipped: number }>(s.entityApi("/findings"), { method: "PATCH", body: { ids, ...body } });
+    if (res.skipped > 0)
+      toast.show({ title: `${fmt(res.updated)} updated, ${fmt(res.skipped)} skipped`, description: "Skipped findings are in projects where you may not triage, or reopening them would duplicate an open finding.", tone: "warn" });
+    onClear();
+    onDone();
+  };
+  const patch = (key: string, body: { status?: FindingStatus; assignee?: string }) => act.run(() => update(ids, body), key);
   const button = (key: string, label: string, body: { status?: FindingStatus; assignee?: string }) => (
     <Button size="sm" onClick={() => void patch(key, body)} loading={busy === key} disabled={busy !== null && busy !== key}>
       {label}
@@ -211,6 +216,11 @@ function FindingBulkActions({ s, rows, selected, onClear, onDone }: { s: Sec; ro
   return (
     <>
       <SelectionBar count={selected.size} onClear={onClear} label={selected.size === 1 ? "finding selected" : "findings selected"} sticky>
+        {blockable.length > 0 && (
+          <Button size="sm" variant="primary" tone="danger" onClick={() => setBlocking(true)} disabled={busy !== null}>
+            Block
+          </Button>
+        )}
         {button("acknowledged", "Acknowledge", { status: "acknowledged" })}
         {button("resolved", "Resolve", { status: "resolved" })}
         {button("dismissed", "Dismiss", { status: "dismissed" })}
@@ -225,6 +235,18 @@ function FindingBulkActions({ s, rows, selected, onClear, onDone }: { s: Sec; ro
         )}
       </SelectionBar>
       {act.error && <Alert tone="danger">{act.error.message}</Alert>}
+      {blocking && (
+        <BulkBlockDialog
+          s={s}
+          findings={blockable}
+          skipped={chosen.length - blockable.length}
+          onResolve={(ids) => update(ids, { status: "resolved" })}
+          onClose={(blocked) => {
+            setBlocking(false);
+            if (blocked) onDone();
+          }}
+        />
+      )}
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
@@ -240,6 +262,65 @@ function FindingBulkActions({ s, rows, selected, onClear, onDone }: { s: Sec; ro
         }
       />
     </>
+  );
+}
+
+/** The projects a finding's subject can be blocked in: where it was seen and the user may act; none when its IP is not stored. */
+const blockProjects = (s: Sec, f: Finding) =>
+  f.subjectKind === "ip" && !f.ip ? [] : s.projectsWith("security.actions.manage", [...new Set([f.project, ...f.projects])].filter(Boolean));
+
+/** Blocks the subjects of the selected findings, each once per project, then resolves the findings. */
+function BulkBlockDialog({ s, findings, skipped, onResolve, onClose }: { s: Sec; findings: Finding[]; skipped: number; onResolve: (ids: string[]) => Promise<void>; onClose: (blocked: boolean) => void }) {
+  const act = useAction();
+  const toast = useToast();
+  const [minutes, setMinutes] = useState("60");
+  const [resolve, setResolve] = useState(true);
+  const [done, setDone] = useState<ReadonlySet<string>>(new Set()); // kept across a retry after an error, so nothing is blocked twice
+  const targets = new Map(
+    findings.flatMap((f) => {
+      const target = f.subjectKind === "ip" ? ipTarget(f.ip) : { kind: "account" as const, value: f.subject };
+      return blockProjects(s, f).map((project) => [`${project} ${target.kind} ${target.value}`, { project, body: { type: "block", ...target, findingId: f.id, reason: f.title } }] as const);
+    }),
+  );
+  const subjects = new Set([...targets.values()].map((t) => `${t.body.kind} ${t.body.value}`)).size;
+  const submit = () =>
+    act.run(async () => {
+      for (const [key, { project, body }] of targets) {
+        if (done.has(key)) continue;
+        await api(s.projectApi(project, "/actions"), { method: "POST", body: { ...body, minutes: minutes === "never" ? null : Number(minutes) } });
+        setDone((d) => new Set(d).add(key));
+      }
+      if (resolve) await onResolve(findings.map((f) => f.id));
+      toast.show({ title: `${count(subjects, "subjects")} blocked`, description: "The SDKs pick it up within a minute.", tone: "ok" });
+      onClose(true);
+    });
+  const close = () => !act.busy && onClose(done.size > 0);
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && close()}
+      title={`Block ${count(subjects, "subjects")}?`}
+      description="Blocks the IPs and accounts of the selected findings in the projects they were seen in. Audited, and each block can be revoked at any time."
+      footer={
+        <>
+          <Button variant="ghost" onClick={close} disabled={act.busy}>
+            Cancel
+          </Button>
+          <Button variant="primary" tone="danger" onClick={() => void submit()} loading={act.busy}>
+            {resolve ? "Block and resolve" : "Block"}
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {act.error && <Alert tone="danger">{`${done.size} of ${targets.size} blocks were created, try again to continue: ${act.error.message}`}</Alert>}
+        {skipped > 0 && <p className="m-0 text-sm text-ink-2">{count(skipped, "selected findings")} cannot be blocked (IP not stored, or no permission) and will not be changed.</p>}
+        <Field label="Duration">
+          <Select value={minutes} onValueChange={setMinutes} items={DURATIONS} />
+        </Field>
+        <Checkbox label="Resolve the findings afterwards" checked={resolve} onCheckedChange={setResolve} />
+      </div>
+    </Dialog>
   );
 }
 
