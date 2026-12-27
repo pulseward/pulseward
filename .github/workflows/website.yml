@@ -1,0 +1,27 @@
+name: Update website
+
+# A published GitHub release (tag vX.Y.Z, no pre-releases) starts the Claude scheduled task
+# "Pulseward release: update website", which syncs pulseward.dev with the release. The task picks the
+# version itself, so nothing from the release is sent.
+# Needs the secret PULSEWARD_ROUTINE_TOKEN: the token of the task's API trigger (it can only start this task).
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  start:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the website task
+        env:
+          ROUTINE_TOKEN: ${{ secrets.PULSEWARD_ROUTINE_TOKEN }}
+        run: |
+          [ -n "$ROUTINE_TOKEN" ] || { echo "::error::Secret PULSEWARD_ROUTINE_TOKEN is missing."; exit 1; }
+          curl -fsS --retry 3 -o /dev/null -X POST \
+            -H "Authorization: Bearer $ROUTINE_TOKEN" \
+            -H 'anthropic-version: 2023-06-01' \
+            https://api.anthropic.com/v1/claude_code/routines/trig_01BBnGFQAW4VxDYsm6DgAFBj/fire

@@ -1,11 +1,12 @@
 # Releasing
 
-Three automated paths, all in `.github/`:
+Four automated paths, all in `.github/`:
 
 | What | Trigger | Result |
 | --- | --- | --- |
 | CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push and a smoke test (`docker run <image> version`), gitleaks secret scan over the full history (pinned binary + checksum; `.gitleaks.toml` allowlists only the known test fixtures by path and value), and the `deps` job: `govulncheck`, Go module licenses (keep its allowlist in step with `ALLOWED` in `scripts/check-licenses.mjs`), `pnpm audit --prod --audit-level high` |
 | Server image (`release.yml`) | a published GitHub release with tag `vX.Y.Z` | Docker Hub `pulseward/pulseward:X.Y.Z`, `:X.Y`, `:latest` and the same tags on `ghcr.io/pulseward/pulseward` (linux/amd64, linux/arm64) |
+| Website (`website.yml`) | the same release, no pre-releases | starts the Claude task that syncs pulseward.dev with the release (secret `PULSEWARD_ROUTINE_TOKEN`: the token of the task's API trigger) |
 | Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` (provenance only once the repository is public) |
 | Dependencies (`dependabot.yml`) | weekly | grouped PRs for Go, npm, Actions, Docker images, minor and patch only: majors (Postgres included) are bumped by hand |
 
