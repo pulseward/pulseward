@@ -202,15 +202,14 @@ func visible(a string) string {
 					OR (e.target_type = 'user' AND e.target_id = mb.id)))))`)
 }
 
-// query returns up to limit events of the current org matching f in f's order (default newest first). Besides the org's
+// query returns up to limit events of the org matching f in f's order (default newest first). Besides the org's
 // own events it includes account events (auth.*, no org) of current members since they joined:
 // sign-ins, 2FA and password changes, and what an instance admin did to their account.
-func (m *Module) query(ctx context.Context, f filter, limit int) ([]eventJSON, error) {
-	org := kernel.OrgFrom(ctx)
+func (m *Module) query(ctx context.Context, orgID string, f filter, limit int) ([]eventJSON, error) {
 	var ids []string
 	var since []time.Time
 	if m.members != nil {
-		ms, err := m.members(ctx, org.ID)
+		ms, err := m.members(ctx, orgID)
 		if err != nil {
 			return nil, fmt.Errorf("members: %w", err)
 		}
@@ -239,7 +238,7 @@ func (m *Module) query(ctx context.Context, f filter, limit int) ([]eventJSON, e
 		  AND ($8::timestamptz IS NULL OR e.created_at < $8)
 		  AND ($11::uuid IS NULL OR e.id = $11)
 		ORDER BY `+order+`
-		LIMIT $5`, org.ID, f.before, f.actor, f.action, limit, f.target, f.from, f.to, ids, since, f.id)
+		LIMIT $5`, orgID, f.before, f.actor, f.action, limit, f.target, f.from, f.to, ids, since, f.id)
 	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (eventJSON, error) {
 		var e eventJSON
 		return e, row.Scan(&e.ID, &e.Action, &e.Actor.Type, &e.Actor.ID, &e.ProjectID,
@@ -269,7 +268,7 @@ func (m *Module) list(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	events, err := m.query(ctx, f, limit+1)
+	events, err := m.query(ctx, kernel.OrgFrom(ctx).ID, f, limit+1)
 	if err != nil {
 		return err
 	}
@@ -298,7 +297,7 @@ func (m *Module) export(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	events, err := m.query(ctx, f, exportLimit)
+	events, err := m.query(ctx, kernel.OrgFrom(ctx).ID, f, exportLimit)
 	if err != nil {
 		return err
 	}

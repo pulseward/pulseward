@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pulseward/pulseward/apps/server/core/archive"
 	"github.com/pulseward/pulseward/apps/server/core/audit"
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/mail"
@@ -108,6 +109,8 @@ func run(log *slog.Logger) error {
 	deps.UserNotify = inb
 	use := usage.New(deps)
 	deps.Usage = use
+	arc := archive.New(deps)
+	deps.Archive = arc
 	p := kernel.NewPlatform(deps, mux)
 	p.TrustProxy = cfg.TrustProxy
 
@@ -121,6 +124,7 @@ func run(log *slog.Logger) error {
 	ntf.SetPush(inb)
 	p.SetCore(au, ten, ten)
 	use.SetTenancy(ten)
+	arc.SetTenancy(ten)
 	errs := errorsmodule.New(deps)
 	errs.SetCore(au, ten)
 	sec := security.New(deps)
@@ -135,7 +139,7 @@ func run(log *slog.Logger) error {
 	// Core modules first (product migrations may reference their tables), then product modules
 	// in build order. Adding a module is one line here.
 	if err := p.Add(
-		au, ten, aud, ml, ntf, inb, use, mc,
+		au, ten, aud, ml, ntf, inb, use, arc, mc,
 		errs,
 		observe.New(deps),
 		sec,
@@ -146,6 +150,7 @@ func run(log *slog.Logger) error {
 	ten.SetModules(p.Modules())
 	ntf.SetCore(au, ten, p.Modules())
 	use.SetModules(p.Modules())
+	arc.SetModules(p.Modules())
 	au.SetCatalog(p.Perms, p.Modules())
 	if err := p.Migrate(ctx); err != nil {
 		return err

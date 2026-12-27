@@ -111,7 +111,7 @@ func (m *Module) Run(ctx context.Context) error {
 	wg.Go(func() { m.runAlerts(ctx) })
 	wg.Go(func() { m.runCompaction(ctx) })
 	wg.Go(func() {
-		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention.Get, "project_id = ANY($1::uuid[])")
+		m.partitions().RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention.Get, "project_id = ANY($1::uuid[])")
 	})
 	return m.runPartitions(ctx)
 }

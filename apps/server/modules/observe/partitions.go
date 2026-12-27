@@ -20,8 +20,15 @@ const (
 	partitionEvery  = time.Hour
 )
 
+// partitions is the set with the archive that has to be asked before a day is deleted.
+func (m *Module) partitions() partition.Set {
+	s := partitions
+	s.Archive = m.deps.Archive
+	return s
+}
+
 func (m *Module) runPartitions(ctx context.Context) error {
-	return partitions.Run(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.partitionBounds)
+	return m.partitions().Run(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.partitionBounds)
 }
 
 func (m *Module) partitionBounds(now time.Time) (time.Time, time.Time) {
@@ -35,5 +42,5 @@ func (m *Module) ensurePartitions(ctx context.Context, now time.Time) (int, erro
 
 // dropPartitions drops partitions of days before the retention cutoff.
 func (m *Module) dropPartitions(ctx context.Context, now time.Time) (int, error) {
-	return partitions.DropLocked(ctx, m.deps.Pool, m.window(now).cutoff)
+	return m.partitions().DropLocked(ctx, m.deps.Pool, m.window(now).cutoff)
 }

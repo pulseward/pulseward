@@ -328,3 +328,63 @@ func TestAuditRetention(t *testing.T) {
 		t.Errorf("after retention: %d %v", n, err)
 	}
 }
+
+func TestArchiveDay(t *testing.T) {
+	m, _, orgA, orgB := newEnv(t)
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	for i := range 1002 { // more than a page
+		if _, err := m.deps.Pool.Exec(t.Context(), `INSERT INTO audit.events (org_id, actor_type, action, created_at) VALUES ($1, 'system', $2, $3)`,
+			orgA, fmt.Sprintf("a.%04d", i), day.Add(time.Duration(i/3)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Record(t.Context(), kernel.AuditEvent{Action: "b.x", OrgID: orgB})
+	since, err := m.ArchiveKinds()[0].Since(t.Context(), orgA)
+	if err != nil || !since.Equal(day) {
+		t.Fatal(since, err)
+	}
+	var buf strings.Builder
+	n, err := m.ArchiveDay(t.Context(), orgA, "", "log", day, &buf)
+	if err != nil || n != 1002 || strings.Count(buf.String(), "\n") != 1002 || strings.Contains(buf.String(), "b.x") {
+		t.Fatal(n, err)
+	}
+	for i := range 1002 {
+		if !strings.Contains(buf.String(), fmt.Sprintf(`"a.%04d"`, i)) {
+			t.Fatal("missing event", i)
+		}
+	}
+	if n, err := m.ArchiveDay(t.Context(), orgA, "", "log", day.AddDate(0, 0, -1), &buf); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+}
+
+// lineHook calls after when n lines were written.
+type lineHook struct {
+	n     int
+	after func()
+}
+
+func (l *lineHook) Write(p []byte) (int, error) {
+	if l.n--; l.n == 0 {
+		l.after()
+	}
+	return len(p), nil
+}
+
+// An event that vanishes at the end of a page must not pass for the end of the day.
+func TestArchiveDayCursorGone(t *testing.T) {
+	m, _, org, _ := newEnv(t)
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	if _, err := m.deps.Pool.Exec(t.Context(), `INSERT INTO audit.events (org_id, actor_type, action, created_at)
+		SELECT $1, 'system', 'c.' || i, $2::timestamptz + i * interval '1 millisecond' FROM generate_series(1, 1500) i`, org, day); err != nil {
+		t.Fatal(err)
+	}
+	w := &lineHook{n: 1000, after: func() {
+		if _, err := m.deps.Pool.Exec(t.Context(), `DELETE FROM audit.events WHERE org_id = $1 AND action = 'c.1000'`, org); err != nil {
+			t.Error(err)
+		}
+	}}
+	if n, err := m.ArchiveDay(t.Context(), org, "", "log", day, w); err == nil {
+		t.Fatal("a cut file passed for a whole one:", n)
+	}
+}

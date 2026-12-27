@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ type Set struct {
 	Schema string
 	Tables []string
 	Lock   int64 // advisory lock key for the *Locked methods: one instance manages partitions at a time
+	// Archive is asked before retention (DropLocked, OrgRetention) deletes a day; its module is Schema. nil = not archived.
+	Archive kernel.Archive
 }
 
 // MaxDays bounds the retention an instance admin can set for partitioned data: every day is a table
@@ -95,9 +98,9 @@ func (s Set) ensure(ctx context.Context, tx pgx.Tx, first, last time.Time, limit
 	return created, nil
 }
 
-// drop drops at most limit partitions of days before cutoff.
+// drop drops at most limit partitions of days before cutoff, except those of held days ("_pYYYYMMDD").
 // DROP takes a short exclusive lock on the parent and waits for running queries, at most lockWait.
-func (s Set) drop(ctx context.Context, tx pgx.Tx, cutoff time.Time, limit int) (int, error) {
+func (s Set) drop(ctx context.Context, tx pgx.Tx, cutoff time.Time, limit int, held map[string]bool) (int, error) {
 	have, err := s.Existing(ctx, tx)
 	if err != nil {
 		return 0, err
@@ -106,7 +109,7 @@ func (s Set) drop(ctx context.Context, tx pgx.Tx, cutoff time.Time, limit int) (
 	dropped := 0
 	for name := range have {
 		i := strings.LastIndex(name, "_p")
-		if i < 0 || name[i:] >= end { // "_pYYYYMMDD" compares like the date
+		if i < 0 || name[i:] >= end || held[name[i:]] { // "_pYYYYMMDD" compares like the date
 			continue
 		}
 		if dropped == limit {
@@ -162,7 +165,50 @@ func (s Set) EnsureLocked(ctx context.Context, pool *pgxpool.Pool, first, last t
 
 // DropLocked drops the partitions of days before cutoff under the set's lock, in transactions of its own.
 func (s Set) DropLocked(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (int, error) {
-	return s.lockedAll(ctx, pool, func(tx pgx.Tx) (int, error) { return s.drop(ctx, tx, cutoff, maxPerTx) })
+	held, heldErr := s.held(ctx, pool, cutoff)
+	if held == nil && heldErr != nil {
+		return 0, heldErr // which days are held is unknown: drop nothing
+	}
+	n, err := s.lockedAll(ctx, pool, func(tx pgx.Tx) (int, error) { return s.drop(ctx, tx, cutoff, maxPerTx, held) })
+	return n, errors.Join(heldErr, err)
+}
+
+// held returns the days before cutoff that are still to be archived. A day it cannot tell about counts as held.
+func (s Set) held(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (map[string]bool, error) {
+	if s.Archive == nil {
+		return nil, nil
+	}
+	var have map[string]bool
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
+		have, err = s.Existing(ctx, tx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	var errs []error
+	for name := range have {
+		d, ok := dayOf(name)
+		if _, asked := out[Name("", d)]; asked || !ok || !d.Before(cutoff) {
+			continue
+		}
+		projects, err := s.Archive.Held(ctx, s.Schema, d, nil)
+		out[Name("", d)] = err != nil || len(projects) > 0
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// dayOf is the day of a partition's name.
+func dayOf(name string) (time.Time, bool) {
+	i := strings.LastIndex(name, "_p")
+	if i < 0 {
+		return time.Time{}, false
+	}
+	d, err := time.Parse("20060102", name[i+2:])
+	return d, err == nil
 }
 
 // Run ensures the partitions from first to last (as bounds returns them for now) and drops those
@@ -198,6 +244,11 @@ func (s Set) Run(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, ever
 // partition (ctid is only unique within one). For per-org retention shorter than the global one:
 // the day partitions still kept for others lose only that org's rows. Returns the deleted count.
 func (s Set) DeleteRows(ctx context.Context, pool *pgxpool.Pool, filter string, arg any, cutoff time.Time, batch int) (int64, error) {
+	return s.deleteRows(ctx, pool, filter, cutoff, batch, func(time.Time) (any, error) { return arg, nil })
+}
+
+// deleteRows is DeleteRows with an arg per day.
+func (s Set) deleteRows(ctx context.Context, pool *pgxpool.Pool, filter string, cutoff time.Time, batch int, argOf func(day time.Time) (any, error)) (int64, error) {
 	var have map[string]bool
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
 		have, err = s.Existing(ctx, tx)
@@ -211,6 +262,14 @@ func (s Set) DeleteRows(ctx context.Context, pool *pgxpool.Pool, filter string, 
 		i := strings.LastIndex(name, "_p")
 		if i < 0 || name[i:] >= limit {
 			continue
+		}
+		d, ok := dayOf(name)
+		if !ok {
+			continue
+		}
+		arg, err := argOf(d)
+		if err != nil {
+			return total, err
 		}
 		t := s.Schema + "." + pgx.Identifier{name}.Sanitize()
 		for {
@@ -238,7 +297,18 @@ func (s Set) OrgRetention(ctx context.Context, pool *pgxpool.Pool, u kernel.Usag
 	var total int64
 	for _, r := range rules {
 		y, m, d := now.UTC().Date()
-		n, err := s.DeleteRows(ctx, pool, filter, r.ProjectIDs, time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -r.Days), retentionBatch)
+		free := map[time.Time][]string{} // by day, which has a partition of every table
+		n, err := s.deleteRows(ctx, pool, filter, time.Date(y, m, d, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -r.Days), retentionBatch, func(day time.Time) (any, error) {
+			if s.Archive == nil {
+				return r.ProjectIDs, nil
+			}
+			if ids, ok := free[day]; ok {
+				return ids, nil
+			}
+			held, err := s.Archive.Held(ctx, s.Schema, day, r.ProjectIDs)
+			free[day] = slices.DeleteFunc(slices.Clone(r.ProjectIDs), func(p string) bool { return slices.Contains(held, p) })
+			return free[day], err
+		})
 		total += n
 		if err != nil {
 			return total, err

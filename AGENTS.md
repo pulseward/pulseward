@@ -38,7 +38,7 @@ Nested `AGENTS.md` files hold the routes, tables, limits and gotchas of their ar
 | Any product module on the server: module contract (routes, permissions, quotas, notifications, audit, org-wide views) | `apps/server/modules/AGENTS.md` |
 | One product on the server (`errors`, `observe`, `security`, `uptime`) | `apps/server/modules/<id>/AGENTS.md` |
 | The contract between modules (`Module`, `Router`, `Deps`) | `apps/server/kernel/AGENTS.md` |
-| Auth, tenancy, audit, mail, notify, notifications, usage, MCP | `apps/server/core/AGENTS.md`, then `apps/server/core/<package>/AGENTS.md` |
+| Auth, tenancy, audit, mail, notify, notifications, usage, archive, MCP | `apps/server/core/AGENTS.md`, then `apps/server/core/<package>/AGENTS.md` |
 | Shared server packages (config, web embedding, partitions, comments, update check, GeoIP) | `apps/server/internal/AGENTS.md` |
 | Any dashboard page: UI conventions | `apps/web/src/AGENTS.md` |
 | Shared web helpers | `apps/web/src/kernel/AGENTS.md` |

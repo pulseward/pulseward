@@ -63,4 +63,6 @@ type Deps struct {
 	// Usage meters ingest and enforces per-org quotas and retention (core/usage). May be nil in
 	// tests: modules set kernel.NopUsage{} in New then.
 	Usage Usage
+	// Archive copies data to organizations' own storage (core/archive); nil = nothing is archived.
+	Archive Archive
 }

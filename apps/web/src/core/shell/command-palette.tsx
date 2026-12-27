@@ -260,6 +260,7 @@ export function CommandPalette() {
       ["notifications", "Notifications", "notify.channels.view", "channels slack webhook"],
       ["audit", "Audit log", "audit.log.view", "history"],
       ["usage", "Usage", "usage.org.view", "quota limits retention"],
+      ["archive", "Archive", "archive.settings.manage", "s3 bucket backup export retention"],
     ];
     for (const [path, label, permission, keywords] of orgSettings) {
       if (can(permission))

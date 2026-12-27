@@ -20,7 +20,7 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 
 ## Storage and queries
 
-- Logs, spans, metric points and span rollups live in day-partitioned tables (`<table>_pYYYYMMDD`, UTC) that `Run` creates ahead and drops after `PULSEWARD_OBSERVE_RETENTION_DAYS`; ingest recreates a missing partition itself.
+- Logs, spans, metric points and span rollups live in day-partitioned tables (`<table>_pYYYYMMDD`, UTC) that `Run` creates ahead and drops after `PULSEWARD_OBSERVE_RETENTION_DAYS` (later while an organization still has to archive the day, `archive.go`); ingest recreates a missing partition itself.
 - Every dashboard read route is wrapped in `m.read` (`api.go`): a read-only transaction with `SET LOCAL statement_timeout` (`queryTimeout`, 15 s) that the handler's queries reach through `m.db(ctx)` (the pool outside a request, e.g. alert evaluation); a cancelled query answers 422 `query_timeout` ("narrow the time range or add filters"); ingest never goes through it, so new read handlers use `m.read` and `m.db(ctx)`, never `m.deps.Pool` directly. It also sets `plan_cache_mode = force_custom_plan`: generic plans misjudge `project_id = ANY(...)` with a time range.
 - The dashboard API is org-wide (`OrgWide`, `/api/v1/orgs/{org}/observe/...`, rows carry `project`); a service is a name within a project, the metric catalog is merged by name across projects.
 - The log list, export and field sample read the newest logs per project in index order (`newestLogsSQL`, LATERAL over `logs_time_idx`): with `project_id = ANY(...)` alone Postgres cannot use the index order and sorted every log of the range (1 s per million). Keep `ORDER BY ... LIMIT` queries over logs, spans or events on that pattern.
