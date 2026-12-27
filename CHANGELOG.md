@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-27
+
 ### Added
 
 - **Archive**: an organization can copy its audit log, logs, traces and metrics to a bucket of its own on AWS S3 or compatible storage, or to a directory of the server such as a mounted network drive (Organization settings > Archive). The audit log is copied every night, the rest before its retention deletes it. A day that could not be uploaded is kept for up to 7 more days, and the admins are notified. New variables: `PULSEWARD_ARCHIVE_ALLOW_PRIVATE` for S3 storage in your own network, `PULSEWARD_ARCHIVE_DIR` to offer a directory.
