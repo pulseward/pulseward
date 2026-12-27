@@ -24,8 +24,8 @@ export const PRODUCTS: { id: Product; label: string; quota: string }[] = [
 
 export type UsageRow = { month: string; module: string; unit: string; projectId: string; value: number };
 
-/** One kind of a project's stored data (core/usage's GET /usage/projects/{project}). */
-export type StoredKind = { kind: string; label: string; note?: string; rows: number };
+/** One kind of a project's stored data (core/usage's GET /usage/projects/{project}); `bytes` is an estimate. */
+export type StoredKind = { kind: string; label: string; note?: string; rows: number; bytes: number };
 export type ProjectData = {
   project: { id: string; slug: string; name: string };
   modules: { id: string; label: string; kinds: StoredKind[] }[];
@@ -54,6 +54,9 @@ export function fmtBytes(n: number) {
   }
   return `${i === 0 ? n : n.toFixed(n < 10 ? 2 : 1)} ${units[i]}`;
 }
+
+/** An estimated size: "≈ 1.23 GB". */
+export const fmtApprox = (n: number) => (n === 0 ? fmtBytes(0) : `≈ ${fmtBytes(n)}`);
 
 /** A product's amount as people read it: bytes for Observe, a count for the rest. */
 export const fmtAmount = (p: Product, n: number) => (p === "observe" ? fmtBytes(n) : n.toLocaleString());

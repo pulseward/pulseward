@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/pulseward/pulseward/apps/server/core/auth"
 	"github.com/pulseward/pulseward/apps/server/core/tenancy"
 	"github.com/pulseward/pulseward/apps/server/internal/dbtest"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -278,6 +280,69 @@ func TestAdminOnlyAndAudited(t *testing.T) {
 	}
 }
 
+// Instance-wide sizes: instance admins only, never an org's owner.
+func TestAdminStorage(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a := e.org()
+	path := "/api/v1/usage/admin/storage"
+	e.do("GET", path, a.owner, false, nil, 404)
+	e.do("GET", path, "", false, nil, 401)
+
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	drop := func() { _, _ = e.pool.Exec(ctx, "DROP SCHEMA IF EXISTS usage_storage_test CASCADE") }
+	drop()
+	t.Cleanup(drop)
+	sql := "CREATE SCHEMA usage_storage_test; CREATE TABLE usage_storage_test.a (t timestamptz, x text) PARTITION BY RANGE (t);"
+	for _, d := range []time.Time{today, today.AddDate(0, 0, 1), today.AddDate(0, 0, -storageDays)} {
+		sql += fmt.Sprintf("CREATE TABLE usage_storage_test.%s PARTITION OF usage_storage_test.a FOR VALUES FROM ('%s') TO ('%s');",
+			partition.Name("a", d), d.Format(time.RFC3339), d.AddDate(0, 0, 1).Format(time.RFC3339))
+	}
+	if _, err := e.pool.Exec(ctx, sql); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(ctx, `INSERT INTO usage_storage_test.a SELECT $1::timestamptz + d * interval '1 day', repeat('x', 1000)
+		FROM generate_series(1, 5000), unnest(ARRAY[0, 1]) d`, today); err != nil {
+		t.Fatal(err)
+	}
+
+	type size struct {
+		ID, Name, Day, Module string
+		Bytes                 int64
+	}
+	var got struct {
+		Database              int64
+		Modules, Tables, Days []size
+	}
+	if err := json.Unmarshal(e.do("GET", path, e.user(), true, nil, 200), &got); err != nil {
+		t.Fatal(err)
+	}
+	var sum, schema, table int64
+	for _, s := range got.Modules {
+		sum += s.Bytes
+		if s.ID == "usage_storage_test" {
+			schema = s.Bytes
+		}
+	}
+	for _, s := range got.Tables {
+		if s.Name == "usage_storage_test.a" {
+			table = s.Bytes
+		}
+	}
+	if schema < 10_000_000 || table != schema || got.Database <= sum || len(got.Tables) > maxAdminTables {
+		t.Fatalf("schema %d, table %d, sum %d: %+v", schema, table, sum, got)
+	}
+	var days []size
+	for _, s := range got.Days {
+		if s.Module == "usage_storage_test" {
+			days = append(days, s)
+		}
+	}
+	if len(days) != 1 || days[0].Day != today.Format(time.DateOnly) || days[0].Bytes < 5_000_000 || days[0].Bytes >= schema {
+		t.Fatalf("days = %+v, want today only (neither tomorrow nor beyond the window)", days)
+	}
+}
+
 func TestOrgUsageIsolation(t *testing.T) {
 	e := setup(t)
 	a, b := e.org(), e.org()
@@ -336,7 +401,7 @@ type storer struct {
 }
 
 func (s *storer) Stored(_ context.Context, projectID string) ([]kernel.Stored, error) {
-	return []kernel.Stored{{Kind: "checks", Label: "Check results", Rows: 9}}, nil
+	return []kernel.Stored{{Kind: "checks", Label: "Check results", Rows: 9, Bytes: 900}}, nil
 }
 
 func (s *storer) Purge(_ context.Context, projectID, kind string, before time.Time) (int64, error) {
@@ -364,7 +429,7 @@ func TestProjectData(t *testing.T) {
 	if err := json.Unmarshal(e.do("GET", base, a.owner, false, nil, 200), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Project.ID != a.project || len(got.Modules) != 1 || got.Modules[0].ID != "uptime" || got.Modules[0].Kinds[0].Rows != 9 {
+	if got.Project.ID != a.project || len(got.Modules) != 1 || got.Modules[0].ID != "uptime" || got.Modules[0].Kinds[0].Rows != 9 || got.Modules[0].Kinds[0].Bytes != 900 {
 		t.Fatalf("project data = %+v", got)
 	}
 

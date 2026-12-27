@@ -13,6 +13,7 @@ import { UsageBanner } from "./banner";
 import { fmtBytes, type OrgUsage } from "./lib";
 import { UsagePage } from "./page";
 import { UsageProjectPage } from "./project";
+import { StoragePanel } from "./storage";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -76,6 +77,10 @@ describe("usage", () => {
     expect(within(byProject).getByText("40")).toBeTruthy();
     const byMonth = screen.getByRole("table", { name: "Usage by month" });
     expect(within(byMonth).getAllByRole("row")).toHaveLength(3); // header + two months
+    // The chart: Observe's bytes first, one product at a time; the running month is included.
+    expect(screen.getByRole("figure", { name: "Received per month: 2.50 GB received in six months" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Errors" }));
+    expect(screen.getByRole("figure", { name: "Received per month: 912 events received in six months" })).toBeTruthy();
   });
 
   it("warns on the overview from 80 % of a limit, only for usage viewers", async () => {
@@ -109,6 +114,26 @@ describe("usage", () => {
     expect(put.limits["errors.sourcemaps"]).toEqual({ quota: 2048 * 1024 ** 2, retentionDays: null });
   });
 
+  it("shows the instance admin what the database occupies by product, table and day", async () => {
+    mockApi({
+      "GET /api/v1/usage/admin/storage": [
+        200,
+        {
+          database: 10_000_000_000,
+          modules: [{ id: "observe", label: "Observe", bytes: 7_000_000_000 }, { id: "errors", label: "Errors", bytes: 2_000_000_000 }],
+          tables: [{ name: "observe.spans", bytes: 6_000_000_000 }],
+          days: [{ day: "2026-11-01", module: "observe", bytes: 3_000_000_000 }, { day: "2026-11-02", module: "observe", bytes: 4_000_000_000 }],
+        },
+      ],
+    });
+    renderWith(<StoragePanel />, []);
+    expect(await screen.findByText("Database: 10.0 GB")).toBeTruthy();
+    const products = within(screen.getByRole("list", { name: "Database size by product" })).getAllByRole("listitem");
+    expect(products.map((p) => p.textContent)).toEqual([expect.stringMatching(/Observe.*7.00 GB/), expect.stringMatching(/Errors.*2.00 GB/), expect.stringMatching(/PostgreSQL itself.*1.00 GB/)]);
+    expect(screen.getByText("observe.spans")).toBeTruthy();
+    expect(screen.getByRole("figure", { name: "Stored per day: 7.00 GB from 2 days" })).toBeTruthy();
+  });
+
   it("formats bytes in decimal units", () => {
     expect(fmtBytes(999)).toBe("999 B");
     expect(fmtBytes(1_234_000)).toBe("1.23 MB");
@@ -124,9 +149,9 @@ describe("usage of a project", () => {
         id: "errors",
         label: "Errors",
         kinds: [
-          { kind: "events", label: "Events", rows: 1200 },
-          { kind: "sourcemaps", label: "Source map bundles", note: "With their files.", rows: 3 },
-          { kind: "feedback", label: "User feedback", rows: 0 },
+          { kind: "events", label: "Events", rows: 1200, bytes: 2_400_000 },
+          { kind: "sourcemaps", label: "Source map bundles", note: "With their files.", rows: 3, bytes: 9_000_000 },
+          { kind: "feedback", label: "User feedback", rows: 0, bytes: 0 },
         ],
       },
     ],
@@ -137,6 +162,9 @@ describe("usage of a project", () => {
     const calls = mockApi({ [`GET ${base}`]: [200, data], [`DELETE ${base}/errors/sourcemaps`]: [200, { deleted: 2 }] });
     renderWith(<UsageProjectPage />, ["usage.org.view", "usage.data.delete"], "/:org/settings/usage/:project", "/acme/settings/usage/web");
     expect(await screen.findByText("1,200")).toBeTruthy();
+    expect(screen.getByText("≈ 2.40 MB")).toBeTruthy();
+    expect(screen.getByText("0 B")).toBeTruthy();
+    expect(screen.getByText("≈ 11.4 MB in total")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Delete…" })).toHaveLength(2); // none for empty kinds
     const row = screen.getByText("Source map bundles").closest("tr")!;
     await userEvent.click(within(row).getByRole("button", { name: "Delete…" }));

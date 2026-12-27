@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { useState } from "react";
 import { Alert } from "@a31labs/rax/alert";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Panel } from "@a31labs/rax/panel";
 import { Progress } from "@a31labs/rax/progress";
+import { SegmentedControl } from "@a31labs/rax/segmented-control";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Link } from "react-router";
 import { orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { useApi } from "@/kernel/data";
 import { textLink } from "@/kernel/entity-link";
-import { PRODUCTS, fmtAmount, fmtMonth, share, shareTone, type OrgUsage, type Product, type UsageRow } from "./lib";
+import { MONTH, TimeBars, type BarSeries } from "@/kernel/time-bars";
+import { PRODUCTS, fmtAmount, fmtBytes, fmtMonth, share, shareTone, type OrgUsage, type Product, type UsageRow } from "./lib";
 
 type Totals = Record<Product, number> & { checks: number };
 const zero = (): Totals => ({ errors: 0, observe: 0, security: 0, uptime: 0, checks: 0 });
@@ -21,6 +24,53 @@ function add(t: Totals, r: UsageRow) {
     if (r.unit === "checks") t.checks += r.value;
     else t.uptime += r.value;
   } else if (r.module in t) t[r.module as Product] += r.value;
+}
+
+const SERIES: Record<"observe" | "errors" | "security", BarSeries[]> = {
+  observe: [
+    { key: "logs", label: "Logs", color: 1 },
+    { key: "traces", label: "Traces", color: 2 },
+    { key: "metrics", label: "Metrics", color: 3 },
+  ],
+  errors: [{ key: "events", label: "Error events", color: "primary" }],
+  security: [{ key: "events", label: "Security events", color: "primary" }],
+};
+const CHARTED = ["observe", "errors", "security"] as const;
+
+/** What arrived per month, one product at a time (bytes and event counts share no axis). */
+function MonthChart({ data }: { data: OrgUsage }) {
+  const [product, setProduct] = useState<keyof typeof SERIES>(() => CHARTED.find((p) => data.rows.some((r) => r.module === p)) ?? "observe");
+  const months = Array.from({ length: 6 }, (_, i) => {
+    const d = new Date(`${data.month}T00:00:00Z`);
+    d.setUTCMonth(d.getUTCMonth() - 5 + i);
+    return d.toISOString().slice(0, 10);
+  });
+  const rows = months.map((month) => {
+    const row: { t: string } & Record<string, string | number> = { t: month };
+    for (const s of SERIES[product]) row[s.key] = data.rows.reduce((n, r) => (r.month === month && r.module === product && r.unit === s.key ? n + r.value : n), 0);
+    return row;
+  });
+  const total = data.rows.reduce((n, r) => (r.module === product ? n + r.value : n), 0);
+  const summary = `${fmtAmount(product, total)}${product === "observe" ? "" : " events"} received in six months`;
+  return (
+    <Panel
+      title="Received per month"
+      description="What arrived, not what is stored now: stored data is compressed, indexed and removed after its retention. Click a project above for stored sizes."
+    >
+      <div className="flex flex-col gap-4">
+        <SegmentedControl label="Product" value={product} onValueChange={(v) => setProduct(v as typeof product)} items={CHARTED.map((p) => ({ value: p, label: PRODUCTS.find((x) => x.id === p)!.label }))} />
+        <TimeBars
+          rows={rows}
+          series={SERIES[product]}
+          interval={MONTH}
+          label={`Received per month: ${summary}`}
+          caption={`${summary}; the current month is still running.`}
+          format={product === "observe" ? fmtBytes : undefined}
+          legend={SERIES[product].length > 1}
+        />
+      </div>
+    </Panel>
+  );
 }
 
 /** /:org/settings/usage: this month against the limits, then per project and per month. */
@@ -113,6 +163,7 @@ export function UsagePage() {
         getRowId={(r) => r.id}
         empty={{ title: "No usage this month yet" }}
       />
+      <MonthChart data={data} />
       <DataTable
         label="Usage by month"
         title="By month"

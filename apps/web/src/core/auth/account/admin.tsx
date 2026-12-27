@@ -26,6 +26,7 @@ import { useSession } from "@/kernel/context";
 import { textLink } from "@/kernel/entity-link";
 import { fmtDateTime } from "@/kernel/format";
 import { OrgLimitsTable } from "@/core/usage/admin";
+import { StoragePanel } from "@/core/usage/storage";
 import { useReauth } from "./reauth";
 
 export type AdminUser = {
@@ -394,6 +395,7 @@ export function InstanceAdminPage() {
         <GeoPanel />
       </div>
       <OrgLimitsTable />
+      <StoragePanel />
       {data?.truncated && <Alert tone="warn">Showing the newest 1000 users.</Alert>}
       <DataTable
         label="Users"

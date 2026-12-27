@@ -20,7 +20,8 @@ var stored = []partition.Data{
 		Set: &checkResults},
 	{Stored: kernel.Stored{Kind: "pings", Label: "Push pings"}, Table: "uptime.pings", Scope: ofProject, Time: "received_at"},
 	{Stored: kernel.Stored{Kind: "incidents", Label: "Resolved incidents", Note: "With their comments."},
-		Table: "uptime.incidents", Scope: "project_id = $1 AND resolved_at IS NOT NULL", Time: "started_at", Batch: 1000},
+		Table: "uptime.incidents", Scope: "project_id = $1 AND resolved_at IS NOT NULL", Time: "started_at", Batch: 1000,
+		With: []partition.Rows{{Table: "uptime.incident_comments", Scope: "incident_id IN (SELECT id FROM uptime.incidents WHERE project_id = $1 AND resolved_at IS NOT NULL)"}}},
 }
 
 // Stored implements kernel.Storer.

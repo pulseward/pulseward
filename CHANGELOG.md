@@ -7,6 +7,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 ### Added
 
 - **Instance name**: an instance admin can give the instance its own name (Account > Instance admin), shown under the installed app's icon and in the browser tab. With several instances installed, you can tell them apart. The default stays Pulseward.
+- **Usage shows sizes**: a project's page under Organization settings > Usage estimates how much disk each kind of data takes (indexes, source map files and evidence included), with a total per product. The Usage page charts what each product received per month.
+- **Database size** for instance admins (Account > Instance admin): the whole database by product and by its biggest tables, and a chart of what each day's data occupies.
 
 ### Fixed
 

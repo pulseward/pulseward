@@ -14,7 +14,7 @@ import { useToast } from "@a31labs/rax/toast";
 import { api, orgPath } from "@/kernel/api";
 import { useTenant } from "@/kernel/context";
 import { useAction, useApi } from "@/kernel/data";
-import type { ProjectData, StoredKind } from "./lib";
+import { fmtApprox, type ProjectData, type StoredKind } from "./lib";
 
 type Target = { module: string; moduleLabel: string; kind: StoredKind };
 
@@ -46,9 +46,14 @@ export function UsageProjectPage() {
   return (
     <div className="flex flex-col gap-6">
       {back}
+      <p className="max-w-3xl text-ink-2">
+        Sizes are estimates from a sample of this project's rows. They include indexes and what belongs to a kind, such as the files of source map bundles. Configuration, alert history and daily uptime
+        statistics are not listed.
+      </p>
       {data.modules.map((m) => {
         const columns: Column<StoredKind>[] = [
           { id: "label", header: "Data", cell: (k) => k.label, sortValue: (k) => k.label },
+          { id: "size", header: "Size", cell: (k) => fmtApprox(k.bytes), sortValue: (k) => k.bytes, numeric: true, firstSort: "desc", hideable: true },
           { id: "rows", header: "Rows", cell: (k) => k.rows.toLocaleString(), sortValue: (k) => k.rows, numeric: true, firstSort: "desc", hideable: true },
           ...(canDelete
             ? [
@@ -71,6 +76,7 @@ export function UsageProjectPage() {
             key={m.id}
             label={`${m.label} data of ${data.project.name}`}
             title={`${m.label}: ${data.project.name}`}
+            description={`${fmtApprox(m.kinds.reduce((s, k) => s + k.bytes, 0))} in total`}
             rows={m.kinds}
             columns={columns}
             getRowId={(k) => k.kind}

@@ -65,7 +65,7 @@ type Gauger interface {
 // Storer is optionally implemented by a module that stores data per project. core/usage lists it
 // on a project's usage page and deletes it there (Organization settings > Usage > project).
 type Storer interface {
-	// Stored lists the kinds of data the module keeps for the project, with their row counts.
+	// Stored lists the kinds of data the module keeps for the project, with row counts and approximate sizes.
 	Stored(ctx context.Context, projectID string) ([]Stored, error)
 	// Purge deletes the project's data of kind dated before the given time (a UTC midnight; far in
 	// the future for all of it) in batches and returns the deleted count. Unknown kind: ErrNotFound.
@@ -78,4 +78,5 @@ type Stored struct {
 	Label string `json:"label"`          // e.g. "Events"
 	Note  string `json:"note,omitempty"` // what deleting it also removes
 	Rows  int64  `json:"rows"`
+	Bytes int64  `json:"bytes"` // approximate size on disk with indexes and what deleting it also removes; from the project's own rows only
 }
