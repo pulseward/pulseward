@@ -4,6 +4,14 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security: **block several findings at once**. Select them in the findings list and choose Block: their IPs and accounts are blocked for the chosen time and the findings resolved in one step.
+
+### Fixed
+
+- Security: the selected action (Off, Monitor, Block) on the Policy page is clearly highlighted, also on phones right after tapping it.
+
 ## [0.26.3] - 2026-12-26
 
 ### Changed

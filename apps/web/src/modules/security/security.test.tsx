@@ -109,6 +109,34 @@ describe("security UI", () => {
     expect(screen.getAllByRole("link", { name: "203.0.113.9" })[0]!.getAttribute("href")).toBe("/acme/ip/203.0.113.9");
   });
 
+  it("blocks the subjects of selected findings, then resolves them", async () => {
+    const sameIp = { ...finding, id: "f2", title: "Scanner" };
+    const account = { ...finding, id: "f3", title: "Takeover", subjectKind: "account", subject: "u1", ip: "", projects: ["web"] };
+    const unknownIp = { ...finding, id: "f4", title: "No IP", ip: "" };
+    const replies: Record<string, unknown> = {
+      [`GET ${ORG}/findings`]: { findings: [finding, sameIp, account, unknownIp], nextCursor: null },
+      [`PATCH ${ORG}/findings`]: { updated: 3, skipped: 0 },
+      "POST /api/v1/orgs/acme/projects/web/security/actions": { action: {} },
+    };
+    const calls = mockApi(replies);
+    open("/acme/security/findings", { project: false });
+    await screen.findByText("Scanner");
+    await userEvent.click(screen.getByRole("checkbox", { name: /select all/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Block" }));
+    expect(await screen.findByText(/1 selected finding cannot be blocked/)).toBeTruthy();
+    // The block in hub fails: nothing is resolved, and trying again does not repeat the one in web.
+    await userEvent.click(screen.getByRole("button", { name: "Block and resolve" }));
+    expect(await screen.findByText(/1 of 3 blocks were created/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "PATCH")).toBe(false);
+    replies["POST /api/v1/orgs/acme/projects/hub/security/actions"] = { action: {} };
+    await userEvent.click(screen.getByRole("button", { name: "Block and resolve" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const posts = calls.filter((c) => c.method === "POST").map((c) => [c.url.split("/")[6], JSON.parse(c.body!).value]);
+    expect(posts).toEqual([["web", "203.0.113.9"], ["hub", "203.0.113.9"], ["hub", "203.0.113.9"], ["web", "u1"]]);
+    expect(JSON.parse(calls.find((c) => c.method === "PATCH")!.body!)).toEqual({ ids: [finding.id, "f2", "f3"], status: "resolved" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Block" })).toBeNull()); // selection cleared
+  });
+
   it("triages and deletes selected findings in bulk", async () => {
     const other = { ...finding, id: "f2", title: "Scanner" };
     const calls = mockApi({
