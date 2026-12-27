@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-27
+
 ### Added
 
 - **Instance name**: an instance admin can give the instance its own name (Account > Instance admin), shown under the installed app's icon and in the browser tab. With several instances installed, you can tell them apart. The default stays Pulseward.
