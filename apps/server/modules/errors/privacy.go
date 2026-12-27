@@ -47,7 +47,7 @@ func newProjectScrubber(x Redaction) *projectScrubber {
 		keys[i] = strings.ToLower(k)
 	}
 	s := scrubber{redact.New(keys, x.Mask)}
-	return &projectScrubber{scrubber: s, hideIP: !storeIP || slices.Contains(x.Mask, "ip") || s.drops("ip_address"), at: time.Now()}
+	return &projectScrubber{scrubber: s, hideIP: !storeIP.On() || slices.Contains(x.Mask, "ip") || s.drops("ip_address"), at: time.Now()}
 }
 
 // scrubberCache is like filterCache.
@@ -58,7 +58,7 @@ var scrubberCache = struct {
 }{m: map[string]*projectScrubber{}}
 
 func (m *Module) loadRedaction(ctx context.Context, projectID string) (Redaction, error) {
-	x := Redaction{DropKeys: []string{}, Mask: []string{}, StoreIP: storeIP}
+	x := Redaction{DropKeys: []string{}, Mask: []string{}, StoreIP: storeIP.On()}
 	err := m.deps.Pool.QueryRow(ctx, `SELECT drop_keys, mask FROM errors.redaction WHERE project_id = $1`, projectID).Scan(&x.DropKeys, &x.Mask)
 	if err != nil && !stderrors.Is(err, pgx.ErrNoRows) {
 		return x, fmt.Errorf("load redaction: %w", err)
@@ -122,6 +122,6 @@ func (m *Module) putRedaction(w http.ResponseWriter, r *http.Request) error {
 	scrubberCache.Unlock()
 	m.deps.Audit.Record(ctx, kernel.AuditEvent{Action: "errors.redaction.updated", OrgID: p.OrgID, ProjectID: p.ID, TargetType: "project",
 		TargetID: p.ID, Meta: map[string]any{"dropKeys": keys, "mask": mask}})
-	kernel.WriteJSON(w, http.StatusOK, Redaction{DropKeys: keys, Mask: mask, StoreIP: storeIP})
+	kernel.WriteJSON(w, http.StatusOK, Redaction{DropKeys: keys, Mask: mask, StoreIP: storeIP.On()})
 	return nil
 }

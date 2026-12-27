@@ -122,9 +122,8 @@ func TestInboundFiltersAPI(t *testing.T) {
 
 func TestIssueHourlyCap(t *testing.T) {
 	a := newAlertEnv(t)
-	old := issueHourlyCap
-	issueHourlyCap = 3
-	t.Cleanup(func() { issueHourlyCap = old })
+	issueHourlyCap.Set(3)
+	t.Cleanup(func() { issueHourlyCap.Set(issueHourlyCap.Default) })
 	for i := 0; i < 5; i++ {
 		a.ingest(a.key, ev("Loop", "x", map[string]any{"environment": "prod", "user": map[string]any{"id": "u" + n(i)}}))
 	}

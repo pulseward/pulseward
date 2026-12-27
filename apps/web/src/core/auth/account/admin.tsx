@@ -28,6 +28,7 @@ import { fmtDateTime } from "@/kernel/format";
 import { OrgLimitsTable } from "@/core/usage/admin";
 import { StoragePanel } from "@/core/usage/storage";
 import { useReauth } from "./reauth";
+import { SettingsPanels } from "./settings";
 
 export type AdminUser = {
   id: string;
@@ -285,7 +286,7 @@ function GeoPanel() {
 /** GET /api/v1/version as an instance admin sees it (core/shell's SidebarFooter reads the same). */
 type VersionInfo = { version: string; latest?: string; latestUrl?: string; updateAvailable?: boolean };
 
-/** /account/admin: for instance admins, the instance name, the SMTP settings with a test email and the instance's users (disable, enable, admin role, password reset link). */
+/** /account/admin: for instance admins, the instance name, the products' instance settings, the SMTP settings with a test email and the instance's users (disable, enable, admin role, password reset link). */
 export function InstanceAdminPage() {
   const { user, refresh } = useSession();
   const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
@@ -391,6 +392,7 @@ export function InstanceAdminPage() {
       )}
       <div className="flex max-w-3xl flex-col gap-4">
         <NamePanel />
+        <SettingsPanels />
         <EmailPanel email={user.email} />
         <GeoPanel />
       </div>

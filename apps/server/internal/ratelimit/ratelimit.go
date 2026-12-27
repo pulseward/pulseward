@@ -16,9 +16,9 @@ import (
 const maxKeys = 10000 // tracked keys; the map is reset when full
 
 type Limiter struct {
-	mu          sync.Mutex
-	rate, burst float64 // burst: bucket size, 10x rate
-	buckets     map[string]*bucket
+	mu      sync.Mutex
+	rate    func() float64 // the burst (bucket size) is 10x the rate
+	buckets map[string]*bucket
 }
 
 type bucket struct {
@@ -27,13 +27,18 @@ type bucket struct {
 }
 
 // New returns a limiter refilling rate tokens per second.
-func New(rate float64) *Limiter {
-	return &Limiter{rate: rate, burst: rate * 10, buckets: map[string]*bucket{}}
+func New(rate float64) *Limiter { return NewFunc(func() float64 { return rate }) }
+
+// NewFunc is New with a rate that may change at runtime.
+func NewFunc(rate func() float64) *Limiter {
+	return &Limiter{rate: rate, buckets: map[string]*bucket{}}
 }
 
 // Allow takes n tokens for key. When short it returns false and the wait until n are there
 // (a request larger than the burst is admitted on a full bucket, so it can never starve).
 func (l *Limiter) Allow(key string, n int, now time.Time) (bool, time.Duration) {
+	rate := l.rate()
+	burst := rate * 10
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b := l.buckets[key]
@@ -41,14 +46,14 @@ func (l *Limiter) Allow(key string, n int, now time.Time) (bool, time.Duration) 
 		if len(l.buckets) >= maxKeys {
 			clear(l.buckets) // ponytail: everyone gets a fresh burst; evict idle buckets if this is ever hit
 		}
-		b = &bucket{tokens: l.burst, at: now}
+		b = &bucket{tokens: burst, at: now}
 		l.buckets[key] = b
 	}
-	b.tokens = math.Min(l.burst, b.tokens+now.Sub(b.at).Seconds()*l.rate)
+	b.tokens = math.Min(burst, b.tokens+now.Sub(b.at).Seconds()*rate)
 	b.at = now
-	need := math.Min(float64(n), l.burst)
+	need := math.Min(float64(n), burst)
 	if b.tokens < need {
-		return false, time.Duration((need - b.tokens) / l.rate * float64(time.Second))
+		return false, time.Duration((need - b.tokens) / rate * float64(time.Second))
 	}
 	b.tokens -= float64(n)
 	return true, 0

@@ -107,7 +107,7 @@ PostgreSQL major versions (for example 19 to 20) cannot open an older data volum
 
 Old data is removed automatically. Observe, Uptime and Security drop whole day partitions, which frees disk at once; the other stores delete rows (space is reused, not returned to the OS).
 
-With Compose, set these in a [`compose.override.yaml`](operations/configuration.md): `.env` alone does not reach the container.
+An instance admin sets the days under Account > Instance admin (Data retention); it applies on every instance within 30 seconds, and older data is deleted within about an hour. A shorter value deletes data for good. The variables below do the same for automated setups: one that is set wins and locks its field. With Compose, set them in a [`compose.override.yaml`](operations/configuration.md): `.env` alone does not reach the container.
 
 | Variable | Default | What |
 | --- | --- | --- |
@@ -117,7 +117,7 @@ With Compose, set these in a [`compose.override.yaml`](operations/configuration.
 | `PULSEWARD_SECURITY_RETENTION_DAYS` | 30 | raw security events (findings and their evidence are kept) |
 | `PULSEWARD_AUDIT_RETENTION_DAYS` | 365 | audit log (0 keeps it forever) |
 
-Instance admins see the size of the whole database under Account > Instance admin (Database): by product, by its biggest tables, and per day of the data for what is kept in daily partitions (Observe, Security events, Uptime check results; at most the last 90 days). Rising bars mean the database grows faster than before; days past their retention are gone, so the chart is not a history of the total. The same per product from the command line (each product has its own schema):
+Instance admins see the size of the whole database under Account > Instance admin (Database): by product, by its biggest tables, and per day of the data for what is kept in daily partitions (Observe, Security events, Uptime check results; at most the last 90 days). Rising bars mean the database grows faster than before; days past their retention are gone, so that chart is not a history of the total. "Size over time" is: the size per product, recorded every day and kept for a year, from the first day a version that records it runs. The same per product from the command line (each product has its own schema):
 
 ```sh
 docker compose exec -T postgres psql -U pulseward -d pulseward -c "
@@ -133,7 +133,7 @@ Rough planning: disk is about daily ingest volume times retention days, plus roo
 
 On the instance admin page (Account > Instance admin, table Organizations) an instance admin can give each organization:
 
-- **A shorter retention** per product, in days. It applies as min(organization value, the variable above): a longer value has no effect. The hourly housekeeping deletes that organization's older rows from the partitions still kept for others (in batches), so the space is reused rather than returned to the OS until the partitions are dropped by the global retention.
+- **A shorter retention** per product, in days. It applies as min(organization value, the instance's retention above): a longer value has no effect. The hourly housekeeping deletes that organization's older rows from the partitions still kept for others (in batches), so the space is reused rather than returned to the OS until the partitions are dropped by the global retention.
 - **Monthly limits** (calendar month, UTC): error events, Observe bytes (logs, traces and metrics together, counted as the uncompressed request body) and security events, plus a maximum number of Uptime monitors. Once a monthly limit is reached, ingest answers `429` with the code `quota_exceeded` and `Retry-After` (the time to the next month, at most 15 minutes, so SDKs retry soon after a raised limit) and stores nothing; existing monitors keep running, new ones are refused with `409`. With several instances an organization can overshoot a limit by about 20 seconds of its traffic per instance, since instances share their counts every 10 seconds.
 - **Source map storage** per project (Errors), in MiB. Without it each project keeps up to 1024 MiB of uploaded source maps; uploads beyond the limit are refused (`413` with the code `quota_exceeded`) until bundles are deleted (Errors > Source maps) or unused ones expire.
 

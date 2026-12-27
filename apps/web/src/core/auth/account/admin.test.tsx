@@ -25,11 +25,20 @@ const u = (id: string, name: string, extra: Partial<AdminUser> = {}): AdminUser 
 
 const noMail = { enabled: false, env: false, host: "", port: 0, username: "", hasPassword: false, from: "", tls: "" };
 
-const settings = { instanceName: { value: "Pulseward", updatedAt: null, updatedBy: null } };
+const setting = { min: 1, max: 365, updatedAt: null, updatedBy: null };
+const settings = {
+  instanceName: { value: "Pulseward", updatedAt: null, updatedBy: null },
+  settings: [
+    { ...setting, key: "errors.retention_days", label: "Errors", value: 90, default: 90 },
+    { ...setting, key: "observe.retention_days", label: "Observe", value: 14, default: 14, env: "PULSEWARD_OBSERVE_RETENTION_DAYS" },
+    { ...setting, key: "audit.retention_days", label: "Audit log", value: 365, default: 365, min: 0 },
+    { ...setting, key: "errors.store_ip", label: "Errors", value: true, default: true },
+  ],
+};
 
 const geo = { mode: "download", databases: [{ type: "DBIP-City-Lite", built: "2026-11-01T00:00:00Z" }], running: false };
 
-const storage = { database: 0, modules: [], tables: [], days: [] };
+const storage = { database: 0, modules: [], tables: [], days: [], history: [] };
 
 function renderAs(user: typeof me) {
   render(
@@ -123,6 +132,38 @@ describe("email settings", () => {
     await userEvent.type(input, "PW A31");
     await userEvent.click(save);
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")).toMatchObject({ url: "/api/v1/auth/admin/settings", body: { instanceName: "PW A31" } }));
+  });
+
+  it("asks before a shorter retention deletes data, and sends only what changed", async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    stub(noMail, calls);
+    renderAs(me);
+    const form = within(await screen.findByRole("form", { name: "Data retention" }));
+    expect((form.getByLabelText("Observe") as HTMLInputElement).disabled).toBe(true); // set by the environment
+    const errors = form.getByLabelText("Errors");
+    await userEvent.clear(errors);
+    await userEvent.type(errors, "30");
+    await userEvent.click(form.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Errors: everything older than 30 days/)).toBeTruthy();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Shorten retention" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ settings: { "errors.retention_days": 30 } }));
+  });
+
+  it("keeps everything without asking, and turns off storing IP addresses", async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    stub(noMail, calls);
+    renderAs(me);
+    const form = within(await screen.findByRole("form", { name: "Data retention" }));
+    await userEvent.clear(form.getByLabelText("Audit log"));
+    await userEvent.type(form.getByLabelText("Audit log"), "0");
+    await userEvent.click(form.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ settings: { "audit.retention_days": 0 } }));
+    calls.length = 0;
+    const ips = within(await screen.findByRole("form", { name: "Client IP addresses" }));
+    await userEvent.click(ips.getByRole("switch", { name: "Errors" }));
+    await userEvent.click(ips.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ settings: { "errors.store_ip": false } }));
   });
 
   it("saves an SMTP server", async () => {

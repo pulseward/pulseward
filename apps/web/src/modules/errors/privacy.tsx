@@ -19,7 +19,7 @@ export function PrivacyPage() {
       <PageHeader icon={<EyeOff />} title={`Privacy of ${e.project.name}`} description="Redaction runs at ingest: removed values never reach the database." />
       <Alert tone="info" title="Always filtered">
         Fields named like password, secret, token, auth, card or ssn, cookies and authorization headers, bearer tokens and JWTs.{" "}
-        {res.data && !res.data.storeIp && "This instance runs with PULSEWARD_ERRORS_STORE_IP=false, so client IP addresses are not stored either."}
+        {res.data && !res.data.storeIp && "An instance admin turned off storing client IP addresses, so they are not stored either."}
       </Alert>
       {!res.data ? (
         <Skeleton width="100%" className="h-64" />

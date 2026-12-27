@@ -123,7 +123,7 @@ output.elasticsearch:
 
 ## Privacy
 
-Keep secrets out of attributes and log fields. As a safety net, **Observe > Privacy** (per project) drops attribute keys and masks emails, card numbers, IBANs, tokens and IPs at ingest. `PULSEWARD_OBSERVE_STORE_IP=false` drops client IP attributes for the whole instance (with Compose, set it in a [`compose.override.yaml`](../operations/configuration.md)).
+Keep secrets out of attributes and log fields. As a safety net, **Observe > Privacy** (per project) drops attribute keys and masks emails, card numbers, IBANs, tokens and IPs at ingest. An instance admin can drop client IP attributes for the whole instance (Account > Instance admin, Client IP addresses, or [`PULSEWARD_OBSERVE_STORE_IP=false`](../operations/configuration.md)).
 
 ## Alerts
 

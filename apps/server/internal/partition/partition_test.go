@@ -69,6 +69,14 @@ func TestEnsureDrop(t *testing.T) {
 	}
 	_ = reader.Rollback(ctx)
 
+	// More days than one transaction handles, there and back.
+	if n, err := s.EnsureLocked(ctx, pool, d0.AddDate(0, 0, -2*maxPerTx), d0.AddDate(0, 0, -1)); err != nil || n != 2*maxPerTx {
+		t.Fatalf("ensure many %d %v", n, err)
+	}
+	if n, err := s.DropLocked(ctx, pool, d0); err != nil || n != 2*maxPerTx {
+		t.Fatalf("drop many %d %v", n, err)
+	}
+
 	// Creating fails (as on a full disk): old partitions are dropped all the same.
 	if _, err := pool.Exec(ctx, `CREATE TABLE partition_test.a_p20260305 (x int)`); err != nil {
 		t.Fatal(err)

@@ -327,7 +327,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 export function capHint(type: TriggerType, d: { count: string; minutes: string }, cap: number): string | undefined {
   if (!cap || !["frequency", "users", "escalating"].includes(type)) return undefined;
   if (Number(d.count) < cap * Math.max(1, Number(d.minutes) / 60)) return undefined;
-  return `This may never fire: at most ${cap.toLocaleString("en")} events per issue are stored each hour (PULSEWARD_ERRORS_ISSUE_HOURLY_CAP).`;
+  return `This may never fire: at most ${cap.toLocaleString("en")} events per issue are stored each hour (set by an instance admin).`;
 }
 
 type TriggerDraft = Record<TriggerType, { on: boolean; count: string; minutes: string; factor: string; hours: string }>;

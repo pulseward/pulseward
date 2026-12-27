@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/pulseward/pulseward/apps/server/internal/config"
+	"github.com/pulseward/pulseward/apps/server/internal/partition"
 	"github.com/pulseward/pulseward/apps/server/internal/ratelimit"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
@@ -40,7 +41,8 @@ var readTimeout = 10 * time.Second
 
 type Module struct {
 	deps      kernel.Deps
-	retention int // days
+	retention *kernel.Setting // days
+	rate      *kernel.Setting
 	limits    *ratelimit.Limiter
 	writers   chan struct{}
 	mem       *semaphore.Weighted // bytes, see memBudget
@@ -59,10 +61,12 @@ func New(deps kernel.Deps) *Module {
 	if deps.Usage == nil {
 		deps.Usage = kernel.NopUsage{} // tests and unwired setups
 	}
+	rate := kernel.NewSetting("observe.rate_limit", "Observe: log records, spans and data points per second and project", "PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate, 1, 10_000_000)
 	return &Module{
 		deps:       deps,
-		retention:  config.Int("PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention, 1),
-		limits:     ratelimit.New(float64(config.Int("PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate, 1))),
+		rate:       rate,
+		retention:  kernel.NewSetting("observe.retention_days", "Observe", "PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention, 1, partition.MaxDays),
+		limits:     ratelimit.NewFunc(func() float64 { return float64(rate.Get()) }),
 		writers:    make(chan struct{}, maxWriters),
 		inflight:   map[string]int{},
 		projectMem: map[string]int64{},
@@ -70,6 +74,9 @@ func New(deps kernel.Deps) *Module {
 		baseURL:    config.BaseURL(),
 	}
 }
+
+// Settings implements kernel.Configurable.
+func (m *Module) Settings() []*kernel.Setting { return []*kernel.Setting{m.retention, m.rate, storeIP} }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }
 
@@ -104,7 +111,7 @@ func (m *Module) Run(ctx context.Context) error {
 	wg.Go(func() { m.runAlerts(ctx) })
 	wg.Go(func() { m.runCompaction(ctx) })
 	wg.Go(func() {
-		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention, "project_id = ANY($1::uuid[])")
+		partitions.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention.Get, "project_id = ANY($1::uuid[])")
 	})
 	return m.runPartitions(ctx)
 }
@@ -148,7 +155,7 @@ func (m *Module) acquire(ctx context.Context) (func(), bool) {
 // window is the range of timestamps that can be stored now (see convert.go).
 func (m *Module) window(now time.Time) window {
 	now = now.UTC()
-	return window{now: now, cutoff: day(now).AddDate(0, 0, -m.retention)}
+	return window{now: now, cutoff: day(now).AddDate(0, 0, -m.retention.Get())}
 }
 
 // day truncates t to its UTC day.

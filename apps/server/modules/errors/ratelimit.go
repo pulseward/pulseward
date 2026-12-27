@@ -2,10 +2,9 @@
 
 package errors
 
-import "github.com/pulseward/pulseward/apps/server/internal/config"
+import "github.com/pulseward/pulseward/apps/server/kernel"
 
 // Per-project event rate limit: a token bucket per project (internal/ratelimit).
 const defaultRate = 50 // events per second and project, sustained; PULSEWARD_ERRORS_RATE_LIMIT
 
-// envRate reads PULSEWARD_ERRORS_RATE_LIMIT (events per second and project, default 50, minimum 1).
-func envRate() float64 { return float64(config.Int("PULSEWARD_ERRORS_RATE_LIMIT", defaultRate, 1)) }
+var rate = kernel.NewSetting("errors.rate_limit", "Errors: events per second and project", "PULSEWARD_ERRORS_RATE_LIMIT", defaultRate, 1, 1_000_000)

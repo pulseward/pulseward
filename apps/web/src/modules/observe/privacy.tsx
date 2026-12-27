@@ -25,8 +25,8 @@ export function PrivacyPage() {
         <>
           <Alert tone={res.data.storeIp ? "info" : "ok"} title={res.data.storeIp ? "Client IP addresses are stored" : "Client IP addresses are dropped"}>
             {res.data.storeIp
-              ? "An instance admin can drop them for every project with PULSEWARD_OBSERVE_STORE_IP=false. "
-              : "This instance runs with PULSEWARD_OBSERVE_STORE_IP=false. "}
+              ? "An instance admin can drop them for every project under Account > Instance admin. "
+              : "An instance admin turned off storing them. "}
             Attributes: <span className="font-mono text-sm">{res.data.ipKeys.join(", ")}</span>.
           </Alert>
           <RedactionForm

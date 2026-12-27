@@ -642,7 +642,7 @@ func TestRetentionAndCleanup(t *testing.T) {
 	ctx := t.Context()
 	p := e.project()
 	id := e.must(201, "POST", p.api("/monitors"), p.owner, map[string]any{"name": "R", "type": "tcp", "config": map[string]any{"host": "example.com", "port": 443}})["monitor"].(map[string]any)["id"].(string)
-	old := day(time.Now()).AddDate(0, 0, -(e.mod.retention + 3))
+	old := day(time.Now()).AddDate(0, 0, -(e.mod.retention.Get() + 3))
 	name := partition.Name("check_results", old)
 	if _, err := e.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS uptime.`+name+` PARTITION OF uptime.check_results FOR VALUES FROM ('`+
 		old.Format(time.RFC3339)+`') TO ('`+old.AddDate(0, 0, 1).Format(time.RFC3339)+`')`); err != nil {

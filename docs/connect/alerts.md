@@ -63,7 +63,7 @@ function verify(secret, header, rawBody) {
 | Uptime | one rule per project (else the organization default): monitor down, optionally degraded, recovered and reminders (until the incident is acknowledged) | the project's rule with recovery on |
 | Security | findings from a minimum severity: opened, escalated, resolved | severity `high` and above, findings opened and escalated |
 
-The Errors triggers frequency, escalating and users affected count stored events: of one issue at most 1,000 per hour (`PULSEWARD_ERRORS_ISSUE_HOURLY_CAP`), so a higher count per hour never fires. Volume and spike add up all matching issues.
+The Errors triggers frequency, escalating and users affected count stored events: of one issue at most 1,000 per hour (an instance admin can change it: Account > Instance admin, Ingest limits), so a higher count per hour never fires. Volume and spike add up all matching issues.
 
 A Security rule can **skip findings that were handled automatically**: no alert, on any of its channels, when Pulseward or the app already blocked the source. If the attack goes on after the block ended or was lifted, the rule sends one alert then. Findings that suggest an attacker got in (account takeover, compromise after an attack, token reuse) are never skipped.
 

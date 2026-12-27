@@ -306,13 +306,20 @@ func TestAdminStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The history: today's measurement replaces the one before, days past the window go.
+	if _, err := e.pool.Exec(ctx, `INSERT INTO usage.storage_daily VALUES ($1, 'usage_storage_test', 1), ($2, 'usage_storage_test', 5), ($3, 'usage_storage_test', 1)
+		ON CONFLICT (day, module) DO UPDATE SET bytes = EXCLUDED.bytes`, today, today.AddDate(0, 0, -1), today.AddDate(0, 0, -historyDays)); err != nil {
+		t.Fatal(err)
+	}
+	e.m.measure(ctx)
+
 	type size struct {
 		ID, Name, Day, Module string
 		Bytes                 int64
 	}
 	var got struct {
-		Database              int64
-		Modules, Tables, Days []size
+		Database                       int64
+		Modules, Tables, Days, History []size
 	}
 	if err := json.Unmarshal(e.do("GET", path, e.user(), true, nil, 200), &got); err != nil {
 		t.Fatal(err)
@@ -340,6 +347,17 @@ func TestAdminStorage(t *testing.T) {
 	}
 	if len(days) != 1 || days[0].Day != today.Format(time.DateOnly) || days[0].Bytes < 5_000_000 || days[0].Bytes >= schema {
 		t.Fatalf("days = %+v, want today only (neither tomorrow nor beyond the window)", days)
+	}
+	var history []size
+	rest := false
+	for _, s := range got.History {
+		if s.Module == "usage_storage_test" {
+			history = append(history, s)
+		}
+		rest = rest || s.Module == "pg_catalog" && s.Bytes > 0
+	}
+	if len(history) != 2 || history[0].Bytes != 5 || history[1].Bytes != schema || !rest {
+		t.Fatalf("history = %+v, rest %v, want yesterday's 5 and today's %d", history, rest, schema)
 	}
 }
 

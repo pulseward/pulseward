@@ -399,7 +399,7 @@ func (m *Module) addListExtras(ctx context.Context, list []monitorJSON) error {
 		FROM unnest($1::uuid[]) AS x(id)
 		CROSS JOIN LATERAL (SELECT checked_at, status, response_ms, message FROM uptime.check_results
 			WHERE monitor_id = x.id AND checked_at > now() - make_interval(days => $2) ORDER BY checked_at DESC LIMIT `+strconv.Itoa(beatsInList)+`) b
-		ORDER BY 1, 2`, ids, m.retention+1)
+		ORDER BY 1, 2`, ids, m.retention.Get()+1)
 	for rows.Next() {
 		var id string
 		var b beatJSON
@@ -1382,7 +1382,7 @@ func (m *Module) listResults(w http.ResponseWriter, r *http.Request) error {
 			before = to.Add(time.Nanosecond)
 		}
 	}
-	from := time.Now().AddDate(0, 0, -m.retention-1)
+	from := time.Now().AddDate(0, 0, -m.retention.Get()-1)
 	if f := q.Get("from"); f != "" {
 		if from, err = time.Parse(time.RFC3339Nano, f); err != nil {
 			return kernel.Invalid(map[string]string{"from": "must be an RFC 3339 time"})
@@ -1526,7 +1526,7 @@ func (m *Module) chart(w http.ResponseWriter, r *http.Request) error {
 // retention, or its org's shorter one (orgRetention deletes whole UTC days).
 func (m *Module) rawSince(ctx context.Context, projectID string) (time.Time, error) {
 	now := time.Now()
-	rules, err := m.deps.Usage.Retention(ctx, "uptime", m.retention)
+	rules, err := m.deps.Usage.Retention(ctx, "uptime", m.retention.Get())
 	if err != nil {
 		return time.Time{}, fmt.Errorf("retention: %w", err)
 	}
@@ -1535,7 +1535,7 @@ func (m *Module) rawSince(ctx context.Context, projectID string) (time.Time, err
 			return day(now).AddDate(0, 0, -r.Days), nil
 		}
 	}
-	return now.AddDate(0, 0, -m.retention), nil
+	return now.AddDate(0, 0, -m.retention.Get()), nil
 }
 
 // originOf is where a monitor's secrets go: scheme, host and port of a URL, or host and port.

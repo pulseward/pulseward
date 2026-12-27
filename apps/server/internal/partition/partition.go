@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,14 @@ type Set struct {
 	Tables []string
 	Lock   int64 // advisory lock key for the *Locked methods: one instance manages partitions at a time
 }
+
+// MaxDays bounds the retention an instance admin can set for partitioned data: every day is a table
+// (with its indexes) per partitioned table, which each query without a time range has to open.
+const MaxDays = 365
+
+// maxPerTx partitions are created or dropped in one transaction: each holds several locks until it
+// ends, and Postgres' lock table (max_locks_per_transaction) is shared by all connections.
+const maxPerTx = 100
 
 // Name is the partition of table for day d.
 func Name(table string, d time.Time) string { return table + "_p" + d.Format("20060102") }
@@ -55,16 +64,24 @@ func (s Set) Existing(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
 
 // Ensure creates the missing partitions of every day from first to last (UTC midnights, inclusive).
 func (s Set) Ensure(ctx context.Context, tx pgx.Tx, first, last time.Time) (int, error) {
+	return s.ensure(ctx, tx, first, last, math.MaxInt)
+}
+
+// ensure is Ensure for at most limit partitions, the newest first: those take the current data.
+func (s Set) ensure(ctx context.Context, tx pgx.Tx, first, last time.Time, limit int) (int, error) {
 	have, err := s.Existing(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
 	created := 0
-	for d := first; !d.After(last); d = d.AddDate(0, 0, 1) {
+	for d := last; !d.Before(first); d = d.AddDate(0, 0, -1) {
 		for _, t := range s.Tables {
 			name := Name(t, d)
 			if have[name] {
 				continue
+			}
+			if created == limit {
+				return created, nil
 			}
 			// Names and bounds come from constants and dates, never from input.
 			sql := fmt.Sprintf("CREATE TABLE %s.%s PARTITION OF %s.%s FOR VALUES FROM ('%s') TO ('%s')",
@@ -78,19 +95,22 @@ func (s Set) Ensure(ctx context.Context, tx pgx.Tx, first, last time.Time) (int,
 	return created, nil
 }
 
-// Drop drops the partitions of days before cutoff.
+// drop drops at most limit partitions of days before cutoff.
 // DROP takes a short exclusive lock on the parent and waits for running queries, at most lockWait.
-func (s Set) Drop(ctx context.Context, tx pgx.Tx, cutoff time.Time) (int, error) {
+func (s Set) drop(ctx context.Context, tx pgx.Tx, cutoff time.Time, limit int) (int, error) {
 	have, err := s.Existing(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
-	limit := Name("", cutoff)
+	end := Name("", cutoff)
 	dropped := 0
 	for name := range have {
 		i := strings.LastIndex(name, "_p")
-		if i < 0 || name[i:] >= limit { // "_pYYYYMMDD" compares like the date
+		if i < 0 || name[i:] >= end { // "_pYYYYMMDD" compares like the date
 			continue
+		}
+		if dropped == limit {
+			break
 		}
 		if _, err := tx.Exec(ctx, "DROP TABLE "+s.Schema+"."+pgx.Identifier{name}.Sanitize()); err != nil {
 			return dropped, fmt.Errorf("drop partition %s: %w", name, err)
@@ -124,14 +144,25 @@ func (s Set) locked(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) (in
 	return n, nil
 }
 
-// EnsureLocked is Ensure in its own transaction under the set's lock.
-func (s Set) EnsureLocked(ctx context.Context, pool *pgxpool.Pool, first, last time.Time) (int, error) {
-	return s.locked(ctx, pool, func(tx pgx.Tx) (int, error) { return s.Ensure(ctx, tx, first, last) })
+// lockedAll repeats locked, with at most maxPerTx partitions each, until none is left.
+func (s Set) lockedAll(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) (int, error)) (int, error) {
+	for total := 0; ; {
+		n, err := s.locked(ctx, pool, fn)
+		total += n
+		if err != nil || n < maxPerTx {
+			return total, err
+		}
+	}
 }
 
-// DropLocked is Drop in its own transaction under the set's lock.
+// EnsureLocked is Ensure under the set's lock, in transactions of its own.
+func (s Set) EnsureLocked(ctx context.Context, pool *pgxpool.Pool, first, last time.Time) (int, error) {
+	return s.lockedAll(ctx, pool, func(tx pgx.Tx) (int, error) { return s.ensure(ctx, tx, first, last, maxPerTx) })
+}
+
+// DropLocked drops the partitions of days before cutoff under the set's lock, in transactions of its own.
 func (s Set) DropLocked(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (int, error) {
-	return s.locked(ctx, pool, func(tx pgx.Tx) (int, error) { return s.Drop(ctx, tx, cutoff) })
+	return s.lockedAll(ctx, pool, func(tx pgx.Tx) (int, error) { return s.drop(ctx, tx, cutoff, maxPerTx) })
 }
 
 // Run ensures the partitions from first to last (as bounds returns them for now) and drops those
@@ -220,11 +251,11 @@ const retentionBatch = 10000
 
 // RunOrgRetention calls OrgRetention every `every` until ctx is done. Every instance runs it;
 // the deletes are idempotent, so overlapping runs only repeat work.
-func (s Set) RunOrgRetention(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, every time.Duration, u kernel.Usage, module string, globalDays int, filter string) {
+func (s Set) RunOrgRetention(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, every time.Duration, u kernel.Usage, module string, globalDays func() int, filter string) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		n, err := s.OrgRetention(ctx, pool, u, module, globalDays, filter, time.Now())
+		n, err := s.OrgRetention(ctx, pool, u, module, globalDays(), filter, time.Now())
 		if err != nil && ctx.Err() == nil {
 			log.Error(s.Schema+" org retention", "err", err)
 		} else if n > 0 {

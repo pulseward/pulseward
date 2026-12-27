@@ -24,11 +24,12 @@ import (
 var migrations embed.FS
 
 type Module struct {
-	deps     kernel.Deps
-	baseURL  string           // PULSEWARD_BASE_URL, for links in alerts
-	dir      kernel.Directory // user names for assignees and comment authors
-	tenancy  kernel.Tenancy   // who may be assigned
-	projects projectLookup    // background alerts: tenants by ID
+	retention *kernel.Setting // days
+	deps      kernel.Deps
+	baseURL   string           // PULSEWARD_BASE_URL, for links in alerts
+	dir       kernel.Directory // user names for assignees and comment authors
+	tenancy   kernel.Tenancy   // who may be assigned
+	projects  projectLookup    // background alerts: tenants by ID
 	// heartbeats takes Sentry Crons check-ins (Uptime, checkin.go); nil drops them.
 	heartbeats kernel.Heartbeats
 
@@ -55,7 +56,9 @@ func New(deps kernel.Deps) *Module {
 	if deps.Usage == nil {
 		deps.Usage = kernel.NopUsage{} // tests and unwired setups
 	}
-	return &Module{deps: deps, baseURL: config.BaseURL(), mem: semaphore.NewWeighted(memBudget), projectMem: map[string]*projectBudget{}}
+	return &Module{deps: deps,
+		retention: kernel.NewSetting("errors.retention_days", "Errors", "PULSEWARD_ERRORS_RETENTION_DAYS", defaultRetention, 1, 3650),
+		baseURL:   config.BaseURL(), mem: semaphore.NewWeighted(memBudget), projectMem: map[string]*projectBudget{}}
 }
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "errors", Label: "Errors"} }

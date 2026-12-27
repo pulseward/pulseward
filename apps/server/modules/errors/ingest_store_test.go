@@ -294,7 +294,7 @@ func TestIngestRateLimit(t *testing.T) {
 	e := setup(t)
 	webKey, _, webID, _ := e.tenant()
 	// Overdraw the bucket by rate-1 tokens: the next event waits just under a second (Retry-After 1).
-	limits.Allow(webID, int(11*envRate()-1), time.Now())
+	limits.Allow(webID, 11*rate.Get()-1, time.Now())
 	r := e.send(envelopePath, webKey, envelopeOf(ev("E", "x", nil)))
 	if r.code != 429 || r.hdr.Get("Retry-After") != "1" || r.hdr.Get("X-Sentry-Rate-Limits") != "1::organization" {
 		t.Fatalf("got %d %v", r.code, r.hdr)

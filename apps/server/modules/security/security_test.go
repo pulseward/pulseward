@@ -1092,7 +1092,7 @@ func (r *recNotify) sent() []kernel.Notification {
 // The raw IP a finding keeps is only shown for findings of projects in the request's scope.
 func TestKnownIPScoped(t *testing.T) {
 	e := newEnv(t)
-	e.mod.storeIP = false // hash only: the raw IP may come only from a finding the viewer may see
+	e.mod.storeIP.Set(0) // hash only: the raw IP may come only from a finding the viewer may see
 	a := e.project("", "")
 	b := e.project(a.org, a.owner)
 	for range 20 {

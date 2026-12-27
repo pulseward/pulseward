@@ -80,8 +80,8 @@ func TestRedaction(t *testing.T) {
 		!strings.Contains(out, `"dropKeys":["http.request.header.*","password"]`) {
 		t.Fatalf("save: %d %s", code, out)
 	}
-	defer func(v bool) { storeIP = v }(storeIP)
-	storeIP = false
+	defer storeIP.Set(1)
+	storeIP.Set(0)
 	e.mod.redactors = nil // the instance setting is read when a project's rules load
 
 	now := time.Now().Add(-time.Minute)
