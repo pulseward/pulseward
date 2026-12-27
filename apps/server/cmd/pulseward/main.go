@@ -168,7 +168,7 @@ func run(log *slog.Logger) error {
 	hosts := func(h http.Handler) http.Handler {
 		return webui.CustomHosts(h, webui.FS, p.ClaimHost, cfg.TrustProxy > 0, log)
 	}
-	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux, cfg, hosts))
+	srv := newServer(cfg.Addr, httpserver.New(log, pool, mux, cfg, au.InstanceName, hosts))
 	go clientinfo.Run(ctx, log)             // keeps the DB-IP Lite databases current unless PULSEWARD_GEOIP_DB is set
 	go update.Run(ctx, log, config.Version) // daily latest-release check unless PULSEWARD_UPDATE_CHECK=false
 	errc := make(chan error, 2)

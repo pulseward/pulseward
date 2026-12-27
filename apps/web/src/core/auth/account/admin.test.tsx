@@ -25,6 +25,8 @@ const u = (id: string, name: string, extra: Partial<AdminUser> = {}): AdminUser 
 
 const noMail = { enabled: false, env: false, host: "", port: 0, username: "", hasPassword: false, from: "", tls: "" };
 
+const settings = { instanceName: { value: "Pulseward", updatedAt: null, updatedBy: null } };
+
 const geo = { mode: "download", databases: [{ type: "DBIP-City-Lite", built: "2026-11-01T00:00:00Z" }], running: false };
 
 function renderAs(user: typeof me) {
@@ -50,6 +52,7 @@ describe("instance users", () => {
       if (init?.method === "POST") return new Response(null, { status: 204 });
       if (input.endsWith("/admin/mail")) return new Response(JSON.stringify(noMail), { status: 200 });
       if (input.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
+      if (input.endsWith("/admin/settings")) return new Response(JSON.stringify(settings), { status: 200 });
       return new Response(JSON.stringify({ users: [u("u1", "Ada", { instanceAdmin: true }), u("u2", "Bob")], truncated: false }), { status: 200 });
     });
     renderAs(me);
@@ -74,6 +77,7 @@ describe("instance users", () => {
           : new Response(JSON.stringify({ error: { code: "reauth_required", message: "Confirm it is you." } }), { status: 403 });
       if (input.endsWith("/admin/mail")) return new Response(JSON.stringify(noMail), { status: 200 });
       if (input.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
+      if (input.endsWith("/admin/settings")) return new Response(JSON.stringify(settings), { status: 200 });
       return new Response(JSON.stringify({ users: [u("u2", "Bob")], truncated: false, providers: [] }), { status: init?.method === "POST" ? 404 : 200 });
     });
     renderAs(me);
@@ -99,8 +103,22 @@ describe("email settings", () => {
       calls.push({ method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(init.body as string) : undefined });
       if (url.endsWith("/admin/mail")) return new Response(JSON.stringify(mail), { status: 200 });
       if (url.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
+      if (url.endsWith("/admin/settings")) return new Response(JSON.stringify(settings), { status: 200 });
       return new Response(JSON.stringify({ users: [], truncated: false }), { status: 200 });
     });
+
+  it("saves the instance name", async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    stub(noMail, calls);
+    renderAs(me);
+    const input = await screen.findByLabelText("Name");
+    const save = within(input.closest("form")!).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true); // unchanged
+    await userEvent.clear(input);
+    await userEvent.type(input, "PW A31");
+    await userEvent.click(save);
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")).toMatchObject({ url: "/api/v1/auth/admin/settings", body: { instanceName: "PW A31" } }));
+  });
 
   it("saves an SMTP server", async () => {
     const calls: { method: string; url: string; body?: unknown }[] = [];
@@ -108,7 +126,7 @@ describe("email settings", () => {
     renderAs(me);
     await userEvent.type(await screen.findByLabelText("SMTP server"), "smtp.example.com");
     await userEvent.type(screen.getByLabelText("Sender"), "pw@example.com");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await userEvent.click(within(screen.getByLabelText("SMTP server").closest("form")!).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ host: "smtp.example.com", port: 587, from: "pw@example.com" }));
   });
 
@@ -117,7 +135,7 @@ describe("email settings", () => {
     renderAs(me);
     expect(await screen.findByText("Set by the environment")).toBeTruthy();
     expect((screen.getByLabelText("SMTP server") as HTMLInputElement).disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(within(screen.getByLabelText("SMTP server").closest("form")!).queryByRole("button", { name: "Save" })).toBeNull();
     expect(screen.getByRole("button", { name: /Send test email/ })).toBeTruthy();
     expect(await screen.findByText("DBIP-City-Lite")).toBeTruthy();
   });

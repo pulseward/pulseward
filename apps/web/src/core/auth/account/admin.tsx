@@ -17,6 +17,7 @@ import { PasswordInput } from "@a31labs/rax/password-input";
 import { RelativeTime } from "@a31labs/rax/relative-time";
 import { Skeleton } from "@a31labs/rax/skeleton";
 import { Select } from "@a31labs/rax/select";
+import { useToast } from "@a31labs/rax/toast";
 import { Send } from "lucide-react";
 import { api, ApiError } from "@/kernel/api";
 import { useAction, useApi } from "@/kernel/data";
@@ -58,6 +59,56 @@ const tlsItems = [
   { value: "tls", label: "TLS" },
   { value: "none", label: "None (local relay only)" },
 ];
+
+type InstanceSettings = { instanceName: { value: string; updatedAt: string | null; updatedBy: string | null } };
+
+/** The instance's own name, to tell several installed instances apart. */
+function NamePanel() {
+  const res = useApi<InstanceSettings>("/api/v1/auth/admin/settings");
+  const name = res.data?.instanceName;
+  return (
+    <Panel title="Instance name" description="The name of the installed app and in the browser tab, to tell several instances apart. The sign-in page shows it too.">
+      {res.error && <Alert tone="danger">{res.error.message}</Alert>}
+      {!name && !res.error && <Skeleton width="100%" className="h-24" />}
+      {name && <NameForm key={name.updatedAt} name={name} onSaved={res.reload} />}
+    </Panel>
+  );
+}
+
+function NameForm({ name, onSaved }: { name: InstanceSettings["instanceName"]; onSaved: () => void }) {
+  const [value, setValue] = useState(name.value);
+  const act = useAction();
+  const toast = useToast();
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    void act.run(async () => {
+      await api("/api/v1/auth/admin/settings", { method: "PUT", body: { instanceName: value } });
+      toast.show({ title: "Instance name saved", description: "Reload the page to see it. An app that is already installed may need to be installed again.", tone: "ok" });
+      onSaved();
+    });
+  };
+  return (
+    <form onSubmit={save} className="flex flex-col gap-4" noValidate>
+      {act.message && <Alert tone="danger">{act.message}</Alert>}
+      <Field label="Name" error={act.field("instanceName")} hint="Phones cut long names under the icon, often after about 12 characters. Empty: Pulseward.">
+        <Input value={value} onChange={(e) => setValue(e.target.value)} maxLength={40} placeholder="Pulseward" autoComplete="off" />
+      </Field>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm text-ink-2">
+          {name.updatedAt && (
+            <>
+              Changed <RelativeTime date={name.updatedAt} />
+              {name.updatedBy && ` by ${name.updatedBy}`}
+            </>
+          )}
+        </span>
+        <Button variant="primary" type="submit" loading={act.busy} disabled={value.trim() === name.value}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+}
 
 /**
  * The instance's SMTP server: set here, or by PULSEWARD_SMTP_* (then read-only, for automated
@@ -233,7 +284,7 @@ function GeoPanel() {
 /** GET /api/v1/version as an instance admin sees it (core/shell's SidebarFooter reads the same). */
 type VersionInfo = { version: string; latest?: string; latestUrl?: string; updateAvailable?: boolean };
 
-/** /account/admin: for instance admins, the SMTP settings with a test email and the instance's users (disable, enable, admin role, password reset link). */
+/** /account/admin: for instance admins, the instance name, the SMTP settings with a test email and the instance's users (disable, enable, admin role, password reset link). */
 export function InstanceAdminPage() {
   const { user, refresh } = useSession();
   const res = useApi<{ users: AdminUser[]; truncated: boolean }>(user?.instanceAdmin ? "/api/v1/auth/admin/users" : null);
@@ -338,6 +389,7 @@ export function InstanceAdminPage() {
         </Alert>
       )}
       <div className="flex max-w-3xl flex-col gap-4">
+        <NamePanel />
         <EmailPanel email={user.email} />
         <GeoPanel />
       </div>

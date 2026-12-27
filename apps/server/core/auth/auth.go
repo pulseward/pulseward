@@ -83,6 +83,7 @@ type Module struct {
 	modules   []kernel.Module
 	// resetSlots bounds the reset emails prepared in the background (forgotPassword).
 	resetSlots chan struct{}
+	name       instanceName // settings.go
 }
 
 func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
@@ -162,6 +163,8 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("POST", "/auth/admin/users/{id}/disable", m.adminDisableUser)
 	r.User("POST", "/auth/admin/users/{id}/enable", m.adminEnableUser)
 	r.User("POST", "/auth/admin/users/{id}/admin", m.adminSetAdmin)
+	r.User("GET", "/auth/admin/settings", m.adminSettings)
+	r.User("PUT", "/auth/admin/settings", m.adminSaveSettings)
 	r.User("GET", "/auth/admin/mail", m.adminMail)
 	r.User("PUT", "/auth/admin/mail", m.adminMailSave)
 	r.User("GET", "/auth/admin/geoip", m.adminGeoIP)

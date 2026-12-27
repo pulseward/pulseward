@@ -15,7 +15,7 @@ import (
 func TestCompress(t *testing.T) {
 	js := strings.Repeat("export const a = 1;\n", 5000)
 	mux := http.NewServeMux()
-	mux.Handle("/", spa(fstest.MapFS{"index.html": {Data: []byte("index")}, "assets/app.js": {Data: []byte(js)}, "assets/x.png": {Data: []byte(js)}}))
+	mux.Handle("/", spa(fstest.MapFS{"index.html": {Data: []byte("index")}, "assets/app.js": {Data: []byte(js)}, "assets/x.png": {Data: []byte(js)}}, pulseward))
 	big := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusTeapot)

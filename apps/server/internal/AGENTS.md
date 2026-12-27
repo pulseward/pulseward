@@ -13,6 +13,7 @@ Shared server packages without module knowledge. Also here: `password` (argon2id
 - `webui.CustomHosts` (wrapped inside the security headers via `httpserver.New`'s `wrap`): on a host a module claims, `/` is `index.html` with `<meta name="pulseward-page">` (CSP-safe, no inline script; the web's `kernel/hosted.ts` reads it and `app.tsx` then mounts only that public route at `/`); `/assets/*`, root static files and the claim's `Allow` prefixes pass, `/api` and `/ingest` 404, everything else redirects to `/`; `X-Forwarded-Host` only with `PULSEWARD_TRUST_PROXY`.
 - `httpserver` `compress` gzips GET answers of text types; `/api/v1/auth/` and `/api/v1/account` stay uncompressed (BREACH). A route returning a new secret together with reflected input must be a POST or join them.
 - `webui/dist/.gitkeep` must stay or `go:embed` fails on a fresh clone.
+- `spa` writes the instance's name (`auth.InstanceName`) into `index.html` (`<title>`, `<meta name="application-name">`) and `manifest.json` by replacing the default "Pulseward" there (`TestInstanceName` reads the real files). Status pages on custom hosts keep the default title.
 - A missing `/assets/*` file answers 404, not `index.html`: a tab from an older build then gets a chunk load error, which the shell's root `errorElement` (`core/shell/route-error.tsx`) turns into one reload.
 
 ## partition, ratelimit
