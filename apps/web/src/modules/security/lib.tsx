@@ -203,7 +203,7 @@ export function ActionControl({ label, value, onChange, disabled, off = true, bl
   return (
     <SegmentedControl
       label={label}
-      // rax's surface-3 is hard to see on phones, and its hover (which sticks after a tap) covers it.
+      // rax's surface-3 is hard to see on phones.
       className="[&_[data-pressed]]:bg-accent [&_[data-pressed]]:text-accent-ink"
       value={value}
       onValueChange={onChange}

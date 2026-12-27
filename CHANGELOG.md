@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- The selected option of a segmented switch (for example Active and All in the Security actions list) stays highlighted right after tapping it on a phone.
+
 ## [0.27.0] - 2026-12-27
 
 ### Added
