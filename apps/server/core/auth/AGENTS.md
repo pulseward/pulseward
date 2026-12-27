@@ -21,6 +21,8 @@ Schema `auth`. Web: `apps/web/src/core/auth`.
 - CLI for a locked-out admin: `pulseward admin promote <email>` and `pulseward admin reset [--disable-2fa] <email>` (Docker: `docker compose exec pulseward docker-entrypoint.sh admin ...`). Reset prints a one-time 1 h link and revokes every session and token (`revokeAll`); 2FA stays on unless `--disable-2fa` (lost second factor and no recovery codes). Audited without actor, `via: "cli"`, `twoFactorDisabled`.
 - With SMTP the account owner gets a security notice mail (tag `auth.security_notice`) after a password change, 2FA turned off or a new API token.
 - `GET /auth/admin/mail`: `mail.Settings` (enabled, env, host, port, username, hasPassword, from, tls) plus `openSignup`; the admin page warns when open sign-up runs without SMTP. `PUT /auth/admin/mail` (recent auth, audited `auth.mail.updated` with host and `previousHost`). `POST /auth/admin/mail/test`: a test email to the admin's own address via core/mail's `SendNow`, audited `auth.mail.tested`.
+- Instance settings (`settings.go`, `auth.settings`, migration 0010: one row per key, `value` jsonb, `updated_at`, `updated_by`; no row = default): `GET/PUT /auth/admin/settings` (absent field = unchanged, audited `auth.settings.updated`). A new instance-wide setting is a key there (`loadSetting`/`saveSetting`) plus a field of these routes, no migration.
+  - `instance_name` (default "Pulseward", max 40 characters): the installed app's name and the end of the browser tab's title. `InstanceName(ctx)` (cached 30 s) is read by `httpserver`'s `spa`. Public: the sign-in page's title shows it.
 - `GET /auth/admin/geoip` (`clientinfo.Status()`), `POST /auth/admin/geoip/check` (audited `auth.geoip.checked`, 409 outside download mode).
 
 ## Sessions and sign-in

@@ -15,6 +15,7 @@ import { NavSheet } from "./nav-sheet";
 import { ChooseProject } from "./pages";
 import { activeModule } from "./routing";
 import { Brand, phoneRail, railNav, TopBar, TopBarActions } from "./sidebar";
+import { instanceName } from "@/kernel/instance";
 import { usePhone } from "@/kernel/media";
 import { ScopeCtx } from "./scope";
 
@@ -46,10 +47,10 @@ export function Frame({ children }: { children?: ReactNode }) {
   const pageName = [...(nav.subnav?.items ?? []), ...(nav.subnav?.groups ?? []).flatMap((g) => g.items)].find((i) => i.current)?.label;
   const section = nav.subnav?.title ?? [...nav.rail, ...nav.railEnd].find((i) => i.current)?.label;
   const shortId = /\/([A-Z0-9-]+-\d+)$/.exec(pathname)?.[1];
-  const title = [...new Set([shortId, pageName, section, tenant?.org.name, "Pulseward"])].filter(Boolean).join(" - ");
+  const title = [...new Set([shortId, pageName, section, tenant?.org.name, instanceName])].filter(Boolean).join(" - ");
   useEffect(() => {
     document.title = title;
-    return () => void (document.title = "Pulseward");
+    return () => void (document.title = instanceName);
   }, [title]);
   // Signed out (only /invite/:token gets here): the page without navigation.
   if (!user) return <main className="min-h-dvh bg-bg px-4 py-6">{children ?? <Outlet />}</main>;

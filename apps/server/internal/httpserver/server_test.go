@@ -3,11 +3,15 @@
 package httpserver
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
+	"html"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -16,6 +20,41 @@ import (
 	"github.com/pulseward/pulseward/apps/server/internal/config"
 )
 
+func pulseward(context.Context) string { return "Pulseward" }
+
+// The real index.html and manifest.json of apps/web, so an edit there cannot drop the instance's name.
+func TestInstanceName(t *testing.T) {
+	read := func(name string) *fstest.MapFile {
+		b, err := os.ReadFile("../../../web/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &fstest.MapFile{Data: b}
+	}
+	name := "Pulseward"
+	h := spa(fstest.MapFS{"index.html": read("index.html"), "manifest.json": read("public/manifest.json")}, func(context.Context) string { return name })
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("%s: %d %v", path, rec.Code, rec.Header())
+		}
+		return rec.Body.String()
+	}
+	for _, name = range []string{"Pulseward", `A31 "<b>" & Söhne`} {
+		for _, path := range []string{"/", "/acme/errors"} {
+			body, n := get(path), html.EscapeString(name)
+			if !strings.Contains(body, "<title>"+n+"</title>") || !strings.Contains(body, `<meta name="application-name" content="`+n+`" />`) {
+				t.Errorf("%s: name %q missing: %s", path, name, body)
+			}
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(get("/manifest.json")), &m); err != nil || m["name"] != name || m["short_name"] != name || m["start_url"] != "/" {
+			t.Errorf("manifest: %v %v", m, err)
+		}
+	}
+}
+
 func TestSPA(t *testing.T) {
 	h := spa(fstest.MapFS{
 		"index.html":       {Data: []byte("index")},
@@ -23,7 +62,7 @@ func TestSPA(t *testing.T) {
 		"badge-96.png":     {Data: []byte("png")},
 		"assets/app.js":    {Data: []byte("js")},
 		"assets/sub/x.css": {Data: []byte("css")},
-	})
+	}, pulseward)
 	cases := []struct {
 		path, body, cache string
 		code              int
@@ -48,7 +87,7 @@ func TestSPA(t *testing.T) {
 
 // Builds the real mux: ServeMux panics on conflicting patterns at registration, so this catches them.
 func TestRoutes(t *testing.T) {
-	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux(), config.Config{}) // nil pool: these routes never touch the database
+	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux(), config.Config{}, pulseward) // nil pool: these routes never touch the database
 	for path, want := range map[string]int{"/healthz": 200, "/api/v1/unknown": 404, "/ingest/x": 404, "/.well-known/security.txt": 404} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -99,7 +138,7 @@ func TestContentSecurityPolicy(t *testing.T) {
 
 func TestSecurityTxt(t *testing.T) {
 	t.Setenv("PULSEWARD_BASE_URL", "https://pw.example.com/")
-	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux(), config.Config{SecurityContact: "mailto:sec@example.com", SecurityPolicy: "https://example.com/policy"})
+	h := New(slog.New(slog.DiscardHandler), nil, http.NewServeMux(), config.Config{SecurityContact: "mailto:sec@example.com", SecurityPolicy: "https://example.com/policy"}, pulseward)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/security.txt", nil))
 	body := rec.Body.String()

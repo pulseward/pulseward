@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Instance name**: an instance admin can give the instance its own name (Account > Instance admin), shown under the installed app's icon and in the browser tab. With several instances installed, you can tell them apart. The default stays Pulseward.
+
 ### Fixed
 
 - The selected option of a segmented switch (for example Active and All in the Security actions list) stays highlighted right after tapping it on a phone.

@@ -45,6 +45,8 @@ The dashboard can be installed on phones and computers; it then opens in its own
 - **iPhone and iPad**: Share > **Add to Home Screen** in Safari.
 - **Safari on a Mac**: File > **Add to Dock**.
 
+With several instances, give each its own name: **Account > Instance admin > Instance name** (instance admins). It is the name of the installed app and in the browser tab; the default is Pulseward. An app that is already installed takes a new name only after a while, or when you install it again.
+
 The app shows live data and needs a connection: without one it says so. Nothing is stored on the device for offline use.
 
 ## 6. Before you rely on it
