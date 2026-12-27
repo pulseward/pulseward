@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-27
+
 ### Added
 
 - Security: **block several findings at once**. Select them in the findings list and choose Block: their IPs and accounts are blocked for the chosen time and the findings resolved in one step.
