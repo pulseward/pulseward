@@ -113,6 +113,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Org("GET", "/usage/projects/{project}", "usage.org.view", m.projectData)
 	r.Org("DELETE", "/usage/projects/{project}/{module}/{kind}", "usage.data.delete", m.purgeData)
 	r.User("GET", "/usage/admin/orgs", m.adminOrgs)
+	r.User("GET", "/usage/admin/storage", m.adminStorage)
 	r.User("PUT", "/usage/admin/orgs/{id}/limits", m.adminSaveLimits)
 	return nil
 }

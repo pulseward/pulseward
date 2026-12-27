@@ -29,6 +29,8 @@ const settings = { instanceName: { value: "Pulseward", updatedAt: null, updatedB
 
 const geo = { mode: "download", databases: [{ type: "DBIP-City-Lite", built: "2026-11-01T00:00:00Z" }], running: false };
 
+const storage = { database: 0, modules: [], tables: [], days: [] };
+
 function renderAs(user: typeof me) {
   render(
     <ToastProvider>
@@ -53,6 +55,7 @@ describe("instance users", () => {
       if (input.endsWith("/admin/mail")) return new Response(JSON.stringify(noMail), { status: 200 });
       if (input.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
       if (input.endsWith("/admin/settings")) return new Response(JSON.stringify(settings), { status: 200 });
+      if (input.endsWith("/admin/storage")) return new Response(JSON.stringify(storage), { status: 200 });
       return new Response(JSON.stringify({ users: [u("u1", "Ada", { instanceAdmin: true }), u("u2", "Bob")], truncated: false }), { status: 200 });
     });
     renderAs(me);
@@ -78,6 +81,7 @@ describe("instance users", () => {
       if (input.endsWith("/admin/mail")) return new Response(JSON.stringify(noMail), { status: 200 });
       if (input.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
       if (input.endsWith("/admin/settings")) return new Response(JSON.stringify(settings), { status: 200 });
+      if (input.endsWith("/admin/storage")) return new Response(JSON.stringify(storage), { status: 200 });
       return new Response(JSON.stringify({ users: [u("u2", "Bob")], truncated: false, providers: [] }), { status: init?.method === "POST" ? 404 : 200 });
     });
     renderAs(me);
@@ -104,6 +108,7 @@ describe("email settings", () => {
       if (url.endsWith("/admin/mail")) return new Response(JSON.stringify(mail), { status: 200 });
       if (url.endsWith("/admin/geoip")) return new Response(JSON.stringify(geo), { status: 200 });
       if (url.endsWith("/admin/settings")) return new Response(JSON.stringify(settings), { status: 200 });
+      if (url.endsWith("/admin/storage")) return new Response(JSON.stringify(storage), { status: 200 });
       return new Response(JSON.stringify({ users: [], truncated: false }), { status: 200 });
     });
 

@@ -10,12 +10,17 @@ import (
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
+// ofFindings limits a finding's evidence and comments to the project's findings ($1), by their index.
+const ofFindings = "finding_id IN (SELECT id FROM security.findings WHERE project_id = $1)"
+
 // stored is what Security keeps per project, for kernel.Storer (core/usage's project page).
 var stored = []partition.Data{
 	{Stored: kernel.Stored{Kind: "events", Label: "Events", Note: "Findings stay."}, Table: "security.events", Scope: "project_id = $1::uuid",
 		Set: &partition.Set{Schema: "security", Tables: []string{"events"}}},
 	{Stored: kernel.Stored{Kind: "findings", Label: "Findings", Note: "With their comments and history."},
-		Table: "security.findings", Scope: "project_id = $1", Time: "last_seen", Batch: 1000},
+		Table: "security.findings", Scope: "project_id = $1", Time: "last_seen", Batch: 1000,
+		With: []partition.Rows{{Table: "security.finding_events", Scope: ofFindings},
+			{Table: "security.finding_comments", Scope: ofFindings}}},
 }
 
 // Stored implements kernel.Storer.

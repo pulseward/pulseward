@@ -38,7 +38,7 @@ Only through `kernel.Router`. Every `Org`/`Project`/`OrgWide` route names a perm
 
 - An ingest handler calls `Deps.Usage.Admit(org, <id>)` before it reads or stores anything (refused: 429 `quota_exceeded`, `Retry-After`, nothing stored) and `Deps.Usage.Record(...)` after the commit for what it accepted.
 - Retention per org = min(org value, the module's global `PULSEWARD_*_RETENTION_DAYS`): the housekeeping also applies `Deps.Usage.Retention` (shorter per-org retention) to those projects only.
-- A module storing per-project data implements `kernel.Storer` (`storage.go`, a `[]partition.Data` list) so the usage page lists and deletes it: add a kind there with each new data table.
+- A module storing per-project data implements `kernel.Storer` (`storage.go`, a `[]partition.Data` list) so the usage page lists and deletes it: add a kind there with each new data table, or name the table in the `With` of the kind it is deleted with.
 
 ## Notifications
 

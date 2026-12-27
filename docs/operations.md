@@ -117,7 +117,7 @@ With Compose, set these in a [`compose.override.yaml`](operations/configuration.
 | `PULSEWARD_SECURITY_RETENTION_DAYS` | 30 | raw security events (findings and their evidence are kept) |
 | `PULSEWARD_AUDIT_RETENTION_DAYS` | 365 | audit log (0 keeps it forever) |
 
-Size per product (each product has its own schema):
+Instance admins see the size of the whole database under Account > Instance admin (Database): by product, by its biggest tables, and per day of the data for what is kept in daily partitions (Observe, Security events, Uptime check results; at most the last 90 days). Rising bars mean the database grows faster than before; days past their retention are gone, so the chart is not a history of the total. The same per product from the command line (each product has its own schema):
 
 ```sh
 docker compose exec -T postgres psql -U pulseward -d pulseward -c "
@@ -139,7 +139,7 @@ On the instance admin page (Account > Instance admin, table Organizations) an in
 
 Without monthly limits (the default) nothing is refused. Every organization's usage (Organization settings > Usage, admins) is metered either way. Limit changes are recorded in the organization's audit log as `usage.limits.updated`.
 
-Clicking a project there lists the data it stores per product (error events, issues, releases, feedback, source maps, logs, spans, metric points, security events and findings, check results, pings, resolved incidents) with row counts. Admins can delete one kind, all of it or what is dated before a day (UTC), after typing the project slug. Error events count by the day they arrived. A large delete can take minutes and continues if the page loses the connection; a second delete of the same data is refused until the first is done. Deleting does not lower usage already counted; it is recorded in the audit log as `usage.data.deleted`.
+Clicking a project there lists the data it stores per product (error events, issues, releases, feedback, source maps, logs, spans, metric points, security events and findings, check results, pings, resolved incidents) with row counts and approximate sizes. A size is estimated from a sample of the project's own rows plus the share of the indexes, and includes what belongs to the kind (the files of source map bundles, the evidence of findings). Expect it to be 5 to 20 % too low, and further off for small tables or where row sizes vary a lot; space already freed inside a table is not part of it. The Usage page also charts what arrived per month, which is not the stored size. Admins can delete one kind, all of it or what is dated before a day (UTC), after typing the project slug. Error events count by the day they arrived. A large delete can take minutes and continues if the page loses the connection; a second delete of the same data is refused until the first is done. Deleting does not lower usage already counted; it is recorded in the audit log as `usage.data.deleted`.
 
 ## PostgreSQL tuning for large installations
 

@@ -56,8 +56,17 @@ func TestStoredAndPurge(t *testing.T) {
 		t.Fatalf("other project's events = %d, want 1 kept", n)
 	}
 	// Source maps take the pending upload chunks along.
-	if _, err := e.pool.Exec(ctx, `INSERT INTO errors.upload_chunks (project_id, checksum, data) VALUES ($1, 'c', 'x')`, webID); err != nil {
+	if _, err := e.pool.Exec(ctx, `INSERT INTO errors.upload_chunks (project_id, checksum, data) VALUES ($1, 'c', convert_to(repeat('x', 1000), 'UTF8'))`, webID); err != nil {
 		t.Fatal(err)
+	}
+	list, err := e.mod.Stored(ctx, webID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list { // blobs of other tables count in the size, not as rows
+		if s.Kind == "sourcemaps" && (s.Rows != 0 || s.Bytes < 1000) {
+			t.Fatalf("source maps with a pending chunk = %+v", s)
+		}
 	}
 	if _, err := e.mod.Purge(ctx, webID, "sourcemaps", time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
