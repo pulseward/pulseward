@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-28
+
 ### Added
 
 - **Metric history** (Observe): metrics now stay for 90 days. Once Observe's retention ends, they are kept as one value per series and 5 minutes, which needs a small part of the space. Metric charts and dashboards offer the last 30 and 90 days. The history starts with the first day deleted after the update. Instance admins set the days under Account > Instance admin, or with `PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS`.
