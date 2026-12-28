@@ -173,7 +173,7 @@ describe("two-factor panel", () => {
     expect(screen.getByText(/Ask for a passkey or a code/)).toBeTruthy();
     expect(regenerate()).toBeTruthy();
     expect(screen.getByText("Enabled")).toBeTruthy();
-    expect(screen.queryByLabelText("Authenticator or recovery code")).toBeNull();
+    expect(screen.queryByLabelText("Authenticator code")).toBeNull();
   });
 
   it("enables the app next to a passkey without new codes or a sign-out", async () => {
@@ -206,7 +206,21 @@ describe("two-factor panel", () => {
     expect(regenerate()).toBeTruthy();
     expect(screen.getByRole("button", { name: "Disable two-factor authentication" })).toBeTruthy();
     // The password form and the removal form.
-    expect(screen.getAllByLabelText("Authenticator or recovery code")).toHaveLength(2);
+    expect(screen.getAllByLabelText("Authenticator code")).toHaveLength(2);
+  });
+
+  // Password managers such as Bitwarden offer no code for a field whose own texts mention recovery or backup.
+  it("keeps recovery codes out of the code fields' own texts", async () => {
+    open(
+      { twoFactorEnabled: true, totpEnabled: true },
+      { "POST /api/v1/account/2fa/recovery-codes": [[403, error("reauth_required", "Confirm it's you first.")]] },
+    );
+    await userEvent.click(regenerate()!);
+    await userEvent.click(await screen.findByRole("button", { name: "Generate codes" }));
+    await screen.findByText(/^This is a sensitive change.*recovery codes works too/);
+    const fields = [...document.querySelectorAll('input[autocomplete="one-time-code"]')];
+    expect(fields).toHaveLength(3); // password form, removal form, confirm dialog
+    for (const f of fields) expect(f.closest(".rax-field")!.textContent).not.toMatch(/recovery|backup/i);
   });
 
   it.each([
@@ -215,7 +229,7 @@ describe("two-factor panel", () => {
   ])("says that the app was removed and keeps focus (passkey stays: %s)", async (hasPasskey, name, toast) => {
     const { calls } = open({ twoFactorEnabled: true, totpEnabled: true, hasPasskey });
     const form = screen.getByRole("heading", { level: 3, name }).closest("form")!;
-    await userEvent.type(within(form).getByLabelText("Authenticator or recovery code"), "123456");
+    await userEvent.type(within(form).getByLabelText("Authenticator code"), "123456");
     await userEvent.click(within(form).getByRole("button", { name }));
     expect(await screen.findByText(toast)).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Two-factor authentication" }));

@@ -68,9 +68,12 @@ function PasswordPanel() {
           <Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />
         </Field>
         {(user?.totpEnabled || a.fields.code) && (
-          <Field label="Authenticator or recovery code" hint="Needed when you set a password for the first time." error={a.fields.code}>
-            <Input autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
-          </Field>
+          <div className="flex flex-col gap-2">
+            <Field label="Authenticator code" hint="Needed when you set a password for the first time." error={a.fields.code}>
+              <Input autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
+            </Field>
+            <p className="text-ink-2">One of your recovery codes works too.</p>
+          </div>
         )}
         <div>
           <Button type="submit" variant="primary" loading={a.busy}>
@@ -219,8 +222,9 @@ function RemoveTotp({ onRemoved }: { onRemoved: () => void }) {
   return (
     <form onSubmit={disable} className="flex flex-col gap-5" noValidate>
       <h3 className="font-semibold text-ink">{title}</h3>
+      <p className="text-ink-2">Enter a code from your authenticator app, or one of your recovery codes.</p>
       {a.message && <Alert tone="danger">{a.message}</Alert>}
-      <Field label="Authenticator or recovery code" error={a.fields.code}>
+      <Field label="Authenticator code" error={a.fields.code}>
         <Input autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} />
       </Field>
       <div>

@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Account: Bitwarden recognizes the authenticator code fields under Account > Security and in the "Confirm it's you" dialog and can fill them. Recovery codes still work there.
+
 ## [0.32.0] - 2026-12-28
 
 ### Added

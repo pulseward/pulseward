@@ -99,7 +99,7 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
       title="Confirm it's you"
       description={
         byCode || byPassword
-          ? "This is a sensitive change to your account. Confirm it to continue."
+          ? `This is a sensitive change to your account. Confirm it to continue.${byCode && user?.totpEnabled ? " One of your recovery codes works too." : ""}`
           : "This is a sensitive change to your account. Sign in again with a linked account to continue."
       }
       footer={
@@ -128,7 +128,7 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
             </div>
           )}
           {byCode ? (
-            <Field label={user?.totpEnabled ? "Authenticator or recovery code" : "Recovery code"} error={a.fields.code}>
+            <Field label={user?.totpEnabled ? "Authenticator code" : "Recovery code"} error={a.fields.code}>
               <Input autoFocus={!byPasskey} autoComplete="one-time-code" value={value} onChange={(e) => setValue(e.target.value)} />
             </Field>
           ) : (

@@ -11,7 +11,7 @@ What every dashboard page follows. Read `apps/web/node_modules/@a31labs/rax/DESI
 - **Phones**: what sticks to the bottom needs `bottom-(--rax-shell-bottom,0px)` (the height of rax's tab bar).
 - **Dark mode**: rax `data-mode` on `<html>`, toggled by rax `ThemeToggle`.
 - **State**: React state and hooks plus router loaders. No Redux, Zustand or React Query unless agreed.
-- **Forms**: validation errors from the server (`ApiError.fields`) show next to the field via rax `Field`. Pages and sections that are only forms or settings panels (General settings, Repository, Privacy, the admin page's Email and IP geolocation, Uptime alerts, account pages) stay within `max-w-3xl`; tables and lists use the full width.
+- **Forms**: validation errors from the server (`ApiError.fields`) show next to the field via rax `Field`. Pages and sections that are only forms or settings panels (General settings, Repository, Privacy, the admin page's Email and IP geolocation, Uptime alerts, account pages) stay within `max-w-3xl`; tables and lists use the full width. The label and hint of an `autoComplete="one-time-code"` field must not say "recovery" or "backup": Bitwarden then offers no code. Say it outside the `Field`.
 - **Path alias**: `@/*` maps to `apps/web/src/*`.
 - **Everything is actionable** (UI): values people copy (IDs, short IDs, IPs, trace/span/event IDs, hashes, URLs, release versions, user IDs and emails, key prefixes, DSNs) get a copy button.
   - Entities with a view of their own (issue, event, release, environment, user, IP, trace, service, monitor, finding) are links to it (IPs and users to the entity pages, releases to the Errors release page), or to the list filtered by them.
