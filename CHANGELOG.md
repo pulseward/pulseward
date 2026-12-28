@@ -4,11 +4,19 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Passkeys**: sign in with a passkey, set up the instance or sign up with one instead of a password, and use it as the second factor after a password or provider sign-in. Add and remove them under Account > Security. Organizations can allow or exclude them as a sign-in method. Passkeys need `PULSEWARD_BASE_URL` to be https (or http on `localhost`) with a domain name.
+  - An organization that restricts sign-in methods has to allow **Passkey** first.
+  - `passkey` is now a reserved ID in `PULSEWARD_OIDC_PROVIDERS`.
+  - Do not go back to, or keep running, an older version on the same database: it does not know passkeys as a second factor and lets a password alone in.
+
 ### Fixed
 
 - Alerts: an alert or recovery decided at the moment Pulseward stops is no longer lost. An Observe recovery lost this way left the incident open in PagerDuty and similar tools.
 - Archive: the audit log's first copy starts with the first day that has entries for the organization, also when these are only its members' sign-ins and account changes. Days skipped so far are copied on their own after the update.
 - Usage: quotas apply from the first request after a start.
+- Accounts: a request held open during a password reset can no longer create an API token or change the email address after the reset has signed its session out.
 
 ## [0.31.2] - 2026-12-28
 

@@ -4,7 +4,7 @@ The shared services product modules reach only through the kernel. Each package 
 
 | Package | Implements | Role |
 |---|---|---|
-| `auth` | `kernel.Authenticator` | users, sessions, passwords, OAuth/OIDC, 2FA, email verification, personal API tokens (`pwt_`), instance admin API |
+| `auth` | `kernel.Authenticator` | users, sessions, passwords, passkeys, OAuth/OIDC, 2FA, email verification, personal API tokens (`pwt_`), instance admin API |
 | `tenancy` | `kernel.Tenancy` (incl. `Can`), `kernel.KeyAuthenticator` | orgs, projects, environments, memberships, roles, grants, invitations, project API keys; the access model |
 | `audit` | `kernel.Auditor` | audit log storage and API |
 | `mail` | `kernel.Mailer` (`Deps.Mail`) | SMTP email with a sealed outbox |

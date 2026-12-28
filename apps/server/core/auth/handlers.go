@@ -3,17 +3,23 @@
 package auth
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"strings"
 	"unicode/utf8"
+	"uuid"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
@@ -23,6 +29,7 @@ var (
 	errPendingGone   = kernel.Errorf(http.StatusUnauthorized, "two_factor_expired", "The sign-in expired. Sign in again.")
 	errSignupClosed  = kernel.Errorf(http.StatusForbidden, "signup_closed", "Sign-up needs an invitation.")
 	errBadInvitation = kernel.Errorf(http.StatusForbidden, "invalid_invitation", "The invitation is invalid or expired.")
+	errAlreadySetUp  = kernel.Errorf(http.StatusConflict, "already_set_up", "Pulseward is already set up.")
 	errEmailTaken    = kernel.Invalid(map[string]string{"email": "is already registered"})
 )
 
@@ -100,41 +107,119 @@ type signupInput struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 	Invite   string `json:"invite"`
+	// Instead of a password. Raw: see addPasskey.
+	Passkey json.RawMessage `json:"passkey"`
 }
 
-func (in signupInput) validate() error {
+// validate: a sign-up has either a password or a passkey, its options step neither.
+func (in signupInput) validate(options bool) error {
 	f := map[string]string{}
 	validName(f, in.Name)
 	validEmail(f, in.Email)
-	validPassword(f, "password", in.Password)
+	passkey := len(in.Passkey) > 0
+	switch {
+	case options:
+		if in.Password != "" {
+			f["password"] = "is not allowed here"
+		}
+		if passkey {
+			f["passkey"] = "is not allowed here"
+		}
+	case !passkey:
+		validPassword(f, "password", in.Password)
+	case in.Password != "":
+		f["password"] = "must be empty with a passkey"
+	}
 	if len(f) > 0 {
 		return kernel.Invalid(f)
 	}
 	return nil
 }
 
+// signupRequest reads and checks the body of setup and register (purpose), or of their options step.
+func (m *Module) signupRequest(w http.ResponseWriter, r *http.Request, purpose string, options bool) (in signupInput, err error) {
+	if err := requireXRW(r); err != nil {
+		return in, err
+	}
+	if options && m.webauthn == nil {
+		return in, errPasskeysOff
+	}
+	if err := kernel.DecodeJSON(w, r, &in); err != nil {
+		return in, err
+	}
+	if passkey := len(in.Passkey) > 0; passkey && !options {
+		if m.webauthn == nil {
+			return in, errPasskeysOff
+		}
+		// The options step has counted this sign-up already, and its challenge works once.
+		if !m.allowIP(r, "signup-passkey", limitPerIP) {
+			return in, errRateLimited
+		}
+	} else if !m.allowIP(r, purpose, limitSignup) || !m.allowAccount(purpose+":email:"+normEmail(in.Email), limitPerEmail) {
+		return in, errRateLimited
+	}
+	if purpose == purposeSetup && in.Invite != "" {
+		return in, kernel.Invalid(map[string]string{"invite": "is not allowed here"})
+	}
+	return in, in.validate(options)
+}
+
+// newUser is how the account of a sign-up is signed in to: a password hash or a passkey.
+type newUser struct {
+	id   string
+	hash *string
+	cred *webauthn.Credential
+}
+
+// insertUser stores the account of a sign-up; with a passkey it returns the recovery codes. admin:
+// the instance's first user, verified because whoever runs the instance chose the address.
+func (m *Module) insertUser(ctx context.Context, tx pgx.Tx, in signupInput, u newUser, admin bool) ([]string, error) {
+	_, err := tx.Exec(ctx, `INSERT INTO auth.users (id, email, name, password_hash, instance_admin, email_verified_at)
+		VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 THEN now() END)`,
+		u.id, strings.TrimSpace(in.Email), strings.TrimSpace(in.Name), u.hash, admin)
+	if isUniqueViolation(err) {
+		return nil, errEmailTaken
+	}
+	if err != nil || u.cred == nil {
+		return nil, err
+	}
+	device := clientinfo.Lookup(netip.Addr{}, kernel.MetaFrom(ctx).UserAgent).Device()
+	if _, err := m.insertPasskey(ctx, tx, u.id, u.cred, cmp.Or(device, "Passkey")); err != nil {
+		return nil, err
+	}
+	return m.replaceRecoveryCodes(ctx, tx, u.id)
+}
+
+// signedUp signs the new user in and answers setup and register. codes: signed up with a passkey.
+func (m *Module) signedUp(w http.ResponseWriter, r *http.Request, userID string, codes []string) error {
+	if codes == nil {
+		return m.firstFactorPassed(w, r, userID, "password", false)
+	}
+	if err := m.startSession(w, r, userID, "passkey", true); err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "recoveryCodes": codes})
+	return nil
+}
+
 // setup creates the first user (the instance admin). Only while no user exists.
 func (m *Module) setup(w http.ResponseWriter, r *http.Request) error {
-	if err := requireXRW(r); err != nil {
+	in, err := m.signupRequest(w, r, purposeSetup, false)
+	if err != nil {
 		return err
 	}
 	ctx := r.Context()
-	var in signupInput
-	if err := kernel.DecodeJSON(w, r, &in); err != nil {
-		return err
+	var u newUser
+	if len(in.Passkey) > 0 {
+		u, err = m.signupPasskey(w, r, purposeSetup, in.Passkey)
+		if err != nil {
+			return err
+		}
+	} else {
+		u = newUser{id: uuid.NewV7().String(), hash: new(hashPassword(in.Password))}
 	}
-	if !m.allowIP(r, "setup", limitSignup) || !m.allowAccount("setup:email:"+normEmail(in.Email), limitPerEmail) {
-		return errRateLimited
-	}
-	if in.Invite != "" {
-		return kernel.Invalid(map[string]string{"invite": "is not allowed here"})
-	}
-	if err := in.validate(); err != nil {
-		return err
-	}
-	hash := hashPassword(in.Password)
-	var id string
-	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+	var codes []string
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		// Serialises concurrent setups: the second one sees the first user.
 		if _, err := tx.Exec(ctx, `LOCK TABLE auth.users IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return err
@@ -144,21 +229,17 @@ func (m *Module) setup(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if exists {
-			return kernel.Errorf(http.StatusConflict, "already_set_up", "Pulseward is already set up.")
+			return errAlreadySetUp
 		}
-		// The first user is verified: whoever runs the instance chose the address.
-		return tx.QueryRow(ctx, `INSERT INTO auth.users (email, name, password_hash, instance_admin, email_verified_at)
-			VALUES ($1, $2, $3, true, now()) RETURNING id::text`, strings.TrimSpace(in.Email), strings.TrimSpace(in.Name), hash).Scan(&id)
+		codes, err = m.insertUser(ctx, tx, in, u, true)
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	m.audit(ctx, id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: id,
+	m.audit(ctx, u.id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: u.id,
 		Meta: map[string]any{"method": "setup", "instance_admin": true}})
-	if err := m.startSession(w, r, id, "password", false); err != nil {
-		return err
-	}
-	return ok(w, "ok")
+	return m.signedUp(w, r, u.id, codes)
 }
 
 // signupAllowed: open sign-up, or a pending invitation for exactly this email.
@@ -188,49 +269,53 @@ func (m *Module) needsSetup(ctx context.Context) (bool, error) {
 	return empty, err
 }
 
-func (m *Module) register(w http.ResponseWriter, r *http.Request) error {
-	if err := requireXRW(r); err != nil {
-		return err
-	}
-	ctx := r.Context()
-	var in signupInput
-	if err := kernel.DecodeJSON(w, r, &in); err != nil {
-		return err
-	}
-	if !m.allowIP(r, "register", limitSignup) || !m.allowAccount("register:email:"+normEmail(in.Email), limitPerEmail) {
-		return errRateLimited
-	}
-	if err := in.validate(); err != nil {
-		return err
-	}
+// registerAllowed: the instance is set up and this person may sign up.
+func (m *Module) registerAllowed(ctx context.Context, in signupInput) error {
 	if empty, err := m.needsSetup(ctx); err != nil {
 		return err
 	} else if empty {
 		return kernel.Errorf(http.StatusConflict, "needs_setup", "Set up Pulseward first.")
 	}
-	if err := m.signupAllowed(ctx, in.Invite, in.Email); err != nil {
-		return err
-	}
-	var id string
-	err := m.deps.Pool.QueryRow(ctx, `INSERT INTO auth.users (email, name, password_hash) VALUES ($1, $2, $3) RETURNING id::text`,
-		strings.TrimSpace(in.Email), strings.TrimSpace(in.Name), hashPassword(in.Password)).Scan(&id)
-	if isUniqueViolation(err) {
-		return errEmailTaken
-	}
+	return m.signupAllowed(ctx, in.Invite, in.Email)
+}
+
+func (m *Module) register(w http.ResponseWriter, r *http.Request) error {
+	in, err := m.signupRequest(w, r, purposeRegister, false)
 	if err != nil {
 		return err
 	}
-	m.audit(ctx, id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: id,
-		Meta: map[string]any{"method": "password", "invited": in.Invite != ""}})
-	// The address is unverified (an invitation link does not prove it: the inviter sees the link
-	// too); with email on, a verification link goes out. A failure only means using "send again".
-	if err := m.sendVerification(ctx, id); err != nil {
-		m.deps.Log.Error("verification email", "user_id", id, "err", err)
+	ctx := r.Context()
+	method := "password"
+	var u newUser
+	if len(in.Passkey) > 0 {
+		method = "passkey"
+		// Before anything about the address or the invitation is answered: guessing costs a challenge.
+		if u, err = m.signupPasskey(w, r, purposeRegister, in.Passkey); err != nil {
+			return err
+		}
 	}
-	if err := m.startSession(w, r, id, "password", false); err != nil {
+	if err := m.registerAllowed(ctx, in); err != nil {
 		return err
 	}
-	return ok(w, "ok")
+	if u.cred == nil {
+		u = newUser{id: uuid.NewV7().String(), hash: new(hashPassword(in.Password))}
+	}
+	var codes []string
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		codes, err = m.insertUser(ctx, tx, in, u, false)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	m.audit(ctx, u.id, kernel.AuditEvent{Action: "auth.user.created", TargetType: "user", TargetID: u.id,
+		Meta: map[string]any{"method": method, "invited": in.Invite != ""}})
+	// The address is unverified (an invitation link does not prove it: the inviter sees the link
+	// too); with email on, a verification link goes out. A failure only means using "send again".
+	if err := m.sendVerification(ctx, u.id); err != nil {
+		m.deps.Log.Error("verification email", "user_id", u.id, "err", err)
+	}
+	return m.signedUp(w, r, u.id, codes)
 }
 
 func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
@@ -261,8 +346,7 @@ func (m *Module) login(w http.ResponseWriter, r *http.Request) error {
 	var id string
 	var hash *string
 	var twoFactor bool
-	err := m.deps.Pool.QueryRow(ctx, `SELECT u.id::text, u.password_hash,
-			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+	err := m.deps.Pool.QueryRow(ctx, `SELECT u.id::text, u.password_hash, `+twoFactorOn+`
 		FROM auth.users u WHERE lower(u.email) = $1`, email).Scan(&id, &hash, &twoFactor)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -317,46 +401,98 @@ func (m *Module) startPending(w http.ResponseWriter, ctx context.Context, userID
 	return nil
 }
 
+// pendingLogin returns the sign-in that waits for its second factor in this browser: the hash that
+// identifies it, the user and the method of the first step.
+func (m *Module) pendingLogin(w http.ResponseWriter, r *http.Request) (hash []byte, userID, method string, err error) {
+	c, err := r.Cookie(twoFactorCookie)
+	if err != nil {
+		return nil, "", "", errPendingGone
+	}
+	hash = hashToken(c.Value)
+	err = m.deps.Pool.QueryRow(r.Context(), `SELECT user_id::text, method FROM auth.pending_logins WHERE token_hash = $1 AND expires_at > now()`,
+		hash).Scan(&userID, &method)
+	if errors.Is(err, pgx.ErrNoRows) {
+		m.clearCookie(w, twoFactorCookie)
+		err = errPendingGone
+	}
+	return hash, userID, method, err
+}
+
+// secondFactors tells the sign-in page what the pending sign-in can be finished with, next to a
+// recovery code.
+func (m *Module) secondFactors(w http.ResponseWriter, r *http.Request) error {
+	if !m.allowIP(r, "2fa-factors", limitPerIP) {
+		return errRateLimited
+	}
+	_, userID, _, err := m.pendingLogin(w, r)
+	if err != nil {
+		return err
+	}
+	u, err := m.userByID(r.Context(), userID)
+	if err != nil {
+		return err
+	}
+	kernel.WriteJSON(w, http.StatusOK, map[string]bool{"totp": u.TOTPEnabled, "passkey": u.HasPasskey && m.webauthn != nil})
+	return nil
+}
+
+func (m *Module) login2FAOptions(w http.ResponseWriter, r *http.Request) error {
+	if err := requireXRW(r); err != nil {
+		return err
+	}
+	if m.webauthn == nil {
+		return errPasskeysOff
+	}
+	if !m.allowIP(r, "2fa-options", limitPerIP) {
+		return errRateLimited
+	}
+	_, userID, _, err := m.pendingLogin(w, r)
+	if err != nil {
+		return err
+	}
+	return m.passkeyOptions(w, r, purposeSecondFactor, "", userID)
+}
+
 func (m *Module) login2FA(w http.ResponseWriter, r *http.Request) error {
 	if err := requireXRW(r); err != nil {
 		return err
 	}
 	ctx := r.Context()
 	var in struct {
-		Code string `json:"code"`
+		Code    string          `json:"code"`
+		Passkey json.RawMessage `json:"passkey"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
+	passkey := len(in.Passkey) > 0
+	if passkey && m.webauthn == nil {
+		return errPasskeysOff
+	}
 	if !m.allowIP(r, "2fa", limitPerIP) {
 		return errRateLimited
 	}
-	c, err := r.Cookie(twoFactorCookie)
-	if err != nil {
-		return errPendingGone
-	}
-	hash := hashToken(c.Value)
-	var userID, method string
-	err = m.deps.Pool.QueryRow(ctx, `SELECT user_id::text, method FROM auth.pending_logins WHERE token_hash = $1 AND expires_at > now()`,
-		hash).Scan(&userID, &method)
-	if errors.Is(err, pgx.ErrNoRows) {
-		m.clearCookie(w, twoFactorCookie)
-		return errPendingGone
-	}
+	hash, userID, method, err := m.pendingLogin(w, r)
 	if err != nil {
 		return err
 	}
-	if !m.allowAccount("2fa:user:"+userID, limitPerEmail) {
-		return errRateLimited
+	if passkey {
+		err = m.confirmPasskey(w, r, purposeSecondFactor, "", userID, in.Passkey)
+	} else {
+		if !m.allowAccount("2fa:user:"+userID, limitPerEmail) {
+			return errRateLimited
+		}
+		var valid bool
+		if valid, err = m.verifySecondFactor(ctx, userID, in.Code); err == nil && !valid {
+			err = errWrongCode
+		}
 	}
-	valid, err := m.verifySecondFactor(ctx, userID, in.Code)
-	if err != nil {
-		return err
-	}
-	if !valid {
+	if errors.Is(err, errWrongCode) || errors.Is(err, errPasskeyRejected) || errors.Is(err, errPasskeyUnknown) {
 		m.deps.Log.Warn("sign-in failed", "method", method, "reason", "wrong_second_factor", "user_id", userID)
 		m.auditFailed(ctx, userID, method, "wrong_second_factor")
-		return errWrongCode
+	}
+	if err != nil {
+		return err
 	}
 	tag, err := m.deps.Pool.Exec(ctx, `DELETE FROM auth.pending_logins WHERE token_hash = $1`, hash)
 	if err != nil {
@@ -411,6 +547,7 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	var userID string
 	var unlinked int64
 	var emailed bool // a self-service link (created_by NULL) was mailed to the account's address
+	var passkey bool
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `UPDATE auth.password_resets SET used_at = now()
 			WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING user_id::text, created_by IS NULL`,
@@ -422,6 +559,9 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE auth.users SET password_hash = $2, updated_at = now() WHERE id = $1`, userID, hash); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT `+hasPasskey+` FROM auth.users u WHERE u.id = $1`, userID).Scan(&passkey); err != nil {
 			return err
 		}
 		// A reset recovers the account: linked sign-ins go too, since whoever had access may have
@@ -439,7 +579,9 @@ func (m *Module) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	m.securityMail(ctx, userID, "Your Pulseward password was changed", "Your password was changed with a reset link")
 	m.audit(ctx, userID, kernel.AuditEvent{Action: "auth.password.changed", TargetType: "user", TargetID: userID,
 		Meta: map[string]any{"method": "reset_link", "identitiesUnlinked": unlinked}})
-	if emailed {
+	// A passkey stays and still signs in. If someone else signed up with this address and added it, the
+	// address must not count as proved for them. The owner can verify it after signing in.
+	if emailed && !passkey {
 		if err := m.markVerified(ctx, userID, "reset_link", ""); err != nil {
 			return err
 		}

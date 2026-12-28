@@ -44,6 +44,8 @@ func (m *Module) adminListUsers(w http.ResponseWriter, r *http.Request) error {
 		TwoFactor     bool       `json:"twoFactorEnabled"`
 		HasPassword   bool       `json:"hasPassword"`
 		EmailVerified bool       `json:"emailVerified"`
+		TOTPEnabled   bool       `json:"totpEnabled"`
+		HasPasskey    bool       `json:"hasPasskey"`
 		CreatedAt     time.Time  `json:"createdAt"`
 		LastSeenAt    *time.Time `json:"lastSeenAt"`
 		DisabledAt    *time.Time `json:"disabledAt"`
@@ -248,14 +250,17 @@ func (m *Module) CLIPromote(ctx context.Context, email string) error {
 // CLIResetLink recovers an account from the server's shell (pulseward admin reset): a one-time reset
 // link (resetTTL); every session and API token is revoked at once, as using a reset link does.
 // Two-factor authentication stays on unless disable2FA (pulseward admin reset --disable-2fa: the user
-// lost the second factor and has no recovery codes; whoever runs it controls the server anyway).
+// lost the second factor and has no recovery codes; whoever runs it controls the server anyway), which
+// removes the authenticator app, the recovery codes and all passkeys.
 // created_by is the user itself, not NULL: the link was not mailed, so using it verifies no email
 // address.
 func (m *Module) CLIResetLink(ctx context.Context, email string, disable2FA bool) (url string, twoFactorOff bool, err error) {
 	tok, hash := newToken()
 	var id string
+	var twoFactor bool
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT id::text FROM auth.users WHERE lower(email) = lower($1)`, strings.TrimSpace(email)).Scan(&id)
+		err := tx.QueryRow(ctx, `SELECT u.id::text, `+twoFactorOn+` FROM auth.users u WHERE lower(u.email) = lower($1) FOR UPDATE`,
+			strings.TrimSpace(email)).Scan(&id, &twoFactor)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("no user with the email %s", email)
 		}
@@ -273,13 +278,8 @@ func (m *Module) CLIResetLink(ctx context.Context, email string, disable2FA bool
 		if !disable2FA {
 			return nil
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM auth.totp WHERE user_id = $1`, id)
-		if err != nil {
-			return err
-		}
-		twoFactorOff = tag.RowsAffected() > 0
-		_, err = tx.Exec(ctx, `DELETE FROM auth.recovery_codes WHERE user_id = $1`, id)
-		return err
+		twoFactorOff = twoFactor
+		return deleteSecondFactors(ctx, tx, id)
 	})
 	if err != nil {
 		return "", false, err

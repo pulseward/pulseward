@@ -71,13 +71,6 @@ func (m *Module) changeEmail(w http.ResponseWriter, r *http.Request) error {
 	if len(f) > 0 {
 		return kernel.Invalid(f)
 	}
-	// The address receives password reset links: a stolen session alone must not move it.
-	if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
-		return err
-	}
-	if !m.allowAccount("email:user:"+p.UserID, limitEmailChange) {
-		return errRateLimited
-	}
 	c := emailChange{User: p.UserID, New: in.Email, Expires: time.Now().Add(verifyTTL)}
 	var name string
 	var hash *string
@@ -85,6 +78,14 @@ func (m *Module) changeEmail(w http.ResponseWriter, r *http.Request) error {
 	if err := m.deps.Pool.QueryRow(ctx, `SELECT email, name, password_hash, email_verified_at, EXISTS (SELECT 1 FROM auth.users o WHERE lower(o.email) = lower($2))
 		FROM auth.users WHERE id = $1`, p.UserID, in.Email).Scan(&c.Old, &name, &hash, &c.Verified, &taken); err != nil {
 		return err
+	}
+	// The address receives password reset links: a stolen session alone must not move it.
+	// After reading the password: a reset in between voids the link or fails this check.
+	if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
+		return err
+	}
+	if !m.allowAccount("email:user:"+p.UserID, limitEmailChange) {
+		return errRateLimited
 	}
 	if strings.EqualFold(c.Old, in.Email) {
 		return kernel.Invalid(map[string]string{"email": "is already your address"})

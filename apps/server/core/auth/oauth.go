@@ -78,7 +78,8 @@ func providersFromEnv() ([]ProviderConfig, error) {
 		if id = strings.TrimSpace(id); id == "" {
 			continue
 		}
-		if !providerIDRe.MatchString(id) || id == "google" || id == "microsoft" || id == "github" {
+		// passkey is a sign-in method of its own: organizations allow methods and providers in one list.
+		if !providerIDRe.MatchString(id) || id == "google" || id == "microsoft" || id == "github" || id == "passkey" {
 			return nil, fmt.Errorf("PULSEWARD_OIDC_PROVIDERS: invalid or reserved id %q (lowercase letters and digits)", id)
 		}
 		env := "PULSEWARD_OIDC_" + strings.ToUpper(id)
@@ -260,9 +261,9 @@ func (m *Module) listProviders(w http.ResponseWriter, r *http.Request) error {
 		list = append(list, item{p.ID, p.Label})
 	}
 	// passwordReset: "Forgot password?" works; emailVerification: verification links can be sent
-	// (both: SMTP is configured).
+	// (both: SMTP is configured). passkeyOrigin: the only origin passkeys work on, "" for none.
 	kernel.WriteJSON(w, http.StatusOK, map[string]any{"providers": list, "passwordReset": m.deps.Mail.Enabled(),
-		"emailVerification": m.deps.Mail.Enabled()})
+		"emailVerification": m.deps.Mail.Enabled(), "passkeyOrigin": m.passkeyOrigin})
 	return nil
 }
 
@@ -417,9 +418,8 @@ func (m *Module) finishOAuth(w http.ResponseWriter, r *http.Request) error {
 
 	var userID string
 	var twoFactor bool
-	err = m.deps.Pool.QueryRow(ctx, `SELECT i.user_id::text,
-			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = i.user_id AND t.enabled_at IS NOT NULL)
-		FROM auth.identities i WHERE i.provider = $1 AND i.subject = $2`, p.ID, ident.Subject).Scan(&userID, &twoFactor)
+	err = m.deps.Pool.QueryRow(ctx, `SELECT u.id::text, `+twoFactorOn+`
+		FROM auth.identities i JOIN auth.users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2`, p.ID, ident.Subject).Scan(&userID, &twoFactor)
 	known := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err

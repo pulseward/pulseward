@@ -4,6 +4,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -22,6 +23,7 @@ var (
 	errNo2FA      = kernel.Errorf(http.StatusConflict, "two_factor_disabled", "Two-factor authentication is not enabled.")
 	errHas2FA     = kernel.Errorf(http.StatusConflict, "two_factor_enabled", "Two-factor authentication is already enabled.")
 	errLastMethod = kernel.Errorf(http.StatusConflict, "last_sign_in_method", "This is your only way to sign in. Set a password or link another account first.")
+	errSignedOut  = kernel.Errorf(http.StatusUnauthorized, "unauthenticated", "Sign in to continue.")
 	errReauth     = kernel.Errorf(http.StatusForbidden, "reauth_required", "Confirm it's you first.")
 	// Wrong second-factor codes are counted across requests and restarts (auth.totp.failures).
 	errTooManyCodes = kernel.Errorf(http.StatusTooManyRequests, "rate_limited", "Too many wrong codes. Try again in an hour.")
@@ -95,17 +97,24 @@ func (m *Module) revokeAll(ctx context.Context, tx pgx.Tx, userID, keep string) 
 // whether the session passed it).
 func (m *Module) has2FA(ctx context.Context, userID string) (bool, error) {
 	var on bool
-	err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM auth.totp WHERE user_id = $1 AND enabled_at IS NOT NULL)`, userID).Scan(&on)
+	err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM auth.users u WHERE u.id = $1 AND `+twoFactorOn+`)`, userID).Scan(&on)
 	return on, err
 }
 
 // requireRecentAuth guards changes that hand out a lasting way in (an authenticator, recovery codes,
 // a linked account, a first password, an API token): a stolen session alone must not be enough. The session must have signed in or
-// confirmed with a password or 2FA code (reauth) within reauthTTL.
+// confirmed with a password, 2FA code or passkey (reauth) within reauthTTL.
+//
+// A session revoked since the router checked it is refused too: a client can hold its request body
+// back until after a password reset.
 func (m *Module) requireRecentAuth(ctx context.Context, sessionID string) error {
 	var recent bool
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT coalesce(reauth_at, created_at) > now() - make_interval(secs => $2)
-		FROM auth.sessions WHERE id = $1`, sessionID, reauthTTL.Seconds()).Scan(&recent); err != nil {
+	err := m.deps.Pool.QueryRow(ctx, `SELECT coalesce(reauth_at, created_at) > now() - make_interval(secs => $2)
+		FROM auth.sessions WHERE id = $1 AND revoked_at IS NULL`, sessionID, reauthTTL.Seconds()).Scan(&recent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errSignedOut
+	}
+	if err != nil {
 		return err
 	}
 	if !recent {
@@ -114,28 +123,48 @@ func (m *Module) requireRecentAuth(ctx context.Context, sessionID string) error 
 	return nil
 }
 
-// reauth confirms the session's user: the 2FA code when 2FA is on (a password alone must not
-// unlock what 2FA protects), else the password. Accounts with neither sign in again (409).
+func (m *Module) reauthOptions(w http.ResponseWriter, r *http.Request) error {
+	if m.webauthn == nil {
+		return errPasskeysOff
+	}
+	p := principal(r)
+	if !m.allowAccount("reauth-options:user:"+p.UserID, limitPerIP) {
+		return errRateLimited
+	}
+	return m.passkeyOptions(w, r, purposeReauth, p.SessionID, p.UserID)
+}
+
+// reauth confirms the session's user: a passkey or the 2FA code when 2FA is on (a password alone
+// must not unlock what 2FA protects), else the password. Accounts with neither sign in again (409).
 func (m *Module) reauth(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p := principal(r)
 	var in struct {
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Password string          `json:"password"`
+		Code     string          `json:"code"`
+		Passkey  json.RawMessage `json:"passkey"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if !m.allowAccount("reauth:user:"+p.UserID, limitPerEmail) {
+	passkey := len(in.Passkey) > 0
+	if passkey && m.webauthn == nil {
+		return errPasskeysOff
+	}
+	if !passkey && !m.allowAccount("reauth:user:"+p.UserID, limitPerEmail) {
 		return errRateLimited
 	}
 	var hash *string
 	var twoFactor bool
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT password_hash, EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT password_hash, `+twoFactorOn+`
 		FROM auth.users u WHERE id = $1`, p.UserID).Scan(&hash, &twoFactor); err != nil {
 		return err
 	}
 	switch {
+	case passkey:
+		if err := m.confirmPasskey(w, r, purposeReauth, p.SessionID, p.UserID, in.Passkey); err != nil {
+			return err
+		}
 	case twoFactor:
 		if in.Code == "" {
 			return kernel.Invalid(map[string]string{"code": "is required"})
@@ -169,8 +198,9 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
-		// Code (TOTP or recovery code) is required to set a first password on an account with 2FA:
-		// otherwise a hijacked session could mint a credential without any proof of identity.
+		// Code (TOTP or recovery code) proves identity when setting a first password on an account
+		// with 2FA. Required with an authenticator app; an account with only a passkey can do
+		// without it after a recent sign-in, or a password would cost it a recovery code.
 		Code string `json:"code"`
 	}
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
@@ -180,21 +210,20 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 		return errRateLimited
 	}
 	var current *string
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT password_hash FROM auth.users WHERE id = $1`, p.UserID).Scan(&current); err != nil {
+	var totp, passkey bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT u.password_hash, `+totpOn+`, `+hasPasskey+` FROM auth.users u WHERE u.id = $1`,
+		p.UserID).Scan(&current, &totp, &passkey); err != nil {
 		return err
 	}
+	byCode := current == nil && (totp || passkey && in.Code != "")
 	f := map[string]string{}
-	var twoFactor bool
-	var err error
 	if current != nil {
 		if in.CurrentPassword == "" {
 			f["currentPassword"] = "is required"
 		} else if !verifyPassword(*current, truncate(in.CurrentPassword, 1024)) {
 			f["currentPassword"] = "is wrong"
 		}
-	} else if twoFactor, err = m.has2FA(ctx, p.UserID); err != nil {
-		return err
-	} else if twoFactor {
+	} else if byCode {
 		if in.Code == "" {
 			f["code"] = "is required"
 		} else if valid, err := m.verifySecondFactor(ctx, p.UserID, in.Code); err != nil {
@@ -207,15 +236,15 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 	if len(f) > 0 {
 		return kernel.Invalid(f)
 	}
-	// A first password without 2FA has no proof of identity in the request: only after a recent
+	// A first password without a code has no proof of identity in the request: only after a recent
 	// sign-in or confirmation, so a stolen session cannot turn itself into a lasting credential.
-	if current == nil && !twoFactor {
+	if current == nil && !byCode {
 		if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
 			return err
 		}
 	}
 	hash := hashPassword(in.NewPassword)
-	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE auth.users SET password_hash = $2, updated_at = now() WHERE id = $1`, p.UserID, hash); err != nil {
 			return err
 		}
@@ -233,18 +262,16 @@ func (m *Module) changePassword(w http.ResponseWriter, r *http.Request) error {
 func (m *Module) setup2FA(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p := principal(r)
-	if on, err := m.has2FA(ctx, p.UserID); err != nil {
+	u, err := m.userByID(ctx, p.UserID)
+	if err != nil {
 		return err
-	} else if on {
+	}
+	if u.TOTPEnabled {
 		return errHas2FA
 	}
 	// Binding an authenticator locks out whoever lacks it: only after a recent sign-in or
 	// confirmation. enable2FA needs no check, it only accepts codes of the secret handed out here.
 	if err := m.requireRecentAuth(ctx, p.SessionID); err != nil {
-		return err
-	}
-	u, err := m.userByID(ctx, p.UserID)
-	if err != nil {
 		return err
 	}
 	secret := newTOTPSecret()
@@ -270,7 +297,7 @@ func (m *Module) enable2FA(w http.ResponseWriter, r *http.Request) error {
 		return errRateLimited
 	}
 	var sealed []byte
-	err := m.deps.Pool.QueryRow(ctx, `SELECT secret FROM auth.totp WHERE user_id = $1 AND enabled_at IS NULL`, p.UserID).Scan(&sealed)
+	err := m.deps.Pool.QueryRow(ctx, `SELECT secret FROM auth.totp WHERE user_id = $1 AND enabled_at IS NULL AND secret IS NOT NULL`, p.UserID).Scan(&sealed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return kernel.Errorf(http.StatusConflict, "two_factor_not_set_up", "Start the two-factor setup first.")
 	}
@@ -285,8 +312,12 @@ func (m *Module) enable2FA(w http.ResponseWriter, r *http.Request) error {
 	if step == 0 {
 		return errWrongCode
 	}
-	var codes []string
+	codes := []string{}
 	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		passkey, err := m.lockPasskeyOwner(ctx, tx, p)
+		if err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE auth.totp SET enabled_at = now(), last_step = $2 WHERE user_id = $1 AND enabled_at IS NULL`, p.UserID, step)
 		if err != nil {
 			return err
@@ -294,13 +325,9 @@ func (m *Module) enable2FA(w http.ResponseWriter, r *http.Request) error {
 		if tag.RowsAffected() == 0 {
 			return errHas2FA
 		}
-		// This session passed 2FA by enabling it; every other session never did and is signed out.
-		if _, err := tx.Exec(ctx, `UPDATE auth.sessions SET two_factor = (id = $2),
-			revoked_at = CASE WHEN id = $2 THEN revoked_at ELSE now() END
-			WHERE user_id = $1 AND revoked_at IS NULL`, p.UserID, p.SessionID); err != nil {
-			return err
+		if !passkey {
+			codes, err = m.firstFactorAdded(ctx, tx, p.UserID, p.SessionID)
 		}
-		codes, err = m.replaceRecoveryCodes(ctx, tx, p.UserID)
 		return err
 	})
 	if err != nil {
@@ -308,6 +335,43 @@ func (m *Module) enable2FA(w http.ResponseWriter, r *http.Request) error {
 	}
 	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.two_factor.enabled", TargetType: "user", TargetID: p.UserID})
 	kernel.WriteJSON(w, http.StatusOK, map[string][]string{"recoveryCodes": codes})
+	return nil
+}
+
+// lockPasskeyOwner locks p's user row, which serialises every change of the account's factors, and
+// then reports whether the account has a passkey. Two statements: one that waited for the lock
+// would still see the passkeys from before the wait. It refuses a session revoked since the router
+// checked it: a client can hold its request body back until after a password reset.
+func (m *Module) lockPasskeyOwner(ctx context.Context, tx pgx.Tx, p kernel.Principal) (passkey bool, err error) {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM auth.users WHERE id = $1 FOR UPDATE`, p.UserID); err != nil {
+		return false, err
+	}
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM auth.passkeys WHERE user_id = $1)
+		FROM auth.sessions WHERE id = $2 AND revoked_at IS NULL`, p.UserID, p.SessionID).Scan(&passkey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errSignedOut
+	}
+	return passkey, err
+}
+
+// firstFactorAdded turns 2FA on for an account that had no factor and returns its recovery codes.
+// The session passed 2FA by adding the factor; every other session never did and is signed out.
+func (m *Module) firstFactorAdded(ctx context.Context, tx pgx.Tx, userID, sessionID string) ([]string, error) {
+	if _, err := tx.Exec(ctx, `UPDATE auth.sessions SET two_factor = (id = $2),
+		revoked_at = CASE WHEN id = $2 THEN revoked_at ELSE now() END
+		WHERE user_id = $1 AND revoked_at IS NULL`, userID, sessionID); err != nil {
+		return nil, err
+	}
+	return m.replaceRecoveryCodes(ctx, tx, userID)
+}
+
+// deleteSecondFactors removes the authenticator app, recovery codes and all passkeys of userID.
+func deleteSecondFactors(ctx context.Context, tx pgx.Tx, userID string) error {
+	for _, table := range []string{"totp", "recovery_codes", "passkeys"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM auth.`+table+` WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -329,13 +393,12 @@ func (m *Module) replaceRecoveryCodes(ctx context.Context, tx pgx.Tx, userID str
 // code. Every caller goes through here, so the persistent failure count covers sign-in and account
 // pages alike: after maxCodeFailures wrong codes it returns errTooManyCodes.
 func (m *Module) verifySecondFactor(ctx context.Context, userID, code string) (bool, error) {
-	var locked bool
-	err := m.deps.Pool.QueryRow(ctx, `SELECT failures >= $2 AND failed_at > now() - make_interval(secs => $3)
-		FROM auth.totp WHERE user_id = $1 AND enabled_at IS NOT NULL`, userID, maxCodeFailures, codeFailureWindow.Seconds()).Scan(&locked)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil // no 2FA: no code is valid
+	if on, err := m.has2FA(ctx, userID); err != nil || !on {
+		return false, err // no 2FA: no code is valid
 	}
-	if err != nil {
+	var locked bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM auth.totp WHERE user_id = $1 AND failures >= $2
+		AND failed_at > now() - make_interval(secs => $3))`, userID, maxCodeFailures, codeFailureWindow.Seconds()).Scan(&locked); err != nil {
 		return false, err
 	}
 	if locked {
@@ -348,9 +411,11 @@ func (m *Module) verifySecondFactor(ctx context.Context, userID, code string) (b
 	if valid {
 		_, err = m.deps.Pool.Exec(ctx, `UPDATE auth.totp SET failures = 0 WHERE user_id = $1`, userID)
 	} else {
-		_, err = m.deps.Pool.Exec(ctx, `UPDATE auth.totp SET failed_at = now(),
-			failures = CASE WHEN failed_at > now() - make_interval(secs => $2) THEN failures + 1 ELSE 1 END
-			WHERE user_id = $1`, userID, codeFailureWindow.Seconds())
+		// Without an authenticator app the row has no secret and only counts.
+		_, err = m.deps.Pool.Exec(ctx, `INSERT INTO auth.totp (user_id, failures, failed_at) VALUES ($1, 1, now())
+			ON CONFLICT (user_id) DO UPDATE SET failed_at = now(),
+			failures = CASE WHEN totp.failed_at > now() - make_interval(secs => $2) THEN totp.failures + 1 ELSE 1 END`,
+			userID, codeFailureWindow.Seconds())
 	}
 	return valid, err
 }
@@ -395,9 +460,9 @@ func (m *Module) disable2FA(w http.ResponseWriter, r *http.Request) error {
 	if err := kernel.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	if on, err := m.has2FA(ctx, p.UserID); err != nil {
+	if u, err := m.userByID(ctx, p.UserID); err != nil {
 		return err
-	} else if !on {
+	} else if !u.TOTPEnabled {
 		return errNo2FA
 	}
 	if !m.allowAccount("2fa-account:user:"+p.UserID, limitPerEmail) {
@@ -413,18 +478,28 @@ func (m *Module) disable2FA(w http.ResponseWriter, r *http.Request) error {
 	if !valid {
 		return errWrongCode
 	}
-	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM auth.totp WHERE user_id = $1`, p.UserID); err != nil {
+	var passkey bool // left: 2FA stays on, and the recovery codes with it
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) (err error) {
+		if passkey, err = m.lockPasskeyOwner(ctx, tx, p); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM auth.recovery_codes WHERE user_id = $1`, p.UserID)
+		if _, err := tx.Exec(ctx, `DELETE FROM auth.totp WHERE user_id = $1`, p.UserID); err != nil || passkey {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM auth.recovery_codes WHERE user_id = $1`, p.UserID)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	m.audit(ctx, p.UserID, kernel.AuditEvent{Action: "auth.two_factor.disabled", TargetType: "user", TargetID: p.UserID})
-	m.securityMail(ctx, p.UserID, "Two-factor authentication was turned off", "Two-factor authentication was turned off")
+	e := kernel.AuditEvent{Action: "auth.two_factor.disabled", TargetType: "user", TargetID: p.UserID}
+	subject, what := "Two-factor authentication was turned off", "Two-factor authentication was turned off"
+	if passkey {
+		e.Meta = map[string]any{"two_factor_on": true}
+		subject, what = "The authenticator app of your Pulseward account was removed", "The authenticator app was removed"
+	}
+	m.audit(ctx, p.UserID, e)
+	m.securityMail(ctx, p.UserID, subject, what)
 	return ok(w, "ok")
 }
 
@@ -478,14 +553,18 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
 		var hasPassword bool
 		var count int
-		// The row lock serialises concurrent unlinks of the same user.
-		if err := tx.QueryRow(ctx, `SELECT password_hash IS NOT NULL FROM auth.users WHERE id = $1 FOR UPDATE`, p.UserID).Scan(&hasPassword); err != nil {
+		// The lock serialises concurrent unlinks and passkey removals, so the last way in stays.
+		passkey, err := m.lockPasskeyOwner(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT password_hash IS NOT NULL FROM auth.users WHERE id = $1`, p.UserID).Scan(&hasPassword); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM auth.identities WHERE user_id = $1`, p.UserID).Scan(&count); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `DELETE FROM auth.identities WHERE id::text = $1 AND user_id = $2 RETURNING provider`,
+		err = tx.QueryRow(ctx, `DELETE FROM auth.identities WHERE id::text = $1 AND user_id = $2 RETURNING provider`,
 			r.PathValue("id"), p.UserID).Scan(&provider)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
@@ -493,7 +572,8 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if !hasPassword && count <= 1 {
+		// A passkey is a way in only while this instance can do WebAuthn.
+		if !hasPassword && count <= 1 && (!passkey || m.webauthn == nil) {
 			return errLastMethod
 		}
 		return nil

@@ -59,7 +59,7 @@ export function LinkedAccountsPage() {
       {error && <Alert tone="danger">{linkErrors[error] ?? "Linking failed."}</Alert>}
       <DataTable
         title="Linked accounts"
-        description="Sign in with these providers instead of your password."
+        description="Other ways to sign in to this account."
         label="Linked accounts"
         rows={ids.data?.identities ?? []}
         columns={columns}

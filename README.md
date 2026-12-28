@@ -75,7 +75,7 @@ Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTel
 - **Open protocols in.** Sentry and OpenTelemetry SDKs as they are; only the DSN or endpoint changes.
 - **Org-wide views.** Every product shows the whole organization with projects as a filter, and shared entity pages for an IP or an end user across products.
 - **Alerts everywhere, defined once.** Slack, Discord, Teams, Google Chat, email, PagerDuty, ntfy, Telegram, push notifications to phones and browsers, Alphorn and signed generic webhooks, or a coding agent that opens a pull request (Claude Code, Grok Build, Codex and Gemini through GitHub Actions), with retries and a delivery log.
-- **Secure by default.** Roles plus fine-grained grants, 2FA, OAuth/OIDC sign-in, org sign-in policies, scoped API tokens, an audit log and an SSRF guard on every outbound check.
+- **Secure by default.** Roles plus fine-grained grants, passkeys, 2FA, OAuth/OIDC sign-in, org sign-in policies, scoped API tokens, an audit log and an SSRF guard on every outbound check.
 - **AI-ready.** Every product has a copyable integration prompt for your coding assistant, and an MCP endpoint lets the assistant create projects, keys, monitors and alert rules for you.
 
 ## Built with rax

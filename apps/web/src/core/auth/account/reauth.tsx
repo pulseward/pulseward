@@ -6,16 +6,18 @@ import { Button } from "@a31labs/rax/button";
 import { Dialog } from "@a31labs/rax/dialog";
 import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
+import { Spinner } from "@a31labs/rax/spinner";
 import { api, ApiError } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
 import { useApi } from "@/kernel/data";
 import { oauthStart, useAction, type Provider } from "../lib";
+import { getPasskey, passkeysAvailable } from "../passkeys";
 
 /**
  * Sensitive account changes (authenticator, recovery codes, linked accounts) answer 403
  * `reauth_required` when the session did not sign in or confirm in the last minutes.
- * `guard(fn)` runs fn; on that error it asks to confirm (2FA code, else password, else a new
- * sign-in with a linked account) and runs fn again. It settles with that second run, so its error
+ * `guard(fn)` runs fn; on that error it asks to confirm (passkey or 2FA code, else password, else
+ * a new sign-in with a linked account) and runs fn again, so fn must hold a whole passkey ceremony. It settles with that second run, so its error
  * shows where the first one's would; cancelling ends it quietly. Render `dialog` once.
  */
 export function useReauth() {
@@ -65,7 +67,21 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
   const a = useAction();
   const byCode = user?.twoFactorEnabled ?? false;
   const byPassword = !byCode && (user?.hasPassword ?? false);
-  const providers = useApi<{ providers: Provider[] }>(open && !byCode && !byPassword ? "/api/v1/auth/providers" : null);
+  const providers = useApi<{ providers: Provider[]; passkeyOrigin?: string }>(
+    open && (user?.hasPasskey || (!byCode && !byPassword)) ? "/api/v1/auth/providers" : null,
+  );
+  const byPasskey = !!user?.hasPasskey && passkeysAvailable(providers.data?.passkeyOrigin);
+
+  // Wait for the answer before showing the form: the code field must not take focus from the passkey.
+  const loading = open && !!user?.hasPasskey && providers.state === "loading";
+
+  const confirmWithPasskey = () =>
+    a.run(async () => {
+      const passkey = await getPasskey("/api/v1/account/reauth/options");
+      await api("/api/v1/account/reauth", { method: "POST", body: { passkey } });
+      setValue("");
+      onConfirmed();
+    }, "passkey");
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -90,7 +106,7 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
         byCode || byPassword ? (
           <>
             <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" type="submit" form="reauth" loading={a.busy}>
+            <Button variant={byPasskey || loading ? "secondary" : "primary"} type="submit" form="reauth" loading={a.running === "run"} aria-disabled={a.busy || loading}>
               Confirm
             </Button>
           </>
@@ -99,12 +115,21 @@ function ReauthDialog({ open, onClose, onConfirmed }: { open: boolean; onClose: 
         )
       }
     >
-      {byCode || byPassword ? (
+      {loading ? (
+        <Spinner />
+      ) : byCode || byPassword ? (
         <form id="reauth" onSubmit={submit} className="flex flex-col gap-4" noValidate>
           {a.message && <Alert tone="danger">{a.message}</Alert>}
+          {byPasskey && (
+            <div>
+              <Button autoFocus variant="primary" onClick={confirmWithPasskey} loading={a.running === "passkey"} aria-disabled={a.busy}>
+                Use your passkey
+              </Button>
+            </div>
+          )}
           {byCode ? (
-            <Field label="Authenticator or recovery code" error={a.fields.code}>
-              <Input autoFocus autoComplete="one-time-code" value={value} onChange={(e) => setValue(e.target.value)} />
+            <Field label={user?.totpEnabled ? "Authenticator or recovery code" : "Recovery code"} error={a.fields.code}>
+              <Input autoFocus={!byPasskey} autoComplete="one-time-code" value={value} onChange={(e) => setValue(e.target.value)} />
             </Field>
           ) : (
             <Field label="Password" error={a.fields.password}>

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/pulseward/pulseward/apps/server/internal/clientinfo"
@@ -33,6 +34,7 @@ const (
 	sessionCookie   = "pw_session"
 	twoFactorCookie = "pw_2fa"
 	oauthCookie     = "pw_oauth"
+	passkeyCookie   = "pw_passkey"
 
 	sessionIdle     = 7 * 24 * time.Hour
 	sessionAbsolute = 30 * 24 * time.Hour
@@ -84,6 +86,10 @@ type Module struct {
 	// resetSlots bounds the reset emails prepared in the background (forgotPassword).
 	resetSlots chan struct{}
 	name       instanceName // settings.go
+	// webauthn and the one origin passkeys work on (what browsers report as location.origin): nil and
+	// "" when the base URL cannot do WebAuthn (passkeys.go).
+	webauthn      *webauthn.WebAuthn
+	passkeyOrigin string
 }
 
 func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
@@ -101,6 +107,7 @@ func New(deps kernel.Deps, tenancy kernel.Tenancy, cfg Config) *Module {
 		byAccount:  ratelimit.NewWindow(),
 		resetSlots: make(chan struct{}, 4),
 	}
+	m.webauthn, m.passkeyOrigin = newWebAuthn(cfg.BaseURL)
 	for _, pc := range cfg.Providers {
 		m.providers = append(m.providers, newProvider(pc, cfg.BaseURL))
 	}
@@ -123,9 +130,15 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.Public("GET", "/auth/session", m.getSession)
 	r.Public("GET", "/auth/providers", m.listProviders)
 	r.Public("POST", "/auth/setup", m.setup)
+	r.Public("POST", "/auth/setup/options", m.signupOptions(purposeSetup))
 	r.Public("POST", "/auth/register", m.register)
+	r.Public("POST", "/auth/register/options", m.signupOptions(purposeRegister))
 	r.Public("POST", "/auth/login", m.login)
+	r.Public("GET", "/auth/login/2fa", m.secondFactors)
+	r.Public("POST", "/auth/login/2fa/options", m.login2FAOptions)
 	r.Public("POST", "/auth/login/2fa", m.login2FA)
+	r.Public("POST", "/auth/passkey/options", m.passkeyLoginOptions)
+	r.Public("POST", "/auth/passkey", m.passkeyLogin)
 	r.Public("POST", "/auth/logout", m.logout)
 	r.Public("POST", "/auth/reset-password", m.resetPassword)
 	r.Public("POST", "/auth/forgot-password", m.forgotPassword)
@@ -142,6 +155,7 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("DELETE", "/account", m.deleteAccount)
 	r.User("POST", "/account/email", m.changeEmail)
 	r.User("POST", "/account/password", m.changePassword)
+	r.User("POST", "/account/reauth/options", m.reauthOptions)
 	r.User("POST", "/account/reauth", m.reauth)
 	r.User("POST", "/account/verify-email", m.resendVerification)
 	r.User("POST", "/account/2fa/setup", m.setup2FA)
@@ -150,6 +164,10 @@ func (m *Module) Register(r *kernel.Router) error {
 	r.User("POST", "/account/2fa/recovery-codes", m.regenerateRecoveryCodes)
 	r.User("GET", "/account/identities", m.listIdentities)
 	r.User("DELETE", "/account/identities/{id}", m.deleteIdentity)
+	r.User("GET", "/account/passkeys", m.listPasskeys)
+	r.User("POST", "/account/passkeys/options", m.addPasskeyOptions)
+	r.User("POST", "/account/passkeys", m.addPasskey)
+	r.User("DELETE", "/account/passkeys/{id}", m.deletePasskey)
 	// Personal API tokens: managed in a session only, so a token can never mint another token.
 	r.User("GET", "/account/tokens", m.listTokens)
 	r.User("POST", "/account/tokens", m.createToken)
@@ -216,7 +234,7 @@ func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) 
 	var lastSeen time.Time
 	// TwoFactor: this session passed 2FA, and 2FA is still on.
 	err = m.deps.Pool.QueryRow(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.last_seen_at, s.method,
-			s.two_factor AND EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+			s.two_factor AND `+twoFactorOn+`
 		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND u.disabled_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
 		hashToken(c.Value), sessionIdle.Seconds()).Scan(&p.SessionID, &p.UserID, &p.InstanceAdmin, &lastSeen, &p.Method, &p.TwoFactor)
@@ -239,7 +257,7 @@ func (m *Module) authenticateSession(r *http.Request) (kernel.Principal, error) 
 // (the conditions of authenticateSession), for core/notifications: a push device lives as long as its session.
 func (m *Module) SessionPrincipals(ctx context.Context, ids []string) (map[string]kernel.Principal, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT s.id::text, u.id::text, u.instance_admin, s.method,
-			s.two_factor AND EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+			s.two_factor AND `+twoFactorOn+`
 		FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
 		WHERE s.id = ANY($1::uuid[]) AND s.revoked_at IS NULL AND u.disabled_at IS NULL AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(secs => $2)`,
 		ids, sessionIdle.Seconds())
@@ -254,8 +272,7 @@ func (m *Module) SessionPrincipals(ctx context.Context, ids []string) (map[strin
 
 // Users implements kernel.Directory.
 func (m *Module) Users(ctx context.Context, ids []string) (map[string]kernel.UserInfo, error) {
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT u.id::text, u.email, u.name, coalesce(u.avatar_url, ''),
-			EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT u.id::text, u.email, u.name, coalesce(u.avatar_url, ''), `+twoFactorOn+`
 		FROM auth.users u WHERE u.id = ANY(SELECT x::uuid FROM unnest($1::text[]) x WHERE pg_input_is_valid(x, 'uuid'))`, ids)
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[kernel.UserInfo])
 	if err != nil {
@@ -280,11 +297,22 @@ type user struct {
 	// EmailVerified: the user proved access to the address (verify.go). Accepting invitations needs
 	// it while email is configured.
 	EmailVerified bool `json:"emailVerified"`
+	// The factors behind TwoFactor: an authenticator app, at least one passkey.
+	TOTPEnabled bool `json:"totpEnabled"`
+	HasPasskey  bool `json:"hasPasskey"`
 }
 
-const userCols = `u.id::text, u.email, u.name, u.avatar_url, u.instance_admin,
-	EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL), u.password_hash IS NOT NULL,
-	u.email_verified_at IS NOT NULL`
+// SQL conditions on auth.users u. An account has two-factor authentication while it has an
+// authenticator app or a passkey; ask twoFactorOn, never one of the tables alone.
+const (
+	totpOn      = `EXISTS (SELECT 1 FROM auth.totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)`
+	hasPasskey  = `EXISTS (SELECT 1 FROM auth.passkeys k WHERE k.user_id = u.id)`
+	twoFactorOn = `(` + totpOn + ` OR ` + hasPasskey + `)`
+)
+
+// userCols is scanned by position into user and adminUser (admin.go).
+const userCols = `u.id::text, u.email, u.name, u.avatar_url, u.instance_admin, ` + twoFactorOn + `, u.password_hash IS NOT NULL,
+	u.email_verified_at IS NOT NULL, ` + totpOn + `, ` + hasPasskey
 
 func (m *Module) userByID(ctx context.Context, id string) (user, error) {
 	rows, _ := m.deps.Pool.Query(ctx, `SELECT `+userCols+` FROM auth.users u WHERE u.id = $1`, id)

@@ -214,7 +214,7 @@ func checkPolicy(p kernel.Principal, requireTwoFactor bool, allowedSignIn []stri
 	return nil
 }
 
-// signInMethod maps a session's method ("password", "oauth:google") to the org setting's IDs.
+// signInMethod maps a session's method ("password", "passkey", "oauth:google") to the org setting's IDs.
 func signInMethod(method string) string { return strings.TrimPrefix(method, "oauth:") }
 
 type querier interface {
