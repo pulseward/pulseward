@@ -13,8 +13,8 @@ import { useAction, useApi } from "@/kernel/data";
 
 type Session = { id: string; current: boolean; createdAt: string; lastSeenAt: string; userAgent: string; device: string; method: string };
 
-/** "password" / "oauth:google" as shown to people; "" for sessions from before methods were recorded. */
-const methodLabel = (m: string) => (m === "password" ? "Password" : m.startsWith("oauth:") ? m.slice(6) : "Unknown");
+/** "password" / "passkey" / "oauth:google" as shown to people; "" for sessions from before methods were recorded. */
+const methodLabel = (m: string) => (m === "password" ? "Password" : m === "passkey" ? "Passkey" : m.startsWith("oauth:") ? m.slice(6) : "Unknown");
 
 export function SessionsPage() {
   const session = useSession();

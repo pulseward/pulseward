@@ -178,7 +178,7 @@ docker compose restart postgres
 
 The first account (created at `/setup`) is the instance admin. Under **Account > Instance admin** an instance admin can make other users admins or take the role back (after a recent sign-in; audited as `auth.user.admin_granted` / `auth.user.admin_revoked`). The last enabled admin can neither be demoted nor disabled, so keep a second admin.
 
-Users manage their own account under **Account**: **Profile** changes the email address (with SMTP the new address must be confirmed by a link, without it the change applies at once) and deletes the account, **Sessions** signs out all other devices. An account cannot be deleted while it is the only owner of an organization or the last enabled instance admin. Deleting removes the user, sessions, API tokens, memberships and personal notifications; comments stay without a name, and the audit log keeps its entries.
+Users manage their own account under **Account**: **Security** manages the password, passkeys and two-factor authentication, **Profile** changes the email address (with SMTP the new address must be confirmed by a link, without it the change applies at once) and deletes the account, **Sessions** signs out all other devices. An account cannot be deleted while it is the only owner of an organization or the last enabled instance admin. Deleting removes the user, sessions, API tokens, memberships and personal notifications; comments stay without a name, and the audit log keeps its entries.
 
 From the server's shell, without signing in (through the image's entrypoint, which loads the generated secret key and database password):
 
@@ -188,11 +188,16 @@ docker compose exec pulseward docker-entrypoint.sh admin promote admin@example.c
 # print a one-time password reset link (1 hour) and sign out all the account's sessions and API
 # tokens; two-factor authentication stays on
 docker compose exec pulseward docker-entrypoint.sh admin reset admin@example.com
-# the same, and turn the account's two-factor authentication off
+# the same, and turn the account's two-factor authentication off (removes the authenticator app,
+# recovery codes and all passkeys)
 docker compose exec pulseward docker-entrypoint.sh admin reset --disable-2fa admin@example.com
 ```
 
-Outside Docker, run `pulseward admin promote <email>` or `pulseward admin reset [--disable-2fa] <email>` with the server's environment (`DATABASE_URL`, `PULSEWARD_SECRET_KEY`, `PULSEWARD_BASE_URL`). `admin reset` is for an admin who lost the password, also without SMTP: after the reset they sign in with the new password and their second factor (or a recovery code). Add `--disable-2fa` only when the user also lost the second factor and has no recovery codes left; they set up two-factor authentication again after signing in. Using the link also unlinks the account's sign-in providers, like every reset link. Both commands are audited (`auth.password_reset.created` records `twoFactorDisabled`).
+Outside Docker, run `pulseward admin promote <email>` or `pulseward admin reset [--disable-2fa] <email>` with the server's environment (`DATABASE_URL`, `PULSEWARD_SECRET_KEY`, `PULSEWARD_BASE_URL`). `admin reset` is for an admin who lost the password, also without SMTP: after the reset they sign in with the new password and their second factor (or a recovery code). Passkeys survive a reset. Add `--disable-2fa` only when the user also lost the second factor and has no recovery codes left; it removes the authenticator app, recovery codes and all passkeys, and they set up two-factor authentication again after signing in. Using the link also unlinks the account's sign-in providers, like every reset link. Both commands are audited (`auth.password_reset.created` records `twoFactorDisabled`).
+
+A user who signs in only with a passkey and lost the device gets a reset link ("Forgot password?"; without SMTP from an administrator, under **Account > Instance admin** or with `admin reset`), sets a password, signs in with it and a recovery code, then removes the lost passkey under **Account > Security** and adds a new one. Without recovery codes, use `admin reset --disable-2fa`.
+
+With open sign-up, someone can sign up with an address that is not theirs and add a passkey. A "Forgot password?" reset by the owner of the address signs them out but keeps the passkey, and the address stays unverified. Run `admin reset --disable-2fa` for that address and give the owner the link: it removes the passkey and any linked sign-in providers.
 
 Several instances on one database share the failed password sign-in limits (stored in Postgres); the other rate limits count per instance.
 

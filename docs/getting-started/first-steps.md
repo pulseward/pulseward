@@ -6,7 +6,7 @@ order: 30
 
 ## 1. Organization and first project
 
-After `/setup`, Pulseward asks for an organization and its first project. Create **one project per application**. Each project starts with the environments `production`, `staging` and `development`; the environment your app reports must match one of them (add more under the project's settings). Creating the project opens its Connect page.
+At `/setup` you create the first account with a password or a [passkey](../operations/configuration.md#passkeys). Then Pulseward asks for an organization and its first project. Create **one project per application**. Each project starts with the environments `production`, `staging` and `development`; the environment your app reports must match one of them (add more under the project's settings). Creating the project opens its Connect page.
 
 ## 2. Connect the app
 
@@ -35,7 +35,9 @@ Add a [notification channel](../connect/alerts.md) (Slack, Discord, Teams, Googl
 
 Invite people under **Organization settings > Members**. Roles and per-project grants decide what each person sees. With [email](install.md#email-optional) configured, invitations are sent by mail; otherwise copy the invitation link.
 
-Every member has one role: viewer, member, admin or owner. Individual permissions can be granted on top, for the whole organization or one project, from the member list; **Organization settings > Roles** shows what each role holds. Under **Organization settings > General > Security**, owners can require two-factor authentication, limit the sign-in methods and restrict invitations to email domains.
+Invited people create their account with a password, a passkey or a sign-in provider. A passkey signs in on its own and counts as two-factor authentication. Under **Account > Security** everyone can add passkeys, which then also serve as the second factor after a password or provider sign-in. The first second factor comes with recovery codes, shown once: keep them.
+
+Every member has one role: viewer, member, admin or owner. Individual permissions can be granted on top, for the whole organization or one project, from the member list; **Organization settings > Roles** shows what each role holds. Under **Organization settings > General > Security**, owners can require two-factor authentication, limit the sign-in methods (a restriction has to include **Passkey** to accept passkey sign-ins) and restrict invitations to email domains.
 
 ## 5. Install the dashboard as an app
 

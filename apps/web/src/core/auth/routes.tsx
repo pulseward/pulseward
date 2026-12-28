@@ -4,8 +4,9 @@ import { Navigate, type RouteObject } from "react-router";
 import { AccountLayout } from "./account/layout";
 import { AuthLayout, ForgotPasswordPage, LoginPage, RegisterPage, ResetPasswordPage, SetupPage, TwoFactorPage, VerifyEmailPage } from "./pages";
 
-// Owned by the auth area. The shell mounts these and shows SetupToken on the Connect page; it never imports anything else from here.
+// Owned by the auth area. The shell mounts these and shows SetupToken on the Connect page, the org settings ask passkeysAvailable; nothing else is imported from here.
 export { SetupToken } from "./account/setup-token";
+export { passkeysAvailable } from "./passkeys";
 
 /** Public pages, rendered without the app shell: /login, /login/2fa, /setup, /register, ... */
 export const authRoutes: RouteObject[] = [

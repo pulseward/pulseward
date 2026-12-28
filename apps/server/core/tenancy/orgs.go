@@ -21,7 +21,7 @@ type orgJSON struct {
 	Name             string      `json:"name"`
 	Role             kernel.Role `json:"role"`
 	RequireTwoFactor bool        `json:"requireTwoFactor"`
-	// AllowedSignIn: sign-in methods members' sessions must use ("password", provider IDs); empty = any.
+	// AllowedSignIn: sign-in methods members' sessions must use ("password", "passkey", provider IDs); empty = any.
 	AllowedSignIn []string `json:"allowedSignIn"`
 	// AllowedEmailDomains: domains invitations may go to; empty = any.
 	AllowedEmailDomains []string `json:"allowedEmailDomains"`

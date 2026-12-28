@@ -59,7 +59,7 @@ func run(log *slog.Logger) error {
 	if adminCmd {
 		var ok bool
 		if adminArgs, ok = parseAdminArgs(os.Args[2:]); !ok {
-			return errors.New("usage: pulseward admin reset [--disable-2fa] <email> (prints a one-time password reset link and revokes every session and API token; two-factor authentication stays on unless --disable-2fa, for a user who lost the second factor and has no recovery codes) | pulseward admin promote <email> (makes the user an instance admin)")
+			return errors.New("usage: pulseward admin reset [--disable-2fa] <email> (prints a one-time password reset link and revokes every session and API token; two-factor authentication stays on unless --disable-2fa, which removes the authenticator app, recovery codes and all passkeys, for a user who lost the second factor and has no recovery codes) | pulseward admin promote <email> (makes the user an instance admin)")
 		}
 	}
 	if len(os.Args) > 1 && !migrateOnly && !adminCmd {
@@ -267,9 +267,9 @@ func runAdmin(ctx context.Context, au *auth.Module, args []string) error {
 	fmt.Println("Every session and API token of the account was revoked. One-time password reset link (valid for 1 hour):")
 	fmt.Println(link)
 	if twoFactorOff {
-		fmt.Println("Two-factor authentication was turned off for this account; set it up again after signing in.")
+		fmt.Println("Two-factor authentication was turned off for this account: its authenticator app, recovery codes and all passkeys were removed. Set it up again after signing in.")
 	} else if len(args) == 2 {
-		fmt.Println("Two-factor authentication (if on) stays on. If the user lost the second factor and has no recovery codes, run it again with --disable-2fa.")
+		fmt.Println("Two-factor authentication (if on) stays on. If the user lost the second factor and has no recovery codes, run it again with --disable-2fa, which removes the authenticator app, recovery codes and all passkeys.")
 	}
 	return nil
 }

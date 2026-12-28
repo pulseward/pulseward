@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, Outlet, useNavigate, useParams, useSearchParams } from "react-router";
 import { Alert } from "@a31labs/rax/alert";
 import { Button } from "@a31labs/rax/button";
@@ -8,25 +8,50 @@ import { Field } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { Panel } from "@a31labs/rax/panel";
 import { Separator } from "@a31labs/rax/separator";
+import { Spinner } from "@a31labs/rax/spinner";
 import { ThemeToggle } from "@a31labs/rax/theme-toggle";
 import { api } from "@/kernel/api";
 import { useSession } from "@/kernel/context";
 import { useApi } from "@/kernel/data";
+import { instanceName } from "@/kernel/instance";
 import { Logo } from "@/core/shell/logo";
 import { oauthStart, safeRedirect, useAction, type Provider } from "./lib";
+import { createPasskey, getPasskey, passkeysAvailable } from "./passkeys";
+import { RecoveryCodes } from "./recovery-codes";
 
 /** Standalone centered layout for the public auth pages (no app shell). */
 export function AuthLayout() {
   return (
-    <div className="min-h-dvh bg-bg flex flex-col items-center justify-center gap-6 px-4 py-10">
+    <main className="min-h-dvh bg-bg flex flex-col items-center justify-center gap-6 px-4 py-10">
       <div className="fixed top-3 right-3">
         <ThemeToggle />
       </div>
-      <Logo size={28} />
+      <h1 className="flex">
+        <Logo size={28} />
+      </h1>
       <div className="w-full max-w-md">
         <Outlet />
       </div>
-    </div>
+    </main>
+  );
+}
+
+/** Names the browser tab after the step, as the app shell does for its pages. */
+function PageTitle({ title }: { title: string }) {
+  useEffect(() => {
+    document.title = `${title} - ${instanceName}`;
+    return () => void (document.title = instanceName);
+  }, [title]);
+  return null;
+}
+
+/** A panel that is the whole page. */
+function PagePanel({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+  return (
+    <Panel title={title} description={description}>
+      <PageTitle title={title} />
+      {children}
+    </Panel>
   );
 }
 
@@ -36,11 +61,11 @@ function AuthForm({ title, description, onSubmit, children }: { title: string; d
     onSubmit();
   }
   return (
-    <Panel title={title} description={description}>
+    <PagePanel title={title} description={description}>
       <form onSubmit={submit} className="flex flex-col gap-5" noValidate>
         {children}
       </form>
-    </Panel>
+    </PagePanel>
   );
 }
 
@@ -53,18 +78,23 @@ const loginErrors: Record<string, string> = {
   unknown_provider: "This sign-in provider is not configured.",
 };
 
-/** GET /api/v1/auth/providers: sign-in providers, and whether "Forgot password?" works (SMTP configured). */
+/** GET /api/v1/auth/providers: sign-in providers, whether "Forgot password?" works (SMTP configured), and where passkeys work. */
 function useAuthOptions() {
-  return useApi<{ providers: Provider[]; passwordReset?: boolean }>("/api/v1/auth/providers").data;
+  return useApi<{ providers: Provider[]; passwordReset?: boolean; passkeyOrigin?: string }>("/api/v1/auth/providers");
 }
 
-function ProviderButtons({ params }: { params: Record<string, string> }) {
-  const providers = useAuthOptions()?.providers ?? [];
-  if (providers.length === 0) return null;
+function usePasskeys() {
+  return passkeysAvailable(useAuthOptions().data?.passkeyOrigin);
+}
+
+function ProviderButtons({ params, children }: { params: Record<string, string>; children?: ReactNode }) {
+  const providers = useAuthOptions().data?.providers ?? [];
+  if (!children && providers.length === 0) return null;
   return (
     <>
       <Separator />
       <div className="flex flex-col gap-2">
+        {children}
         {providers.map((p) => (
           <Button key={p.id} onClick={() => window.location.assign(oauthStart(p.id, params))}>
             Continue with {p.label}
@@ -84,7 +114,8 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const a = useAction();
   const urlError = params.get("error");
-  const passwordReset = useAuthOptions()?.passwordReset ?? false;
+  const passwordReset = useAuthOptions().data?.passwordReset ?? false;
+  const passkeys = usePasskeys();
 
   const submit = () =>
     a.run(async () => {
@@ -96,6 +127,13 @@ export function LoginPage() {
       await session.refresh();
       navigate(redirect, { replace: true });
     });
+  const withPasskey = () =>
+    a.run(async () => {
+      const passkey = await getPasskey("/api/v1/auth/passkey/options");
+      await api("/api/v1/auth/passkey", { method: "POST", body: { passkey } });
+      await session.refresh();
+      navigate(redirect, { replace: true });
+    }, "passkey");
 
   return (
     <div className="flex flex-col gap-4">
@@ -115,10 +153,16 @@ export function LoginPage() {
             </Link>
           </p>
         )}
-        <Button type="submit" variant="primary" loading={a.busy}>
+        <Button type="submit" variant="primary" loading={a.running === "run"} aria-disabled={a.busy}>
           Sign in
         </Button>
-        <ProviderButtons params={{ redirect }} />
+        <ProviderButtons params={{ redirect }}>
+          {passkeys && (
+            <Button onClick={withPasskey} loading={a.running === "passkey"} aria-disabled={a.busy}>
+              Sign in with a passkey
+            </Button>
+          )}
+        </ProviderButtons>
       </AuthForm>
     </div>
   );
@@ -131,20 +175,42 @@ export function TwoFactorPage() {
   const session = useSession();
   const [code, setCode] = useState("");
   const a = useAction();
-  const expired = a.error?.code === "two_factor_expired";
+  const options = useAuthOptions();
+  const step = useApi<{ totp: boolean; passkey: boolean }>("/api/v1/auth/login/2fa");
+  const stepExpired = step.error && "code" in step.error && step.error.code === "two_factor_expired" ? step.error.message : undefined;
+  const expired = stepExpired !== undefined || a.error?.code === "two_factor_expired";
+  const message = a.message ?? stepExpired;
+  // If the question fails the page asks for a code as it always did.
+  const totp = step.data?.totp ?? true;
+  const byPasskey = !!step.data?.passkey && passkeysAvailable(options.data?.passkeyOrigin);
+  // Wait before showing the form: it must not ask for, or focus, the wrong factor first.
+  const loading = step.state === "loading" || (!!step.data?.passkey && options.state === "loading");
 
-  const submit = () =>
-    a.run(async () => {
-      await api("/api/v1/auth/login/2fa", { method: "POST", body: { code } });
-      await session.refresh();
-      navigate(redirect, { replace: true });
-    });
+  const verify = async (body: { code: string } | { passkey: unknown }) => {
+    await api("/api/v1/auth/login/2fa", { method: "POST", body });
+    await session.refresh();
+    navigate(redirect, { replace: true });
+  };
+  const submit = () => a.run(() => verify({ code }));
+  const withPasskey = () => a.run(async () => verify({ passkey: await getPasskey("/api/v1/auth/login/2fa/options") }), "passkey");
 
+  if (loading) {
+    return (
+      <PagePanel title="Two-factor authentication">
+        <Spinner />
+      </PagePanel>
+    );
+  }
+  const description = byPasskey
+    ? `Use your passkey, or enter ${totp ? "a code from your authenticator app or a recovery code" : "a recovery code"}.`
+    : totp
+      ? "Enter the 6-digit code from your authenticator app, or one of your recovery codes."
+      : "Enter one of your recovery codes.";
   return (
-    <AuthForm title="Two-factor authentication" description="Enter the 6-digit code from your authenticator app, or one of your recovery codes." onSubmit={submit}>
-      {a.message && (
+    <AuthForm title="Two-factor authentication" description={description} onSubmit={submit}>
+      {message && (
         <Alert tone="danger">
-          {a.message}{" "}
+          {message}{" "}
           {expired && (
             <Link to={`/login?${new URLSearchParams({ redirect })}`} className="underline">
               Back to sign-in
@@ -152,17 +218,57 @@ export function TwoFactorPage() {
           )}
         </Alert>
       )}
-      <Field label="Code" error={a.fields.code}>
-        <Input autoComplete="one-time-code" inputMode="text" autoFocus required value={code} onChange={(e) => setCode(e.target.value)} />
+      {byPasskey && (
+        <Button autoFocus variant="primary" onClick={withPasskey} loading={a.running === "passkey"} aria-disabled={a.busy}>
+          Use your passkey
+        </Button>
+      )}
+      <Field label={totp ? "Code" : "Recovery code"} error={a.fields.code}>
+        <Input autoComplete="one-time-code" inputMode="text" autoFocus={!byPasskey} required value={code} onChange={(e) => setCode(e.target.value)} />
       </Field>
-      <Button type="submit" variant="primary" loading={a.busy}>
+      <Button type="submit" variant={byPasskey ? "secondary" : "primary"} loading={a.running === "run"} aria-disabled={a.busy}>
         Verify
       </Button>
     </AuthForm>
   );
 }
 
-function SignupFields({ a, v, set }: { a: ReturnType<typeof useAction>; v: { name: string; email: string; password: string }; set: (k: "name" | "email" | "password", val: string) => void }) {
+/** The setup and sign-up forms: with a password, or with a passkey and then the recovery codes. */
+function useSignup(path: "/api/v1/auth/setup" | "/api/v1/auth/register", next: string, invite = "") {
+  const navigate = useNavigate();
+  const session = useSession();
+  const [v, setV] = useState({ name: "", email: "", password: "" });
+  const [chosePasskey, setChosePasskey] = useState(false);
+  const [codes, setCodes] = useState<string[]>();
+  const available = usePasskeys();
+  const passkey = available && chosePasskey;
+  const a = useAction();
+  const finish = async () => {
+    await session.refresh();
+    navigate(next, { replace: true });
+  };
+  const submit = () =>
+    a.run(async () => {
+      const extra = invite ? { invite } : {};
+      if (!passkey) {
+        await api(path, { method: "POST", body: { ...v, ...extra } });
+        await finish();
+        return;
+      }
+      const identity = { name: v.name, email: v.email, ...extra };
+      const credential = await createPasskey(`${path}/options`, identity);
+      const r = await api<{ recoveryCodes: string[] }>(path, { method: "POST", body: { ...identity, passkey: credential } });
+      setCodes(r.recoveryCodes);
+    });
+  const toggle = () => {
+    a.reset();
+    setChosePasskey(!passkey);
+  };
+  return { a, v, set: (k: keyof typeof v, val: string) => setV((s) => ({ ...s, [k]: val })), available, passkey, toggle, submit, codes, finish };
+}
+
+function SignupFields({ f }: { f: ReturnType<typeof useSignup> }) {
+  const { a, v, set } = f;
   return (
     <>
       {a.message && <Alert tone="danger">{a.message}</Alert>}
@@ -172,37 +278,52 @@ function SignupFields({ a, v, set }: { a: ReturnType<typeof useAction>; v: { nam
       <Field label="Email" error={a.fields.email}>
         <Input type="email" autoComplete="email" required value={v.email} onChange={(e) => set("email", e.target.value)} />
       </Field>
-      <Field label="Password" hint="12 to 256 characters." error={a.fields.password}>
-        <Input type="password" autoComplete="new-password" required value={v.password} onChange={(e) => set("password", e.target.value)} />
-      </Field>
+      {!f.passkey && (
+        <Field label="Password" hint="12 to 256 characters." error={a.fields.password}>
+          <Input type="password" autoComplete="new-password" required value={v.password} onChange={(e) => set("password", e.target.value)} />
+        </Field>
+      )}
+      <Button type="submit" variant="primary" loading={a.busy}>
+        {f.passkey ? "Create account with a passkey" : "Create account"}
+      </Button>
+      {f.available && (
+        <Button variant="ghost" onClick={f.toggle} aria-disabled={a.busy}>
+          {f.passkey ? "Use a password instead" : "Use a passkey instead"}
+        </Button>
+      )}
     </>
   );
 }
 
-function useSignupForm() {
-  const [v, setV] = useState({ name: "", email: "", password: "" });
-  return { v, set: (k: "name" | "email" | "password", val: string) => setV((s) => ({ ...s, [k]: val })) };
+function SignupCodes(props: ComponentProps<typeof RecoveryCodes>) {
+  return (
+    <>
+      <PageTitle title="Recovery codes" />
+      <RecoveryCodes {...props} />
+    </>
+  );
 }
 
 export function SetupPage() {
-  const navigate = useNavigate();
   const session = useSession();
-  const f = useSignupForm();
-  const a = useAction();
-  const submit = () =>
-    a.run(async () => {
-      await api("/api/v1/auth/setup", { method: "POST", body: f.v });
-      await session.refresh();
-      navigate("/", { replace: true });
-    });
+  const f = useSignup("/api/v1/auth/setup", "/");
+  // Before the redirect: the account exists now, but the codes are shown only once.
+  if (f.codes) {
+    // The first account has no administrator to ask, and "Forgot password?" needs email.
+    const hint = (
+      <>
+        If you lose your passkey, run <code className="wrap-anywhere">docker compose exec pulseward docker-entrypoint.sh admin reset {f.v.email}</code> on the server
+        (without Docker: <code className="wrap-anywhere">pulseward admin reset {f.v.email}</code>), or use Forgot password once email is configured, to set a password. Then
+        enter one of these codes.
+      </>
+    );
+    return <SignupCodes codes={f.codes} hint={hint} onDone={f.finish} />;
+  }
   // Once a user exists the server refuses setup (409): send visitors on (sign-in or their org).
   if (!session.needsSetup) return <Navigate to="/" replace />;
   return (
-    <AuthForm title="Set up Pulseward" description="Create the first account. It becomes the instance administrator." onSubmit={submit}>
-      <SignupFields a={a} v={f.v} set={f.set} />
-      <Button type="submit" variant="primary" loading={a.busy}>
-        Create account
-      </Button>
+    <AuthForm title="Set up Pulseward" description="Create the first account. It becomes the instance administrator." onSubmit={f.submit}>
+      <SignupFields f={f} />
     </AuthForm>
   );
 }
@@ -210,24 +331,16 @@ export function SetupPage() {
 export function RegisterPage() {
   const [params] = useSearchParams();
   const invite = params.get("invite") ?? "";
-  const navigate = useNavigate();
-  const session = useSession();
-  const f = useSignupForm();
-  const a = useAction();
   // After an invited sign-up the tenancy area accepts the invitation at /invite/:token.
   const next = params.get("redirect") ? safeRedirect(params.get("redirect")) : invite ? `/invite/${encodeURIComponent(invite)}` : "/";
-  const submit = () =>
-    a.run(async () => {
-      await api("/api/v1/auth/register", { method: "POST", body: { ...f.v, ...(invite && { invite }) } });
-      await session.refresh();
-      navigate(next, { replace: true });
-    });
+  const f = useSignup("/api/v1/auth/register", next, invite);
+  if (f.codes) {
+    const hint = "If you lose your passkey, first set a password with a reset link (Forgot password, or from your administrator), then enter one of these codes.";
+    return <SignupCodes codes={f.codes} hint={hint} onDone={f.finish} />;
+  }
   return (
-    <AuthForm title="Create your account" description={invite ? "Use the email address the invitation was sent to." : undefined} onSubmit={submit}>
-      <SignupFields a={a} v={f.v} set={f.set} />
-      <Button type="submit" variant="primary" loading={a.busy}>
-        Create account
-      </Button>
+    <AuthForm title="Create your account" description={invite ? "Use the email address the invitation was sent to." : undefined} onSubmit={f.submit}>
+      <SignupFields f={f} />
       <ProviderButtons params={invite ? { redirect: next, invite } : { redirect: next }} />
       <p className="text-sm text-ink-2">
         Already have an account?{" "}
@@ -252,7 +365,7 @@ export function ForgotPasswordPage() {
     });
   if (sent) {
     return (
-      <Panel title="Check your email">
+      <PagePanel title="Check your email">
         <div className="flex flex-col gap-4">
           <p className="text-ink-2">
             If an account exists for {email}, we sent it an email with a link to choose a new password. The link is valid for 30 minutes. Check your spam folder if
@@ -262,7 +375,7 @@ export function ForgotPasswordPage() {
             Back to sign-in
           </Link>
         </div>
-      </Panel>
+      </PagePanel>
     );
   }
   return (
@@ -288,6 +401,7 @@ export function ResetPasswordPage() {
   const [password, setPassword] = useState("");
   const [done, setDone] = useState(false);
   const a = useAction();
+  const passkeys = usePasskeys();
   const submit = () =>
     a.run(async () => {
       await api("/api/v1/auth/reset-password", { method: "POST", body: { token, password } });
@@ -295,14 +409,15 @@ export function ResetPasswordPage() {
     });
   if (done) {
     return (
-      <Panel title="Password changed">
+      <PagePanel title="Password changed">
         <div className="flex flex-col gap-4">
           <p className="text-ink-2">Your password was changed and all sessions were signed out.</p>
+          {passkeys && <p className="text-ink-2">Passkeys still work. If you did not expect this reset, check them under Account &gt; Security.</p>}
           <Link to="/login" className="underline">
             Sign in
           </Link>
         </div>
-      </Panel>
+      </PagePanel>
     );
   }
   return (
@@ -332,7 +447,7 @@ export function VerifyEmailPage() {
       if (session.user) await session.refresh();
     });
   return (
-    <Panel title={done ? "Email address verified" : "Verify your email address"}>
+    <PagePanel title={done ? "Email address verified" : "Verify your email address"}>
       <div className="flex flex-col gap-4">
         {a.message && <Alert tone="danger">{a.message}</Alert>}
         {done ? (
@@ -353,6 +468,6 @@ export function VerifyEmailPage() {
           </>
         )}
       </div>
-    </Panel>
+    </PagePanel>
   );
 }

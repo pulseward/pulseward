@@ -392,6 +392,7 @@ func TestCanMatchesProjectsWith(t *testing.T) {
 		"password":         {Method: "password"},
 		"password and 2FA": {Method: "password", TwoFactor: true},
 		"google and 2FA":   {Method: "oauth:google", TwoFactor: true},
+		"passkey":          {Method: "passkey", TwoFactor: true},
 		"read token":       {Method: "password", TwoFactor: true, TokenID: "t", Scopes: []string{"*.*.view"}},
 		"secret token":     {Method: "password", TwoFactor: true, TokenID: "t", Scopes: []string{"demo.secret.read"}, TokenOrg: orgID},
 		"foreign token":    {Method: "password", TwoFactor: true, TokenID: "t", Scopes: []string{"*"}, TokenOrg: otherID},
@@ -401,7 +402,7 @@ func TestCanMatchesProjectsWith(t *testing.T) {
 	for _, policy := range []struct {
 		twoFactor bool
 		signIn    []string
-	}{{false, []string{}}, {true, []string{}}, {false, []string{"google"}}} {
+	}{{false, []string{}}, {true, []string{}}, {false, []string{"google"}}, {false, []string{"passkey"}}} {
 		exec(`UPDATE tenancy.organizations SET require_two_factor = $2, allowed_sign_in = $3 WHERE id = $1`, orgID, policy.twoFactor, policy.signIn)
 		for user, uid := range users {
 			for session, p := range sessions {
@@ -430,6 +431,36 @@ func TestCanMatchesProjectsWith(t *testing.T) {
 	}
 	if allowed == 0 || refused == 0 {
 		t.Fatalf("the matrix covers nothing: %d allowed, %d refused by policy", allowed, refused)
+	}
+}
+
+func TestPasskeySignInPolicy(t *testing.T) {
+	e := setup(t)
+	owner, member := e.user(""), e.user("")
+	slug, orgID := e.org(owner)
+	e.addMember(orgID, member, kernel.RoleMember)
+	org := kernel.Org{ID: orgID, Slug: slug}
+	passkey := kernel.Principal{Kind: kernel.PrincipalUser, UserID: member, Method: "passkey", TwoFactor: true}
+	password := passkey
+	password.Method = "password"
+	for _, c := range []struct {
+		p         kernel.Principal
+		twoFactor bool
+		signIn    []string
+		want      error
+	}{
+		{passkey, true, []string{"passkey"}, nil},
+		{passkey, false, []string{"password"}, kernel.ErrSignInMethod},
+		{passkey, false, []string{"google"}, kernel.ErrSignInMethod},
+		{password, false, []string{"passkey"}, kernel.ErrSignInMethod},
+	} {
+		if _, err := e.pool.Exec(context.Background(), `UPDATE tenancy.organizations SET require_two_factor = $2, allowed_sign_in = $3 WHERE id = $1`, orgID, c.twoFactor, c.signIn); err != nil {
+			t.Fatal(err)
+		}
+		ok, err := e.ten.Can(context.Background(), c.p, "demo.items.view", org, nil)
+		if ok != (c.want == nil) || !errors.Is(err, c.want) {
+			t.Errorf("%s under 2FA %v, %v: Can = %v %v, want error %v", c.p.Method, c.twoFactor, c.signIn, ok, err, c.want)
+		}
 	}
 }
 

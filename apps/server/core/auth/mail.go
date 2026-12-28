@@ -85,13 +85,18 @@ func (m *Module) forgotPassword(w http.ResponseWriter, r *http.Request) error {
 }
 
 // sendReset sends the reset mail for email, if such an account exists and is not disabled. An
-// account without a password (signs in with a provider only) gets a hint instead of a link: using
-// a link would unlink its providers.
+// account without a password but with linked providers gets a hint instead of a link: using a link
+// would unlink its providers. A passkey-only account has nothing to unlink and gets the link; its
+// passkey stays the second factor. While the address is not verified, an account with a passkey gets
+// the link too: whoever signed up with someone else's address may have linked the provider.
 func (m *Module) sendReset(ctx context.Context, email string) error {
 	var id, addr, name string
-	var hasPassword, disabled bool
-	err := m.deps.Pool.QueryRow(ctx, `SELECT id::text, email, name, password_hash IS NOT NULL, disabled_at IS NOT NULL
-		FROM auth.users WHERE lower(email) = $1`, email).Scan(&id, &addr, &name, &hasPassword, &disabled)
+	var hasPassword, disabled, passkey, unverified bool
+	var providers []string
+	err := m.deps.Pool.QueryRow(ctx, `SELECT u.id::text, u.email, u.name, u.password_hash IS NOT NULL, u.disabled_at IS NOT NULL, `+hasPasskey+`,
+			u.email_verified_at IS NULL,
+			ARRAY(SELECT DISTINCT i.provider FROM auth.identities i WHERE i.user_id = u.id)
+		FROM auth.users u WHERE lower(u.email) = $1`, email).Scan(&id, &addr, &name, &hasPassword, &disabled, &passkey, &unverified, &providers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -104,7 +109,7 @@ func (m *Module) sendReset(ctx context.Context, email string) error {
 	}
 	msg := kernel.Mail{To: []string{addr}, Subject: "Reset your Pulseward password", Tag: "auth.password_reset"}
 	sent := "link"
-	if hasPassword {
+	if hasPassword || len(providers) == 0 || passkey && unverified {
 		tok, hash := newToken()
 		// One self-service link at a time: a new request replaces the previous one.
 		err := pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
@@ -124,15 +129,14 @@ func (m *Module) sendReset(ctx context.Context, email string) error {
 			"Choose a new password within 30 minutes with this link (it works once):\n" +
 			m.cfg.BaseURL + "/reset-password/" + tok + "\n\n" +
 			"Setting a new password signs out all your sessions, revokes your API tokens and unlinks the sign-in providers " +
-			"(such as Google or GitHub) connected to your account; you can link them again afterwards.\n\n" +
-			"If you did not ask for this, ignore this email: your password stays as it is.\n"
+			"(such as Google or GitHub) connected to your account; you can link them again afterwards.\n\n"
+		if passkey && unverified {
+			msg.Text += "This account has a passkey, which stays: signing in with the new password also asks for it or for a recovery code. " +
+				"If you did not add it, someone else may have signed up with your address: ask an administrator of this Pulseward instance to remove it.\n\n"
+		}
+		msg.Text += "If you did not ask for this, ignore this email: your account stays as it is.\n"
 	} else {
 		sent = "sign_in_hint"
-		var providers []string
-		if err := m.deps.Pool.QueryRow(ctx, `SELECT coalesce(array_agg(DISTINCT provider), '{}') FROM auth.identities WHERE user_id = $1`,
-			id).Scan(&providers); err != nil {
-			return err
-		}
 		labels := make([]string, 0, len(providers))
 		for _, p := range m.providers {
 			if slices.Contains(providers, p.ID) {
@@ -142,6 +146,9 @@ func (m *Module) sendReset(ctx context.Context, email string) error {
 		how := "with a sign-in provider"
 		if len(labels) > 0 {
 			how = "with " + strings.Join(labels, " or ")
+		}
+		if passkey && m.webauthn != nil {
+			how += " or with your passkey"
 		}
 		msg.Text = "Hello " + oneLine(name) + ",\n\n" +
 			"someone, hopefully you, asked to reset the password of your Pulseward account at " + m.cfg.BaseURL + ".\n\n" +
@@ -242,13 +249,14 @@ func (m *Module) adminMailTest(w http.ResponseWriter, r *http.Request) error {
 }
 
 // securityMail tells the account owner about a security change of their account (password changed,
-// two-factor authentication turned off, a new API token) in their in-app inbox and, when SMTP is configured, by email, so a change made
-// with a stolen session does not go unnoticed. A failure is logged, never returned: the change is done.
+// two-factor authentication turned off, a passkey added or removed, a new API token) in their in-app inbox and, when SMTP is
+// configured, by email, so a change made with a stolen session does not go unnoticed. The advice names passkeys because they
+// survive a password reset. A failure is logged, never returned: the change is done.
 func (m *Module) securityMail(ctx context.Context, userID, subject, what string) {
 	if m.deps.UserNotify != nil { // the in-app inbox too, also without SMTP
 		if err := m.deps.UserNotify.NotifyUsers(ctx, nil, []string{userID}, kernel.CategoryAccount, kernel.Notification{Source: "auth",
 			Event: "account.security", Severity: kernel.SeverityWarning, Title: subject, URL: "/account/security",
-			Body: what + ". If this was not you, reset your password and check your sessions and API tokens."}); err != nil {
+			Body: what + ". If this was not you, reset your password and check your passkeys, sessions and API tokens."}); err != nil {
 			m.deps.Log.Error("security notification", "user_id", userID, "err", err)
 		}
 	}
@@ -263,7 +271,7 @@ func (m *Module) securityMail(ctx context.Context, userID, subject, what string)
 	err := m.deps.Mail.Send(ctx, kernel.Mail{To: []string{addr}, Subject: subject, Tag: "auth.security_notice",
 		Text: "Hello " + oneLine(name) + ",\n\n" + what + " on your Pulseward account at " + m.cfg.BaseURL + ".\n\n" +
 			"If this was you, nothing to do. If not, reset your password now (" + m.cfg.BaseURL + "/forgot-password), " +
-			"then check your sessions and API tokens under Account and tell an administrator of this Pulseward instance.\n"})
+			"then check your passkeys, sessions and API tokens under Account and tell an administrator of this Pulseward instance.\n"})
 	if err != nil {
 		m.deps.Log.Error("security mail", "user_id", userID, "err", err)
 	}

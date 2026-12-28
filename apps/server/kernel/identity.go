@@ -20,8 +20,8 @@ type Principal struct {
 	// TwoFactor: this session (or the token's creating session) passed two-factor authentication,
 	// and 2FA is still enabled. A session from before the user enabled 2FA does not count.
 	TwoFactor bool
-	// Method is how the session signed in: "password" or "oauth:<provider>" ("" for sessions from
-	// before methods were recorded). Orgs may restrict it (Tenancy.Can returns ErrSignInMethod).
+	// Method is how the session signed in: "password", "passkey" or "oauth:<provider>" ("" for
+	// sessions from before methods were recorded). Orgs may restrict it (Tenancy.Can returns ErrSignInMethod).
 	Method string
 	// TokenID is set when a personal API token authenticated the request (Kind stays PrincipalUser:
 	// the token acts as its user). Scopes and TokenOrg then narrow what the user may do; see TokenAllows.

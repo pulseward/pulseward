@@ -17,8 +17,9 @@ import (
 // Email verification: whether a user proved access to their account's address. Tenancy requires it
 // for accepting invitations while email is configured (else open sign-up could claim someone
 // else's invitations). Verified by: instance setup, a sign-in provider asserting the same address
-// as verified, a self-service reset link (mailed to the address), or the verification link mailed
-// at sign-up (resendable from the account). An invitation link never verifies: its inviter sees it.
+// as verified, a self-service reset link (mailed to the address; not while the account has a passkey,
+// which whoever signed up keeps), or the verification link mailed at sign-up (resendable from the
+// account). An invitation link never verifies: its inviter sees it.
 
 const verifyTTL = 24 * time.Hour
 

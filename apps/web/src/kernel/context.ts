@@ -12,6 +12,10 @@ export type SessionUser = {
   twoFactorEnabled: boolean;
   /** False for accounts that only sign in with linked accounts so far. */
   hasPassword?: boolean;
+  /** Whether an authenticator app is set up. */
+  totpEnabled?: boolean;
+  /** Whether at least one passkey is registered. */
+  hasPasskey?: boolean;
   /** Whether the user proved access to the address; accepting invitations needs it while email is configured. */
   emailVerified?: boolean;
 };

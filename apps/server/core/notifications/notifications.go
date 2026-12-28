@@ -99,7 +99,7 @@ var categories = []category{
 	{kernel.CategoryAssigned, "Assignments", "Someone else assigned an issue, incident or finding to you."},
 	{kernel.CategoryComments, "Comments", "Someone commented on an issue assigned to you."},
 	{kernel.CategoryMentions, "Mentions", "Someone mentioned you with @ in a comment."},
-	{kernel.CategoryAccount, "Account security", "Your password was changed, two-factor authentication was turned off or an API token was created."},
+	{kernel.CategoryAccount, "Account security", "Your password was changed, two-factor authentication was turned off, a passkey was added or removed, or an API token was created."},
 }
 
 func validCategory(key string) bool {

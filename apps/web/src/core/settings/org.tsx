@@ -10,7 +10,7 @@ import { Checkbox } from "@a31labs/rax/checkbox";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
 import { Dialog } from "@a31labs/rax/dialog";
-import { Field } from "@a31labs/rax/field";
+import { Field, FieldGroup } from "@a31labs/rax/field";
 import { Input } from "@a31labs/rax/input";
 import { PageHeader } from "@a31labs/rax/page-header";
 import { Panel } from "@a31labs/rax/panel";
@@ -21,6 +21,7 @@ import { api, orgPath } from "@/kernel/api";
 import { useSession, useTenant } from "@/kernel/context";
 import { modules } from "@/modules";
 import { moduleEnabled } from "@/core/shell/routing";
+import { passkeysAvailable } from "@/core/auth/routes";
 import {
   ErrorAlert,
   NameSlugDialog,
@@ -177,15 +178,19 @@ const DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage: boolean; onSaved: () => void }) {
   const { org: tenant, can, refresh } = useTenant();
   const { user } = useSession();
-  const providers = useApi<{ providers: { id: string; label: string }[] }>("/api/v1/auth/providers");
+  const providers = useApi<{ providers: { id: string; label: string }[]; passkeyOrigin?: string }>("/api/v1/auth/providers");
   const members = useApi<{ members: Member[] }>(can("tenancy.members.view") ? `${orgPath(tenant.slug)}/members` : null);
   const [edit, setEdit] = useState<Policy | null>(null);
   const toast = useToast();
   const act = useAction();
   const v = edit ?? { requireTwoFactor: org.requireTwoFactor, allowedSignIn: org.allowedSignIn, allowedEmailDomains: org.allowedEmailDomains };
-  const methods = [{ id: "password", label: "Email and password" }, ...(providers.data?.providers ?? [])];
-  // Methods saved earlier whose provider is no longer configured stay visible, so they can be removed.
-  for (const id of v.allowedSignIn) if (!methods.some((m) => m.id === id)) methods.push({ id, label: `${id} (not configured)` });
+  const methods = [
+    { id: "password", label: "Email and password" },
+    ...(passkeysAvailable(providers.data?.passkeyOrigin) ? [{ id: "passkey", label: "Passkey" }] : []),
+    ...(providers.data?.providers ?? []),
+  ];
+  // Saved methods that are not offered now (provider gone, passkeys not usable here) stay visible, so they can be removed.
+  for (const id of v.allowedSignIn) if (!methods.some((m) => m.id === id)) methods.push({ id, label: id === "passkey" ? "Passkey (not available here)" : `${id} (not configured)` });
   const without2FA = members.data?.members.filter((m) => !m.twoFactorEnabled).length ?? 0;
   const toggle = (id: string, on: boolean) =>
     setEdit({ ...v, allowedSignIn: on ? [...v.allowedSignIn, id] : v.allowedSignIn.filter((x) => x !== id) });
@@ -240,7 +245,7 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
               {v.requireTwoFactor ? " and cannot open this organization until they enable it." : " and would lose access if you require it."}
             </Alert>
           )}
-          <Field
+          <FieldGroup
             label="Allowed sign-in methods"
             error={act.field("allowedSignIn")}
             hint="None selected: any method. Your current sign-in method must stay allowed. Members signed in another way are asked to sign in again with an allowed method."
@@ -256,7 +261,7 @@ export function SecurityPanel({ org, canManage, onSaved }: { org: Org; canManage
                 />
               ))}
             </div>
-          </Field>
+          </FieldGroup>
           <Field
             label="Allowed email domains"
             error={act.field("allowedEmailDomains")}
