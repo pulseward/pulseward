@@ -56,7 +56,7 @@ export function AiActions({ org, prompt, target, project, alternate, size }: { o
           description: "Cursor, Codex and others with Pulseward MCP: paste it as a message",
           onSelect: () => void copy(request, "Copied. Paste it into your assistant with Pulseward MCP connected"),
         },
-        { label: "Connect your assistant (MCP)", description: "One token and one command", href: `/${org}/connect?way=mcp` },
+        { label: "Connect your assistant (MCP)", description: "One token and one command", href: `/${org}/connect?way=assistant` },
       ]}
     />
   );

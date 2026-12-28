@@ -351,6 +351,27 @@ describe("navigation", () => {
     expect(sent.scopes).toEqual(MAINTAIN_SCOPES);
   });
 
+  it("connects an assistant to a finished setup with an AI assistant token, not a setup token", async () => {
+    const replies = acme(["errors.overview.view"]);
+    let sent: unknown = null;
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (input === "/api/v1/account/tokens" && init?.method === "POST") {
+        sent = JSON.parse(init.body as string);
+        return new Response(JSON.stringify({ secret: "pwt_new" }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      const [status, body] = replies[input.split("?")[0]!] ?? [404, { error: { code: "not_found", message: "Not found" } }];
+      return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    });
+    open("/beta/connect?project=web");
+    await userEvent.click(await screen.findByRole("tab", { name: "Already set up" }));
+    expect(await screen.findByText(/Check Pulseward in the organization "beta", project "web"/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Create setup token/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Also let the assistant maintain your apps" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Create AI assistant token/ }));
+    expect(await screen.findByText(/claude mcp add --transport http pulseward .*Bearer pwt_new/)).toBeTruthy();
+    expect(sent).toEqual({ name: "AI assistant (beta)", org: "beta", expiresInDays: 90, scopes: MAINTAIN_SCOPES });
+  });
+
   it("shows a failed product figure load with Retry, not the setup", async () => {
     mockApi({ ...acme(["errors.overview.view"]), "/api/v1/orgs/beta/errors/overview": [500, { error: { code: "internal", message: "Something went wrong." } }] });
     open("/beta");

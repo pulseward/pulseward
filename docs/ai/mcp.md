@@ -9,10 +9,12 @@ Every instance serves an MCP endpoint (Streamable HTTP) at `<PULSEWARD_BASE_URL>
 
 ## 1. Create a token
 
-In Pulseward open **Account > API tokens** and create a token:
+The quickest way is **Connect** in your organization: **AI assistant with MCP** for a new app, **Already set up** for one that already sends data. Both create the token and show the command with it.
+
+For other choices open **Account > API tokens** and create a token:
 
 - **Access**: a preset or your own choice.
-  - **AI assistant** (default): App setup plus Triage, for an assistant that sets up your apps and then maintains them with the `fix` and `check` prompts. The Connect page's one-click token uses it when you tick "Also let the assistant maintain your apps".
+  - **AI assistant** (default): App setup plus Triage, for an assistant that sets up your apps and then maintains them with the `fix` and `check` prompts. The Connect page's one-click token uses it when you tick "Also let the assistant maintain your apps", and always (for 90 days) in its tab **Already set up**.
   - **App setup**: what an assistant needs to set up an app: read everything, create projects, environments, API keys, notification channels, uptime monitors and status pages, alert rules, Errors inbound filters and Observe privacy rules. No security actions (blocking), Security policy changes, members, organization security or deletion. The Connect page's one-click setup token uses it by default.
   - **Triage**: read everything, resolve and comment on issues, triage findings, assign incidents: enough for the `fix` and `check` prompts.
   - **Security agent**: read everything, comment on security findings, and block a finding's IP or account for up to 24 hours in projects that [allow it](automatic-fixes.md#let-it-block).

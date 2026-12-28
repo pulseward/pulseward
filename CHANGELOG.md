@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Connect: the tab **Already set up** connects an AI assistant to an app that already sends data, with an "AI assistant" token (90 days) instead of a setup token. "Connect your assistant" in the Fix and Analyze menus opens it.
+
 ### Fixed
 
 - Account: Bitwarden recognizes the authenticator code fields under Account > Security and in the "Confirm it's you" dialog and can fill them. Recovery codes still work there.

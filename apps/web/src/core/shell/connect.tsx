@@ -8,7 +8,7 @@ import { TabPanel, Tabs } from "@a31labs/rax/tabs";
 import { SetupToken } from "@/core/auth/routes";
 import { useTenant } from "@/kernel/context";
 import { CopyForAI } from "@/kernel/copy-for-ai";
-import { mcpCheckCommand, mcpPromptCommand, mcpSetupPrompt } from "@/kernel/mcp";
+import { mcpCheckCommand, mcpCheckRequest, mcpPromptCommand, mcpSetupPrompt } from "@/kernel/mcp";
 import { SetupDone, SetupSteps, StepLink, type SetupStep } from "@/kernel/setup-guide";
 import { useParam } from "@/kernel/url-state";
 import { modules } from "@/modules";
@@ -17,14 +17,15 @@ import { setupPrompt } from "./setup-prompt";
 import { AllKeys } from "./connect-keys";
 import { FinishSetup, FinishSetupProjects, useFinishSetup } from "./finish-setup";
 
-/** The three ways to set up, as `?way=` (default mcp). Other pages link to `?way=mcp` for MCP. */
+/** The ways to connect, as `?way=` (default mcp): three to set up, `assistant` for an app that is set up already. */
 const WAYS = [
   { value: "mcp", label: "AI assistant with MCP" },
   { value: "prompt", label: "Copy a prompt" },
   { value: "manual", label: "By hand" },
+  { value: "assistant", label: "Already set up" },
 ];
 
-/** /:org/connect (?project=, ?way=): connect an app to every product the user may see, by AI assistant over MCP, with a copied prompt, or by hand. */
+/** /:org/connect (?project=, ?way=): connect an app to every product the user may see, by AI assistant over MCP, with a copied prompt, or by hand; or only an AI assistant to a finished setup. */
 export function ConnectPage() {
   const { org, project, can, moduleEnabled } = useTenant();
   const { params, set } = useParam();
@@ -74,12 +75,33 @@ export function ConnectPage() {
           <span>
             In Claude Code, this command looks through every product for regressions, new errors, firing alerts, security findings and failing monitors, fixes the causes in your
             repository and asks once before it resolves or comments anything in Pulseward. &quot;Fix with AI&quot; on an issue, trace, monitor or incident does the same for one
-            problem; &quot;Analyze with AI&quot; on lists, findings, events and overviews reads and explains the view, filters included, without changing anything. For regular use, create a token without the 7-day expiry under{" "}
-            <StepLink to="/account/tokens">Account &gt; API tokens</StepLink>.
+            problem; &quot;Analyze with AI&quot; on lists, findings, events and overviews reads and explains the view, filters included, without changing anything. For regular use,
+            create a longer-lived token under <StepLink to={`/${org.slug}/connect?way=assistant${project ? `&project=${project.slug}` : ""}`}>Already set up</StepLink>.
           </span>
           <CodeBlock code={mcpCheckCommand(org.slug, project?.slug)} />
         </div>
       ),
+    },
+  ];
+  const check = mcpCheckRequest(org.slug, project?.slug);
+  const assistant: SetupStep[] = [
+    { label: "Connect your assistant to Pulseward", description: <SetupToken org={org} assistant /> },
+    {
+      label: "Let it work through what is open",
+      description: (
+        <div className="flex flex-col items-start gap-2">
+          <span>Paste this into your assistant. It lists what is open in every product, fixes the causes in your repository and asks before it changes anything in Pulseward.</span>
+          <CodeBlock code={check} wrap />
+          <CopyForAI label="Copy prompt" prompt getText={() => check} />
+          <span>
+            In Claude Code you can type <code className="font-mono">{mcpCheckCommand(org.slug, project?.slug)}</code> instead.
+          </span>
+        </div>
+      ),
+    },
+    {
+      label: "Or start from a single problem",
+      description: "“Fix with AI” on an issue, trace, monitor or incident and “Analyze with AI” on lists, findings and overviews copy the matching prompt.",
     },
   ];
   return (
@@ -94,7 +116,7 @@ export function ConnectPage() {
             : "Every product receives data and alerts have a notification channel. Choose a project in the top bar to check its alert rules."
         }
       >
-        <Panel title={`Connect ${project ? project.name : "an app"} to Pulseward`} description="Choose one way. They all end in the same setup.">
+        <Panel title={`Connect ${project ? project.name : "an app"} to Pulseward`} description="Choose one way to set up, or connect your AI assistant to an app that is set up already.">
           <Tabs value={way} onValueChange={(v) => set({ way: v }, true)} items={WAYS}>
             <TabPanel value="mcp" className="flex flex-col gap-4 pt-4">
               <p className="m-0 text-sm text-ink-2">
@@ -121,6 +143,13 @@ export function ConnectPage() {
             </TabPanel>
             <TabPanel value="manual" className="pt-4">
               <SetupSteps steps={manual} />
+            </TabPanel>
+            <TabPanel value="assistant" className="flex flex-col gap-4 pt-4">
+              <p className="m-0 text-sm text-ink-2">
+                <strong className="text-ink">Pulseward already receives your data:</strong> connect Claude Code, Cursor, Codex or another MCP client to investigate and fix
+                what it finds. No setup needed.
+              </p>
+              <SetupSteps steps={assistant} />
             </TabPanel>
           </Tabs>
         </Panel>

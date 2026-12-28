@@ -29,7 +29,7 @@ it("copies the MCP fix command and request, the alternate analyze command, and l
   const user = userEvent.setup();
   const writeText = renderMenu(<AiActions org="acme" prompt="fix" target="WEB-42" alternate />);
   await user.click(screen.getByRole("button", { name: /Fix with AI/ }));
-  expect((await screen.findByRole("menuitem", { name: /Connect your assistant/ })).getAttribute("href")).toBe("/acme/connect?way=mcp");
+  expect((await screen.findByRole("menuitem", { name: /Connect your assistant/ })).getAttribute("href")).toBe("/acme/connect?way=assistant");
   // Two lines: what the assistant will do, then the command alone.
   await user.click(screen.getByRole("menuitem", { name: /^Fix with AI.*\/mcp__pulseward__fix WEB-42 acme/ }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("/mcp__pulseward__fix WEB-42 acme"));

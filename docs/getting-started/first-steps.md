@@ -23,7 +23,9 @@ Open **Connect** in the organization (`/<org>/connect?project=<project>`). It of
 | Security | Add `@pulseward/security` (Node.js) or send events over HTTP | [Security](../connect/security.md) |
 | Uptime | Nothing: monitors check from outside, jobs call a heartbeat URL | [Uptime](../connect/uptime.md) |
 
-You do not need all four. Start with one; products you do not use can be hidden for an organization or a project.
+A fourth tab, **Already set up**, only connects your AI assistant to an app that already sends data: it creates an "AI assistant" token (90 days, this organization only) and shows the prompt to work through what is open.
+
+You do not need all four products. Start with one; products you do not use can be hidden for an organization or a project.
 
 Each product's Connect page also has its own [integration prompt](../ai/integration-prompts.md) and turns to "set up" by itself once the first data arrives.
 
