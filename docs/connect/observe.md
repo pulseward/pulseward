@@ -48,9 +48,19 @@ receivers:
     collection_interval: 30s
     scrapers:
       cpu:
+        metrics:
+          system.cpu.utilization: { enabled: true }
       load:
       memory:
+        metrics:
+          system.memory.utilization: { enabled: true }
+          system.memory.limit: { enabled: true }
       filesystem:
+        metrics:
+          system.filesystem.utilization: { enabled: true } # off by default: disk usage in percent
+        exclude_fs_types:
+          fs_types: [autofs, binfmt_misc, cgroup2, devpts, devtmpfs, nsfs, overlay, proc, squashfs, sysfs, tmpfs, tracefs]
+          match_type: strict
       disk:
       network:
 
@@ -74,6 +84,10 @@ service:
       processors: [resource_detection]
       exporters: [otlp_http/pulseward]
 ```
+
+`root_path` is the host's root as the Collector sees it: in a container, mount it with `/:/hostfs:ro`; without one, remove the line.
+
+To be alerted before a disk fills up, add a **Metric threshold** rule on `system.filesystem.utilization` with the aggregation `max` and, for example, `> 0.85`. The preset `avg` would hide one full disk among empty ones.
 
 Older Collector releases call these components `hostmetrics`, `resourcedetection` and `otlphttp`; check with `otelcol-contrib components`. The Connect page has complete tabs for hosts, containers (`docker_stats`), PostgreSQL, MySQL, Redis, nginx, Traefik and a Compose service for the Collector.
 
