@@ -12,7 +12,8 @@ import { useTenant } from "@/kernel/context";
 import { useAction } from "@/kernel/data";
 import { textLink } from "@/kernel/entity-link";
 import type { ModuleDef, Summary } from "@/kernel/module";
-import { withFilters } from "./routing";
+import { moduleEnabled, withFilters } from "./routing";
+import type { Disabling } from "./scope";
 
 const summaries = new Map<string, { promise: Promise<Summary>; ctl: AbortController; users: number }>();
 
@@ -105,9 +106,10 @@ export function FinishSetupProjects({ products }: { products: ModuleDef[] }) {
 }
 
 // ponytail: one status load per project (summaries + channels each); fine for a handful of projects, share the channel load if orgs grow large.
-function ProjectRow({ products, project }: { products: ModuleDef[]; project: { slug: string; name: string } }) {
+function ProjectRow({ products, project }: { products: ModuleDef[]; project: Disabling & { slug: string; name: string } }) {
   const { org } = useTenant();
-  const s = useFinishSetup(products, project.slug);
+  // `products` is the unfiltered view's list: it still has those only this project disables.
+  const s = useFinishSetup(products.filter((m) => moduleEnabled(m.id, org, [project], project.slug)), project.slug);
   const link = (
     <Link to={withFilters(`/${org.slug}/connect`, { project: project.slug })} className={textLink}>
       {project.name}

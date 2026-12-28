@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import type { ModuleDef } from "@/kernel/module";
-import { FinishSetup, useFinishSetup } from "./finish-setup";
+import { FinishSetup, FinishSetupProjects, useFinishSetup } from "./finish-setup";
 
 configure({ asyncUtilTimeout: 5000 });
 
@@ -85,4 +85,17 @@ describe("FinishSetup", () => {
     renderSetup([product("errors", true, false, [])], undefined, [{ id: "c1", name: "#ops", type: "slack", enabled: false }]);
     expect(await screen.findByRole("link", { name: "Add a channel" })).toBeTruthy();
   });
+});
+
+it("counts no steps for products a project disables", async () => {
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ channels: [{ id: "c1", name: "#ops", type: "slack", enabled: true }] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  const projects = [{ id: "p1", slug: "web", name: "Web", disabledModules: ["observe", "security"] }, { id: "p2", slug: "api", name: "Api" }];
+  render(
+    <MemoryRouter>
+      <TenantCtx.Provider value={{ ...tenant(() => true), project: null, projects }}>
+        <FinishSetupProjects products={[product("errors", true, true, []), product("observe", false, false, []), product("security", false, false, [])]} />
+      </TenantCtx.Provider>
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(screen.getAllByRole("listitem").map((li) => li.textContent!.trim())).toEqual(["WebEverything set up", "Api4 steps open"]));
 });
