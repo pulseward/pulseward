@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-28
+
 ### Added
 
 - Connect: the tab **Already set up** connects an AI assistant to an app that already sends data, with an "AI assistant" token (90 days) instead of a setup token. "Connect your assistant" in the Fix and Analyze menus opens it.
