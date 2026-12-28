@@ -110,6 +110,7 @@ Pairs no compiler connects. Change both sides in the same commit. "Test" names w
 - **Verify.** Turn the task into a check (a bug fix starts with a failing test) and loop until it passes. Test what you changed, then run the full check once at the end and report its result.
 - No em dashes (U+2014): use a hyphen, comma, colon or parentheses. No filler or pleasantries.
 - No git commands or commits unless explicitly asked. The user handles git.
+- Commits and PRs carry only the user as author: no `Co-Authored-By`, `Claude-Session` or "Generated with" lines, even where older commits in `git log` have them.
 
 ## Stack notes
 
