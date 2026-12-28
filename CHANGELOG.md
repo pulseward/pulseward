@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.31.1] - 2026-12-28
+
 ### Changed
 
 - **Source maps make room for themselves** (Errors): when a project's source map storage is full, a new upload deletes the least recently used releases, each with all its bundles, instead of being refused. Releases with an upload in the last 24 hours are kept. Stored errors stay readable; new errors from a deleted release's build stay minified. Bundles of a release now also expire together, once none of them is used any more.
