@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.31.2] - 2026-12-28
+
 ### Fixed
 
 - Security SDK 0.6.4: events with long non-Latin text (for example Chinese or Cyrillic attributes) no longer get lost because a batch or an event's attributes exceed the server's size limit. `stats().dropped` now also counts events the platform refused.
