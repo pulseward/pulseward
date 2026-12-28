@@ -1,0 +1,62 @@
+{
+  "id": "nginx",
+  "title": "nginx",
+  "description": "Requests and connections of nginx servers, from the OpenTelemetry Collector's nginx receiver or nginx-prometheus-exporter.",
+  "instance": "Server",
+  "setup": "Turn on nginx's stub_status. Run the OpenTelemetry Collector with the nginx receiver and a service.instance.id naming the server, or scrape nginx-prometheus-exporter. The Connect page has a ready configuration.",
+  "sources": [
+    { "metric": "nginx.requests", "attribute": "service.instance.id" },
+    { "metric": "nginx_up", "attribute": "service.instance.id" },
+    { "metric": "nginx_up", "attribute": "instance" }
+  ],
+  "summary": [
+    {
+      "label": "Requests", "unit": "/s",
+      "metrics": [
+        { "name": "nginx.requests", "agg": "rate" },
+        { "name": "nginx_http_requests_total", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "Active connections", "unit": "count",
+      "metrics": [
+        { "name": "nginx.connections_current", "agg": "avg", "where": ["state=active"] },
+        { "name": "nginx_connections_active", "agg": "avg" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "requests", "title": "Requests", "kind": "line",
+      "hint": "Enable the nginx receiver.",
+      "metrics": [
+        { "name": "nginx.requests", "agg": "rate", "unit": "/s" },
+        { "name": "nginx_http_requests_total", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "connections", "title": "Active connections", "kind": "stacked",
+      "hint": "Enable the nginx receiver.",
+      "metrics": [
+        { "name": "nginx.connections_current", "agg": "avg", "groupBy": "state", "where": ["state!=active"], "unit": "count", "label": "Connections by state" },
+        { "name": "nginx_connections_active", "agg": "avg", "unit": "count" }
+      ]
+    },
+    {
+      "id": "accepted", "title": "Accepted connections", "kind": "line",
+      "hint": "Enable the nginx receiver.",
+      "metrics": [
+        { "name": "nginx.connections_accepted", "agg": "rate", "unit": "/s" },
+        { "name": "nginx_connections_accepted", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "handled", "title": "Handled connections", "kind": "line",
+      "hint": "Enable the nginx receiver.",
+      "metrics": [
+        { "name": "nginx.connections_handled", "agg": "rate", "unit": "/s" },
+        { "name": "nginx_connections_handled", "agg": "rate", "unit": "/s" }
+      ]
+    }
+  ]
+}

@@ -258,3 +258,85 @@ func TestDashboards(t *testing.T) {
 		t.Errorf("other org resolved %+v", od.Panels)
 	}
 }
+
+// MySQL, Redis and nginx as the Collector's receivers (named by service.instance.id) and the
+// Prometheus exporters send them: every figure has a value and every panel a query.
+func TestInfrastructureDashboards(t *testing.T) {
+	e := newEnv(t)
+	p := e.project()
+	key := e.key(p, "observe")
+	now := time.Now().UTC().Add(-time.Minute)
+	point := func(at time.Time, v float64, attrs []*commonpb.KeyValue) *metricspb.NumberDataPoint {
+		return &metricspb.NumberDataPoint{TimeUnixNano: ns(at), Value: &metricspb.NumberDataPoint_AsDouble{AsDouble: v}, Attributes: attrs}
+	}
+	gauge := func(name string, v float64, attrs ...*commonpb.KeyValue) *metricspb.Metric {
+		return &metricspb.Metric{Name: name, Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{DataPoints: []*metricspb.NumberDataPoint{point(now, v, attrs)}}}}
+	}
+	counter := func(name string, attrs ...*commonpb.KeyValue) *metricspb.Metric {
+		return &metricspb.Metric{Name: name, Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{IsMonotonic: true,
+			AggregationTemporality: metricspb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+			DataPoints:             []*metricspb.NumberDataPoint{point(now.Add(-30*time.Second), 10, attrs), point(now, 40, attrs)}}}}
+	}
+	server := func(instance string, metrics ...*metricspb.Metric) *metricspb.ResourceMetrics {
+		res := testResource("host-metrics", "prod")
+		res.Attributes = append(res.Attributes, str("service.instance.id", instance))
+		return &metricspb.ResourceMetrics{Resource: res, ScopeMetrics: []*metricspb.ScopeMetrics{{Metrics: metrics}}}
+	}
+	e.export("/v1/metrics", key, &metricspb.MetricsData{ResourceMetrics: []*metricspb.ResourceMetrics{
+		server("a:3306", counter("mysql.uptime"), counter("mysql.query.count"), counter("mysql.query.slow.count"),
+			gauge("mysql.threads", 7, str("kind", "connected")), gauge("mysql.threads", 90, str("kind", "created")),
+			counter("mysql.row_operations", str("operation", "read")), gauge("mysql.buffer_pool.usage", 2e7, str("status", "clean")),
+			counter("mysql.buffer_pool.operations", str("operation", "reads"))),
+		server("b:9104", gauge("mysql_up", 1), counter("mysql_global_status_queries"), counter("mysql_global_status_slow_queries"),
+			gauge("mysql_global_status_threads_connected", 3), counter("mysql_global_status_innodb_row_ops_total", str("operation", "read")),
+			gauge("mysql_global_status_innodb_buffer_pool_bytes_data", 2e7)),
+		server("a:6379", counter("redis.uptime"), counter("redis.commands.processed"), gauge("redis.memory.used", 2e6), gauge("redis.maxmemory", 2e8),
+			counter("redis.keyspace.hits"), counter("redis.keyspace.misses"), gauge("redis.clients.connected", 2), counter("redis.keys.evicted"),
+			gauge("redis.db.keys", 5, str("db", "0"))),
+		server("b:9121", gauge("redis_up", 1), counter("redis_commands_processed_total"), gauge("redis_memory_used_bytes", 2e6), gauge("redis_memory_max_bytes", 0),
+			counter("redis_keyspace_hits_total"), counter("redis_keyspace_misses_total"), gauge("redis_connected_clients", 2), counter("redis_evicted_keys_total"),
+			gauge("redis_db_keys", 5, str("db", "db0"))),
+		server("a:80", counter("nginx.requests"), gauge("nginx.connections_current", 4, str("state", "active")), gauge("nginx.connections_current", 3, str("state", "waiting")),
+			counter("nginx.connections_accepted"), counter("nginx.connections_handled")),
+		server("b:9113", gauge("nginx_up", 1), counter("nginx_http_requests_total"), gauge("nginx_connections_active", 4),
+			counter("nginx_connections_accepted"), counter("nginx_connections_handled")),
+	}})
+
+	l := get[struct {
+		Dashboards []struct {
+			ID        string
+			Instances []DashInstance
+		}
+	}](e, p, "/dashboards")
+	want := map[string][]string{"mysql": {"a:3306", "b:9104"}, "redis": {"a:6379", "b:9121"}, "nginx": {"a:80", "b:9113"}}
+	if len(l.Dashboards) != len(want) {
+		t.Fatalf("dashboards %+v", l.Dashboards)
+	}
+	for _, d := range l.Dashboards {
+		names := []string{}
+		for _, i := range d.Instances {
+			names = append(names, i.Value)
+			for _, f := range i.Summary {
+				if f.Value == nil {
+					t.Errorf("%s %s: no value for %s", d.ID, i.Value, f.Label)
+				}
+				if f.Label == "Connections" && i.Value == "a:3306" && f.Value != nil && *f.Value != 7 {
+					t.Errorf("connections must count connected threads only: %v", *f.Value)
+				}
+				if f.Label == "Memory" && (f.Max != nil) != (i.Value == "a:6379") { // maxmemory 0 = no limit
+					t.Errorf("%s memory max %v", i.Value, f.Max)
+				}
+			}
+			detail := get[struct{ Panels []DashPanel }](e, p, "/dashboards/"+d.ID+"?key=service.instance.id&value="+i.Value)
+			for _, x := range detail.Panels {
+				// mysqld_exporter sends the pool's disk reads as a gauge, which has no rate.
+				if missing := d.ID == "mysql" && x.ID == "disk_reads" && i.Value == "b:9104"; (x.Metric == "") != missing {
+					t.Errorf("%s %s: panel %+v", d.ID, i.Value, x)
+				}
+			}
+		}
+		if !slices.Equal(names, want[d.ID]) {
+			t.Errorf("%s instances %v", d.ID, names)
+		}
+	}
+}

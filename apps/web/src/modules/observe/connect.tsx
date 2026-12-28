@@ -76,29 +76,25 @@ receivers:
       grpc:
       http:
 
-processors:
-  batch:
-    send_batch_max_size: 8192 # caps a request below Pulseward's 8 MB limit
-
 exporters:
   otlp_http/pulseward:
     endpoint: ${endpoint}
     headers:
       Authorization: Bearer \${env:PULSEWARD_OBSERVE_KEY}
+    sending_queue:
+      batch:
+        max_size: 8192 # caps a request below Pulseward's 8 MB limit
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlp_http/pulseward]
     metrics:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlp_http/pulseward]
     logs:
       receivers: [otlp]
-      processors: [batch]
       exporters: [otlp_http/pulseward]`,
     host: `# otelcol-config.yaml: host metrics for Observe > Dashboards > Hosts (OpenTelemetry Collector contrib)
 # Component names of current Collectors; older ones call them otlphttp, hostmetrics, resourcedetection
@@ -127,20 +123,21 @@ receivers:
 processors:
   resource_detection:
     detectors: [env, system] # host.name from OTEL_RESOURCE_ATTRIBUTES, else the OS
-  batch:
-    send_batch_max_size: 8192 # caps a request below Pulseward's 8 MB limit
 
 exporters:
   otlp_http/pulseward:
     endpoint: ${endpoint}
     headers:
       Authorization: Bearer \${env:PULSEWARD_OBSERVE_KEY}
+    sending_queue:
+      batch:
+        max_size: 8192 # caps a request below Pulseward's 8 MB limit
 
 service:
   pipelines:
     metrics:
       receivers: [host_metrics]
-      processors: [resource_detection, batch]
+      processors: [resource_detection]
       exporters: [otlp_http/pulseward]`,
     compose: `# compose.yaml on the host, next to otelcol-config.yaml
 services:
@@ -156,7 +153,8 @@ services:
     environment:
       PULSEWARD_OBSERVE_KEY: ${key}
       OTEL_RESOURCE_ATTRIBUTES: host.name=my-server,service.name=host-metrics
-      # POSTGRES_MONITOR_PASSWORD: ... # PostgreSQL tab`,
+      # POSTGRES_MONITOR_PASSWORD: ... # PostgreSQL tab
+      # MYSQL_MONITOR_PASSWORD: ... # MySQL tab`,
     docker: `# Add to otelcol-config.yaml: Observe > Dashboards > Containers
 receivers:
   docker_stats:
@@ -187,6 +185,77 @@ service:
       receivers: [host_metrics, postgresql]
 
 # postgres_exporter instead: scrape it with the Collector's prometheus receiver, or remote write.`,
+    mysql: `# Add to otelcol-config.yaml: Observe > Dashboards > MySQL
+# In MySQL or MariaDB: CREATE USER 'otel_monitor'@'%' IDENTIFIED BY '...';
+#   GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'otel_monitor'@'%';
+#   GRANT SELECT ON performance_schema.* TO 'otel_monitor'@'%';
+receivers:
+  mysql:
+    endpoint: localhost:3306
+    username: otel_monitor
+    password: \${env:MYSQL_MONITOR_PASSWORD}
+    collection_interval: 30s
+    tls:
+      insecure: true # plain connection; for TLS set insecure: false and ca_file
+    metrics:
+      mysql.query.count: { enabled: true }
+      mysql.query.slow.count: { enabled: true }
+
+processors:
+  resource/mysql:
+    attributes:
+      - { key: service.instance.id, value: "my-server:3306", action: upsert } # the instance name on the dashboard
+
+service:
+  pipelines:
+    metrics/mysql: # next to the metrics pipeline: the name must reach only this receiver
+      receivers: [mysql]
+      processors: [resource_detection, resource/mysql]
+      exporters: [otlp_http/pulseward]
+
+# mysqld_exporter instead: scrape it with the Collector's prometheus receiver, or remote write.`,
+    redis: `# Add to otelcol-config.yaml: Observe > Dashboards > Redis
+receivers:
+  redis:
+    endpoint: localhost:6379
+    # password: \${env:REDIS_MONITOR_PASSWORD}
+    collection_interval: 30s
+    metrics:
+      redis.maxmemory: { enabled: true } # the card shows "used of max"
+
+processors:
+  resource/redis:
+    attributes:
+      - { key: service.instance.id, value: "my-server:6379", action: upsert } # the instance name on the dashboard
+
+service:
+  pipelines:
+    metrics/redis: # next to the metrics pipeline: the name must reach only this receiver
+      receivers: [redis]
+      processors: [resource_detection, resource/redis]
+      exporters: [otlp_http/pulseward]
+
+# redis_exporter instead: scrape it with the Collector's prometheus receiver, or remote write.`,
+    nginx: `# Add to otelcol-config.yaml: Observe > Dashboards > nginx
+# In nginx: server { listen 127.0.0.1:8081; location = /status { stub_status; } }
+receivers:
+  nginx:
+    endpoint: http://localhost:8081/status
+    collection_interval: 30s
+
+processors:
+  resource/nginx:
+    attributes:
+      - { key: service.instance.id, value: "my-server:80", action: upsert } # the instance name on the dashboard
+
+service:
+  pipelines:
+    metrics/nginx: # next to the metrics pipeline: the name must reach only this receiver
+      receivers: [nginx]
+      processors: [resource_detection, resource/nginx]
+      exporters: [otlp_http/pulseward]
+
+# nginx-prometheus-exporter instead: scrape it with the Collector's prometheus receiver, or remote write.`,
     traefik: `# traefik.yml (static configuration): metrics straight to Pulseward, no Collector needed
 metrics:
   otlp:
@@ -243,6 +312,9 @@ const HOST_TABS = [
   { value: "host", label: "Host", file: "otelcol-config.yaml" },
   { value: "docker", label: "Containers", file: "otelcol-config.yaml" },
   { value: "postgres", label: "PostgreSQL", file: "otelcol-config.yaml" },
+  { value: "mysql", label: "MySQL", file: "otelcol-config.yaml" },
+  { value: "redis", label: "Redis", file: "otelcol-config.yaml" },
+  { value: "nginx", label: "nginx", file: "otelcol-config.yaml" },
   { value: "traefik", label: "Traefik", file: "traefik.yml" },
   { value: "compose", label: "Docker Compose", file: "compose.yaml" },
 ] as const;
@@ -293,7 +365,7 @@ export function ConnectPage() {
         <Panel
           icon={<Server />}
           title="4. Servers and infrastructure (optional)"
-          description="Host, container, PostgreSQL and Traefik metrics fill their dashboards by themselves: one OpenTelemetry Collector per server or VM, Traefik sends directly. Prometheus exporters (node_exporter, cAdvisor, postgres_exporter) work too, scraped by the Collector or by remote write (Shippers tab)."
+          description="Host, container, PostgreSQL, MySQL, Redis, nginx and Traefik metrics fill their dashboards by themselves: one OpenTelemetry Collector per server or VM, Traefik sends directly. Prometheus exporters (node_exporter, cAdvisor, postgres_exporter, mysqld_exporter, redis_exporter, nginx-prometheus-exporter) work too, scraped by the Collector or by remote write (Shippers tab)."
         >
           <Tabs value={hostTab} onValueChange={setHostTab} items={HOST_TABS.map((t) => ({ value: t.value, label: t.label }))}>
             {HOST_TABS.map((t) => (

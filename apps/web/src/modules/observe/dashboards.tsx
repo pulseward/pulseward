@@ -179,7 +179,7 @@ export function DashboardsPage() {
         <Panel>
           <EmptyState
             title="No dashboards yet"
-            description="Dashboards appear by themselves once metrics of hosts, Docker containers, PostgreSQL, Traefik, the Node.js runtime or HTTP servers arrive."
+            description="Dashboards appear by themselves once metrics of hosts, Docker containers, PostgreSQL, MySQL, Redis, nginx, Traefik, the Node.js runtime or HTTP servers arrive."
             action={<ButtonLink href={o.href("/connect")}>Connect</ButtonLink>}
           />
         </Panel>

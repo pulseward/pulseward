@@ -39,7 +39,7 @@ Runtime and HTTP metrics fill built-in cards under **Observe > Dashboards** by t
 
 ## Servers: the OpenTelemetry Collector
 
-Host metrics (CPU, memory, disk, network), containers and a self-hosted PostgreSQL come from one Collector (contrib distribution) per host. They fill the **Hosts**, **Containers** and **PostgreSQL** dashboards. Minimal host config:
+Host metrics (CPU, memory, disk, network), containers and self-hosted PostgreSQL, MySQL or MariaDB, Redis and nginx come from one Collector (contrib distribution) per host. They fill the **Hosts**, **Containers**, **PostgreSQL**, **MySQL**, **Redis** and **nginx** dashboards. Minimal host config:
 
 ```yaml
 receivers:
@@ -57,24 +57,49 @@ receivers:
 processors:
   resource_detection:
     detectors: [env, system]
-  batch:
-    send_batch_max_size: 8192 # required: unbounded batches exceed the 8 MB request limit
 
 exporters:
   otlp_http/pulseward:
     endpoint: https://pulseward.example.com/ingest/observe
     headers:
       Authorization: Bearer ${env:PULSEWARD_OBSERVE_KEY}
+    sending_queue:
+      batch:
+        max_size: 8192 # required: unbounded batches exceed the 8 MB request limit
 
 service:
   pipelines:
     metrics:
       receivers: [host_metrics]
-      processors: [resource_detection, batch]
+      processors: [resource_detection]
       exporters: [otlp_http/pulseward]
 ```
 
-Older Collector releases call these components `hostmetrics`, `resourcedetection` and `otlphttp`; check with `otelcol-contrib components`. The Connect page has complete tabs for hosts, containers (`docker_stats`), PostgreSQL, Traefik and a Compose service for the Collector.
+Older Collector releases call these components `hostmetrics`, `resourcedetection` and `otlphttp`; check with `otelcol-contrib components`. The Connect page has complete tabs for hosts, containers (`docker_stats`), PostgreSQL, MySQL, Redis, nginx, Traefik and a Compose service for the Collector.
+
+MySQL, Redis and nginx each need a pipeline that sets `service.instance.id`, the server's name on its dashboard. Without it Redis and nginx do not appear, and MySQL appears under a UUID. For Redis, add to the config above:
+
+```yaml
+receivers:
+  redis:
+    endpoint: localhost:6379
+    # password: ${env:REDIS_MONITOR_PASSWORD}
+    collection_interval: 30s
+    metrics:
+      redis.maxmemory: { enabled: true } # the card shows "used of max"
+
+processors:
+  resource/redis:
+    attributes:
+      - { key: service.instance.id, value: "my-server:6379", action: upsert } # the instance name on the dashboard
+
+service:
+  pipelines:
+    metrics/redis: # next to the metrics pipeline: the name must reach only this receiver
+      receivers: [redis]
+      processors: [resource_detection, resource/redis]
+      exporters: [otlp_http/pulseward]
+```
 
 Traefik sends its metrics directly, no Collector needed:
 

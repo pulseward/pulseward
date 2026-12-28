@@ -60,7 +60,7 @@ The setups below name the official packages; take their current API and configur
 
 Only if step 1.7 found servers the repository manages. Platforms (Vercel, Railway, Render, Fly) give no host access: skip this step and say so in the report. Propose what you would add and **ask the user** before changing any deployment files.
 
-Host metrics (CPU, memory, disk, network), containers and a self-hosted PostgreSQL come from one **OpenTelemetry Collector (contrib distribution) per host**. Pulseward builds the dashboards from them by itself (Observe → Dashboards: Hosts, Containers, PostgreSQL, Traefik). Use the current component names below (`host_metrics`, `resource_detection`, `otlp_http`); older Collectors call them `hostmetrics`, `resourcedetection`, `otlphttp`. Pin the image to a current release and check that names exist in it (`otelcol-contrib components`) instead of names from memory.
+Host metrics (CPU, memory, disk, network), containers and self-hosted PostgreSQL, MySQL/MariaDB, Redis and nginx come from one **OpenTelemetry Collector (contrib distribution) per host**. Pulseward builds the dashboards from them by itself (Observe → Dashboards: Hosts, Containers, PostgreSQL, MySQL, Redis, nginx, Traefik). Use the current component names below (`host_metrics`, `resource_detection`, `otlp_http`); older Collectors call them `hostmetrics`, `resourcedetection`, `otlphttp`. Pin the image to a current release and check that names exist in it (`otelcol-contrib components`) instead of names from memory.
 
 `otelcol-config.yaml` on the host:
 
@@ -104,20 +104,21 @@ receivers:
 processors:
   resource_detection:
     detectors: [env, system] # host.name from OTEL_RESOURCE_ATTRIBUTES, else the OS
-  batch:
-    send_batch_max_size: 8192 # required: unbounded batches exceed Pulseward's 8 MB request limit and are dropped (413)
 
 exporters:
   otlp_http/pulseward:
     endpoint: {{ORIGIN}}/ingest/observe
     headers:
       Authorization: Bearer ${env:PULSEWARD_OBSERVE_KEY}
+    sending_queue:
+      batch:
+        max_size: 8192 # required: unbounded batches exceed Pulseward's 8 MB request limit and are dropped (413)
 
 service:
   pipelines:
     metrics:
       receivers: [host_metrics] # add docker_stats, postgresql when enabled
-      processors: [resource_detection, batch]
+      processors: [resource_detection]
       exporters: [otlp_http/pulseward]
 ```
 
@@ -138,8 +139,38 @@ services:
       PULSEWARD_OBSERVE_KEY: ${PULSEWARD_OBSERVE_KEY} # from the host's untracked .env or secret store
       OTEL_RESOURCE_ATTRIBUTES: host.name=<server name>,service.name=host-metrics
       # POSTGRES_MONITOR_PASSWORD: ${POSTGRES_MONITOR_PASSWORD}
+      # MYSQL_MONITOR_PASSWORD: ${MYSQL_MONITOR_PASSWORD}
 ```
 
+- **MySQL or MariaDB, Redis, nginx**: each gets its receiver and a pipeline of its own that sets `service.instance.id`, the instance name on the dashboard. Without it Redis and nginx do not appear (their receivers name no instance) and MySQL appears under a UUID. For a second server of a kind repeat all three parts with a suffix (`redis/cache`). MySQL:
+  ```yaml
+  receivers:
+    mysql:
+      endpoint: localhost:3306
+      username: otel_monitor
+      password: ${env:MYSQL_MONITOR_PASSWORD}
+      collection_interval: 30s
+      tls:
+        insecure: true # plain connection; for TLS set insecure: false and ca_file
+      metrics:
+        mysql.query.count: { enabled: true }
+        mysql.query.slow.count: { enabled: true }
+
+  processors:
+    resource/mysql:
+      attributes:
+        - { key: service.instance.id, value: "my-server:3306", action: upsert } # the instance name on the dashboard
+
+  service:
+    pipelines:
+      metrics/mysql: # next to the metrics pipeline: the name must reach only this receiver
+        receivers: [mysql]
+        processors: [resource_detection, resource/mysql]
+        exporters: [otlp_http/pulseward]
+  ```
+  - MySQL user: `CREATE USER 'otel_monitor'@'%' IDENTIFIED BY '...'`, then `GRANT PROCESS, REPLICATION CLIENT ON *.*` and `GRANT SELECT ON performance_schema.*` to it.
+  - Redis, the same way: `redis: { endpoint: localhost:6379, collection_interval: 30s, metrics: { redis.maxmemory: { enabled: true } } }`, plus `password` from an environment variable if it needs one.
+  - nginx, the same way: `nginx: { endpoint: http://localhost:8081/status, collection_interval: 30s }`, with `server { listen 127.0.0.1:8081; location = /status { stub_status; } }` in nginx's configuration.
 - **Traefik** sends its metrics directly, no Collector needed (static configuration; the dashboard's instance is `serviceName`):
   ```yaml
   metrics:
@@ -151,16 +182,16 @@ services:
         headers:
           Authorization: Bearer <observe ingest key>
   ```
-- **Existing Prometheus exporters** (node_exporter, postgres_exporter, cAdvisor) can stay: scrape them with the Collector's `prometheus` receiver, or send Prometheus remote write to `{{ORIGIN}}/ingest/observe/prometheus/api/v1/write` with the same key.
-- **Apps on the same host** may export to the local Collector instead of to Pulseward directly: add an `otlp` receiver (`protocols: { grpc:, http: }`) and `traces`, `metrics` and `logs` pipelines with the same `batch` and exporter, and point the apps' `OTEL_EXPORTER_OTLP_ENDPOINT` at it (`http://localhost:4318`, no key in the apps). Offer it; do not switch apps over unasked.
+- **Existing Prometheus exporters** (node_exporter, postgres_exporter, mysqld_exporter, redis_exporter, nginx-prometheus-exporter, cAdvisor) can stay: scrape them with the Collector's `prometheus` receiver, or send Prometheus remote write to `{{ORIGIN}}/ingest/observe/prometheus/api/v1/write` with the same key.
+- **Apps on the same host** may export to the local Collector instead of to Pulseward directly: add an `otlp` receiver (`protocols: { grpc:, http: }`) and `traces`, `metrics` and `logs` pipelines with the same exporter, and point the apps' `OTEL_EXPORTER_OTLP_ENDPOINT` at it (`http://localhost:4318`, no key in the apps). Offer it; do not switch apps over unasked.
 - **Container logs** of apps that only write to stdout: the Collector's file log receiver on `/var/lib/docker/containers/*/*-json.log` with the `container` operator (mount that directory read-only), in a `logs` pipeline with the same exporter. Its name depends on the Collector version (`filelog`, or `file_log` where components were renamed): check with `otelcol-contrib components`.
-- **Kubernetes**: there is no ready-made configuration in Pulseward. Use the official `opentelemetry-collector` Helm chart (DaemonSet with the `hostMetrics`, `kubernetesAttributes` and `logsCollection` presets) with the same exporter and `batch` limit, and say in the report that only the host dashboard is built in.
+- **Kubernetes**: there is no ready-made configuration in Pulseward. Use the official `opentelemetry-collector` Helm chart (DaemonSet with the `hostMetrics`, `kubernetesAttributes` and `logsCollection` presets) with the same exporter, its `sending_queue.batch` limit included, and say in the report that only the host dashboard is built in.
 - The Observe key on a host is a secret: in an untracked `.env` next to the compose file or the deployment's secret store, never in the repository. One key per Pulseward project is enough for all its hosts.
 
 ## 5. Verify
 
 - Run the app's lint, typecheck, tests and build; all must pass without the OTEL env vars set. Tests must not export anything.
-- **Review before reporting** (never skipped): review your whole diff as a separate pass, through a reviewer subagent without your context if your client has one, else yourself as a reviewer would, against this guide, and fix everything it finds before the report, which lists what was found and fixed. Check: only official OpenTelemetry packages and the Collector (no custom client or exporter), one tracer provider per process, `service.name` and `deployment.environment.name` set for every process, `send_batch_max_size` in every Collector config, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
+- **Review before reporting** (never skipped): review your whole diff as a separate pass, through a reviewer subagent without your context if your client has one, else yourself as a reviewer would, against this guide, and fix everything it finds before the report, which lists what was found and fixed. Check: only official OpenTelemetry packages and the Collector (no custom client or exporter), one tracer provider per process, `service.name` and `deployment.environment.name` set for every process, `sending_queue.batch.max_size` on the exporter in every Collector config, no secrets or real keys in committed files, `.env.example` complete and commented, the app starts and its tests pass without the new env vars, nothing sent that this guide forbids (secrets, bodies, personal data the user did not agree to), every step done or named in the report as skipped with a reason.
 - Tell the user how to check it: start the app with the env vars set and make a few requests; traces appear in Pulseward → Observe → Traces under the `service.name`, logs under Logs (linked to their traces), metrics under Metrics and, for runtime and HTTP metrics, as cards under Dashboards, within seconds. A host's Collector shows up as a card under Dashboards → Hosts (and Containers, PostgreSQL) within a minute.
 
 ## 6. Report

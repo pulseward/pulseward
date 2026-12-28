@@ -1,0 +1,97 @@
+{
+  "id": "redis",
+  "title": "Redis",
+  "description": "Commands, memory, clients, cache hits and evictions of Redis servers, from the OpenTelemetry Collector's redis receiver or redis_exporter.",
+  "instance": "Server",
+  "setup": "Run the OpenTelemetry Collector with the redis receiver and a service.instance.id naming the server, or scrape redis_exporter. The Connect page has a ready configuration.",
+  "sources": [
+    { "metric": "redis.uptime", "attribute": "service.instance.id" },
+    { "metric": "redis_up", "attribute": "service.instance.id" },
+    { "metric": "redis_up", "attribute": "instance" }
+  ],
+  "summary": [
+    {
+      "label": "Commands", "unit": "/s",
+      "metrics": [
+        { "name": "redis.commands.processed", "agg": "rate" },
+        { "name": "redis_commands_processed_total", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "Memory", "unit": "bytes",
+      "metrics": [
+        { "name": "redis.memory.used", "agg": "avg" },
+        { "name": "redis_memory_used_bytes", "agg": "avg" }
+      ],
+      "max": [
+        { "name": "redis.maxmemory", "agg": "avg", "unit": "bytes" },
+        { "name": "redis_memory_max_bytes", "agg": "avg", "unit": "bytes" }
+      ]
+    },
+    {
+      "label": "Clients", "unit": "count",
+      "metrics": [
+        { "name": "redis.clients.connected", "agg": "avg" },
+        { "name": "redis_connected_clients", "agg": "avg" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "commands", "title": "Commands", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.commands.processed", "agg": "rate", "unit": "/s" },
+        { "name": "redis_commands_processed_total", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "memory", "title": "Memory", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.memory.used", "agg": "avg", "unit": "bytes" },
+        { "name": "redis_memory_used_bytes", "agg": "avg", "unit": "bytes" }
+      ]
+    },
+    {
+      "id": "hits", "title": "Key lookups found (hits)", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.keyspace.hits", "agg": "rate", "unit": "/s" },
+        { "name": "redis_keyspace_hits_total", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "misses", "title": "Key lookups not found (misses)", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.keyspace.misses", "agg": "rate", "unit": "/s" },
+        { "name": "redis_keyspace_misses_total", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "clients", "title": "Connected clients", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.clients.connected", "agg": "avg", "unit": "count" },
+        { "name": "redis_connected_clients", "agg": "avg", "unit": "count" }
+      ]
+    },
+    {
+      "id": "evicted", "title": "Evicted keys", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.keys.evicted", "agg": "rate", "unit": "/s" },
+        { "name": "redis_evicted_keys_total", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "keys", "title": "Keys by database", "kind": "line",
+      "hint": "Enable the redis receiver.",
+      "metrics": [
+        { "name": "redis.db.keys", "agg": "avg", "groupBy": "db", "unit": "count" },
+        { "name": "redis_db_keys", "agg": "avg", "groupBy": "db", "unit": "count" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "id": "mysql",
+  "title": "MySQL",
+  "description": "Queries, connections, row activity and the InnoDB buffer pool of MySQL and MariaDB servers, from the OpenTelemetry Collector's mysql receiver or mysqld_exporter.",
+  "instance": "Server",
+  "setup": "Run the OpenTelemetry Collector with the mysql receiver and a service.instance.id naming the server, or scrape mysqld_exporter. The Connect page has a ready configuration.",
+  "sources": [
+    { "metric": "mysql.uptime", "attribute": "service.instance.id" },
+    { "metric": "mysql_up", "attribute": "service.instance.id" },
+    { "metric": "mysql_up", "attribute": "instance" }
+  ],
+  "summary": [
+    {
+      "label": "Queries", "unit": "/s",
+      "metrics": [
+        { "name": "mysql.query.count", "agg": "rate" },
+        { "name": "mysql_global_status_queries", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "Slow queries", "unit": "/s",
+      "metrics": [
+        { "name": "mysql.query.slow.count", "agg": "rate" },
+        { "name": "mysql_global_status_slow_queries", "agg": "rate" }
+      ]
+    },
+    {
+      "label": "Connections", "unit": "count",
+      "metrics": [
+        { "name": "mysql.threads", "agg": "avg", "where": ["kind=connected"] },
+        { "name": "mysql_global_status_threads_connected", "agg": "avg" }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "id": "queries", "title": "Queries", "kind": "line",
+      "hint": "Enable mysql.query.count in the mysql receiver.",
+      "metrics": [
+        { "name": "mysql.query.count", "agg": "rate", "unit": "/s" },
+        { "name": "mysql_global_status_queries", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "slow", "title": "Slow queries", "kind": "line",
+      "hint": "Enable mysql.query.slow.count in the mysql receiver.",
+      "metrics": [
+        { "name": "mysql.query.slow.count", "agg": "rate", "unit": "/s" },
+        { "name": "mysql_global_status_slow_queries", "agg": "rate", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "connections", "title": "Connections", "kind": "line",
+      "hint": "Enable the mysql receiver.",
+      "metrics": [
+        { "name": "mysql.threads", "agg": "avg", "groupBy": "kind", "where": ["kind!=created"], "unit": "count", "label": "Threads by state" },
+        { "name": "mysql_global_status_threads_connected", "agg": "avg", "unit": "count" }
+      ]
+    },
+    {
+      "id": "rows", "title": "Row operations", "kind": "stacked",
+      "hint": "MySQL reports row operations, MariaDB does not.",
+      "metrics": [
+        { "name": "mysql.row_operations", "agg": "rate", "groupBy": "operation", "unit": "/s" },
+        { "name": "mysql_global_status_innodb_row_ops_total", "agg": "rate", "groupBy": "operation", "unit": "/s" }
+      ]
+    },
+    {
+      "id": "buffer_pool", "title": "Buffer pool data", "kind": "stacked",
+      "hint": "Enable the mysql receiver.",
+      "metrics": [
+        { "name": "mysql.buffer_pool.usage", "agg": "avg", "groupBy": "status", "unit": "bytes" },
+        { "name": "mysql_global_status_innodb_buffer_pool_bytes_data", "agg": "avg", "unit": "bytes" }
+      ]
+    },
+    {
+      "id": "disk_reads", "title": "Buffer pool reads from disk", "kind": "line",
+      "hint": "Reads from disk come from the mysql receiver.",
+      "metrics": [
+        { "name": "mysql.buffer_pool.operations", "agg": "rate", "where": ["operation=reads"], "unit": "/s" }
+      ]
+    }
+  ]
+}
