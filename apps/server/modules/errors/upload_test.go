@@ -429,15 +429,15 @@ func mapBundle(t *testing.T, name string, size int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for file, content := range map[string]string{
-		"manifest.json": `{"files":{"a.map":{"type":"source_map","url":"~/` + name + `.js.map"}}}`,
-		"a.map":         strings.Repeat("x", size),
+	for _, f := range [][2]string{ // in this order: the same bundle must have the same checksum
+		{"manifest.json", `{"files":{"a.map":{"type":"source_map","url":"~/` + name + `.js.map"}}}`},
+		{"a.map", strings.Repeat("x", size)},
 	} {
-		w, err := zw.Create(file)
+		w, err := zw.Create(f[0])
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = io.WriteString(w, content)
+		_, _ = io.WriteString(w, f[1])
 	}
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
