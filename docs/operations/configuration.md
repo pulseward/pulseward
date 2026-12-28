@@ -1,12 +1,22 @@
 ---
 title: Configuration
-description: Every environment variable. With Docker Compose, put them in a .env file next to compose.yaml.
+description: Every environment variable. With Docker Compose, some go in .env, the rest in compose.override.yaml.
 order: 10
 ---
 
-Every setting on this page is an environment variable; some can also be changed in the dashboard (noted below). The authoritative list with comments is [`.env.example`](https://github.com/pulseward/pulseward/blob/main/.env.example). With Docker Compose, put them in a `.env` file next to `compose.yaml` and run `docker compose up -d --wait`.
+Every setting on this page is an environment variable; some can also be changed in the dashboard (noted below). The authoritative list with comments is [`.env.example`](https://github.com/pulseward/pulseward/blob/main/.env.example).
 
-`compose.yaml` passes through `PULSEWARD_BASE_URL`, `PULSEWARD_TRUST_PROXY` and the `PULSEWARD_SMTP_*` variables. For any other variable, add it to the `environment:` of the `pulseward` service in a `compose.override.yaml` next to `compose.yaml` (Compose reads it automatically).
+With Docker Compose, `PULSEWARD_BASE_URL`, `PULSEWARD_TRUST_PROXY`, the `PULSEWARD_SMTP_*` variables and those under [Compose](#compose) go in a `.env` file next to `compose.yaml`. Any other variable does not reach the container from there: add it to the `environment:` of the `pulseward` service in a `compose.override.yaml` next to `compose.yaml` (Compose reads it automatically), for example to turn off the update check and the GeoIP downloads:
+
+```yaml
+services:
+  pulseward:
+    environment:
+      PULSEWARD_UPDATE_CHECK: "false"
+      PULSEWARD_GEOIP_DB: "off"
+```
+
+Then run `docker compose up -d --wait`.
 
 ## Compose
 

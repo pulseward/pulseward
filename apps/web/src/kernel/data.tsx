@@ -74,23 +74,25 @@ export function usePoll(reload: () => void, ms = 15000) {
 export function useCursorList<T>(path: string | null, key: string, cursor = { next: "nextCursor", param: "cursor" }) {
   type Page = Record<string, unknown>;
   const first = useApi<Page>(path);
-  const [more, setMore] = useState<{ for: string; rows: T[]; next: string | null } | null>(null);
+  const [more, setMore] = useState<{ for: Page; rows: T[]; next: string | null } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string>();
-  const extra = more?.for === path ? more : null; // pages loaded for older filters are dropped
+  const [error, setError] = useState<{ for: Page; message: string }>();
+  const base = first.data;
+  // Later pages belong to the first page they continue: those of older filters or from before a reload are dropped, also when they arrive late.
+  const extra = more && more.for === base ? more : null;
   // Stable identity between renders: DataTable (TanStack) rebuilds its row models whenever `rows` changes.
   const firstRows = first.data?.[key] as T[] | undefined;
   const rows = useMemo(() => [...(firstRows ?? []), ...(extra?.rows ?? [])], [firstRows, extra]);
   const next = extra ? extra.next : ((first.data?.[cursor.next] as string | null | undefined) ?? null);
   const loadMore = async () => {
-    if (!next || !path) return;
+    if (!next || !path || !base) return;
     setLoading(true);
     setError(undefined);
     try {
       const page = await api<Page>(`${path}${path.includes("?") ? "&" : "?"}${cursor.param}=${encodeURIComponent(next)}`);
-      setMore({ for: path, rows: [...(extra?.rows ?? []), ...((page[key] as T[]) ?? [])], next: (page[cursor.next] as string | null) ?? null });
+      setMore({ for: base, rows: [...(extra?.rows ?? []), ...((page[key] as T[]) ?? [])], next: (page[cursor.next] as string | null) ?? null });
     } catch (e) {
-      setError((e as Error).message);
+      setError({ for: base, message: (e as Error).message });
     } finally {
       setLoading(false);
     }
@@ -100,7 +102,7 @@ export function useCursorList<T>(path: string | null, key: string, cursor = { ne
     setMore(null);
     first.reload();
   };
-  return { ...first, reload, rows, next, loadMore, loadingMore: loading, moreError: error };
+  return { ...first, reload, rows, next, loadMore, loadingMore: loading, moreError: error && error.for === base ? error.message : undefined };
 }
 
 /**

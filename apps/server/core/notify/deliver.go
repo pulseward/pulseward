@@ -35,6 +35,9 @@ const (
 // backoff is the wait after failed attempt n (1-based): 30s, 2m, 8m, 32m.
 func backoff(n int) time.Duration { return 30 * time.Second << (2 * (n - 1)) }
 
+// recordTimeout bounds writing a delivery's outcome, which goes on during a shutdown.
+var recordTimeout = 5 * time.Second
+
 // errPermanent marks failures a retry cannot fix.
 var errPermanent = errors.New("permanent")
 
@@ -206,7 +209,9 @@ func (m *Module) sendEach(ctx context.Context, deliveryID string, to []string, s
 		}
 	}
 	if len(accepted) > 0 {
-		if _, err := m.deps.Pool.Exec(context.WithoutCancel(ctx), `UPDATE notify.deliveries SET email_done = email_done || $2 WHERE id = $1`,
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		defer cancel()
+		if _, err := m.deps.Pool.Exec(wctx, `UPDATE notify.deliveries SET email_done = email_done || $2 WHERE id = $1`,
 			deliveryID, accepted); err != nil {
 			return fmt.Errorf("record recipients: %w", err)
 		}
@@ -333,12 +338,17 @@ func (m *Module) deliverDue(ctx context.Context) error {
 
 // finish records the outcome of attempt number attempts.
 func (m *Module) finish(ctx context.Context, id string, attempts int, err error) {
-	ctx = context.WithoutCancel(ctx)
+	stopping := ctx.Err() != nil
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	var dbErr error
 	var partial *partialError
 	switch {
 	case err == nil:
 		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now(), last_error = '' WHERE id = $1`, id)
+	case stopping && !errors.Is(err, errPermanent) && (!errors.As(err, &partial) || partial.retry):
+		// Cut off by the shutdown: again after the start, no failed attempt.
+		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET attempts = attempts - 1, next_attempt_at = now() WHERE id = $1`, id)
 	case errors.As(err, &partial) && (!partial.retry || attempts >= maxAttempts):
 		// Some recipients got it: sent, with the failures noted.
 		_, dbErr = m.deps.Pool.Exec(ctx, `UPDATE notify.deliveries SET status = 'sent', sent_at = now(), last_error = $2 WHERE id = $1`, id, errText(err))

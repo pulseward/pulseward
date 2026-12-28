@@ -127,6 +127,37 @@ describe("events", () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a batch of multibyte events below the server's limit in bytes", async () => {
+    const f = mockFetch(({ init }) => (new TextEncoder().encode(String(init.body)).length > 1 << 20 ? new Response("", { status: 413 }) : ok()));
+    const s = make({ fetch: f.fn, batchSize: 500 });
+    for (let i = 0; i < 499; i++) await s.track("custom.a", { attributes: { text: "\u754c".repeat(900) } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.calls.length).toBeGreaterThan(1);
+    expect(new Set(f.events().flat().map((e) => e.id)).size).toBe(499);
+    expect(s.stats()).toMatchObject({ queued: 0, dropped: 0 });
+  });
+
+  it("measures the attribute limit in bytes", async () => {
+    const f = mockFetch(ok);
+    const s = make({ fetch: f.fn });
+    await s.track("custom.a", { attributes: { text: "\u754c".repeat(3000) } }); // 3000 characters, 9000 bytes
+    await s.track("custom.a", { attributes: { text: "a".repeat(3000) } });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(f.events()[0]!.map((e) => e.attributes)).toEqual([{ truncated: true }, { text: "a".repeat(3000) }]);
+  });
+
+  it("counts events the platform refuses as dropped", async () => {
+    let n = 0;
+    const f = mockFetch(() => (++n === 1 ? new Response("", { status: 413 }) : new Response(JSON.stringify({ accepted: 1, duplicates: 0, rejected: [{ index: 0, error: "x" }] }), { status: 200 })));
+    const s = make({ fetch: f.fn });
+    for (let i = 0; i < 3; i++) await s.track("custom.a");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(s.stats()).toMatchObject({ queued: 0, dropped: 3 });
+    for (let i = 0; i < 2; i++) await s.track("custom.b");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(s.stats()).toMatchObject({ queued: 0, dropped: 4 });
+  });
+
   it("keeps memory bounded: drops the oldest events", async () => {
     const f = mockFetch(() => new Response("", { status: 503 }));
     const s = make({ fetch: f.fn, maxQueue: 5, batchSize: 100 });
@@ -173,6 +204,28 @@ describe("events", () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(f.calls).toHaveLength(2);
     expect(got).toHaveLength(1);
+  });
+
+  it("shutdown drains a full queue of small batches", async () => {
+    const got: string[] = [];
+    const s = createSecurity({ sink: (e) => void got.push(...e.map((x) => x.id)), logger: quiet, batchSize: 1 });
+    await Promise.all(Array.from({ length: 250 }, () => s.track("custom.a")));
+    await s.shutdown();
+    expect(s.stats()).toMatchObject({ queued: 0, dropped: 0 });
+    expect(got).toHaveLength(250);
+    expect(new Set(got).size).toBe(250);
+  });
+
+  it("shutdown drains the queue after a request whose event was pushed out meanwhile", async () => {
+    let release = () => {};
+    let n = 0;
+    const f = mockFetch(() => (++n === 1 ? new Promise<Response>((r) => (release = () => r(ok()))) : ok()));
+    const s = make({ fetch: f.fn, batchSize: 1, maxQueue: 2 });
+    for (const type of ["custom.a", "custom.b", "custom.c"] as const) await s.track(type); // a is on its way when c pushes it out
+    release();
+    await s.shutdown();
+    expect(f.events().flat().map((e) => e.type)).toEqual(["custom.a", "custom.b", "custom.c"]);
+    expect(s.stats().queued).toBe(0);
   });
 
   it("flush and shutdown send what is queued", async () => {

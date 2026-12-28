@@ -1,11 +1,11 @@
 ---
 title: HTTP API and tokens
 label: API and tokens
-description: Everything the dashboard does is available over the HTTP API with a personal API token. Your instance serves the reference and OpenAPI.
+description: Work with your organizations and projects over the HTTP API with a personal API token. Your instance serves the reference and OpenAPI.
 order: 10
 ---
 
-Everything the dashboard does is available under `/api/v1/...`. JSON in, JSON out.
+The dashboard uses the HTTP API under `/api/v1/...`. JSON in, JSON out. A personal API token opens what belongs to an organization and its projects; your own account, API tokens and notifications, creating organizations and the instance administration need a signed-in browser session.
 
 ## Personal API tokens
 

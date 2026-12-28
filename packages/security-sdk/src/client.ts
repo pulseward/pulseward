@@ -134,6 +134,10 @@ export function isScannerPath(pathname: string): boolean {
   return !pathname.startsWith("/.well-known/") && SCANNER_RE.test(pathname);
 }
 
+const utf8 = new TextEncoder();
+/** The size on the wire: the server's limits count bytes, not characters. */
+const bytes = (s: string) => utf8.encode(s).length;
+
 /** Longest route, user agent and account ID kept (the platform's limits), and the longest valid email. */
 const MAX_ROUTE = 300;
 const MAX_UA = 512;
@@ -265,13 +269,14 @@ export function createSecurity(options: SecurityOptions = {}) {
     let size = 20;
     let n = 0;
     while (n < queue.length && n < batchSize) {
-      size += JSON.stringify(queue[n]).length + 1;
+      size += bytes(JSON.stringify(queue[n])) + 1;
       if (size > MAX_BODY && n > 0) break;
       n++;
     }
     const batch = queue.slice(0, n);
     const done = () => {
-      queue = queue.filter((e) => !batch.includes(e));
+      const sent = new Set(batch);
+      queue = queue.filter((e) => !sent.has(e));
     };
     const fresh = batch.filter((e) => !sunk.has(e)); // a retried batch reaches the sink once
     for (const e of fresh) sunk.add(e);
@@ -291,13 +296,18 @@ export function createSecurity(options: SecurityOptions = {}) {
     if (res.ok) {
       attempt = 0;
       const body = (await res.json().catch(() => null)) as { rejected?: { index: number; error: string }[] } | null;
-      if (body?.rejected?.length) warnOnce("rejected", "the platform rejected some events", { first: body.rejected[0] });
+      if (body?.rejected?.length) {
+        dropped += body.rejected.length;
+        warnOnce("rejected", "the platform rejected some events", { first: body.rejected[0] });
+      }
       return done();
     }
     if (res.status === 429 || res.status >= 500) return backoff(res.headers.get("Retry-After"), `HTTP ${res.status}`);
     if (res.status === 401 || res.status === 403 || res.status === 404) warnOnce("auth", "the platform refused the key (check PULSEWARD_SECURITY_KEY and the endpoint); dropping events", { status: res.status });
     else warnOnce(`http${res.status}`, "the platform refused a batch; dropping it", { status: res.status });
+    const before = queue.length;
     done();
+    dropped += before - queue.length; // not batch.length: a full queue may have dropped (and counted) some meanwhile
   }
 
   function backoff(retryAfter: string | null | undefined, why: string) {
@@ -484,7 +494,7 @@ export function createSecurity(options: SecurityOptions = {}) {
     if (options.environment) e.environment = options.environment;
     if (f.attributes && Object.keys(f.attributes).length) {
       const json = JSON.stringify(f.attributes);
-      e.attributes = json.length <= MAX_ATTRS ? (JSON.parse(json) as Record<string, unknown>) : { truncated: true };
+      e.attributes = bytes(json) <= MAX_ATTRS ? (JSON.parse(json) as Record<string, unknown>) : { truncated: true };
     }
     return e;
   }
@@ -661,8 +671,9 @@ export function createSecurity(options: SecurityOptions = {}) {
     flush: async (): Promise<void> => {
       try {
         while (pending.size) await Promise.all([...pending]);
-        let guard = 0;
-        while (queue.length && Date.now() >= retryAt && guard++ < 100) await flushOnce();
+        if (sending) await sending; // not a round: a full queue may have pushed its events out already
+        let guard = 0; // every round sends at least one event; ends although new ones keep coming
+        while (queue.length && Date.now() >= retryAt && guard++ < maxQueue) await flushOnce();
         if (sending) await sending;
       } catch {
         // never throws

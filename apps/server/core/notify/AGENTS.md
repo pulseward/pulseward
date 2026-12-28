@@ -4,7 +4,7 @@ Org notification channels (Slack, Discord, Teams, Google Chat, Generic webhook, 
 
 ## Outbox and formatting
 
-- Secrets are encrypted. Deliveries (`notify.deliveries`): worker with `SKIP LOCKED`, backoff 30s/2m/8m/32m, 5 attempts, permanent on 401/403/404/410 and SSRF blocks (PagerDuty and ntfy also on 400/422, with a hint naming what to check, `statusHint`; Telegram by `telegramError`), 7-day history, response bodies never kept, channel URLs never logged, returned or audited. All per-type formatting is in `format.go`, golden files in `testdata/`. Claims take turns across organizations and keep the order per channel and dedup key: a later delivery waits while an earlier one is retried, so a recovery never overtakes its alert.
+- Secrets are encrypted. Deliveries (`notify.deliveries`): worker with `SKIP LOCKED`, backoff 30s/2m/8m/32m, 5 attempts (a send cut off by a shutdown costs none and is due at once after the start), permanent on 401/403/404/410 and SSRF blocks (PagerDuty and ntfy also on 400/422, with a hint naming what to check, `statusHint`; Telegram by `telegramError`), 7-day history, response bodies never kept, channel URLs never logged, returned or audited. All per-type formatting is in `format.go`, golden files in `testdata/`. Claims take turns across organizations and keep the order per channel and dedup key: a later delivery waits while an earlier one is retried, so a recovery never overtakes its alert.
 
 ## Channels
 

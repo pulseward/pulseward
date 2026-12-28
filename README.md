@@ -94,6 +94,8 @@ docker compose up -d --wait
 
 Then open <http://localhost:8080/setup> to create the first administrator. Compose pulls `pulseward/pulseward:latest` (pin a release with `PULSEWARD_VERSION=X.Y`), starts PostgreSQL 19, and generates the database password and application encryption key on first use. Pulseward applies its migrations at startup. To update, run `docker compose pull pulseward && docker compose up -d --wait`.
 
+Pulseward has no telemetry. It asks GitHub once a day for the latest release and downloads GeoIP databases monthly; both can be turned off, see [outbound requests](docs/operations.md#update-check). Client IP addresses are stored by default, also [configurable](docs/operations/configuration.md).
+
 For a public installation, set `PULSEWARD_BASE_URL=https://pulseward.example.com` in the environment or Compose file and point your HTTPS reverse proxy at the loopback port (default 8080, configurable with `PULSEWARD_PORT`). Complete setup before opening access to others. OTLP/gRPC requires HTTP/2 forwarding (h2c) from the proxy.
 
 Keep the Compose project name stable and back up the database together with the application encryption key (in the `app-data` volume): without the key, stored secrets cannot be read after a restore. Backup, restore, upgrades, retention, health checks and reverse proxy setup are covered in the [operations guide](docs/operations.md).
@@ -112,7 +114,7 @@ Email is optional: enter your provider's SMTP server under Account > Instance ad
 
 ## API and AI assistants (MCP)
 
-Everything the dashboard does is available over the HTTP API (`/api/v1/...`) with a personal API token: create one in Account > API tokens, choose its access (full, read only or per area), optionally one organization and an expiry, and send it as `Authorization: Bearer pwt_...`. A token acts as you and can never do more than your account. Account > API reference lists every route and opens an interactive explorer (OpenAPI at `/api/v1/openapi.json`).
+What you do inside an organization and its projects is also available over the HTTP API (`/api/v1/...`) with a personal API token (your own account, API tokens and notifications, creating organizations and the instance administration need a signed-in browser session). Create one in Account > API tokens, choose its access (full, read only or per area), optionally one organization and an expiry, and send it as `Authorization: Bearer pwt_...`. A token acts as you and can never do more than your account. Account > API reference lists every route and opens an interactive explorer (OpenAPI at `/api/v1/openapi.json`).
 
 The same token connects an AI assistant through the MCP endpoint `<PULSEWARD_BASE_URL>/mcp` (Streamable HTTP). With Claude Code:
 

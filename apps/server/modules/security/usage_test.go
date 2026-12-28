@@ -68,6 +68,16 @@ func TestQuotaExceeded(t *testing.T) {
 	if n := e.countEvents(p.id); n != 2 {
 		t.Fatalf("stored %d events, want 2", n)
 	}
+	// Refused before the body is read (too many events would be a 413) and before the SDK version is written.
+	code, _, body = e.do("POST", "/ingest/security/v1/events", map[string]string{"Authorization": "Bearer " + p.key, sdkHeader: "@pulseward/security/0.3.1"},
+		map[string]any{"events": make([]any, maxEvents+1)})
+	if code != 429 {
+		t.Fatalf("over quota with an oversized batch: %d %s", code, body)
+	}
+	var versions int
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM security.sdk_versions WHERE project_id = $1`, p.id).Scan(&versions); err != nil || versions != 0 {
+		t.Fatalf("recorded %d SDK versions, %v; want 0", versions, err)
+	}
 }
 
 func TestOrgRetention(t *testing.T) {

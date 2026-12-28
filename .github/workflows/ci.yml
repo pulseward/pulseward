@@ -65,6 +65,20 @@ jobs:
           got="$(docker run --rm pulseward:ci version)"
           [ "$got" = "ci-$GITHUB_SHA" ] || { echo "version: got '$got', want 'ci-$GITHUB_SHA'"; exit 1; }
 
+  # A database that already ran a migration never runs it again, so a released one must not change.
+  migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # with the release tags
+          persist-credentials: false
+      - name: Migrations of the latest release are unchanged
+        run: |
+          tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*')"
+          changed="$(git diff --name-status --no-renames --diff-filter=a "$tag" HEAD -- 'apps/server/**/migrations/*.sql')"
+          [ -z "$changed" ] || { echo "Released in $tag, add a new migration instead:"; echo "$changed"; exit 1; }
+
   # Known vulnerabilities and dependency licenses. npm licenses and the SPDX headers are checked by
   # `pnpm run lint` (scripts/check-licenses.mjs); keep the Go allowlist in step with its ALLOWED.
   deps:

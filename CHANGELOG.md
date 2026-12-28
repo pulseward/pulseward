@@ -4,6 +4,14 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Security SDK 0.6.4: events with long non-Latin text (for example Chinese or Cyrillic attributes) no longer get lost because a batch or an event's attributes exceed the server's size limit. `stats().dropped` now also counts events the platform refused.
+- Security: an organization over its monthly quota is refused before the request is read.
+- Lists with "Load more": a page still loading while the list reloads no longer brings back outdated or duplicate rows.
+- Notifications: an alert being sent while Pulseward restarts goes out right after the start. Before, the cut-off send counted as a failed attempt, so the alert came later or, on its last attempt, not at all.
+- Security SDK 0.6.4: `flush()` and `shutdown()` send the whole queue, also with a small `batchSize` or a full queue. Update the package in your apps to get both SDK fixes.
+
 ## [0.31.1] - 2026-12-28
 
 ### Changed
