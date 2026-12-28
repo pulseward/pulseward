@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-28
+
 ### Added
 
 - **Dashboards for MySQL (and MariaDB), Redis and nginx** (Observe > Dashboards), from the OpenTelemetry Collector or their Prometheus exporters. The Connect page has the Collector configuration for each.
