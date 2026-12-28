@@ -4,6 +4,8 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-28
+
 ### Added
 
 - **Passkeys**: sign in with a passkey, set up the instance or sign up with one instead of a password, and use it as the second factor after a password or provider sign-in. Add and remove them under Account > Security. Organizations can allow or exclude them as a sign-in method. Passkeys need `PULSEWARD_BASE_URL` to be https (or http on `localhost`) with a domain name.
