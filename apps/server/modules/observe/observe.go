@@ -40,13 +40,17 @@ const (
 var readTimeout = 10 * time.Second
 
 type Module struct {
-	deps      kernel.Deps
-	retention *kernel.Setting // days
-	rate      *kernel.Setting
-	limits    *ratelimit.Limiter
-	writers   chan struct{}
-	mem       *semaphore.Weighted // bytes, see memBudget
-	baseURL   string              // PULSEWARD_BASE_URL, for links in notifications
+	recent     func()        // closes recentDone
+	recentDone chan struct{} // yesterday and later are converted (compact.go)
+	deps       kernel.Deps
+	retention  *kernel.Setting // days
+	// metricRetention is the days metrics are kept, as rollups once the raw points are gone.
+	metricRetention *kernel.Setting
+	rate            *kernel.Setting
+	limits          *ratelimit.Limiter
+	writers         chan struct{}
+	mem             *semaphore.Weighted // bytes, see memBudget
+	baseURL         string              // PULSEWARD_BASE_URL, for links in notifications
 	redactCache
 
 	mu         sync.Mutex
@@ -55,28 +59,35 @@ type Module struct {
 	total      int
 }
 
-// New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1) and
+// New reads PULSEWARD_OBSERVE_RETENTION_DAYS (default 14, minimum 1),
+// PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS (default 90, minimum 1) and
 // PULSEWARD_OBSERVE_RATE_LIMIT (items per second and project, default 20000; bursts up to 10x).
 func New(deps kernel.Deps) *Module {
 	if deps.Usage == nil {
 		deps.Usage = kernel.NopUsage{} // tests and unwired setups
 	}
 	rate := kernel.NewSetting("observe.rate_limit", "Observe: log records, spans and data points per second and project", "PULSEWARD_OBSERVE_RATE_LIMIT", defaultRate, 1, 10_000_000)
+	recent := make(chan struct{})
 	return &Module{
-		deps:       deps,
-		rate:       rate,
-		retention:  kernel.NewSetting("observe.retention_days", "Observe", "PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention, 1, partition.MaxDays),
-		limits:     ratelimit.NewFunc(func() float64 { return float64(rate.Get()) }),
-		writers:    make(chan struct{}, maxWriters),
-		inflight:   map[string]int{},
-		projectMem: map[string]int64{},
-		mem:        semaphore.NewWeighted(memBudget),
-		baseURL:    config.BaseURL(),
+		recentDone:      recent,
+		recent:          sync.OnceFunc(func() { close(recent) }),
+		deps:            deps,
+		rate:            rate,
+		retention:       kernel.NewSetting("observe.retention_days", "Observe", "PULSEWARD_OBSERVE_RETENTION_DAYS", defaultRetention, 1, partition.MaxDays),
+		metricRetention: kernel.NewSetting("observe.metrics.retention_days", "Observe: metric history", "PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS", metricDays, 1, partition.MaxDays),
+		limits:          ratelimit.NewFunc(func() float64 { return float64(rate.Get()) }),
+		writers:         make(chan struct{}, maxWriters),
+		inflight:        map[string]int{},
+		projectMem:      map[string]int64{},
+		mem:             semaphore.NewWeighted(memBudget),
+		baseURL:         config.BaseURL(),
 	}
 }
 
 // Settings implements kernel.Configurable.
-func (m *Module) Settings() []*kernel.Setting { return []*kernel.Setting{m.retention, m.rate, storeIP} }
+func (m *Module) Settings() []*kernel.Setting {
+	return []*kernel.Setting{m.retention, m.metricRetention, m.rate, storeIP}
+}
 
 func (*Module) Info() kernel.Info { return kernel.Info{ID: "observe", Label: "Observe"} }
 
@@ -108,10 +119,30 @@ func (m *Module) Register(r *kernel.Router) error {
 func (m *Module) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	wg.Go(func() { m.runAlerts(ctx) })
-	wg.Go(func() { m.runCompaction(ctx) })
 	wg.Go(func() {
-		m.partitions().RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention.Get, "project_id = ANY($1::uuid[])")
+		select { // rules would miss what is still being converted
+		case <-m.recentDone:
+			m.runAlerts(ctx)
+		case <-ctx.Done():
+		}
+	})
+	wg.Go(func() { m.runCompaction(ctx) })
+	for _, x := range orgRows {
+		wg.Go(func() {
+			s := m.partitions()
+			s.Tables = x.tables
+			s.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.retention.Get, x.filter)
+		})
+	}
+	wg.Go(func() {
+		metricRollups.RunOrgRetention(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.deps.Usage, "observe", m.metricRetention.Get, projectSeries+"ANY($1::uuid[]))")
+	})
+	wg.Go(func() {
+		// Only drops: rollDay creates the partitions it needs.
+		_ = metricRollups.Run(ctx, m.deps.Pool, m.deps.Log, partitionEvery, func(now time.Time) (time.Time, time.Time) {
+			first := day(now).AddDate(0, 0, -m.metricRetention.Get())
+			return first, first.AddDate(0, 0, -1)
+		})
 	})
 	return m.runPartitions(ctx)
 }

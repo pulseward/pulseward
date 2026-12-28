@@ -382,8 +382,8 @@ func TestMixedTemporality(t *testing.T) {
 	exec(`UPDATE observe.metrics SET temporality = 'cumulative' WHERE project_id = $1`)
 	check("cumulative")
 	// Points stored before they had their own temporality use the catalog's.
-	exec(`DELETE FROM observe.metric_points WHERE project_id = $1 AND service = 'steps'`)
-	exec(`UPDATE observe.metric_points SET cumulative = NULL WHERE project_id = $1`)
+	exec(`DELETE FROM observe.metric_points WHERE series_id IN (SELECT id FROM observe.metric_series WHERE project_id = $1 AND service = 'steps')`)
+	exec(`UPDATE observe.metric_points SET cumulative = NULL WHERE ` + projectSeries + `$1)`)
 	send("steps", delta, func(int) int64 { return 60 })
 	exec(`UPDATE observe.metrics SET temporality = 'cumulative' WHERE project_id = $1`)
 	check("cumulative, old points")

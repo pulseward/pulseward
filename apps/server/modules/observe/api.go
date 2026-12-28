@@ -34,7 +34,7 @@ import (
 // all with observe.overview.view. Contract (apps/web/src/modules/observe/types.ts mirrors it):
 //
 // The API covers the projects of the organization the user may view; project=<slug> (repeatable)
-// narrows it. Rows carry their project's slug (`project`). Common parameters: from, to (RFC 3339; default the last hour, at most 31 days, from < to) and
+// narrows it. Rows carry their project's slug (`project`). Common parameters: from, to (RFC 3339; default the last hour, from < to, at most 31 days, 366 for /metrics/query and /dashboards) and
 // env (deployment.environment[.name] of the resource; unknown values match nothing). Charts use
 // buckets of `interval` seconds chosen from the range (about 60 buckets, 10s to 1d), aligned to
 // the Unix epoch, oldest first, zero-filled. Lists use keyset pagination, newest first:
@@ -69,6 +69,7 @@ import (
 //	    percentiles average the reported quantiles. groupBy: one attribute key (or service.name);
 //	    the 10 groups with most points are returned. Exemplars of the range link to traces.
 //	    attr also takes key!=value (the attribute differs or is missing), for metrics only.
+//	    Beyond the raw retention the values come in 5-minute steps, and interval is at least that.
 //	GET /services                     -> {services: ServiceSummary[]} (RED from server and consumer spans)
 //	GET /services/{name}              -> ServiceDetail (RED per bucket, top 20 operations)
 func (m *Module) registerAPI(r *kernel.Router) {
@@ -161,9 +162,9 @@ type querier interface {
 // db is the read transaction of the request (see read), else the pool (background work).
 func (m *Module) db(ctx context.Context) querier {
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
-		return tx
+		return resolver{tx}
 	}
-	return m.deps.Pool
+	return resolver{m.deps.Pool}
 }
 
 // Response types (types.ts mirrors them).
@@ -336,7 +337,10 @@ var (
 	severities = map[string]int{"trace": 1, "debug": 5, "info": 9, "warn": 13, "error": 17, "fatal": 21}
 )
 
-const maxRange = 31 * 24 * time.Hour
+const (
+	maxRange       = 31 * 24 * time.Hour
+	maxMetricRange = 366 * 24 * time.Hour // metrics outlive the rest (metric_rollups.go)
+)
 
 // query is the parsed common parameters of a request.
 type query struct {
@@ -353,7 +357,10 @@ type query struct {
 	bad      map[string]string
 }
 
-func parseQuery(r *http.Request, now time.Time) *query {
+func parseQuery(r *http.Request, now time.Time) *query { return parseRange(r, now, maxRange) }
+
+// parseRange is parseQuery for a range of at most `most`.
+func parseRange(r *http.Request, now time.Time, most time.Duration) *query {
 	q := &query{qs: r.URL.Query(), projects: kernel.ProjectIDs(r.Context()), slugs: kernel.ProjectSlugs(r.Context()), bad: map[string]string{}}
 	q.env = q.qs.Get("env")
 	q.to = now
@@ -372,8 +379,8 @@ func parseQuery(r *http.Request, now time.Time) *query {
 		}
 		q.from = t
 	}
-	if len(q.bad) == 0 && (!q.from.Before(q.to) || q.to.Sub(q.from) > maxRange) {
-		q.bad["from"] = "must be before to, at most 31 days"
+	if len(q.bad) == 0 && (!q.from.Before(q.to) || q.to.Sub(q.from) > most) {
+		q.bad["from"] = "must be before to, at most " + strconv.Itoa(int(most.Hours()/24)) + " days"
 	}
 	q.step = stepFor(q.to.Sub(q.from))
 	return q
@@ -397,7 +404,7 @@ func (q *query) err() error {
 }
 
 // attrConds adds the attr filters (one condition each, see search.go: key=value, key!=value,
-// key>N, key>=N, key<N, key<=N, key:*) on columns attributes and resource of alias t.
+// key>N, key>=N, key<N, key<=N, key:*) on the attributes and the resource of log or span t.
 func (q *query) attrConds(a *args, t string) string {
 	var sb strings.Builder
 	for _, f := range q.qs["attr"] {
@@ -406,7 +413,7 @@ func (q *query) attrConds(a *args, t string) string {
 			q.bad["attr"] = "must be key=value, key!=value, key>N, key>=N, key<N, key<=N or key:*"
 			continue
 		}
-		sb.WriteString(" AND " + condSQL(a, t, k, op, v, "attr", q.bad))
+		sb.WriteString(" AND " + condSQL(a, q.projects, t, k, op, v, "attr", q.bad))
 	}
 	return sb.String()
 }
@@ -533,7 +540,7 @@ func (m *Module) overview(w http.ResponseWriter, r *http.Request) error {
 	}
 	// ponytail: within retention only; a project silent for longer than the retention counts as not set up again.
 	if err := m.db(r.Context()).QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM observe.logs WHERE project_id = ANY($1::uuid[]))
-		OR EXISTS (SELECT 1 FROM observe.spans WHERE project_id = ANY($1::uuid[])) OR EXISTS (SELECT 1 FROM observe.metric_points WHERE project_id = ANY($1::uuid[]))`,
+		OR EXISTS (SELECT 1 FROM observe.spans WHERE project_id = ANY($1::uuid[])) OR EXISTS (SELECT 1 FROM observe.metric_series WHERE project_id = ANY($1::uuid[]))`,
 		q.projects).Scan(&o.SetUp); err != nil {
 		return fmt.Errorf("any telemetry: %w", err)
 	}
@@ -548,7 +555,7 @@ func (q *query) logFilter(a *args) string {
 		if n, err := parseSearch(s); err != nil {
 			q.bad["q"] = err.Error()
 		} else {
-			c += " AND " + n.sql(a, "t", "q", q.bad)
+			c += " AND " + n.sql(a, q.projects, "t", "q", q.bad)
 		}
 	}
 	if s := q.qs.Get("severity"); s != "" {
@@ -605,10 +612,10 @@ func (m *Module) listLogs(w http.ResponseWriter, r *http.Request) error {
 
 // logColsSQL selects LogRecord columns (with client fields) of logs t; logSelectSQL reads them
 // from observe.logs, the WHERE condition follows.
-const (
+var (
 	logColsSQL = `SELECT t.project_id::text, t.id::text, t.timestamp, t.observed_at, t.severity_number, t.severity_text, t.body, t.body_json,
 		COALESCE(encode(t.trace_id, 'hex'), ''), COALESCE(encode(t.span_id, 'hex'), ''), t.service, t.environment, t.scope,
-		t.resource, t.attributes, ` + clientSQL
+		` + resourceOf("t") + `, t.attributes, ` + clientSQL
 	logSelectSQL = logColsSQL + ` FROM observe.logs t WHERE `
 )
 
@@ -977,7 +984,7 @@ func (m *Module) trace(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows, _ := m.db(ctx).Query(ctx, `SELECT project_id::text, encode(trace_id, 'hex'), encode(span_id, 'hex'), COALESCE(encode(parent_span_id, 'hex'), ''),
 			name, kind, start_time, end_time, duration_ns / 1e6::float8, status_code, status_message, service, environment, scope,
-			resource, attributes, events, links, `+clientSQL+`
+			`+resourceOf("t")+`, attributes, events, links, `+clientSQL+`
 		FROM observe.spans t WHERE project_id = ANY($1::uuid[]) AND trace_id = $2`+cond+` ORDER BY start_time, span_id LIMIT `+a.add(limit), a...)
 	spans, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Span])
 	if err != nil {
@@ -1096,7 +1103,7 @@ var errMetricTooLarge = kernel.Errorf(http.StatusUnprocessableEntity, "query_too
 
 func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	q := parseQuery(r, time.Now())
+	q := parseRange(r, time.Now(), maxMetricRange)
 	name := q.qs.Get("name")
 	if name == "" {
 		q.bad["name"] = "is required"
@@ -1115,6 +1122,17 @@ func (m *Module) queryMetric(w http.ResponseWriter, r *http.Request) error {
 	if compare != "" && compare != "previous" {
 		q.bad["compare"] = "must be previous"
 		return q.err()
+	}
+	first := q.from
+	if compare != "" {
+		first = q.from.Add(q.from.Sub(q.to))
+	}
+	until, err := m.rolledUntil(ctx, first)
+	if err != nil {
+		return err
+	}
+	if first.Before(until) {
+		q.step = max(q.step, rollupStep) // shorter buckets would be empty in between
 	}
 	out, err := m.metricSeries(ctx, q, list[0], q.qs.Get("agg"), q.qs.Get("groupBy"), q.qs.Get("service"), q.qs["attr"])
 	if err != nil {
@@ -1240,46 +1258,42 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		cond += " AND array_position(" + a.add(q.only) + "::text[], " + group + ") IS NOT NULL"
 	}
 	groupArgs := slices.Clone(a)
-	// delta is the increase of col since the previous point of its series (cumulative), or col.
-	delta := func(col, prev, reset string) string {
-		return "CASE WHEN NOT r.cum THEN " + col + " WHEN " + prev + " IS NULL THEN NULL WHEN r.restart OR " + reset + " THEN " + col + " ELSE " + col + " - " + prev + " END"
+	until, err := m.rolledUntil(ctx, from)
+	if err != nil {
+		return nil, err
 	}
-	dv, dc, ds := delta("r.value", "r.pv", "r.value < r.pv"), delta("r.count", "r.pc", "r.count < r.pc"), delta("r.sum", "r.ps", "r.count < r.pc")
+	src := metricSource{group: group, cum: cum, cond: cond, from: from, to: q.to, until: until}
 	// rate divides each delta by the bucket's length, or by the time the delta covers when that is
 	// longer (a 60 s export in a 30 s bucket).
-	perSec := " / GREATEST(" + strconv.FormatFloat(q.step.Seconds(), 'f', -1, 64) + "::float8, extract(epoch FROM r.time - CASE WHEN r.cum THEN r.pt ELSE r.start_time END)::float8)"
-	inner := `SELECT t.time, ` + group + ` AS g, t.value, t.count, t.sum, t.min, t.max, t.bucket_counts, t.explicit_bounds, t.quantiles, t.start_time, ` + cum + ` AS cum,
-			lag(t.time) OVER w AS pt, lag(t.explicit_bounds) OVER w AS pbounds, lag(t.value) OVER w AS pv, lag(t.count) OVER w AS pc, lag(t.sum) OVER w AS ps, lag(t.bucket_counts) OVER w AS pb,
-			lag(t.start_time) OVER w IS DISTINCT FROM t.start_time AS restart
-		FROM observe.metric_points t WHERE ` + cond + ` WINDOW w AS (PARTITION BY t.project_id, t.service, t.environment, t.attributes, ` + cum + ` ORDER BY t.time)`
+	perSec := " / GREATEST(" + strconv.FormatFloat(q.step.Seconds(), 'f', -1, 64) + "::float8, r.covered)"
 	bin := q.bin(&a, "r.time")
-	inRange := " WHERE r.time >= " + a.add(from)
 	pct := map[string]float64{"p50": 0.5, "p95": 0.95, "p99": 0.99}[agg]
 	hist := info.Type == "histogram" || info.Type == "exponential_histogram"
-	var sql string
+	var sqls []string
 	switch {
 	case pct > 0 && hist:
-		// Bounds that moved (an exponential histogram that grew) have no matching previous buckets: that one interval is left out.
-		bucket := "CASE WHEN NOT r.cum THEN u.c WHEN r.pc IS NULL THEN NULL WHEN r.restart OR r.count < r.pc THEN u.c WHEN r.pbounds IS DISTINCT FROM r.explicit_bounds THEN NULL ELSE u.c - COALESCE(r.pb[u.i], 0) END"
 		// Per bucket layout: senders of one metric may use different bounds (merged in mergeBuckets).
 		// A layout is keyed by its hash; its bounds come once, with bucket 1, not on every row.
-		sql = "SELECT " + bin + ", r.g, u.i, sum(" + bucket + ")::float8, md5(r.explicit_bounds::text), CASE WHEN u.i = 1 THEN r.explicit_bounds END" +
-			" FROM (" + inner + ") r, unnest(r.bucket_counts) WITH ORDINALITY u(c, i)" + inRange + " GROUP BY 1, 2, 3, r.explicit_bounds"
+		for _, from := range src.buckets() {
+			sqls = append(sqls, "SELECT "+bin+", r.g, r.i, sum(r.c)::float8, r.layout::text, min(r.bounds) FROM ("+from+") r GROUP BY 1, 2, 3, r.layout")
+		}
 	default:
 		expr := map[string]string{
-			"avg": "avg(r.value)", "sum": "sum(r.value)", "min": "min(r.value)", "max": "max(r.value)",
-			"rate": "sum((" + dv + ")" + perSec + ")", "increase": "sum(" + dv + ")",
+			"avg": "sum(r.v) / NULLIF(sum(r.n) FILTER (WHERE r.v IS NOT NULL), 0)", "sum": "sum(r.v)", "min": "min(r.lo)", "max": "max(r.hi)",
+			"rate": "sum(r.inc" + perSec + ")", "increase": "sum(r.inc)",
 		}[agg]
 		if hist || info.Type == "summary" {
+			quantile := func(col string) string {
+				return "sum(" + col + " * r.n) / NULLIF(sum(r.n) FILTER (WHERE " + col + " IS NOT NULL), 0)"
+			}
 			expr = map[string]string{
-				"avg": "sum(" + ds + ") / NULLIF(sum(" + dc + "), 0)", "sum": "sum(" + ds + ")", "count": "sum(" + dc + ")::float8",
-				"rate": "sum((" + dc + ")" + perSec + ")", "min": "min(r.min)", "max": "max(r.max)",
-				"p50": "avg((r.quantiles->>'0.5')::float8)", "p95": "avg((r.quantiles->>'0.95')::float8)", "p99": "avg((r.quantiles->>'0.99')::float8)",
+				"avg": "sum(r.ds) / NULLIF(sum(r.dc), 0)", "sum": "sum(r.ds)", "count": "sum(r.dc)",
+				"rate": "sum(r.dc" + perSec + ")", "min": "min(r.min)", "max": "max(r.max)",
+				"p50": quantile("r.p50"), "p95": quantile("r.p95"), "p99": quantile("r.p99"),
 			}[agg]
 		}
-		sql = "SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8, NULL::text, NULL::float8[] FROM (" + inner + ") r" + inRange + " GROUP BY 1, 2"
+		sqls = []string{"SELECT " + bin + ", r.g, 0::bigint, (" + expr + ")::float8, NULL::text, NULL::float8[] FROM " + src.values() + " GROUP BY 1, 2"}
 	}
-	sql += " LIMIT " + strconv.Itoa(maxMetricRows+1)
 	type key struct {
 		t int64
 		g string
@@ -1295,8 +1309,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 	var layout *string
 	var bounds []float64
 	n := 0
-	rows, _ := m.db(ctx).Query(ctx, sql, a...)
-	_, err := pgx.ForEachRow(rows, []any{&t, &g, &i, &v, &layout, &bounds}, func() error {
+	row := func() error {
 		if n++; n > maxMetricRows {
 			return errMetricTooLarge
 		}
@@ -1328,7 +1341,7 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 				h.counts = append(h.counts, 0)
 			}
 			if v != nil {
-				h.counts[i-1] = *v
+				h.counts[i-1] += *v
 			}
 			return nil
 		}
@@ -1336,11 +1349,17 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 			vals[k] = *v
 		}
 		return nil
-	})
+	}
+	for _, sql := range sqls {
+		rows, _ := m.db(ctx).Query(ctx, sql+" LIMIT "+strconv.Itoa(maxMetricRows+1), a...)
+		if _, err = pgx.ForEachRow(rows, []any{&t, &g, &i, &v, &layout, &bounds}, row); err != nil {
+			break
+		}
+	}
 	if errors.Is(err, errMetricTooLarge) && groupBy != "" && q.groups != allGroups && q.only == nil {
 		// Too many groups to read them all: only the ones with the most points.
 		gq := *q
-		rows, _ := m.db(ctx).Query(ctx, "SELECT "+group+" FROM observe.metric_points t WHERE "+cond+" GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT "+
+		rows, _ := m.db(ctx).Query(ctx, "SELECT r.g FROM "+src.groups()+" GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT "+
 			strconv.Itoa(cmp.Or(q.groups, maxGroups)), groupArgs...)
 		if gq.only, err = pgx.CollectRows(rows, pgx.RowTo[*string]); err != nil {
 			return nil, fmt.Errorf("query metric groups: %w", err)
@@ -1388,9 +1407,9 @@ func (m *Module) metricSeries(ctx context.Context, q *query, info MetricInfo, ag
 		econd += " AND t.service = " + ea.add(service)
 	}
 	econd += attrs(&ea)
-	rows, _ = m.db(ctx).Query(ctx, `SELECT (e->>'time')::timestamptz, (e->>'value')::float8, COALESCE(e->>'traceId', ''), COALESCE(e->>'spanId', ''),
+	rows, _ := m.db(ctx).Query(ctx, `SELECT (e->>'time')::timestamptz, (e->>'value')::float8, COALESCE(e->>'traceId', ''), COALESCE(e->>'spanId', ''),
 			COALESCE(e->'attributes', '{}'), t.service, t.project_id::text
-		FROM observe.metric_points t, jsonb_array_elements(t.exemplars) e WHERE `+econd+` ORDER BY t.time DESC, (e->>'time')::timestamptz DESC LIMIT `+ea.add(maxExemplarRows), ea...)
+		FROM `+pointsTable+` t, jsonb_array_elements(t.exemplars) e WHERE `+econd+` ORDER BY t.time DESC, (e->>'time')::timestamptz DESC LIMIT `+ea.add(maxExemplarRows), ea...)
 	ex, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Exemplar])
 	if err != nil {
 		return nil, fmt.Errorf("query exemplars: %w", err)

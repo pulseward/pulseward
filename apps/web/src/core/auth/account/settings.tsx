@@ -33,7 +33,7 @@ const GROUPS: { title: string; description: string; has: (s: Setting) => boolean
   {
     title: "Data retention",
     description:
-      "How many days data is kept; older data is deleted within about an hour. Observe, Security and Uptime then free their disk space, Errors and the audit log reuse it for new data. An organization can keep less (Organizations below).",
+      "How many days data is kept; older data is deleted within about an hour. Observe, Security and Uptime then free their disk space, Errors and the audit log reuse it for new data. Metrics older than Observe's days live on as one value per 5 minutes, which needs far less space (metric history). An organization can keep less (Organizations below).",
     has: retention,
     hint: (s) => `Default ${s.default} days, at most ${s.max.toLocaleString()}${s.min === 0 ? "; 0 keeps everything" : ""}.`,
   },

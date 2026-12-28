@@ -53,7 +53,7 @@ func (m *Module) logFields(w http.ResponseWriter, r *http.Request) error {
 	if err := q.err(); err != nil {
 		return err
 	}
-	out, err := m.fields(r.Context(), newestLogsSQL(q, &a, "SELECT t.attributes || t.resource AS a", cond, fieldSample), a)
+	out, err := m.fields(r.Context(), newestLogsSQL(q, &a, "SELECT t.attributes || "+resourceOf("t")+" AS a", cond, fieldSample), a)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (m *Module) spanFields(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The spans of the newest traces first; when those hold no full sample (rare attributes, few
 	// spans), the newest spans of the whole range.
-	const cols, newest = "SELECT t.attributes || t.resource AS a FROM ", " ORDER BY t.start_time DESC LIMIT "
+	cols, newest := "SELECT t.attributes || "+resourceOf("t")+" AS a FROM ", " ORDER BY t.start_time DESC LIMIT "
 	ta := slices.Clone(a)
 	out, err := m.fields(r.Context(), cols+"("+q.newestTraces(&ta)+") n, LATERAL (SELECT * FROM observe.spans t WHERE t.project_id = n.project_id AND t.trace_id = n.trace_id AND "+
 		cond+" OFFSET 0) t"+newest+ta.add(fieldSample), ta)

@@ -355,7 +355,19 @@ func TestArchive(t *testing.T) {
 	if h := held(old.AddDate(0, 0, 2)); len(h) != 0 || len(s3.objects) != n {
 		t.Fatal(h, len(s3.objects), n)
 	}
+	// A day that is not ready is asked for again, without a word to the admins.
+	d.rows = func(io.Writer) (int64, error) { return 0, kernel.ErrNotYet }
+	for range notifyAfter + 1 {
+		held(old.AddDate(0, 0, 9))
+		e.exec(`UPDATE archive.files SET next_attempt_at = now() WHERE org_id = $1`, org.ID)
+		e.work()
+	}
+	if h := held(old.AddDate(0, 0, 9)); len(h) != 1 || len(box.got) != 0 {
+		t.Fatal(h, box.got)
+	}
 	d.rows = nil
+	e.exec(`UPDATE archive.files SET next_attempt_at = now() WHERE org_id = $1`, org.ID)
+	e.work()
 
 	// A refusing bucket: the day stays, the admins hear of it once, after 7 days it is given up.
 	s3.fail = true

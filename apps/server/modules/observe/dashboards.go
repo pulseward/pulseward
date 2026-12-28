@@ -177,8 +177,12 @@ func (m *Module) hasData(ctx context.Context, q *query, c dashMetric, key, value
 	for _, k := range c.keys() {
 		cond += " AND t.attributes ? " + a.add(k)
 	}
+	table, err := m.metricTable(ctx, from)
+	if err != nil {
+		return false, err
+	}
 	var ok bool
-	if err := m.db(ctx).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM observe.metric_points t WHERE "+cond+")", a...).Scan(&ok); err != nil {
+	if err := m.db(ctx).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+table+" t WHERE "+cond+")", a...).Scan(&ok); err != nil {
 		return false, fmt.Errorf("query dashboard candidate: %w", err)
 	}
 	return ok, nil
@@ -226,7 +230,7 @@ func (m *Module) metricCatalog(ctx context.Context, projects []string) (map[stri
 
 func (m *Module) listDashboards(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
-	q := parseQuery(r, time.Now())
+	q := parseRange(r, time.Now(), maxMetricRange)
 	if err := q.err(); err != nil {
 		return err
 	}
@@ -286,7 +290,11 @@ func (m *Module) instances(ctx context.Context, q *query, metrics, keys []string
 	if service != "" {
 		cond += " AND t.service = " + a.add(service)
 	}
-	sql := "SELECT DISTINCT t.project_id::text, s.attr, " + val + " FROM observe.metric_points t JOIN unnest(" + a.add(metrics) + "::text[], " +
+	table, err := m.metricTable(ctx, from)
+	if err != nil {
+		return nil, err
+	}
+	sql := "SELECT DISTINCT t.project_id::text, s.attr, " + val + " FROM " + table + " t JOIN unnest(" + a.add(metrics) + "::text[], " +
 		a.add(keys) + "::text[]) s(metric, attr) ON t.name = s.metric WHERE " + cond + " AND " + val + " <> '' ORDER BY 3, 1 LIMIT " + a.add(maxDashInstances)
 	rows, _ := m.db(ctx).Query(ctx, sql, a...)
 	var out []DashInstance
@@ -316,6 +324,14 @@ func (m *Module) summaries(ctx context.Context, q *query, t dashTemplate, cat ma
 			inst[i].Summary = append(inst[i].Summary, DashFigure{Label: s.Label, Unit: s.Unit})
 		}
 	}
+	step := trendStep
+	until, err := m.rolledUntil(ctx, q.to.Add(-trendWindow))
+	if err != nil {
+		return err
+	}
+	if q.to.Add(-trendWindow).Before(until) {
+		step = rollupStep
+	}
 	// fill runs the candidates in order; each fills the instances still open (senders name
 	// attributes differently, e.g. the Collector "state", the Node.js host-metrics "system.cpu.state").
 	fill := func(sc scope, idx []int, cands []dashMetric, open func(i int) bool, set func(i int, c dashMetric, last float64, trend []*float64)) error {
@@ -324,7 +340,7 @@ func (m *Module) summaries(ctx context.Context, q *query, t dashTemplate, cat ma
 				return nil
 			}
 			sq := &query{qs: q.qs, projects: []string{sc.pid}, slugs: q.slugs, env: q.env, from: q.to.Add(-trendWindow), to: q.to,
-				step: trendStep, groups: maxDashInstances, noEx: true, bad: map[string]string{}}
+				step: step, groups: maxDashInstances, noEx: true, bad: map[string]string{}}
 			sq.origin = sq.from
 			res, err := m.metricSeries(ctx, sq, cat[c.Name], c.Agg, sc.key, "", c.Where)
 			if err != nil {
@@ -416,7 +432,7 @@ func (m *Module) dashboard(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return errDashboardNotFound
 	}
-	q := parseQuery(r, time.Now())
+	q := parseRange(r, time.Now(), maxMetricRange)
 	key, value := q.qs.Get("key"), q.qs.Get("value")
 	if key == "" {
 		q.bad["key"] = "is required"

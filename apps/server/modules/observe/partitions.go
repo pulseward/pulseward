@@ -15,6 +15,15 @@ import (
 
 var partitions = partition.Set{Schema: "observe", Tables: []string{"logs", "spans", "metric_points", "span_rollups"}, Lock: 7_311_043}
 
+// orgRows are the partitioned tables with the condition on the projects $1 of a shorter organization retention.
+var orgRows = []struct {
+	tables []string
+	filter string
+}{
+	{[]string{"logs", "spans", "span_rollups"}, "project_id = ANY($1::uuid[])"},
+	{[]string{"metric_points"}, projectSeries + "ANY($1::uuid[]))"},
+}
+
 const (
 	partitionsAhead = 2
 	partitionEvery  = time.Hour
@@ -28,7 +37,35 @@ func (m *Module) partitions() partition.Set {
 }
 
 func (m *Module) runPartitions(ctx context.Context) error {
-	return m.partitions().Run(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.partitionBounds)
+	s := m.partitions()
+	s.Hold = m.beforeDrop
+	return s.Run(ctx, m.deps.Pool, m.deps.Log, partitionEvery, m.partitionBounds)
+}
+
+// beforeDrop is what has to happen before days are dropped: old tables converted, metrics rolled up.
+func (m *Module) beforeDrop(ctx context.Context, cutoff time.Time) func(day time.Time) bool {
+	if err := m.convertOld(ctx); err != nil {
+		if ctx.Err() == nil {
+			m.deps.Log.Error("observe conversion", "err", err)
+		}
+		limit := cutoff.Add(-rollupGrace)
+		if diskFull(err) { // only dropping helps
+			limit = cutoff
+		}
+		if _, err := m.oldSet().DropLocked(ctx, m.deps.Pool, limit); err != nil && ctx.Err() == nil {
+			m.deps.Log.Error("observe old partitions", "err", err)
+		}
+		if diskFull(err) {
+			return nil
+		}
+		// A day not converted yet must not be rolled up as empty.
+		return func(d time.Time) bool { return !d.Before(cutoff.Add(-rollupGrace)) }
+	}
+	hold := m.rollMetrics(ctx, cutoff)
+	if err := m.deleteUnused(ctx); err != nil && ctx.Err() == nil {
+		m.deps.Log.Error("observe unused series and resources", "err", err)
+	}
+	return hold
 }
 
 func (m *Module) partitionBounds(now time.Time) (time.Time, time.Time) {

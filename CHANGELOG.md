@@ -4,6 +4,15 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- **Metric history** (Observe): metrics now stay for 90 days. Once Observe's retention ends, they are kept as one value per series and 5 minutes, which needs a small part of the space. Metric charts and dashboards offer the last 30 and 90 days. The history starts with the first day deleted after the update. Instance admins set the days under Account > Instance admin, or with `PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS`.
+
+### Changed
+
+- **Security events stay for 90 days** instead of 30, unless you set the days under Account > Instance admin or with `PULSEWARD_SECURITY_RETENTION_DAYS`: attacks are often noticed late. Set 30 to keep it as it was.
+- **Logs, traces and metrics need about half the space** (Observe): what every row repeated (a metric's name and attributes, the host and service details of a log or span) is stored once. After the update, Pulseward converts the stored days in the background, the newest first; until a day is done, its older logs, traces and metrics are missing from the dashboard. Alert rules wait until yesterday and today are done. This needs free disk space for about one day of data. Stop the old version before the new one starts: while both run, the old one refuses logs, traces and metrics. Going back to an earlier version afterwards needs a database backup from before the update.
+
 ## [0.30.0] - 2026-12-28
 
 ### Added

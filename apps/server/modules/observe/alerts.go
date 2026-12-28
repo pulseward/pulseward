@@ -589,7 +589,8 @@ func (m *Module) evaluateGroups(ctx context.Context, rule AlertRule, now time.Ti
 	group := "t.service"
 	if rule.GroupBy != "service.name" {
 		k := a.add(rule.GroupBy)
-		group = "COALESCE(t.attributes->>" + k + ", t.resource->>" + k + ")"
+		from = strings.Replace(from, " t WHERE ", " t"+withResource+" WHERE ", 1)
+		group = "COALESCE(t.attributes->>" + k + ", r.resource->>" + k + ")"
 	}
 	if err := q.err(); err != nil || dryRun {
 		return nil, 0, err

@@ -29,6 +29,9 @@ type Set struct {
 	Lock   int64 // advisory lock key for the *Locked methods: one instance manages partitions at a time
 	// Archive is asked before retention (DropLocked, OrgRetention) deletes a day; its module is Schema. nil = not archived.
 	Archive kernel.Archive
+	// Hold is called before DropLocked drops the days before cutoff, to do what has to happen first. It
+	// returns which days must stay for now (nil = none). nil = nothing to do.
+	Hold func(ctx context.Context, cutoff time.Time) func(day time.Time) bool
 }
 
 // MaxDays bounds the retention an instance admin can set for partitioned data: every day is a table
@@ -173,9 +176,14 @@ func (s Set) DropLocked(ctx context.Context, pool *pgxpool.Pool, cutoff time.Tim
 	return n, errors.Join(heldErr, err)
 }
 
-// held returns the days before cutoff that are still to be archived. A day it cannot tell about counts as held.
+// held returns the days before cutoff that Hold keeps or that are still to be archived. A day it cannot
+// tell about counts as held.
 func (s Set) held(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (map[string]bool, error) {
-	if s.Archive == nil {
+	var hold func(time.Time) bool
+	if s.Hold != nil {
+		hold = s.Hold(ctx, cutoff)
+	}
+	if s.Archive == nil && hold == nil {
 		return nil, nil
 	}
 	var have map[string]bool
@@ -188,8 +196,15 @@ func (s Set) held(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (ma
 	out := map[string]bool{}
 	var errs []error
 	for name := range have {
-		d, ok := dayOf(name)
+		d, ok := DayOf(name)
 		if _, asked := out[Name("", d)]; asked || !ok || !d.Before(cutoff) {
+			continue
+		}
+		if hold != nil && hold(d) {
+			out[Name("", d)] = true
+			continue
+		}
+		if s.Archive == nil {
 			continue
 		}
 		projects, err := s.Archive.Held(ctx, s.Schema, d, nil)
@@ -201,8 +216,8 @@ func (s Set) held(ctx context.Context, pool *pgxpool.Pool, cutoff time.Time) (ma
 	return out, errors.Join(errs...)
 }
 
-// dayOf is the day of a partition's name.
-func dayOf(name string) (time.Time, bool) {
+// DayOf is the day of a partition's name.
+func DayOf(name string) (time.Time, bool) {
 	i := strings.LastIndex(name, "_p")
 	if i < 0 {
 		return time.Time{}, false
@@ -263,7 +278,7 @@ func (s Set) deleteRows(ctx context.Context, pool *pgxpool.Pool, filter string, 
 		if i < 0 || name[i:] >= limit {
 			continue
 		}
-		d, ok := dayOf(name)
+		d, ok := DayOf(name)
 		if !ok {
 			continue
 		}

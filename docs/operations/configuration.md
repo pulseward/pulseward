@@ -65,8 +65,9 @@ Easier to set under **Account > Instance admin**, without a restart. A variable 
 |---|---|---|
 | `PULSEWARD_ERRORS_RETENTION_DAYS` | `90` | error events |
 | `PULSEWARD_OBSERVE_RETENTION_DAYS` | `14` | logs, spans, metric points |
+| `PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS` | `90` | metrics in all: older than the days above, as [5-minute values](../operations.md#metric-history) |
 | `PULSEWARD_UPTIME_RETENTION_DAYS` | `30` | raw check results (daily rollups are kept 400 days) |
-| `PULSEWARD_SECURITY_RETENTION_DAYS` | `30` | raw security events (findings and their evidence are kept) |
+| `PULSEWARD_SECURITY_RETENTION_DAYS` | `90` | raw security events (findings and their evidence are kept) |
 | `PULSEWARD_AUDIT_RETENTION_DAYS` | `365` | audit log, `0` keeps it forever |
 
 Instance admins can also set a shorter retention and monthly limits per organization: see the [operations guide](../operations.md#per-organization-retention-and-monthly-limits).

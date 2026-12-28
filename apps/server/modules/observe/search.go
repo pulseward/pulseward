@@ -30,7 +30,7 @@ import (
 // operator; quote it ("id=1") to search the body instead. Free text matches the body only:
 // matching attribute values too would scan every row's attributes (no index serves ILIKE on
 // jsonb), while body search has the trigram index. Equality uses jsonb containment (@>) and is
-// served by the GIN indexes on attributes and resource (migration 0011).
+// served by the indexes of logs on attributes and resource_id (compact.go).
 //
 // attr=<condition> (repeatable, also for spans) takes one condition of the same form with any key.
 
@@ -253,18 +253,18 @@ func splitCond(s string, unq int) (key, op, val string, ok bool) {
 }
 
 // sql renders the node as a condition on alias t; invalid values go to bad[field].
-func (n *node) sql(a *args, t, field string, bad map[string]string) string {
+func (n *node) sql(a *args, projects []string, t, field string, bad map[string]string) string {
 	switch n.kind {
 	case "text":
 		return t + ".body ILIKE " + a.add(db.Contains(n.text))
 	case "attr":
-		return condSQL(a, t, n.key, n.op, n.val, field, bad)
+		return condSQL(a, projects, t, n.key, n.op, n.val, field, bad)
 	case "not":
-		return "NOT (" + n.kids[0].sql(a, t, field, bad) + ")"
+		return "NOT (" + n.kids[0].sql(a, projects, t, field, bad) + ")"
 	}
 	parts := make([]string, len(n.kids))
 	for i, k := range n.kids {
-		parts[i] = k.sql(a, t, field, bad)
+		parts[i] = k.sql(a, projects, t, field, bad)
 	}
 	return "(" + strings.Join(parts, " "+strings.ToUpper(n.kind)+" ") + ")"
 }
@@ -277,8 +277,8 @@ const maxNumberLen = 1000
 // numericText is the SQL pattern of attribute texts that cast to float8 without error.
 const numericText = `'^-?[0-9]{1,250}(\.[0-9]{1,30})?$'`
 
-// condSQL is one attribute condition on the attributes and resource columns of alias t.
-func condSQL(a *args, t, key, op, val, field string, bad map[string]string) string {
+// condSQL is one attribute condition on the attributes and the resource of log or span t.
+func condSQL(a *args, projects []string, t, key, op, val, field string, bad map[string]string) string {
 	switch op {
 	case "=", "!=":
 		// Containment matches the value as string and, when it reads as one, as number or boolean
@@ -290,21 +290,20 @@ func condSQL(a *args, t, key, op, val, field string, bad map[string]string) stri
 		if val == "true" || val == "false" {
 			cands = append(cands, val == "true")
 		}
-		var arms []string
-		for _, col := range []string{"attributes", "resource"} {
-			for _, c := range cands {
-				b, _ := json.Marshal(map[string]any{key: c})
-				arms = append(arms, t+"."+col+" @> "+a.add(string(b))+"::jsonb")
-			}
+		var arms, has []string
+		for _, c := range cands {
+			b, _ := json.Marshal(map[string]any{key: c})
+			arms = append(arms, t+".attributes @> "+a.add(string(b))+"::jsonb")
+			has = append(has, string(b))
 		}
+		arms = append(arms, resourceIs(a, t, resourceMatch{projects: projects, has: has}))
 		eq := "(" + strings.Join(arms, " OR ") + ")"
 		if op == "!=" {
 			return "NOT " + eq
 		}
 		return eq
 	case ":*":
-		k := a.add(key)
-		return "(" + t + ".attributes ? " + k + " OR " + t + ".resource ? " + k + ")"
+		return "(" + t + ".attributes ? " + a.add(key) + " OR " + resourceIs(a, t, resourceMatch{projects: projects, key: key}) + ")"
 	}
 	f, err := strconv.ParseFloat(val, 64)
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
@@ -312,7 +311,10 @@ func condSQL(a *args, t, key, op, val, field string, bad map[string]string) stri
 		return "false"
 	}
 	k := a.add(key)
-	num := func(col string) string { return t + "." + col + "->>" + k }
-	return "(CASE WHEN " + num("attributes") + " ~ " + numericText + " THEN (" + num("attributes") + ")::float8 WHEN " + num("resource") + " ~ " + numericText +
-		" THEN (" + num("resource") + ")::float8 END) " + op + " " + a.add(f)
+	attr := t + ".attributes->>" + k
+	// Neither true nor false (so not matched by NOT either) without a number in the resource.
+	not := map[string]string{">": "<=", ">=": "<", "<": ">=", "<=": ">"}[op]
+	return "(CASE WHEN " + attr + " ~ " + numericText + " THEN (" + attr + ")::float8 " + op + " " + a.add(f) +
+		" WHEN " + resourceIs(a, t, resourceMatch{projects: projects, key: key, op: op, num: f}) + " THEN true" +
+		" WHEN " + resourceIs(a, t, resourceMatch{projects: projects, key: key, op: not, num: f}) + " THEN false END)"
 }

@@ -145,8 +145,10 @@ func TestExportCap(t *testing.T) {
 	if _, err := e.mod.ensurePartitions(t.Context(), t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.pool.Exec(t.Context(), `INSERT INTO observe.logs (project_id, timestamp, observed_at, service, body)
-		SELECT $1, $2::timestamptz + make_interval(secs => g / 100.0), now(), 'api', 'line ' || g FROM generate_series(1, $3) g`, p.id, t0, maxExport+5); err != nil {
+	if _, err := e.pool.Exec(t.Context(), `WITH r AS (INSERT INTO observe.resources (project_id, key, resource, last_day) VALUES ($1, gen_random_uuid(), '{}', $2::timestamptz::date) RETURNING id)
+		INSERT INTO observe.logs (project_id, timestamp, observed_at, resource_id, service, body)
+		SELECT $1, $2::timestamptz + make_interval(secs => g / 100.0), now(), r.id, 'api', 'line ' || g
+		FROM generate_series(1, $3) g, (SELECT id FROM r) r`, p.id, t0, maxExport+5); err != nil {
 		t.Fatal(err)
 	}
 	var j struct {

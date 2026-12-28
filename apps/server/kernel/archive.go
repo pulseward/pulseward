@@ -4,6 +4,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 )
@@ -17,6 +18,9 @@ type Archive interface {
 	// is what schedules the upload, so ask only for days that no longer take data.
 	Held(ctx context.Context, module string, day time.Time, projects []string) ([]string, error)
 }
+
+// ErrNotYet from ArchiveDay: the day is not ready, ask again later. It does not count as a failure.
+var ErrNotYet = errors.New("not ready to be archived yet")
 
 // Archiver is implemented by modules with data an organization may archive.
 type Archiver interface {

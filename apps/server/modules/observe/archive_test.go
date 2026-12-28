@@ -39,11 +39,12 @@ func TestArchive(t *testing.T) {
 	var buf bytes.Buffer
 	n, err := e.mod.ArchiveDay(t.Context(), "", p.id, "logs", day(old), &buf)
 	var row struct {
-		Body      string `json:"body"`
-		ProjectID string `json:"project_id"`
+		Body      string         `json:"body"`
+		ProjectID string         `json:"project_id"`
+		Resource  map[string]any `json:"resource"`
 	}
 	line, _, _ := bytes.Cut(buf.Bytes(), []byte("\n"))
-	if err != nil || n != 2 || bytes.Count(buf.Bytes(), []byte("\n")) != 2 || json.Unmarshal(line, &row) != nil || row.ProjectID != p.id {
+	if err != nil || n != 2 || bytes.Count(buf.Bytes(), []byte("\n")) != 2 || json.Unmarshal(line, &row) != nil || row.ProjectID != p.id || row.Resource["service.name"] != "api" || strings.Contains(string(line), "resource_id") {
 		t.Fatal(n, err, buf.String())
 	}
 	for _, kind := range []string{"traces", "metrics"} {
@@ -51,12 +52,15 @@ func TestArchive(t *testing.T) {
 			t.Fatal(kind, n, err)
 		}
 	}
-	if _, err := e.pool.Exec(t.Context(), `WITH c AS (INSERT INTO observe.metrics (project_id, name, type, unit, last_seen) VALUES ($1, 'db.size', 'gauge', 'By', now()))
-		INSERT INTO observe.metric_points (project_id, name, service, time, value) VALUES ($1, 'db.size', 'api', $2, 7)`, p.id, old); err != nil {
+	if _, err := e.pool.Exec(t.Context(), `WITH c AS (INSERT INTO observe.metrics (project_id, name, type, unit, last_seen) VALUES ($1, 'db.size', 'gauge', 'By', now())),
+			s AS (INSERT INTO observe.metric_series (project_id, key, name, service, environment, attributes, last_day)
+				VALUES ($1, gen_random_uuid(), 'db.size', 'api', '', '{"db": "a"}', $2::timestamptz::date) RETURNING id)
+		INSERT INTO observe.metric_points (series_id, time, value) SELECT id, $2, 7 FROM s`, p.id, old); err != nil {
 		t.Fatal(err)
 	}
 	buf.Reset()
-	if n, err := e.mod.ArchiveDay(t.Context(), "", p.id, "metrics", day(old), &buf); n != 1 || err != nil || !strings.Contains(buf.String(), `"unit": "By"`) {
+	if n, err := e.mod.ArchiveDay(t.Context(), "", p.id, "metrics", day(old), &buf); n != 1 || err != nil || !strings.Contains(buf.String(), `"unit": "By"`) ||
+		!strings.Contains(buf.String(), `"attributes": {"db": "a"}`) || !strings.Contains(buf.String(), p.id) || strings.Contains(buf.String(), "series_id") {
 		t.Fatal(n, err, buf.String())
 	}
 	if n, err := e.mod.ArchiveDay(t.Context(), "", p.id, "logs", day(old).AddDate(-5, 0, 0), &buf); n != 0 || err != nil {
@@ -71,7 +75,9 @@ func TestArchive(t *testing.T) {
 	}
 	fu := &fakeUsage{rules: []kernel.Retention{{Days: 3, ProjectIDs: []string{p.id, other.id}}}}
 	retain := func() error {
-		_, err := e.mod.partitions().OrgRetention(t.Context(), e.pool, fu, "observe", e.mod.retention.Get(), "project_id = ANY($1::uuid[])", time.Now())
+		s := e.mod.partitions()
+		s.Tables = orgRows[0].tables
+		_, err := s.OrgRetention(t.Context(), e.pool, fu, "observe", e.mod.retention.Get(), orgRows[0].filter, time.Now())
 		return err
 	}
 	if err := retain(); err != nil || logs(p) != 2 || logs(other) != 0 {

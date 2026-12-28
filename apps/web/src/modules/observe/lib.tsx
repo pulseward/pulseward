@@ -53,7 +53,12 @@ const PRESETS = [
   { value: "24h", label: "Last 24 hours", ms: 24 * 3600e3 },
   { value: "7d", label: "Last 7 days", ms: 7 * 24 * 3600e3 },
 ] as const;
-const useTimeRange = () => useKernelTimeRange(PRESETS, "1h", { autoRefresh: true });
+// Metrics are kept longer than logs and traces.
+const METRIC_PRESETS = [
+  ...PRESETS,
+  { value: "30d", label: "Last 30 days", ms: 30 * 24 * 3600e3 },
+  { value: "90d", label: "Last 90 days", ms: 90 * 24 * 3600e3 },
+];
 export { TimeRangePicker } from "@/kernel/time-range";
 /** A filter text box in query parameter `key`. */
 export const useQueryParam = (key: string) => useDebouncedParam(key);
@@ -62,8 +67,9 @@ export const useQueryParam = (key: string) => useDebouncedParam(key);
  * Paths and links of the Observe module. The API is org-wide; the selected project
  * (`useTenant().project`, null = all projects) travels as `?project=`. `api` builds API paths with
  * env, project and the time range; `href` dashboard links keeping env and the time range.
+ * `metrics` also offers the long time ranges only metrics have.
  */
-export function useObserve() {
+export function useObserve({ metrics = false }: { metrics?: boolean } = {}) {
   const { org, project, environment, can, canIn } = useTenant();
   const { pathname } = useLocation();
   const aiContext = (filters?: Context["filters"]): Context => ({
@@ -76,7 +82,7 @@ export function useObserve() {
     filters,
   });
   const [params] = useSearchParams();
-  const range = useTimeRange();
+  const range = useKernelTimeRange(metrics ? METRIC_PRESETS : PRESETS, "1h", { autoRefresh: true });
   const build = (
     path: string,
     params: Record<string, string | string[] | null | undefined>,

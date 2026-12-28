@@ -107,7 +107,7 @@ func (m *Module) logContext(w http.ResponseWriter, r *http.Request) error {
 			continue
 		}
 		b, _ := json.Marshal(map[string]string{k: v})
-		src += " AND t.resource @> " + a.add(string(b)) + "::jsonb"
+		src += " AND " + resourceIs(&a, "t", resourceMatch{projects: []string{rec.ProjectID}, has: []string{string(b)}})
 		if i == 0 {
 			break
 		}
@@ -277,7 +277,7 @@ type TopField struct {
 	Buckets  []TopBucket `json:"buckets"`
 }
 
-// fieldExpr is the SQL value of the field parameter on alias t: a built-in or an attribute key.
+// fieldExpr is the SQL value of the field parameter on t joined withResource: a built-in or an attribute key.
 func (q *query) fieldExpr(a *args, builtins map[string]string) string {
 	f := q.qs.Get("field")
 	if expr, ok := builtins[f]; ok {
@@ -288,21 +288,21 @@ func (q *query) fieldExpr(a *args, builtins map[string]string) string {
 		return "NULL"
 	}
 	k := a.add(f)
-	return "left(COALESCE(t.attributes->>" + k + ", t.resource->>" + k + "), 200)"
+	return "left(COALESCE(t.attributes->>" + k + ", r.resource->>" + k + "), 200)"
 }
 
 func (m *Module) topLogs(w http.ResponseWriter, r *http.Request) error {
 	q := parseQuery(r, time.Now())
 	var a args
 	cond := q.logFilter(&a)
-	return m.top(w, r, q, "SELECT t.timestamp AS ts, "+q.fieldExpr(&a, logFields)+" AS v FROM observe.logs t WHERE "+cond, a)
+	return m.top(w, r, q, "SELECT t.timestamp AS ts, "+q.fieldExpr(&a, logFields)+" AS v FROM observe.logs t"+withResource+" WHERE "+cond, a)
 }
 
 func (m *Module) topSpans(w http.ResponseWriter, r *http.Request) error {
 	q := parseQuery(r, time.Now())
 	var a args
 	cond := q.spanFilter(&a)
-	return m.top(w, r, q, "SELECT t.start_time AS ts, "+q.fieldExpr(&a, spanFields)+" AS v FROM observe.spans t WHERE "+cond, a)
+	return m.top(w, r, q, "SELECT t.start_time AS ts, "+q.fieldExpr(&a, spanFields)+" AS v FROM observe.spans t"+withResource+" WHERE "+cond, a)
 }
 
 // top counts the values v of rows (columns ts, v): the topN overall, then per bucket.

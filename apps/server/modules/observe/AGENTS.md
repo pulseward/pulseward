@@ -29,6 +29,13 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 - `compactRollups` (every minute, advisory lock, minutes 2 h to 2 min back, delete + insert in one statement, so a crash rolls back; two-level aggregation, no join of CTEs: that join planned as a nested loop and took 45 s for 5000 keys) merges each key's rows.
 - `red()` (`redOpts`) serves `/services`, `/services/{name}` and the service map's nodes: rollups for the whole minutes of the range, at its partial edge minutes the raw server/consumer spans (`spans_red_idx`; spans has no index over all kinds, so never count all raw spans of an edge) and the other spans from the edge minutes' kind-0 rollups (Spans may include up to a minute beyond each edge), only raw spans when the range starts before `observe.rollup_state.since` (migration time + 10 min) or a chart bucket is under a minute.
   - Every p95 there comes from the histogram (within ~9 %; requests and errors exact); more than 200000 result rows (groups x buckets x histogram buckets) answer 422 `query_too_large` instead of cut histograms; the service map's edges and span alert rules stay raw.
+- What rows repeat is stored once (`compact.go`, migration 0019): a metric point has only a `series_id` (`metric_series`: project, name, service, environment, attributes), a log and a span a `resource_id` (`resources`).
+  - Read points through `pointsTable`, the resource of a log or span through `resourceOf`, `resourceIs` (conditions; `m.db` turns its `resourceMatch` argument into ids before the query, so such a query must go through `m.db`; indexed for logs) or `withResource` (a join, when every row needs it). `metric_points` has no `project_id`: filter by `projectSeries`.
+  - Ingest gets the ids before its transaction (`intern`), which moves `last_day`; `deleteUnused` deletes values last used before the oldest stored day. Writing rows without `intern` (tests) needs a value row with a `last_day`.
+  - `convertOld` moves days from before 0019 (`logs_old`, `spans_old`, `metric_points_old`) in the background, in `beforeDrop`. Until that is done no day is rolled up, alert rules wait for yesterday and today, `ArchiveDay` answers `kernel.ErrNotYet` for unconverted days and `Purge` 409.
+- Metric rollups (`metric_rollups.go`, migration 0018): `runPartitions` rolls each day up (`rollMetrics`, `partition.Set.Hold`) before its raw partitions are dropped, into `metric_rollups` (one additive row per series, 5 minutes and histogram layout, day-partitioned, kept `observe.metrics.retention_days`).
+  - `metric_rollup_state.until` divides reads: rollups before it, raw points from then on. A new read of metric points needs both: `metricSource` for values, `metricTable` when only the series matter. `TestMetricRollups` compares every type and aggregation; extend it with a new one.
+  - Tests must not roll up days that other tests write to: the state is one row for the whole database.
 - The environment filter matches the resource attribute `deployment.environment[.name]`.
 - Client fields get `clientinfo` at query time.
 
@@ -38,7 +45,7 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 - Log search `q` (`search.go`, also in log alert filters and saved views): words and `"phrases"` match the body (ILIKE, trigram index; free text never matches attribute values, which no index would serve), `a b`/`AND`, `OR` (binds looser), `( )` up to 5 deep, `-x`/`NOT x`, attribute conditions `key=value`, `key!=value` (differs or missing), `key>N`/`>=`/`<`/`<=` (numbers and numeric strings), `key:*` (exists), `key="a b"`.
   - A word is a condition only when it starts with a key and an operator (quote `"id=1"` to search text); max 1000 chars, 20 terms.
 - `attr=` (logs and spans) takes one such condition.
-- Equality is jsonb `@>` on `attributes` OR `resource` (string, plus number/boolean when the value reads as one), served by GIN `jsonb_path_ops` indexes on both log columns (migration 0011, on the partitioned parent: built on every existing partition at migration time, blocking, and created with each new one).
+- Equality is jsonb `@>` on `attributes` OR `resource` (string, plus number/boolean when the value reads as one), served by a GIN `jsonb_path_ops` index on the attributes and, for the resource, the matching `resources` ids (`resourceIs`).
 
 ## Traces
 
@@ -51,7 +58,7 @@ OTLP backend (logs, traces, metrics), alerts, dashboards. The shared module cont
 ## Metrics
 
 - Metrics: all five OTLP types (summaries keep count, sum and quantiles), exemplars per point (links to traces, same filters as the series; skipped for alerts, comparisons and dashboard cards).
-  - rate/increase/count/percentiles use per-series deltas, converting cumulative points at query time (window `lag` over project, service, environment, attributes, temporality; reset = new start time or falling value).
+  - rate/increase/count/percentiles use per-series deltas, converting cumulative points at query time (window `lag` over series and temporality; reset = new start time or falling value).
   - The temporality is per point (`metric_points.cumulative`; NULL = a gauge or stored before migration 0015: the catalog's, which only knows the last sender's); `rate` divides a delta by the bucket's length or the time the delta covers, whichever is longer.
   - An interval in which an exponential histogram's bounds moved is left out of percentiles; more than 200000 result rows read only the groups with the most points (`query.only`), or answer 422 `query_too_large` (alert rules: an error).
   - Histogram percentiles read each series' own bucket bounds, and differing layouts of one metric (two SDKs, Traefik's Prometheus vs OTLP buckets) are merged onto the union of their bounds (`mergeBuckets`).

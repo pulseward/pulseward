@@ -190,7 +190,7 @@ export function DashboardsPage() {
 
 /** One instance's dashboard: its panels over the selected range, the instance switchable. */
 export function DashboardPage() {
-  const o = useObserve();
+  const o = useObserve({ metrics: true });
   const id = useParams().id ?? "";
   const [params, setParams] = useSearchParams();
   const key = params.get("key") ?? "";

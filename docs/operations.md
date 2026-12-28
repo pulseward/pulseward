@@ -112,9 +112,10 @@ An instance admin sets the days under Account > Instance admin (Data retention);
 | Variable | Default | What |
 | --- | --- | --- |
 | `PULSEWARD_OBSERVE_RETENTION_DAYS` | 14 | logs, spans, metric points: usually by far the largest |
+| `PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS` | 90 | metrics in all: older than the days above, as 5-minute values |
 | `PULSEWARD_ERRORS_RETENTION_DAYS` | 90 | error events |
 | `PULSEWARD_UPTIME_RETENTION_DAYS` | 30 | raw check results (daily rollups are kept 400 days) |
-| `PULSEWARD_SECURITY_RETENTION_DAYS` | 30 | raw security events (findings and their evidence are kept) |
+| `PULSEWARD_SECURITY_RETENTION_DAYS` | 90 | raw security events (findings and their evidence are kept) |
 | `PULSEWARD_AUDIT_RETENTION_DAYS` | 365 | audit log (0 keeps it forever) |
 
 Instance admins see the size of the whole database under Account > Instance admin (Database): by product, by its biggest tables, and per day of the data for what is kept in daily partitions (Observe, Security events, Uptime check results; at most the last 90 days). Rising bars mean the database grows faster than before; days past their retention are gone, so that chart is not a history of the total. "Size over time" is: the size per product, recorded every day and kept for a year, from the first day a version that records it runs. The same per product from the command line (each product has its own schema):
@@ -128,6 +129,15 @@ docker compose exec -T postgres psql -U pulseward -d pulseward -c "
 ```
 
 Rough planning: disk is about daily ingest volume times retention days, plus room for one extra day and a dump. Ingest is rate limited per project (`PULSEWARD_*_RATE_LIMIT`), which also caps how fast a noisy app can fill the disk. Watch free disk space on the host: PostgreSQL stops accepting writes when the disk is full.
+
+### Metric history
+
+Before Pulseward deletes a day of metric points, it sums them up to one value per series and 5 minutes and keeps those for `PULSEWARD_OBSERVE_METRICS_RETENTION_DAYS`. Metric charts and dashboards read both, so a range of 30 or 90 days works even when Observe keeps a week. Averages, minimum, maximum, rates, counts and percentiles stay available; what happened within 5 minutes, and the exemplars linking to traces, do not.
+
+- Metric points are often the largest part of Observe, so a common setup is few days for Observe and the default 90 for metrics.
+- The history starts with the first day deleted after the update to the version that has it.
+- When a day cannot be summed up (the server log says why), Observe keeps that day up to two days longer, then deletes it without a history. On a full disk it does not wait.
+- An organization's own shorter retention for Observe (below) applies to the history too: it ends after those days, and there is none when they are not more than Observe's.
 
 ### Per organization: retention and monthly limits
 

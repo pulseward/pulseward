@@ -112,9 +112,9 @@ func TestRedaction(t *testing.T) {
 	ctx := context.Background()
 	var stored string
 	if err := e.pool.QueryRow(ctx, `SELECT
-		(SELECT string_agg(body || ' ' || COALESCE(body_json::text, '') || ' ' || attributes::text || ' ' || resource::text, E'\n') FROM observe.logs WHERE project_id = $1) || E'\n' ||
+		(SELECT string_agg(body || ' ' || COALESCE(body_json::text, '') || ' ' || attributes::text || ' ' || `+resourceOf("t")+`::text, E'\n') FROM observe.logs t WHERE project_id = $1) || E'\n' ||
 		(SELECT string_agg(status_message || ' ' || attributes::text || ' ' || events::text, E'\n') FROM observe.spans WHERE project_id = $1) || E'\n' ||
-		(SELECT string_agg(attributes::text, E'\n') FROM observe.metric_points WHERE project_id = $1) || E'\n' ||
+		(SELECT string_agg(attributes::text, E'\n') FROM observe.metric_series WHERE project_id = $1) || E'\n' ||
 		(SELECT array_to_string(attribute_keys, ',') FROM observe.metrics WHERE project_id = $1 AND name = 'logins')`, p.id).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}

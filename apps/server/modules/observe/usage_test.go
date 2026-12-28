@@ -86,11 +86,21 @@ func TestOrgRetention(t *testing.T) {
 		key := e.key(p, "observe")
 		e.export("/v1/logs", key, logsOf("api", "prod", logRecord(old, 9, "old", nil)))
 		e.export("/v1/logs", key, logsOf("api", "prod", logRecord(time.Now(), 9, "fresh", nil)))
+		e.export("/v1/metrics", key, metricsOf("api", gaugeAt("g", old, 1), gaugeAt("g", time.Now(), 1)))
 	}
 	fu := &fakeUsage{rules: []kernel.Retention{{Days: 3, ProjectIDs: []string{short.id}}}}
-	n, err := partitions.OrgRetention(context.Background(), e.mod.deps.Pool, fu, "observe", e.mod.retention.Get(), "project_id = ANY($1::uuid[])", time.Now())
-	if err != nil || n != 1 {
-		t.Fatalf("deleted %d, %v; want 1", n, err)
+	for _, x := range orgRows {
+		s := partitions
+		s.Tables = x.tables
+		n, err := s.OrgRetention(context.Background(), e.mod.deps.Pool, fu, "observe", e.mod.retention.Get(), x.filter, time.Now())
+		if err != nil || n != 1 {
+			t.Fatalf("%v: deleted %d, %v; want 1", x.tables, n, err)
+		}
+	}
+	for p, want := range map[string]int{short.id: 1, other.id: 2} {
+		if got := e.count(`SELECT count(*) FROM observe.metric_points WHERE `+projectSeries+`$1)`, p); got != want {
+			t.Fatalf("%d metric points left, want %d", got, want)
+		}
 	}
 	if got := e.count(`SELECT count(*) FROM observe.logs WHERE project_id = $1`, short.id); got != 1 {
 		t.Fatalf("short org keeps %d logs, want the fresh one", got)

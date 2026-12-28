@@ -33,7 +33,7 @@ import (
 var migrations embed.FS
 
 const (
-	defaultRetention = 30   // days of raw events; findings and actions are kept
+	defaultRetention = 90   // days of raw events; findings and actions are kept
 	defaultRate      = 1000 // events per second and project, bursts up to 10x
 )
 
@@ -52,7 +52,7 @@ type Module struct {
 	sdk       sdkSeen          // SDK version write throttle (sdk.go)
 }
 
-// New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 30), PULSEWARD_SECURITY_RATE_LIMIT (events
+// New reads PULSEWARD_SECURITY_RETENTION_DAYS (default 90), PULSEWARD_SECURITY_RATE_LIMIT (events
 // per second and project, default 1000) and PULSEWARD_SECURITY_STORE_IP (default true; false never stores raw IPs, whatever a project sets).
 func New(deps kernel.Deps) *Module {
 	if deps.Usage == nil {

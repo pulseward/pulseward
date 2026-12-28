@@ -58,7 +58,7 @@ const typeLabel: Record<MetricInfo["type"], string> = { gauge: "Gauge", sum: "Su
 
 /** Metric explorer: the selected metric, aggregation and group by live in the URL. */
 export function MetricsPage() {
-  const o = useObserve();
+  const o = useObserve({ metrics: true });
   const navigate = useNavigate();
   const { params, set } = useParam();
   const [, setSearch] = useSearchParams();

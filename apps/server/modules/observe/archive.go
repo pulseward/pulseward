@@ -14,13 +14,13 @@ import (
 	"github.com/pulseward/pulseward/apps/server/kernel"
 )
 
-// kinds an organization can archive: table, the columns to_jsonb would write as Postgres bytea or
-// that are in the metric catalog, and the rest of the query.
-var archived = map[string]struct{ table, extra, join, order string }{
-	"logs":   {"logs", "'trace_id', encode(trace_id, 'hex'), 'span_id', encode(span_id, 'hex')", "", " ORDER BY timestamp"},
-	"traces": {"spans", "'trace_id', encode(trace_id, 'hex'), 'span_id', encode(span_id, 'hex'), 'parent_span_id', encode(parent_span_id, 'hex')", "", ""},
-	"metrics": {"metric_points", "'type', c.type, 'unit', c.unit, 'temporality', c.temporality",
-		" LEFT JOIN observe.metrics c ON c.project_id = t.project_id AND c.name = t.name", ""},
+// kinds an organization can archive: table, its column that refers to a shared value (compact.go), the columns
+// to_jsonb would write as Postgres bytea or that are in other tables, the project's column and the rest of the query.
+var archived = map[string]struct{ table, ref, extra, project, join, order string }{
+	"logs":   {"logs", "resource_id", "'trace_id', encode(trace_id, 'hex'), 'span_id', encode(span_id, 'hex'), 'resource', " + resourceOf("t"), "t.project_id", "", " ORDER BY timestamp"},
+	"traces": {"spans", "resource_id", "'trace_id', encode(trace_id, 'hex'), 'span_id', encode(span_id, 'hex'), 'parent_span_id', encode(parent_span_id, 'hex'), 'resource', " + resourceOf("t"), "t.project_id", "", ""},
+	"metrics": {"metric_points", "series_id", "'project_id', s.project_id, 'name', s.name, 'service', s.service, 'environment', s.environment, 'attributes', s.attributes, 'type', c.type, 'unit', c.unit, 'temporality', c.temporality",
+		"s.project_id", " JOIN observe.metric_series s ON s.id = t.series_id LEFT JOIN observe.metrics c ON c.project_id = s.project_id AND c.name = s.name", ""},
 }
 
 // ArchiveKinds implements kernel.Archiver.
@@ -36,11 +36,17 @@ func (m *Module) ArchiveDay(ctx context.Context, _, projectID, kind string, day 
 		return 0, kernel.ErrNotFound
 	}
 	table := partitions.Schema + "." + partition.Name(k.table, day) // constants and a date, never input
-	var exists bool
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil || !exists {
+	var exists, old bool
+	if err := m.deps.Pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL, to_regclass($2) IS NOT NULL`, table, partitions.Schema+"."+partition.Name(k.table+"_old", day)).Scan(&exists, &old); err != nil {
 		return 0, err
 	}
-	rows, _ := m.deps.Pool.Query(ctx, `SELECT (to_jsonb(t) || jsonb_build_object(`+k.extra+`))::text FROM `+table+` t`+k.join+` WHERE t.project_id = $1`+k.order, projectID)
+	if old {
+		return 0, kernel.ErrNotYet
+	}
+	if !exists {
+		return 0, nil
+	}
+	rows, _ := m.deps.Pool.Query(ctx, `SELECT ((to_jsonb(t) - '`+k.ref+`') || jsonb_build_object(`+k.extra+`))::text FROM `+table+` t`+k.join+` WHERE `+k.project+` = $1`+k.order, projectID)
 	var line []byte
 	var n int64
 	if _, err := pgx.ForEachRow(rows, []any{&line}, func() error {

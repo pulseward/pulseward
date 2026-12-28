@@ -39,6 +39,7 @@ Only through `kernel.Router`. Every `Org`/`Project`/`OrgWide` route names a perm
 - An ingest handler calls `Deps.Usage.Admit(org, <id>)` before it reads or stores anything (refused: 429 `quota_exceeded`, `Retry-After`, nothing stored) and `Deps.Usage.Record(...)` after the commit for what it accepted.
 - Retention per org = min(org value, the module's `retention_days` setting (`kernel.Setting`, changes at runtime)): the housekeeping also applies `Deps.Usage.Retention` (shorter per-org retention) to those projects only.
 - Data an organization can archive (core/archive): implement `kernel.Archiver` and ask `Deps.Archive.Held` before retention deletes a day (`partition.Set.Archive` does it for day partitions; see `modules/observe/archive.go`).
+- What has to happen before a day partition is dropped goes in `partition.Set.Hold` (Observe rolls its metrics up there).
 - A module storing per-project data implements `kernel.Storer` (`storage.go`, a `[]partition.Data` list) so the usage page lists and deletes it: add a kind there with each new data table, or name the table in the `With` of the kind it is deleted with.
 
 ## Notifications

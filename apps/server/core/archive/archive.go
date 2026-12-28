@@ -429,6 +429,10 @@ func (m *Module) process(ctx context.Context, j *job) {
 		_, _ = m.deps.Pool.Exec(ctx, `UPDATE archive.files SET claimed_until = NULL, attempts = attempts - 1 WHERE id = $1`, j.ID)
 		return
 	}
+	if errors.Is(err, kernel.ErrNotYet) {
+		_, _ = m.deps.Pool.Exec(ctx, `UPDATE archive.files SET claimed_until = NULL, attempts = attempts - 1, next_attempt_at = now() + $2::interval WHERE id = $1`, j.ID, backoff(1))
+		return
+	}
 	var up *errUpload
 	if !errors.As(err, &up) {
 		log.Error("archive read", "err", err)
