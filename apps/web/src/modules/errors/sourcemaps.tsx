@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { Button, ButtonLink } from "@a31labs/rax/button";
 import { FileCode, Terminal, Trash2 } from "lucide-react";
-import { Alert } from "@a31labs/rax/alert";
 import { CodeBlock } from "@a31labs/rax/code-block";
 import { ConfirmDialog } from "@a31labs/rax/confirm-dialog";
 import { DataTable, type Column } from "@a31labs/rax/data-table";
@@ -121,7 +120,7 @@ SENTRY_PROJECT=${e.project.slug}`;
       <PageHeader icon={<FileCode />} title="Source maps" />
       <DataTable
         title="Uploaded bundles"
-        description="Stack traces of minified JavaScript are mapped back to your source code when the event arrives. Bundles unused for the retention period are deleted."
+        description="Stack traces of minified JavaScript are mapped back to your source code when the event arrives. Releases unused for the retention period are deleted; when the storage is full, a new upload replaces the least recently used ones."
         toolbar={
           res.data && (
             <Progress className="w-full sm:w-72" label="Storage" value={res.data.used} max={res.data.quota} valueLabel={`${bytes(res.data.used)} of ${bytes(res.data.quota)}`} />
@@ -183,7 +182,6 @@ SENTRY_PROJECT=${e.project.slug}`;
           setSelected(new Set());
         }}
       />
-      {res.data && res.data.used > res.data.quota * 0.9 && <Alert tone="warn">Storage is almost full. Delete old bundles to make room for new uploads, or ask the administrator of this Pulseward instance to raise the limit.</Alert>}
     </div>
   );
 }

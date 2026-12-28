@@ -52,6 +52,7 @@ const (
 	maxBundleFiles   = 10000     // manifest entries
 	projectQuota     = 1 << 30   // stored source maps and pending chunks per project, unless the org has the usage limit below
 	chunkOrphanAge   = 24 * time.Hour
+	rotateAfter      = 24 * time.Hour // a full project never loses a release with an upload younger than this
 )
 
 var (
@@ -64,7 +65,7 @@ const sourceMapsLimit = "errors.sourcemaps"
 
 func errQuota(quota int64) error {
 	return kernel.Errorf(http.StatusRequestEntityTooLarge, "quota_exceeded",
-		"Source map storage for this project is full (%d MiB). Delete old bundles in Errors > Source maps.", quota>>20)
+		"Source map storage for this project is full (%d MiB), and deleting releases older than 24 hours would not make enough room. Delete bundles in Errors > Source maps or ask the instance admin for a higher limit.", quota>>20)
 }
 
 func (m *Module) registerUpload(r *kernel.Router) {
@@ -118,13 +119,14 @@ func (m *Module) chunkOptions(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+const usedSQL = `SELECT
+	(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.artifact_files WHERE project_id = $1) +
+	(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.upload_chunks WHERE project_id = $1)`
+
 // usage is the project's stored source map bytes plus pending chunks, and its quota: the org's
 // limit set by an instance admin, else projectQuota.
 func (m *Module) usage(ctx context.Context, p kernel.Project) (used, quota int64, err error) {
-	err = m.deps.Pool.QueryRow(ctx, `SELECT
-		(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.artifact_files WHERE project_id = $1) +
-		(SELECT coalesce(sum(octet_length(data)), 0) FROM errors.upload_chunks WHERE project_id = $1)`, p.ID).Scan(&used)
-	if err != nil {
+	if err = m.deps.Pool.QueryRow(ctx, usedSQL, p.ID).Scan(&used); err != nil {
 		return 0, 0, fmt.Errorf("source map usage: %w", err)
 	}
 	quota, ok, err := m.deps.Usage.Limit(ctx, p.OrgID, sourceMapsLimit)
@@ -135,6 +137,56 @@ func (m *Module) usage(ctx context.Context, p kernel.Project) (used, quota int64
 		quota = projectQuota
 	}
 	return used, quota, nil
+}
+
+// makeRoom deletes the project's least recently used releases, each with all its bundles, until need
+// more bytes fit into quota, and returns the bytes then in use. It spares release (the one being
+// uploaded) and those with a recent upload (a build uploads several bundles); a bundle without a
+// release counts as one. If all the others are not enough, it deletes nothing.
+func (m *Module) makeRoom(ctx context.Context, p kernel.Project, need, quota int64, release string) (used int64, err error) {
+	var ids, releases []string
+	err = pgx.BeginFunc(ctx, m.deps.Pool, func(tx pgx.Tx) error {
+		// Parallel chunk uploads must not each delete releases for the same missing bytes.
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('errors.sourcemaps:' || $1, 0))", p.ID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, usedSQL, p.ID).Scan(&used); err != nil {
+			return err
+		}
+		left := used
+		rows, _ := tx.Query(ctx, `SELECT array_agg(DISTINCT b.id::text), b.release, coalesce(sum(octet_length(f.data)), 0)
+			FROM errors.artifact_bundles b LEFT JOIN errors.artifact_files f ON f.bundle_id = b.id
+			WHERE b.project_id = $1 AND (b.release = '' OR b.release <> $2)
+			GROUP BY b.release, CASE WHEN b.release = '' THEN b.id END
+			HAVING max(b.created_at) < $3
+			ORDER BY max(b.last_used_at), max(b.created_at)`, p.ID, release, time.Now().Add(-rotateAfter))
+		var bundles []string
+		var rel string
+		var size int64
+		if _, err := pgx.ForEachRow(rows, []any{&bundles, &rel, &size}, func() error {
+			if left+need > quota && size > 0 {
+				ids, releases, left = append(ids, bundles...), append(releases, rel), left-size
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if left+need > quota || len(ids) == 0 {
+			ids = nil
+			return nil
+		}
+		used = left
+		_, err := tx.Exec(ctx, "DELETE FROM errors.artifact_bundles WHERE project_id = $1 AND id = ANY($2::uuid[])", p.ID, ids)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("source map rotation: %w", err)
+	}
+	if len(ids) > 0 {
+		maps.dropProject(p.ID)
+		m.deps.Log.Info("source map storage full, deleted the least recently used releases", "project", p.ID, "releases", releases, "bundles", len(ids))
+	}
+	return used, nil
 }
 
 func (m *Module) uploadChunks(w http.ResponseWriter, r *http.Request) error {
@@ -174,6 +226,11 @@ func (m *Module) uploadChunks(w http.ResponseWriter, r *http.Request) error {
 		sum := sha1.Sum(data) //nolint:gosec // protocol checksum
 		if hex.EncodeToString(sum[:]) != part.FileName() {
 			return kernel.Errorf(http.StatusBadRequest, "bad_checksum", "Chunk content does not match its SHA-1 name.")
+		}
+		if used+int64(len(data)) > quota {
+			if used, err = m.makeRoom(ctx, proj, int64(len(data)), quota, ""); err != nil {
+				return err
+			}
 		}
 		if used += int64(len(data)); used > quota {
 			return errQuota(quota)
@@ -262,12 +319,13 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 	if len(in.Version) > 250 || len(in.Dist) > 64 {
 		return kernel.Invalid(map[string]string{"version": "release at most 250, dist at most 64 characters"})
 	}
-	var exists bool
-	if err := m.deps.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM errors.artifact_bundles WHERE project_id = $1 AND checksum = $2)`,
-		proj.ID, in.Checksum).Scan(&exists); err != nil {
+	// An old build deployed again is in use again.
+	tag, err := m.deps.Pool.Exec(ctx, `UPDATE errors.artifact_bundles SET last_used_at = now() WHERE project_id = $1 AND checksum = $2`,
+		proj.ID, in.Checksum)
+	if err != nil {
 		return fmt.Errorf("find bundle: %w", err)
 	}
-	if exists {
+	if tag.RowsAffected() > 0 {
 		return assembled(w, "ok", nil, "")
 	}
 	// Which chunks are here: checksums only, the data is loaded while holding the slot.
@@ -319,13 +377,21 @@ func (m *Module) assemble(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// The chunks are replaced by the stored maps: the maps may use what the chunks free up.
-	b, err := readBundle(buf.Bytes(), min(maxBundleStored, quota-used+int64(buf.Len())))
+	b, err := readBundle(buf.Bytes(), min(maxBundleStored, quota))
 	if err != nil {
 		return assembled(w, "error", nil, err.Error())
 	}
 	if in.Version != "" || in.Dist != "" {
 		b.release, b.dist = in.Version, in.Dist
+	}
+	// The chunks are replaced by the stored maps: the maps may use what the chunks free up.
+	if need := b.stored - int64(buf.Len()); used+need > quota {
+		if used, err = m.makeRoom(ctx, proj, need, quota, b.release); err != nil {
+			return err
+		}
+		if used+need > quota {
+			return assembled(w, "error", nil, errBundleBudget.Error())
+		}
 	}
 	if err := m.storeBundle(ctx, proj, in.Checksum, int64(buf.Len()), in.Chunks, b); err != nil {
 		return err
@@ -473,20 +539,27 @@ func (m *Module) storeBundle(ctx context.Context, proj kernel.Project, checksum 
 	return nil
 }
 
-// runSourcemapRetention deletes bundles unused for the retention period and chunks never
-// assembled, hourly.
+// retainSourcemaps deletes releases of which no bundle was used since cutoff (bundles without a
+// release one by one) and chunks never assembled.
+func (m *Module) retainSourcemaps(ctx context.Context, cutoff time.Time) (bundles, chunks int64, err error) {
+	bundles, err = m.deleteBatches(ctx, `DELETE FROM errors.artifact_bundles WHERE ctid = ANY(ARRAY(
+		SELECT ctid FROM errors.artifact_bundles b WHERE last_used_at < $1 AND NOT EXISTS (
+			SELECT 1 FROM errors.artifact_bundles o WHERE b.release <> '' AND o.project_id = b.project_id
+				AND o.release = b.release AND o.last_used_at >= $1) LIMIT $2))`, cutoff)
+	if err != nil {
+		return
+	}
+	chunks, err = m.deleteBatches(ctx, `DELETE FROM errors.upload_chunks WHERE ctid = ANY(ARRAY(
+		SELECT ctid FROM errors.upload_chunks WHERE created_at < $1 LIMIT $2))`, time.Now().Add(-chunkOrphanAge))
+	return
+}
+
+// runSourcemapRetention applies retainSourcemaps hourly.
 func (m *Module) runSourcemapRetention(ctx context.Context) {
 	t := time.NewTicker(retentionEvery)
 	defer t.Stop()
 	for {
-		cutoff := time.Now().AddDate(0, 0, -m.retention.Get())
-		b, err := m.deleteBatches(ctx, `DELETE FROM errors.artifact_bundles WHERE ctid = ANY(ARRAY(
-			SELECT ctid FROM errors.artifact_bundles WHERE last_used_at < $1 LIMIT $2))`, cutoff)
-		var c int64
-		if err == nil {
-			c, err = m.deleteBatches(ctx, `DELETE FROM errors.upload_chunks WHERE ctid = ANY(ARRAY(
-				SELECT ctid FROM errors.upload_chunks WHERE created_at < $1 LIMIT $2))`, time.Now().Add(-chunkOrphanAge))
-		}
+		b, c, err := m.retainSourcemaps(ctx, time.Now().AddDate(0, 0, -m.retention.Get()))
 		if ctx.Err() != nil {
 			return
 		}

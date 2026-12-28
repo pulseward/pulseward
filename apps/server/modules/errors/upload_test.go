@@ -5,6 +5,7 @@ package errors
 import (
 	"github.com/pulseward/pulseward/apps/server/kernel"
 
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Upload protocol, symbolication and the source map dashboard API (needs the test database).
@@ -419,5 +421,127 @@ func TestSourcemapOrgLimit(t *testing.T) {
 	s.mod.deps.Usage = sourceMapsLimitUsage{} // no limit set: the default
 	if q := s.api("GET", "/api/v1/orgs/"+s.slug+"/projects/web/errors/sourcemaps", s.user, nil)["quota"]; q != float64(projectQuota) {
 		t.Fatalf("quota = %v, want the default", q)
+	}
+}
+
+// mapBundle is a bundle whose only file is a source map of size bytes, distinct by name.
+func mapBundle(t *testing.T, name string, size int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for file, content := range map[string]string{
+		"manifest.json": `{"files":{"a.map":{"type":"source_map","url":"~/` + name + `.js.map"}}}`,
+		"a.map":         strings.Repeat("x", size),
+	} {
+		w, err := zw.Create(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(w, content)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestSourcemapRotation(t *testing.T) {
+	s := smSetup(t)
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// bundles returns "<release>:<bundles>" of a project, sorted.
+	bundles := func(project string) string {
+		t.Helper()
+		var got string
+		if err := s.pool.QueryRow(ctx, `SELECT coalesce(string_agg(release || ':' || n, ' ' ORDER BY release), '') FROM
+			(SELECT release, count(*) n FROM errors.artifact_bundles WHERE project_id = $1 GROUP BY 1) r`, project).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	want := func(web string) {
+		t.Helper()
+		if got := bundles(s.webID); got != web {
+			t.Fatalf("bundles %q, want %q", got, web)
+		}
+	}
+	age := func(release string, days int) {
+		t.Helper()
+		exec(`UPDATE errors.artifact_bundles SET created_at = now() - make_interval(days => $3), last_used_at = now() - make_interval(days => $3)
+			WHERE project_id = $1 AND release = $2`, s.webID, release, days)
+	}
+	const size = 100_000
+	for i, release := range []string{"v1", "v2", "v3"} {
+		for _, pkg := range []string{"server", "client", "edge"} {
+			s.upload(s.upKey, mapBundle(t, pkg+release, size), release)
+		}
+		age(release, 30-i)
+	}
+	// Another project's old release is not touched by this one's uploads.
+	other := mapBundle(t, "other", size)
+	s.chunks(s.apiUpKey, false, other)
+	if res := s.assemble(s.apiUpKey, map[string]any{"checksum": sha(other), "chunks": []string{sha(other)}, "version": "v0", "projects": []string{"api"}}); res.State != "ok" {
+		t.Fatal(res)
+	}
+	exec(`UPDATE errors.artifact_bundles SET created_at = now() - interval '60 days', last_used_at = now() - interval '60 days' WHERE project_id = $1`, s.apiID)
+
+	var orgID string
+	if err := s.pool.QueryRow(ctx, `SELECT org_id::text FROM tenancy.projects WHERE id = $1`, s.webID).Scan(&orgID); err != nil {
+		t.Fatal(err)
+	}
+	s.mod.deps.Usage = sourceMapsLimitUsage{org: orgID, limit: 9*size + size/2}
+
+	// v1 is the oldest, but one of its packages is in use: v2 goes, with all three.
+	exec(`UPDATE errors.artifact_bundles SET last_used_at = now() WHERE id = (SELECT id FROM errors.artifact_bundles WHERE project_id = $1 AND release = 'v1' LIMIT 1)`, s.webID)
+	for _, pkg := range []string{"server", "client", "edge"} {
+		s.upload(s.upKey, mapBundle(t, pkg+"v4", size), "v4")
+	}
+	want("v1:3 v3:3 v4:3")
+
+	// An old build deployed again (its bundles are here already) counts as used: v1 goes before v3.
+	age("v1", 5)
+	v3 := mapBundle(t, "serverv3", size)
+	if res := s.assemble(s.upKey, map[string]any{"checksum": sha(v3), "chunks": []string{sha(v3)}, "version": "v3"}); res.State != "ok" {
+		t.Fatal(res)
+	}
+	s.upload(s.upKey, mapBundle(t, "serverv5", size), "v5")
+	want("v3:3 v4:3 v5:1")
+
+	// More than deleting could free: refused, and nothing is deleted.
+	big := mapBundle(t, "big", 7*size)
+	s.chunks(s.upKey, false, big)
+	if res := s.assemble(s.upKey, map[string]any{"checksum": sha(big), "chunks": []string{sha(big)}, "version": "v6"}); res.State != "error" {
+		t.Fatal(res)
+	}
+	want("v3:3 v4:3 v5:1")
+
+	// Chunks make room too, and are refused when only recent releases are left.
+	exec(`DELETE FROM errors.upload_chunks WHERE project_id = $1`, s.webID)
+	if r := s.chunks(s.upKey, false, bytes.Repeat([]byte("c"), 4*size)); r.code != 200 {
+		t.Fatal(r.code, r.body)
+	}
+	want("v4:3 v5:1")
+	if r := s.chunks(s.upKey, false, bytes.Repeat([]byte("d"), 4*size)); r.code != 413 {
+		t.Fatal(r.code, r.body)
+	}
+	want("v4:3 v5:1")
+	if got := bundles(s.apiID); got != "v0:1" {
+		t.Fatalf("other project: %q", got)
+	}
+
+	// The retention also keeps or deletes a release as a whole.
+	age("v4", 100)
+	exec(`UPDATE errors.artifact_bundles SET last_used_at = now() WHERE id = (SELECT id FROM errors.artifact_bundles WHERE project_id = $1 AND release = 'v4' LIMIT 1)`, s.webID)
+	for _, w := range []string{"v4:3 v5:1", "v5:1"} {
+		if _, _, err := s.mod.retainSourcemaps(ctx, time.Now().AddDate(0, 0, -90)); err != nil {
+			t.Fatal(err)
+		}
+		want(w)
+		age("v4", 100)
 	}
 }
