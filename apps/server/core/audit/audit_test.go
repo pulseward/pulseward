@@ -358,6 +358,49 @@ func TestArchiveDay(t *testing.T) {
 	}
 }
 
+// The archive starts with the first day it has something to write for: members' account events since they joined count too.
+func TestArchiveSince(t *testing.T) {
+	m, _, org, empty := newEnv(t)
+	member := uuid()
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	m.SetMembers(func(_ context.Context, id string) (map[string]time.Time, error) {
+		if id != org {
+			return nil, nil
+		}
+		return map[string]time.Time{member: today.AddDate(0, 0, -5)}, nil
+	})
+	since := func(id string) time.Time {
+		t.Helper()
+		s, err := m.ArchiveKinds()[0].Since(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	add := func(orgID any, action string, at time.Time) {
+		t.Helper()
+		if _, err := m.deps.Pool.Exec(t.Context(), `INSERT INTO audit.events (org_id, actor_type, actor_id, action, created_at) VALUES ($1, 'user', $2, $3, $4)`,
+			orgID, member, action, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(nil, "auth.user.signed_in", today.AddDate(0, 0, -9)) // before joining: not the org's business
+	if s := since(org); !s.IsZero() {
+		t.Errorf("nothing visible: %v", s)
+	}
+	add(nil, "auth.user.signed_in", today.AddDate(0, 0, -2))
+	if s := since(org); !s.Equal(today.AddDate(0, 0, -2)) {
+		t.Errorf("account events only: %v", s)
+	}
+	add(org, "archive.target.saved", today)
+	if s := since(org); !s.Equal(today.AddDate(0, 0, -2)) {
+		t.Errorf("with an event of the org: %v", s)
+	}
+	if s := since(empty); !s.IsZero() {
+		t.Errorf("other organization: %v", s)
+	}
+}
+
 // lineHook calls after when n lines were written.
 type lineHook struct {
 	n     int

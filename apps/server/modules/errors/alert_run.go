@@ -70,7 +70,7 @@ func (m *Module) tickAlerts(ctx context.Context) error {
 				m.deps.Log.Error("periodic alert", "rule", r.ID, "trigger", t.Type, "err", err)
 				continue
 			}
-			m.deliver(ctx, fired)
+			m.deliver(context.WithoutCancel(ctx), fired) // claimed: a shutdown now must not lose the alert
 		}
 	}
 	return nil

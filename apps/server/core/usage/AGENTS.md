@@ -4,6 +4,7 @@ Usage metering, per-org quotas and per-org retention.
 
 - Schema `usage`: `counters` (org, month = first day UTC, module, unit, project, value; no foreign keys, so a deleted project's usage still counts) and `limits` (org, module, `quota`, `retention_days`; NULL = unlimited / the global retention).
 - `Record` adds to an in-memory map (an early flush at 10000 keys, counts never dropped) that `Run` flushes every 10 s with one sorted `unnest` upsert (and on shutdown, again after the HTTP server drained via `Flush` in `cmd/pulseward`); then `refresh` reloads the limits and the running totals of orgs with a quota (database total + this instance's unflushed counts).
+- `Load` reads limits and totals before the server listens (`cmd/pulseward`; a failure stops the start): without them `Admit` lets everything in.
 - `Admit` compares that total with the quota: several instances overshoot by at most about two flush intervals of traffic each plus one request in flight.
 - Quotas per org and calendar month (UTC): Errors events, Observe bytes (logs + traces + metrics together); Security events; Uptime a monitor count (`Limit`, read from the database at create time).
 - `errors.sourcemaps` (`sourceMaps`, in `limitKeys` but not `quotaModules`): Errors' source map storage per project in bytes, not monthly, no retention (422), read by Errors through `Limit` at upload time (unset = its 1 GiB `projectQuota`); the limits dialog takes MiB.

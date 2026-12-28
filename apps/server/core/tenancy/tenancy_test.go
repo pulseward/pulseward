@@ -355,6 +355,84 @@ func TestCanMatrix(t *testing.T) {
 	e.want(e.do("GET", "/api/v1/orgs/"+slug, viewer+"+2fa"), 200)
 }
 
+// Can and ProjectsWith are two implementations of one rule: they must agree for every project.
+func TestCanMatchesProjectsWith(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	exec := func(sql string, a ...any) {
+		t.Helper()
+		if _, err := e.pool.Exec(ctx, sql, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := e.user("")
+	slug, orgID := e.org(owner)
+	e.want(e.do("POST", "/api/v1/orgs/"+slug+"/projects", owner, map[string]string{"name": "API", "slug": "api"}), 201)
+	org := kernel.Org{ID: orgID, Slug: slug}
+	otherSlug, otherID := e.org(owner)
+	projects := []kernel.Project{e.project(slug, "web"), e.project(slug, "api"), e.project(otherSlug, "web")}
+	perms := []string{"demo.items.view", "demo.items.edit", "demo.secret.read", "demo.unknown.view"}
+
+	users := map[string]string{"owner": owner, "outsider": e.user("")}
+	for _, role := range []kernel.Role{kernel.RoleViewer, kernel.RoleMember, kernel.RoleAdmin} {
+		users[string(role)] = e.user("")
+		e.addMember(orgID, users[string(role)], role)
+	}
+	for _, name := range []string{"project grant", "org grant", "grant elsewhere"} {
+		users[name] = e.user("")
+		e.addMember(orgID, users[name], kernel.RoleViewer)
+	}
+	e.addMember(otherID, users["grant elsewhere"], kernel.RoleViewer)
+	const grant = `INSERT INTO tenancy.grants (org_id, user_id, permission, project_id) VALUES ($1, $2, 'demo.secret.read', $3)`
+	exec(grant, orgID, users["project grant"], projects[0].ID)
+	exec(grant, orgID, users["org grant"], nil)
+	exec(grant, otherID, users["grant elsewhere"], nil)
+
+	sessions := map[string]kernel.Principal{
+		"password":         {Method: "password"},
+		"password and 2FA": {Method: "password", TwoFactor: true},
+		"google and 2FA":   {Method: "oauth:google", TwoFactor: true},
+		"read token":       {Method: "password", TwoFactor: true, TokenID: "t", Scopes: []string{"*.*.view"}},
+		"secret token":     {Method: "password", TwoFactor: true, TokenID: "t", Scopes: []string{"demo.secret.read"}, TokenOrg: orgID},
+		"foreign token":    {Method: "password", TwoFactor: true, TokenID: "t", Scopes: []string{"*"}, TokenOrg: otherID},
+		"ingest key":       {Kind: kernel.PrincipalKey},
+	}
+	allowed, refused := 0, 0
+	for _, policy := range []struct {
+		twoFactor bool
+		signIn    []string
+	}{{false, []string{}}, {true, []string{}}, {false, []string{"google"}}} {
+		exec(`UPDATE tenancy.organizations SET require_two_factor = $2, allowed_sign_in = $3 WHERE id = $1`, orgID, policy.twoFactor, policy.signIn)
+		for user, uid := range users {
+			for session, p := range sessions {
+				p.UserID = uid
+				if p.Kind == "" {
+					p.Kind = kernel.PrincipalUser
+				}
+				for _, perm := range perms {
+					list, listErr := e.ten.ProjectsWith(ctx, p, perm, org)
+					for _, proj := range projects {
+						ok, err := e.ten.Can(ctx, p, perm, org, &proj)
+						in := slices.ContainsFunc(list, func(x kernel.Project) bool { return x.ID == proj.ID })
+						// Can refuses a project of another org before it looks at the policy.
+						if ok != in || (proj.OrgID == orgID && !errors.Is(err, listErr)) {
+							t.Errorf("%+v, %s, %s, %s, %s/%s: Can = %v %v, ProjectsWith lists it = %v %v", policy, user, session, perm, proj.OrgID, proj.Slug, ok, err, in, listErr)
+						}
+						if ok {
+							allowed++
+						} else if err != nil {
+							refused++
+						}
+					}
+				}
+			}
+		}
+	}
+	if allowed == 0 || refused == 0 {
+		t.Fatalf("the matrix covers nothing: %d allowed, %d refused by policy", allowed, refused)
+	}
+}
+
 func TestGrantRules(t *testing.T) {
 	e := setup(t)
 	owner := e.user("")

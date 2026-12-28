@@ -4,6 +4,12 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- Alerts: an alert or recovery decided at the moment Pulseward stops is no longer lost. An Observe recovery lost this way left the incident open in PagerDuty and similar tools.
+- Archive: the audit log's first copy starts with the first day that has entries for the organization, also when these are only its members' sign-ins and account changes. Days skipped so far are copied on their own after the update.
+- Usage: quotas apply from the first request after a start.
+
 ## [0.31.2] - 2026-12-28
 
 ### Fixed

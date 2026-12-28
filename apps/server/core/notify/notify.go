@@ -222,6 +222,9 @@ func (m *Module) Notify(ctx context.Context, org kernel.Org, ids []string, n ker
 	if n.Project != nil && uuidRe.MatchString(n.Project.ID) {
 		project = &n.Project.ID
 	}
+	// The caller has committed what this is about: a shutdown or a client gone now must not lose it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	// An active silence of the org matching the source and project turns the deliveries into
 	// 'silenced' records. Checked in this statement (no cache), so a silence applies on every
 	// instance at once. Tests (Event "test") are never silenced, nor is the recovery of an alert

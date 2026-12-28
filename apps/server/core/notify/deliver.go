@@ -35,7 +35,7 @@ const (
 // backoff is the wait after failed attempt n (1-based): 30s, 2m, 8m, 32m.
 func backoff(n int) time.Duration { return 30 * time.Second << (2 * (n - 1)) }
 
-// recordTimeout bounds writing a delivery's outcome, which goes on during a shutdown.
+// recordTimeout bounds queueing a delivery and writing its outcome, which go on during a shutdown.
 var recordTimeout = 5 * time.Second
 
 // errPermanent marks failures a retry cannot fix.

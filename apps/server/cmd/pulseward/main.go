@@ -165,6 +165,9 @@ func run(log *slog.Logger) error {
 	if err := au.LoadSettings(ctx); err != nil {
 		return err // running with the defaults could delete data
 	}
+	if err := use.Load(ctx); err != nil {
+		return err // without the limits no quota would apply
+	}
 	if err := ml.Reload(ctx); err != nil {
 		log.Error("load mail settings", "err", err) // email stays off; the admin page can fix it
 	}

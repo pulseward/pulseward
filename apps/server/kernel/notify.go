@@ -42,7 +42,7 @@ type Notification struct {
 // Notifier is implemented by core/notify.
 type Notifier interface {
 	// Notify enqueues n for each of the org's channels in channelIDs. Unknown or disabled channels
-	// are skipped. It never blocks on delivery.
+	// are skipped. It never blocks on delivery, and enqueues also when ctx is already cancelled.
 	Notify(ctx context.Context, org Org, channelIDs []string, n Notification) error
 	// ValidChannels reports which of ids are not channels of org (for 422 field errors when a rule
 	// is saved).

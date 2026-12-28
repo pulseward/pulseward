@@ -225,6 +225,14 @@ func TestMeterAndQuota(t *testing.T) {
 	if ok, _ := e.m.Admit(a.ID, "errors"); ok {
 		t.Fatal("after refresh: want refused")
 	}
+	// So does a start: Load runs before the first request.
+	started := New(e.m.deps)
+	if err := started.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := started.Admit(a.ID, "errors"); ok {
+		t.Fatal("after a start: want refused")
+	}
 	// Raising the quota applies at once.
 	e.do("PUT", "/api/v1/usage/admin/orgs/"+a.ID+"/limits", admin, true,
 		map[string]any{"limits": map[string]any{"errors": map[string]any{"quota": 100}}}, 200)

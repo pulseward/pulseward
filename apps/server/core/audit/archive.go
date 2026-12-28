@@ -16,11 +16,11 @@ import (
 // ArchiveKinds implements kernel.Archiver.
 func (m *Module) ArchiveKinds() []kernel.ArchiveKind {
 	return []kernel.ArchiveKind{{ID: "log", Label: "Audit log", Since: func(ctx context.Context, orgID string) (time.Time, error) {
-		var t *time.Time
-		if err := m.deps.Pool.QueryRow(ctx, `SELECT min(created_at) FROM audit.events WHERE org_id = $1`, orgID).Scan(&t); err != nil || t == nil {
+		first, err := m.query(ctx, orgID, filter{sort: "time", asc: true}, 1) // what ArchiveDay writes, members' account events included
+		if err != nil || len(first) == 0 {
 			return time.Time{}, err
 		}
-		return *t, nil
+		return first[0].CreatedAt, nil
 	}}}
 }
 

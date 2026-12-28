@@ -355,6 +355,7 @@ func (m *Module) remind(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("claim reminders: %w", err)
 	}
+	ctx = context.WithoutCancel(ctx) // claimed: a shutdown now must not lose them
 	for _, d := range list {
 		rule, _, err := m.defaultRule(ctx, d.mon.OrgID, d.mon.ProjectID)
 		if err != nil {

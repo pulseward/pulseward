@@ -95,3 +95,18 @@ func TestRecordTimeout(t *testing.T) {
 		t.Fatal("still waiting for the row lock")
 	}
 }
+
+// Notify is called after the caller's commit: a shutdown right then must not lose the notification.
+func TestNotifyDuringShutdown(t *testing.T) {
+	e := setup(t)
+	o := e.org()
+	hook := e.create(o, map[string]any{"name": "Hook", "type": "webhook", "url": "https://hooks.example.com/in/x"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := e.m.Notify(ctx, o.Org, []string{hook.ID}, sample.Notification); err != nil {
+		t.Fatal(err)
+	}
+	if s, _, _, _ := e.state(hook.ID); s != "pending" {
+		t.Fatalf("delivery is %s, want pending", s)
+	}
+}

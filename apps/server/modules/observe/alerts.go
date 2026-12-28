@@ -808,7 +808,7 @@ func (m *Module) evaluateRule(ctx context.Context, rule AlertRule, now time.Time
 		return
 	}
 	if event != "" {
-		if err := m.notify(ctx, rule, event, level, "", v, now); err != nil && ctx.Err() == nil {
+		if err := m.notify(ctx, rule, event, level, "", v, now); err != nil {
 			m.deps.Log.Error("observe alert notify", "rule", rule.ID, "err", err)
 		}
 	}
@@ -960,7 +960,7 @@ func (m *Module) evaluateGrouped(ctx context.Context, rule AlertRule, vals map[s
 		m.deps.Log.Warn("observe alert has more groups than it evaluates", "rule", rule.ID, "groups", total, "max", maxAlertGroups)
 	}
 	for _, n := range notes {
-		if err := m.notify(ctx, rule, n.event, n.level, n.group, n.v, now); err != nil && ctx.Err() == nil {
+		if err := m.notify(ctx, rule, n.event, n.level, n.group, n.v, now); err != nil {
 			m.deps.Log.Error("observe alert notify", "rule", rule.ID, "err", err)
 		}
 	}

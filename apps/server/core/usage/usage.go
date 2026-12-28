@@ -118,6 +118,10 @@ func (m *Module) Register(r *kernel.Router) error {
 	return nil
 }
 
+// Load reads the limits and this month's totals. Called once before the server listens: until then
+// Admit knows no quota and lets everything in.
+func (m *Module) Load(ctx context.Context) error { return m.refresh(ctx) }
+
 // Run flushes and refreshes every flushEvery until ctx is done, then flushes once more. Once an hour
 // it records the size of the database.
 func (m *Module) Run(ctx context.Context) error {
