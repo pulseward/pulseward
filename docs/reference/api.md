@@ -11,7 +11,7 @@ The dashboard uses the HTTP API under `/api/v1/...`. JSON in, JSON out. A person
 
 Create one under **Account > API tokens**:
 
-- **Access**: the presets **App setup** (an assistant setting up an app: projects, keys, channels, monitors, alert rules; no security actions, Security policy changes, members or deletes), **Triage** (read everything; resolve and comment on issues, triage findings, assign incidents), **Security agent** (read everything; comment on security findings and, where the project allows it, block their IP or account for up to 24 hours), **Read only** and **Full access**, or **Custom**: per area plus single permissions. Scopes are permission patterns such as `*.*.view`, `uptime.*` or `tenancy.keys.manage`.
+- **Access**: the presets **AI assistant** (the default: App setup plus Triage), **App setup** (an assistant setting up an app: projects, keys, channels, monitors, alert rules; no security actions, Security policy changes, members or deletes), **Triage** (read everything; resolve and comment on issues, triage findings, assign incidents), **Security agent** (read everything; comment on security findings and, where the project allows it, block their IP or account for up to 24 hours), **Read only** and **Full access**, or **Custom**: per area plus single permissions. Scopes are permission patterns such as `*.*.view`, `uptime.*` or `tenancy.keys.manage`.
 - Optionally restricted to **one organization**, and an **expiry**.
 - A token acts as you and can never do more than your account. Changing or resetting your password revokes all your tokens.
 
@@ -31,6 +31,7 @@ Conventions:
 
 - `{org}` and `{project}` in paths are slugs. Org-wide product routes (`/orgs/{org}/<product>/...`) cover every project you may see; `?project=<slug>` narrows them.
 - Errors look like `{"error": {"code", "message", "fields"}}`. `422` means invalid fields, `404` means missing or not permitted (the same answer on purpose), `409` a conflict.
+- Issues, Security findings and Uptime incidents have short IDs: `WEB-42`, `WEB-SEC-12`, `WEB-INC-7` (project and number). Issue routes take the short ID; the routes of a single finding or incident take the short ID or the UUID.
 - Secrets you send (channel URLs, monitor passwords) are write-only: responses only say whether one is set.
 
 ## API keys (ingest and upload)

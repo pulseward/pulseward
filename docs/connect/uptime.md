@@ -23,7 +23,7 @@ Status page posts and their updates can be corrected afterwards (the correction 
 
 ## Heartbeats
 
-A heartbeat monitor goes down when no success arrives by the next expected run (cron expression and time zone, or an interval) plus a grace period. Each monitor gets its push URL when it is created:
+A heartbeat monitor goes down when no success arrives by the next expected run (cron expression and time zone, or an interval) plus a grace period. The push URL alone is enough to report a status, so only members who may manage the monitor see it. Each monitor gets its push URL when it is created:
 
 ```sh
 # at the end of a cron job
