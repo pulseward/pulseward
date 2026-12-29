@@ -12,7 +12,7 @@ Running a Pulseward installation: backups, restores, upgrades, disk usage, Postg
 | GeoIP databases | `/var/lib/pulseward/geoip` (downloaded), or the files of `PULSEWARD_GEOIP_DB` | optional, re-downloadable |
 | Your configuration (environment, Compose overrides) | your files | yes |
 
-The secret key encrypts two-factor secrets, notification channel URLs and secrets, uptime monitor credentials and header values, and keys the IP hashes of security events. A database restored without its key works, but every one of those secrets is unreadable: users must set up 2FA again, channels and monitor credentials must be re-entered, push notifications turned on again on every device. Keep a copy of the key apart from the database dumps (for example in a password manager).
+The secret key encrypts two-factor secrets, notification channel URLs and secrets, uptime monitor credentials and header values, the SMTP password entered in the dashboard and the archives' S3 secret keys, and keys the IP hashes of security events. A database restored without its key works, but every one of those secrets is unreadable: users must set up 2FA again, channels, monitor credentials, the SMTP password and archive keys must be re-entered, push notifications turned on again on every device. Keep a copy of the key apart from the database dumps (for example in a password manager).
 
 ## Backup
 
@@ -62,12 +62,13 @@ A backup you never restored is a hope. Every few months, restore into a throwawa
 
 ```sh
 export COMPOSE_PROJECT_NAME=pulseward-restore-test PULSEWARD_PORT=8099
-# run the fresh-install restore steps above; before the last one (`up`), stop the copy from alerting people
-# and checking your services a second time:
+# run the fresh-install restore steps above; before the last one (`up`), stop the copy from alerting people,
+# checking your services a second time and overwriting files in your archive:
 docker compose exec -T postgres psql -U pulseward -d pulseward <<'SQL'
 UPDATE notify.channels SET enabled = false;
 UPDATE mail.outbox SET status = 'failed' WHERE status = 'pending';
 UPDATE uptime.monitors SET paused = true;
+DELETE FROM archive.targets;
 SQL
 # then the last step, and:
 curl -fsS http://127.0.0.1:8099/readyz && echo ready
