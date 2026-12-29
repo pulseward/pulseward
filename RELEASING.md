@@ -7,14 +7,14 @@ Four automated paths, all in `.github/`:
 | CI (`ci.yml`) | push to `main`, pull requests | `gofmt`, `pnpm run check` against Postgres 19, Docker build without push and a smoke test (`docker run <image> version`), gitleaks secret scan over the full history (pinned binary + checksum; `.gitleaks.toml` allowlists only the known test fixtures by path and value), and the `deps` job: `govulncheck`, Go module licenses (keep its allowlist in step with `ALLOWED` in `scripts/check-licenses.mjs`), `pnpm audit --prod --audit-level high` |
 | Server image (`release.yml`) | a published GitHub release with tag `vX.Y.Z` | Docker Hub `pulseward/pulseward:X.Y.Z`, `:X.Y`, `:latest` and the same tags on `ghcr.io/pulseward/pulseward` (linux/amd64, linux/arm64) |
 | Website (`website.yml`) | the same release, no pre-releases | starts the Claude task that syncs pulseward.dev with the release (secret `PULSEWARD_ROUTINE_TOKEN`: the token of the task's API trigger) |
-| Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` (provenance only once the repository is public) |
+| Security SDK (`publish-sdk.yml`) | a pushed tag `sdk-vX.Y.Z` | npm `@pulseward/security@X.Y.Z` with provenance |
 | Dependencies (`dependabot.yml`) | weekly | grouped PRs for Go, npm, Actions, Docker images, minor and patch only: majors (Postgres included) are bumped by hand |
 
 GitHub Actions in the workflows are pinned to commit SHAs.
 
 ## One-time setup
 
-1. **GitHub repository.** The SDK's `package.json` names `https://github.com/pulseward/pulseward` as its repository, and npm trusted publishing (and provenance) must match the repository that publishes. npm accepts provenance only from public repositories, so `publish-sdk.yml` publishes with `--provenance=false` while the repository is private; switch it back to `--provenance` when it goes public. If the repository lives elsewhere, change `repository.url` in `packages/security-sdk/package.json` first.
+1. **GitHub repository.** The SDK's `package.json` names `https://github.com/pulseward/pulseward` as its repository, and npm trusted publishing (and provenance) must match the repository that publishes. npm accepts provenance only from public repositories: if the repository goes private again, `npm publish --provenance` in `publish-sdk.yml` fails with E422. If the repository lives elsewhere, change `repository.url` in `packages/security-sdk/package.json` first.
 2. **Docker Hub** (server image):
    - In Docker Hub, create the repository `pulseward/pulseward` (public).
    - Create an access token. On the free plan that is a personal access token (Account settings > Personal access tokens, scope *Read, Write, Delete*: updating the repository description needs more than *Read & Write*) of a user who may push to the `pulseward` org; it covers all of that user's repositories. With Docker Team or Business, prefer an organization access token limited to `pulseward/pulseward`.

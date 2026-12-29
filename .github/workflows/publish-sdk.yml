@@ -9,7 +9,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm trusted publishing
+  id-token: write # npm trusted publishing and provenance
 
 jobs:
   publish:
@@ -35,6 +35,4 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter @pulseward/security
       - run: pnpm run typecheck
       - run: pnpm test
-      # No provenance while the repository is private: npm accepts it only from public repositories
-      # (E422), and trusted publishing would add it by default. Back to --provenance once public.
-      - run: npm publish --provenance=false # prepack builds dist/
+      - run: npm publish --provenance # prepack builds dist/
