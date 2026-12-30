@@ -45,7 +45,7 @@ Your apps keep the official SDKs: point the **Sentry SDK** DSN and the **OpenTel
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/07-errors-stack-trace-dark.webp">
-    <img src="docs/images/07-errors-stack-trace-light.webp" alt="Errors issue with the stack trace, source context, releases and tag breakdown" width="100%">
+    <img src="docs/images/07-errors-stack-trace-light.webp" alt="Errors issue with the stack trace, source context, comments and user feedback" width="100%">
   </picture>
 </p>
 <p>
