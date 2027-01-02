@@ -7,7 +7,7 @@ import { api, orgPath } from "@/kernel/api";
 import type { EntityContext } from "@/kernel/module";
 import { entityMarkdown } from "./ai";
 import { LoadError, useApi, useSecurity, type Sec } from "./lib";
-import { BlockStatus, Related, Stats, Summary, userLinkItems } from "./profiles";
+import { AccountActions, BlockStatus, IpActions, Related, Stats, Summary, userLinkItems } from "./profiles";
 import type { AccountProfile, IpProfile } from "./types";
 
 // Sections of the core entity pages (ModuleDef.entities): the Security profile of an IP or account.
@@ -18,6 +18,7 @@ function Profile({ s, p, filter, profileHref, reload }: { s: Sec; p: IpProfile |
     <>
       <div className="flex flex-wrap items-center gap-3">
         <BlockStatus p={p} />
+        {"ipHash" in p ? <IpActions s={s} p={p} reload={reload} size="sm" /> : <AccountActions s={s} p={p} reload={reload} size="sm" />}
         <ButtonLink href={profileHref} size="sm">
           Full security profile
         </ButtonLink>

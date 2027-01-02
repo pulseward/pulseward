@@ -114,6 +114,49 @@ export function Summary({ s, st, extra, filter }: { s: Sec; st: ProfileStats; ex
   );
 }
 
+/** Where the user may act on a profile's subject: the projects that saw it (its findings outlive its events). */
+const actionProjects = (s: Sec, p: IpProfile | AccountProfile) => s.projectsWith("security.actions.manage", [...new Set([...p.stats.projects, ...p.findings.map((f) => f.project)])]);
+
+/** Block an IP or lift its local blocks, for users who may act in a project that saw it. */
+export function IpActions({ s, p, reload, size }: { s: Sec; p: IpProfile; reload: () => void; size?: "sm" }) {
+  const [draft, setDraft] = useState<ActionDraft | null>(null);
+  const projects = actionProjects(s, p);
+  if (!p.ip || !projects.length) return null;
+  return (
+    <>
+      <Button size={size} variant="primary" tone="danger" onClick={() => setDraft({ type: "block", ...ipTarget(p.ip) })}>
+        Block IP
+      </Button>
+      <Button size={size} onClick={() => setDraft({ type: "clear", kind: "ip", value: p.ip })}>
+        Lift local blocks
+      </Button>
+      {draft && <ActionDialog s={s} projects={projects} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), reload())} />}
+    </>
+  );
+}
+
+/** Block an account, require a new sign-in or lift its local blocks: as IpActions. */
+export function AccountActions({ s, p, reload, size }: { s: Sec; p: AccountProfile; reload: () => void; size?: "sm" }) {
+  const [draft, setDraft] = useState<ActionDraft | null>(null);
+  const projects = actionProjects(s, p);
+  if (!projects.length) return null;
+  const target = { kind: "account", value: p.account } as const;
+  return (
+    <>
+      <Button size={size} variant="primary" tone="danger" onClick={() => setDraft({ type: "block", ...target })}>
+        Block account
+      </Button>
+      <Button size={size} onClick={() => setDraft({ type: "step_up", ...target })}>
+        Require new sign-in
+      </Button>
+      <Button size={size} onClick={() => setDraft({ type: "clear", ...target })}>
+        Lift local blocks
+      </Button>
+      {draft && <ActionDialog s={s} projects={projects} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), reload())} />}
+    </>
+  );
+}
+
 /** Everything about one IP across the organization (or the selected project). */
 export function IpPage() {
   const s = useSecurity();
@@ -122,7 +165,6 @@ export function IpPage() {
   const [since] = useState(() => new Date(Date.now() - 30 * 86400e3).toISOString());
   const res = useApi<IpProfile>(s.api(`/ips/${encodeURIComponent(ip)}`));
   const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { ip, from: since }));
-  const [draft, setDraft] = useState<ActionDraft | null>(null);
   const crumbs = [{ label: "Events", href: s.href("/events") }, { label: res.data?.ip || ip }];
   const p = res.data;
   if (!p)
@@ -145,14 +187,7 @@ export function IpPage() {
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
-            {p.ip && s.projectsWith("security.actions.manage", p.stats.projects).length > 0 && (
-              <>
-                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", ...ipTarget(p.ip) })}>
-                  Block IP
-                </Button>
-                <Button onClick={() => setDraft({ type: "clear", kind: "ip", value: p.ip })}>Lift local blocks</Button>
-              </>
-            )}
+            <IpActions s={s} p={p} reload={res.reload} />
             <AiActions org={s.org.slug} prompt="analyze" />
             <CopyForAI getText={() => profileMarkdown("IP", p.ip || p.ipHash, p, events.data?.events ?? [])} />
           </div>
@@ -185,7 +220,6 @@ export function IpPage() {
       />
       <Related s={s} p={p} navigate={navigate} reload={res.reload} />
       <RecentEvents s={s} events={events} />
-      {draft && <ActionDialog s={s} projects={s.projectsWith("security.actions.manage", p.stats.projects)} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
     </div>
   );
 }
@@ -198,7 +232,6 @@ export function AccountPage() {
   const [since] = useState(() => new Date(Date.now() - 30 * 86400e3).toISOString());
   const res = useApi<AccountProfile>(s.api(`/accounts/${encodeURIComponent(account)}`));
   const events = useApi<{ events: SecurityEvent[] }>(s.api("/events", { account, from: since }));
-  const [draft, setDraft] = useState<ActionDraft | null>(null);
   const p = res.data;
   // The server keys an email by its hash (like the SDK): show and copy that key, never the email in the URL.
   const key = p?.account ?? (account.includes("@") ? "" : account);
@@ -214,7 +247,6 @@ export function AccountPage() {
         back={{ label: "Back to events", href: s.href("/events") }}
       />
     );
-  const canAct = s.projectsWith("security.actions.manage", p.stats.projects).length > 0;
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
@@ -224,15 +256,7 @@ export function AccountPage() {
         breadcrumbs={crumbs}
         actions={
           <div className="flex flex-wrap gap-2">
-            {canAct && (
-              <>
-                <Button variant="primary" tone="danger" onClick={() => setDraft({ type: "block", kind: "account", value: key })}>
-                  Block account
-                </Button>
-                <Button onClick={() => setDraft({ type: "step_up", kind: "account", value: key })}>Require new sign-in</Button>
-                <Button onClick={() => setDraft({ type: "clear", kind: "account", value: key })}>Lift local blocks</Button>
-              </>
-            )}
+            <AccountActions s={s} p={p} reload={res.reload} />
             <AiActions org={s.org.slug} prompt="analyze" />
             <CopyForAI getText={() => profileMarkdown("account", key, p, events.data?.events ?? [])} />
           </div>
@@ -267,7 +291,6 @@ export function AccountPage() {
       />
       <Related s={s} p={p} navigate={navigate} reload={res.reload} />
       <RecentEvents s={s} events={events} />
-      {draft && <ActionDialog s={s} projects={s.projectsWith("security.actions.manage", p.stats.projects)} draft={draft} onClose={() => setDraft(null)} onDone={() => (setDraft(null), res.reload())} />}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { ToastProvider } from "@a31labs/rax/toast";
 import { TenantCtx, type TenantContext } from "@/kernel/context";
 import { findingMarkdown } from "./ai";
 import { integrationPrompt } from "./connect";
+import { IpSection, UserSection } from "./entities";
 import { security } from "./index";
 import { ipTarget } from "./lib";
 import type { Finding, SecurityEvent } from "./types";
@@ -38,7 +39,7 @@ function open(path: string, opts: { project?: boolean; can?: boolean; canIn?: (p
     canOrg: opts.canIn && (() => false), // grants per project only
     refresh: () => {},
   } as TenantContext;
-  const router = createMemoryRouter([{ path: "/:org/security", children: security.routes }], { initialEntries: [path] });
+  const router = createMemoryRouter([{ path: "/:org/security", children: security.routes }, { path: "/:org/ip/:ip", element: <IpSection value="203.0.113.9" /> }, { path: "/:org/user/:user", element: <UserSection value="ann@example.com" /> }], { initialEntries: [path] });
   render(
     <ToastProvider>
       <TenantCtx.Provider value={tenant}>
@@ -432,6 +433,45 @@ describe("security UI", () => {
       expect(await screen.findByText((t) => t.startsWith(text))).toBeTruthy();
       cleanup();
     }
+  });
+
+  it("IP page of all products: blocks the IP in a project of its findings, only with the permission", async () => {
+    // The events are past their retention: the finding still names the project.
+    const stats = { firstSeen: null, lastSeen: null, events: 0, failedAuth: 0, logins: 0, denied: 0, blocked: 0, types: [], countries: [], projects: [], client: null };
+    const profile = { ip: "203.0.113.9", ipHash: finding.subject, stats, accounts: [], findings: [finding], actions: [], reputation: [], appBlockedUntil: null };
+    const calls = mockApi({
+      [`GET ${ORG}/ips/203.0.113.9`]: profile,
+      ["POST /api/v1/orgs/acme/projects/web/security/actions"]: { action: { id: "a1", project: "web", type: "block", kind: "ip", value: "203.0.113.9", active: true } },
+    });
+    open("/acme/ip/203.0.113.9", { canIn: () => false });
+    expect(await screen.findByText("Not blocked")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Block IP" })).toBeNull();
+    cleanup();
+    open("/acme/ip/203.0.113.9", { canIn: (p) => p === "web" });
+    await userEvent.click(await screen.findByRole("button", { name: "Block IP" }));
+    const loads = calls.filter((c) => c.method === "GET").length;
+    await userEvent.click(await screen.findByRole("button", { name: "Save action" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "GET").length).toBe(loads + 1)); // the status reloads
+    expect(JSON.parse(calls.find((c) => c.method === "POST")!.body!)).toMatchObject({ type: "block", kind: "ip", value: "203.0.113.9", minutes: 60 });
+  });
+
+  it("user page of all products: blocks the account by its key, only with the permission", async () => {
+    const key = "a".repeat(64); // the server answers an email with its hash
+    const stats = { firstSeen: null, lastSeen: null, events: 0, failedAuth: 0, logins: 0, denied: 0, blocked: 0, types: [], countries: [], projects: [], client: null };
+    const calls = mockApi({
+      [`GET ${ORG}/accounts/ann%40example.com`]: { account: key, actorIds: [], emailHashes: [key], stats, ips: [], findings: [{ ...finding, subjectKind: "account", subject: key, ip: "" }], actions: [], userLinks: [], appBlockedUntil: null },
+      ["POST /api/v1/orgs/acme/projects/web/security/actions"]: { action: { id: "a1", project: "web", type: "block", kind: "account", value: key, active: true } },
+    });
+    open("/acme/user/ann%40example.com", { canIn: () => false });
+    expect(await screen.findByText("Not blocked")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Block account" })).toBeNull();
+    cleanup();
+    open("/acme/user/ann%40example.com", { canIn: (p) => p === "web" });
+    expect(await screen.findByRole("button", { name: "Require new sign-in" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Block account" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Save action" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "POST")!.body!)).toMatchObject({ type: "block", kind: "account", value: key, minutes: 60 });
   });
 
   it("account profile: says when a new sign-in is required and when the app blocks it", async () => {

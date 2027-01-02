@@ -4,6 +4,10 @@ All notable changes to the Pulseward server are documented here. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- Security: the IP and user pages that findings and events link to have the response buttons that were only on the full security profile: **Block IP** or **Block account**, **Require new sign-in** (accounts) and **Lift local blocks**.
+
 ## [0.32.1] - 2026-12-28
 
 ### Added
